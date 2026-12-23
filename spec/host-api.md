@@ -2,13 +2,18 @@
 
 This document describes **host library APIs**, not OHBP wire requirements.
 All APIs here are planned; no implementation or compatibility test exists
-yet. The [OHBP protocol](OHBP-0.1.md) remains the authority for wire
+yet. The [OHBP protocol](openhidbus-protocol.md) remains the authority for wire
 encoding and device behaviour.
 
 The planned host has two user-facing layers: these language-specific
 libraries, then a Python-first reference CLI that calls the Python library.
 The [CLI proposal](../docs/cli.md) defines the separate command-line
 contract; CLI code MUST NOT duplicate protocol or transport logic.
+
+Each library enumerates one controller interface per `DeviceInfo`/selector;
+multiple entries may refer to the same physical adapter. A session permits
+one outstanding request per interface. Sessions for independent controller
+interfaces MUST be usable concurrently.
 
 ## Python compatibility goal
 
@@ -34,6 +39,9 @@ current OS. For example, the route for `SMBus(1)` may identify one adapter
 by its USB serial string and select that adapter's I²C controller.
 `open_path` and path-valued `SMBus` selectors resolve through the same
 configuration; arbitrary OS device paths are not interpreted as HID paths.
+Each configured I²C or SPI selector resolves to the corresponding controller
+interface. Applications may open independent interfaces and use them
+concurrently; calls sharing one interface remain serialized.
 
 If a selector is ambiguous, absent or unsupported, opening MUST fail rather
 than choosing the first discovered adapter. The route configuration format,
@@ -127,8 +135,9 @@ void I2cDevice.WriteRead(ReadOnlySpan<byte> writeBuffer, Span<byte> readBuffer);
 void I2cDevice.Dispose();
 ```
 
-Use the settings' logical bus selector, target address and supported
-frequency setting to select an advertised OHBP route. `WriteRead` MUST map
+Use the settings' logical bus selector to select the I²C controller
+interface, then use the target address and supported frequency setting to
+select an advertised OHBP configuration. `WriteRead` MUST map
 to one atomic OHBP combined transfer. Unsupported selector, address mode,
 speed or buffer length MUST raise a documented exception before bus access.
 The package may provide async OHBP-specific methods as an extension; the
@@ -168,7 +177,10 @@ I2cDevice::write_read(&mut self, write: &[u8], read: &mut [u8])
 
 The application selects a `DeviceInfo` from discovery through its own
 configuration or user choice; the library MUST NOT silently choose an
-arbitrary adapter. `speed_hz` MUST match an advertised I²C speed exactly.
+arbitrary interface. A `DeviceInfo` identifies one HID controller interface;
+multiple entries may share one adapter identifier. Open separate interfaces
+to perform independent bus operations concurrently. `speed_hz` MUST match
+an advertised I²C speed exactly.
 Address variants validate against the advertised address modes. `write_read`
 maps to one atomic OHBP combined transfer. Errors MUST distinguish local
 invalid configuration, unsupported capability, device-reported bus status,
@@ -212,7 +224,8 @@ For a transfer within the adapter's advertised maximum:
   transaction into multiple selects.
 * `readbytes(n)` clocks `n` zero-valued dummy bytes and returns received
   bytes. `writebytes(values)` sends the values and discards received bytes.
-* Nonzero `delay_usec` is unsupported in 0.1. It MUST fail before transfer.
+* Nonzero `delay_usec` is unsupported in the development profile. It MUST
+  fail before transfer.
 
 Example:
 
@@ -249,7 +262,8 @@ void SpiDevice.Dispose();
 ```
 
 Map bus selector, chip-select line, mode, eight-bit data width and frequency
-to the configured OHBP route and advertised capabilities. Full-duplex calls
+to the configured SPI controller interface and advertised capabilities.
+Full-duplex calls
 MUST preserve one select interval for the complete transfer. Read operations
 clock zero-valued dummy bytes and discard writes' received data as the
 standard abstraction requires. Reject unequal read/write buffer lengths,
@@ -297,7 +311,7 @@ explicit error rather than being split or approximated.
 The Rust crate MAY later provide optional adapters for `embedded-hal` 1.0
 traits. Such adapters are not the primary API and MUST reject trait
 operations whose transaction boundaries or delays cannot be represented
-by OHBP 0.1.
+by the OHBP development profile.
 
 ## Conformance and compatibility tests
 

@@ -1,6 +1,6 @@
 # C#/.NET plan
 
-No assemblies yet. Separate span-based [OHBP](../../spec/OHBP-0.1.md)
+No assemblies yet. Separate span-based [OHBP](../../spec/openhidbus-protocol.md)
 codecs from HidSharp enumeration and report I/O. Provide a disposable
 session and asynchronous operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;

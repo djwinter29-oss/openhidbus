@@ -1,21 +1,28 @@
 # Contributing to OpenHIDBus with Copilot
 
-OpenHIDBus is an experimental proposal for vendor-neutral I²C and SPI
-master transactions over USB HID. It is not an official USB standard.
-Keep scope to these buses. Distinguish implemented functionality from
+OpenHIDBus defines a proposed vendor-neutral USB HID protocol. Its current
+profile supports I²C and SPI master transactions; other interface families
+may be proposed for future revisions, but are not part of this profile. It
+is not an official USB standard. Distinguish implemented functionality from
 planned APIs, target platforms and unverified designs in code, docs and PRs.
 Never invent test results, compatibility claims, performance measurements
 or hardware validation evidence.
 
 ## Contract first
 
-* Read [OHBP](../spec/OHBP-0.1.md) and the [architecture](../docs/architecture.md)
+* Read [OHBP](../spec/openhidbus-protocol.md) and the [architecture](../docs/architecture.md)
   first. Specify observable changes before coding them. Update the spec,
   relevant conformance vectors, tests and examples in the same change.
   Do not let a library, schema, generator or reference board define the wire.
 * Preserve existing encodings, status meanings and transaction boundaries.
   Document compatibility impact, negotiation and migration for revisions.
   Raise ambiguous requirements for review rather than guessing.
+* Keep transaction state scoped to one controller HID interface. Permit
+  independent controllers to execute concurrently; serialize operations
+  sharing one controller or physical bus.
+* Do not add a bus family or repurpose a reserved value without an approved
+  specification change, capability definitions, conformance vectors and
+  explicit transaction, error and safety semantics.
 * Keep bus semantics, codecs, HID framing, OS backends and board drivers
   separate. Never assume a universal 64-byte report, a VID/PID, a particular
   controller, native struct layout or host byte order.

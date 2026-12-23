@@ -1,6 +1,6 @@
 # Rust plan
 
-No crates published here. Plan three boundaries around the [draft](../../spec/OHBP-0.1.md):
+No crates published here. Plan three boundaries around the [specification](../../spec/openhidbus-protocol.md):
 
 * A `no_std` protocol crate: checked slice codecs and framing state using
   caller-owned storage, no required allocator, OS or USB dependency.

@@ -23,8 +23,8 @@ open.
 
 | Purpose | Example |
 | --- | --- |
-| List discovered OHBP HID adapters (no peripheral bus probing) | `ohbp device list` |
-| Inspect one selected adapter and its capabilities | `ohbp device info --device <selector>` |
+| List discovered OHBP controller interfaces (no peripheral bus probing) | `ohbp device list` |
+| Inspect one selected controller interface and its capabilities | `ohbp device info --device <selector>` |
 | Read a byte count from an explicit I²C target | `ohbp i2c read --device <selector> --address 0x50 --length 2` |
 | Write explicit bytes to an I²C target | `ohbp i2c write --device <selector> --address 0x50 --data 10ab` |
 | Perform one atomic I²C write-read | `ohbp i2c write-read --device <selector> --address 0x50 --write 10 --read-length 2` |
@@ -39,8 +39,9 @@ transport failures and unknown completion.
 
 ## Safe discovery
 
-`device list` and `device info` discover and query OHBP HID devices. They
-MUST NOT scan I²C addresses or issue speculative bus probes. In particular,
+`device list` and `device info` discover and query controller interfaces;
+multiple listed interfaces may share an adapter identifier. They MUST NOT
+scan I²C addresses or issue speculative bus probes. In particular,
 do not reproduce `i2cdetect`-style address probing by default: some targets
 interpret probes as real commands or enter an unexpected state. Any future
 diagnostic that actively accesses bus targets requires explicit opt-in,

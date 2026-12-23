@@ -1,0 +1,71 @@
+{
+  "profile": "OHBP development",
+  "cases": [
+    {
+      "name": "combined-register-read",
+      "interface": "i2c",
+      "request": "4f48425000000012341209000000000050000100020010",
+      "response": "4f48425000000112341202000000abcd",
+      "bus": ["I2C_WRITE_READ address=0x50 tx=10 rx=abcd"],
+      "report_sizes": {
+        "output": 19,
+        "input": 19
+      },
+      "output": [
+        "01341200004f48425000000012341209000000",
+        "0134120e000000500001000200100000000000"
+      ],
+      "input": [
+        "02341200004f48425000000112341202000000",
+        "0234120e00abcd000000000000000000000000"
+      ]
+    },
+    {
+      "name": "spi-two-bytes",
+      "interface": "spi",
+      "request": "4f484250000000200200080000000000000002009f00",
+      "response": "4f4842500000012002000200000000ef",
+      "bus": ["SPI_EXCHANGE cs=0 tx=9f00 rx=00ef"]
+    },
+    {
+      "name": "discovery-asymmetric-report-sizes",
+      "interface": "i2c",
+      "request": "4f48425000000001010000000000",
+      "response": "4f484250000001010100150000000000000000000000000000000000000001f401e803",
+      "bus": [],
+      "report_sizes": {
+        "output": 19,
+        "input": 20
+      },
+      "output": [
+        "01010000004f48425000000001010000000000"
+      ],
+      "input": [
+        "02010000004f4842500000010101001500000000",
+        "0201000f00000000000000000000000000000000",
+        "0201001e0001f401e80300000000000000000000"
+      ]
+    },
+    {
+      "name": "version-mismatch",
+      "interface": "i2c",
+      "request": "4f48425001000001010000000000",
+      "response": "4f48425000000101010000000200",
+      "bus": []
+    },
+    {
+      "name": "write-count-exceeds-body",
+      "interface": "i2c",
+      "request": "4f4842500000001003000700000000005000020010",
+      "response": "4f48425000000110030000000100",
+      "bus": []
+    },
+    {
+      "name": "unassigned-command",
+      "interface": "i2c",
+      "request": "4f484250000000ff040000000000",
+      "response": "4f484250000001ff040000000300",
+      "bus": []
+    }
+  ]
+}

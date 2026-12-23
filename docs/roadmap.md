@@ -3,7 +3,7 @@
 Experimental, without release dates or compatibility commitments.
 The current baseline is a written proposal and seed fixtures only.
 
-1. **Review the wire contract.** Hand-check the [draft](../spec/OHBP-0.1.md)
+1. **Review the wire contract.** Hand-check the [specification](../spec/openhidbus-protocol.md)
    against the [examples](../examples/README.md). Extend vectors through
    discovery, malformed input and timing. Exit when independent reviewers
    can derive identical bytes and bus traces without consulting code.
@@ -22,5 +22,5 @@ The current baseline is a written proposal and seed fixtures only.
    baseline and alternate report sizes on the target host matrix.
 6. **Review for a candidate revision.** Publish reproducible results,
    outstanding limitations and migration notes. Resolve or explicitly
-   defer the [open questions](../spec/OHBP-0.1.md#open-design-questions)
-   before proposing stability. No automatic promotion from draft.
+   defer the [open questions](../spec/openhidbus-protocol.md#open-design-questions)
+   before declaring a stable release. No automatic release promotion.

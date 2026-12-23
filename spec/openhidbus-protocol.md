@@ -1,8 +1,18 @@
-# OpenHIDBus Protocol (OHBP) 0.1 Draft
+# OpenHIDBus Protocol
 
-Experimental proposal, not an approved USB standard. This document is the
-wire authority for this draft. Assignments are provisional. The core defines
-messages and bus effects; the HID binding below carries those messages.
+OpenHIDBus Protocol (OHBP) defines a vendor-neutral protocol for I²C and SPI
+master operations over USB HID. This document is the normative reference for
+the current protocol design. It is a proposed open protocol, not an approved
+or officially recognised USB standard. The core defines messages and bus
+effects; the HID binding below carries those messages. Project implementation
+and release status is tracked separately in [Project status](../docs/status.md).
+
+This design defines I²C and SPI master operations as its initial interface
+families. Other families, such as 1-Wire or debug interfaces, are not defined
+here. Adding one requires an explicit protocol revision covering its
+identifiers, discovery, commands, transaction semantics, errors, safety
+constraints and conformance tests. Implementations MUST NOT infer support
+from reserved values or reuse existing I²C/SPI commands for another interface.
 
 ## Reading the contract
 
@@ -17,7 +27,8 @@ All numbers are unsigned little-endian; `u8`, `u16`, `u32` occupy 1, 2, 4
 octets. `bytes[n]` is exactly n octets in transmission order. No alignment,
 implicit terminators or native structures. `0x` denotes hexadecimal. Bits
 are numbered from zero at the least significant bit. Unassigned fields and
-bits are reserved: send zero and reject nonzero in 0.1 unless noted.
+bits are reserved: send zero and reject nonzero in the current design profile
+unless noted.
 
 ## Core messages
 
@@ -27,8 +38,8 @@ The binding supplies the message boundary. Offsets are from the first octet.
 | Offset | Type | Field | Meaning |
 | --- | --- | --- | --- |
 | 0 | bytes[4] | magic | ASCII `OHBP` (`4f 48 42 50`) |
-| 4 | u8 | major | 0 |
-| 5 | u8 | minor | 1 |
+| 4 | u8 | major | 0 in the current design profile; release-assigned otherwise |
+| 5 | u8 | minor | 0 in the current design profile; release-assigned otherwise |
 | 6 | u8 | kind | 0 request, 1 response |
 | 7 | u8 | command | Table below; echoed even on error |
 | 8 | u16 | id | Nonzero host transaction identifier, echoed |
@@ -45,12 +56,25 @@ expected direction or usable ID; never respond to a response. For a
 recognisable request return the applicable error below. A rejected request
 MUST NOT change bus state.
 
-0.1 speaks exactly `(0,1)`. Discovery starts with INFO using this header.
-A different version in an otherwise recognisable request gets VERSION in
-the device's supported envelope, echoing command and ID. Hosts MUST stop
-on VERSION or a version mismatch, not guess a compatible layout. Future
-compatible revisions SHOULD retain the 0.1 profile, allocate new commands
-or opt-in capabilities and never silently reinterpret old values.
+An ordinary response MUST echo the request's major/minor version, command
+and transaction ID. Transaction IDs are scoped to one HID interface; the
+interface and ID together identify a transaction. A VERSION response MUST
+use the device's supported major/minor version while echoing the command and
+ID. Hosts MUST accept a response with a different version only when its
+status is VERSION; they MUST reject other mismatched responses.
+
+The current protocol design uses major/minor `(0,0)`. This fixed value
+identifies the unversioned design profile, not a `0.0.0` release or a
+revision of this document. It cannot distinguish incompatible design edits.
+Discovery starts with INFO using this header. A different version in an
+otherwise recognisable request gets VERSION in the device's supported
+envelope, echoing command and ID. Hosts MUST stop on VERSION or a version
+mismatch, not guess a compatible layout.
+
+For released protocol versions, compatible additions SHOULD use a new minor
+version without silently changing existing meanings; incompatible changes
+require a new major version. Release patch numbers do not appear on the wire
+and MUST NOT change wire behavior.
 
 ### Commands and discovery
 
@@ -66,13 +90,19 @@ Fields appear left to right. `-` means empty. Success bodies only:
 | `0x12 I2C_WRITE_READ` | `i2c, w:u16, r:u16, data:bytes[w]` | `data:bytes[r]` |
 | `0x20 SPI_EXCHANGE` | `spi, n:u16, tx:bytes[n]` | `rx:bytes[n]` |
 
-INFO, CAPS and SPEED are mandatory. One logical controller per advertised
-bus: `bus=1` I²C, `bus=2` SPI; `buses` is the nonempty OR of these values.
-Queries select exactly one. `device` is an opaque implementation-assigned
-stable adapter identifier, all zero if unavailable. It is not authentication
-or guaranteed unique. USB VID/PID and strings are transport metadata only.
-Both millisecond limits are nonzero; see timing below. Discovery values
-MUST remain constant until reset or disconnect.
+INFO, CAPS and SPEED are mandatory. Each OHBP HID interface represents one
+independently usable physical bus controller. Its `buses` field MUST contain
+exactly one bit: `0x01` for I²C or `0x02` for SPI. `CAPS.bus` and
+`SPEED.bus` MUST match that interface's bus type. A device with multiple
+controllers exposes one OHBP HID interface per controller; controllers of
+the same type use separate interfaces as well. Interfaces belonging to the
+same adapter MUST report the same `device` identifier. This field is an
+opaque implementation-assigned stable adapter identifier, all zero if
+unavailable; it is not authentication or guaranteed unique. USB VID/PID,
+interface number and strings are transport metadata. Each controller
+interface MUST have a distinct USB interface number. Both millisecond limits
+are nonzero; see timing below. Discovery values MUST remain constant until
+reset or disconnect.
 
 For each supported bus query CAPS, then SPEED for indices `0` through
 `speed_count-1`. Each list is nonempty, strictly increasing and contains
@@ -174,35 +204,48 @@ first failed validation stage; within a stage any applicable error is valid.
 
 ## USB HID binding
 
-Use a vendor-defined Application collection, provisional usage page
-`0xff00`, usage `0x01`. This tuple is **not** globally allocated to OHBP.
-Hosts SHOULD require user selection or trusted device configuration before
-probing; check descriptor shape and INFO, not VID/PID alone. Implementers
-must use USB identifiers they are entitled to use.
+Use one vendor-defined Usage Page, provisionally `0xff00`, for every OHBP
+interface. The page is not globally allocated to OHBP. The report descriptor
+for each interface MUST contain exactly one top-level Application
+collection: usage `0x10` identifies an I²C controller and usage `0x20`
+identifies an SPI controller. These usage values are provisional. Report
+usages `0x02` and `0x03` identify Output and Input reports respectively.
+Hosts MUST verify that descriptor usage and INFO bus type agree; descriptor
+values do not authenticate a device. Hosts SHOULD require user selection or
+trusted configuration before bus access and MUST not identify OHBP devices
+by VID/PID alone. Implementers must use USB identifiers they are entitled to
+use.
 
-Use numbered interrupt Output reports (host to device, ID 1, usage 2)
-and interrupt Input reports (device to host, ID 2, usage 3). One fixed
-size per direction from the descriptor; no Feature report or control-only
-fallback required by this profile. Sizes `R` include the one-byte ID.
+Each OHBP interface has numbered interrupt Output reports (host to device,
+ID 1) and interrupt Input reports (device to host, ID 2). Each direction has
+one fixed size from that interface's descriptor; the two sizes MAY differ.
+No Feature report or control-only fallback is required by this profile.
+Let `R_out` and `R_in` be the respective report sizes, each including the
+one-byte ID.
 Normalize host API prefixes exactly once. The descriptor's Report Count
 counts **data bytes excluding the ID** for Report Size 8.
 
-Example full-speed descriptor (hex, 63 data bytes in each direction):
+An I²C interface uses this descriptor template (hex, 63 data bytes in each
+direction):
 
 ```text
-06 00 ff 09 01 a1 01
+06 00 ff 09 10 a1 01
 15 00 26 ff 00 75 08
 85 01 09 02 95 3f 91 02
 85 02 09 03 95 3f 81 02
 c0
 ```
 
-Baseline recommendation: `R=64` each way, one report per 64-byte
+An SPI interface uses the same descriptor with Application usage `09 20`
+instead of `09 10`.
+
+Baseline recommendation: `R_out=R_in=64`, one report per 64-byte
 full-speed interrupt packet with suitable endpoints. This is **not**
 a universal HID limit. Use the actual Report Count (wider item if needed)
-and endpoint configuration. This draft permits `19 <= R <= 65535`
+and endpoint configuration. Each direction permits `19 <= R <= 65535`
 subject to USB speed, stack and host limits. Larger reports may require
-multiple packets; verify them separately. Never derive R from packet size.
+multiple packets; verify them separately. Never derive report size from
+packet size.
 
 ### Fragment layout
 
@@ -211,10 +254,11 @@ multiple packets; verify them separately. Never derive R from packet size.
 | 0 | u8 | Report ID |
 | 1 | u16 | Core transaction ID |
 | 3 | u16 | Byte offset in core message |
-| 5 | bytes[R-5] | Core slice followed by zero padding |
+| 5 | bytes[R-5] | Core slice followed by zero padding; `R` is the size for this report direction |
 
-Let `C=R-5`. Each message starts at offset zero with the entire header.
-Compute `T=14+length` from that header; the HID binding limits **T** to
+Let `C=R-5` for the report direction. Requests use `R_out`, responses use
+`R_in`. Each message starts at offset zero with the entire header. Compute
+`T=14+length` from that header; the HID binding limits **T** to
 65535, so maxima for combined I²C writes, plain writes, reads and SPI are
 respectively 65513, 65515, 65521 and 65515 data bytes before device limits.
 For each report take `min(C,T-offset)` bytes, then require all remaining
@@ -222,8 +266,9 @@ bytes zero. Next offset is previous offset plus bytes taken. End exactly
 at T; no terminator, no packing two messages, no empty final fragment.
 At baseline C is 59. Padding is not part of the core body.
 
-Require exact R, correct report direction, matching nonzero outer and
-inner IDs, contiguous offsets strictly below T and unchanged ID throughout.
+Require the exact report size for this interface and direction, correct
+report direction, matching nonzero outer and inner IDs, contiguous offsets
+strictly below T and unchanged ID throughout.
 Discard wrong-size, wrong-report-ID and uncorrelatable reports. An orphan
 continuation is discarded. During assembly a conflicting offset or ID
 aborts that assembly: discard the offending report, return MALFORMED for
@@ -241,17 +286,27 @@ No allocation proportional to an unchecked length is required.
 ### Ownership, timing and recovery
 
 * One host owner and one outstanding request per interface. Hosts MUST
-  serialize through the last response fragment. Use exclusive open or a
-  shared lock/broker; if ownership cannot be established, fail locally.
-  HID alone does not isolate processes. Concurrent uncoordinated use is
-  unsupported. Devices MUST NOT interleave operations; discard new requests
-  during execution or response transmission.
-* Choose a nonzero initial ID, then increment for each new request,
-  wrapping `65535` to 1. A device retains the most recent completed core
-  request ID, including command errors, until replaced or reset. Reject
-  immediate reuse with DUPLICATE regardless of payload; do not replay
-  cached data. This is not general deduplication. Hosts MUST NOT retransmit
-  an uncertain transfer. On an initial INFO collision use a fresh ID.
+  serialize requests through the last response fragment on that interface.
+  Use exclusive open or a shared lock/broker; if ownership cannot be
+  established, fail locally. HID alone does not isolate processes.
+  Concurrent uncoordinated use of one interface is unsupported.
+* Independent controller interfaces MUST maintain separate request
+  assembly, response state, transaction-ID history and deadlines. A device
+  MUST permit simultaneous bus execution on independent controllers; it
+  MUST NOT serialize their bus-active intervals solely because of OHBP.
+  USB packets and response fragments may be interleaved across interfaces.
+  Controllers sharing a physical bus or other exclusive hardware resource
+  are not independent and MUST be exposed through one interface.
+  Multiple I²C target addresses or SPI chip selects on one controller use
+  that same interface and are serialized; OHBP does not promise concurrent
+  transactions on one controller.
+* Choose a nonzero initial ID per interface, then increment for each new
+  request on that interface, wrapping `65535` to 1. A device retains the
+  most recent completed core request ID per interface, including command
+  errors, until replaced or reset. Reject immediate reuse with DUPLICATE
+  regardless of payload; do not replay cached data. This is not general
+  deduplication. Hosts MUST NOT retransmit an uncertain transfer. On an
+  initial INFO collision use a fresh ID on that interface.
 * `fragment_ms` is the maximum gap between consecutive fragments of one
   message. At expiry discard partial state; the device sends
   FRAGMENT_TIMEOUT for an identifiable partial request. Hosts fail locally
@@ -292,8 +347,12 @@ Non-normative; changes need review and new vectors before adoption.
 
 * How should independent vendors avoid usage collisions and identify
   adapters without exposing persistent tracking IDs?
-* Should future profiles negotiate minor versions, multiple controllers
-  or richer capability combinations instead of a common set of limits?
+* Should future profiles negotiate minor versions or richer capability
+  combinations instead of a common set of limits?
+* How should hosts associate per-controller HID interfaces when the device
+  identifier is unavailable or duplicated?
+* Are any cross-controller coordinated transactions needed, or should each
+  interface remain an independent transaction domain?
 * Which report sizes and interrupt OUT paths work across actual host
   backends? Is a SET_REPORT fallback needed?
 * Would a session nonce, explicit resynchronisation or bounded result
@@ -302,6 +361,9 @@ Non-normative; changes need review and new vectors before adoption.
   safe I²C recovery policies can be specified across controllers?
 * Are explicit shared-access coordination and stricter SPI polarity
   constraints needed for adapters wired to multiple targets?
+* How should future interface families such as 1-Wire or debug interfaces
+  extend bus discovery, capabilities and command framing, and what additional
+  safety controls do those interfaces require?
 * Which published `smbus2` and `spidev` API versions should define the
   Python compatibility baseline, and how should Linux bus/device selectors
   map to discovered HID adapters without implying a physical bus number?

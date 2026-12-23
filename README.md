@@ -1,32 +1,40 @@
 # OpenHIDBus
 
 OpenHIDBus proposes an open USB HID protocol for hardware-independent I²C and
-SPI master communication. The goal is for an application to switch between
-independently built adapters without learning a new vendor command set.
+SPI master communication as its first supported interface families. The
+architecture may be extended to other interfaces through explicit protocol
+revisions. The goal is for an application to switch between independently
+built adapters without learning a new vendor command set.
 
-**Status: experimental proposal.** [OpenHIDBus Protocol (OHBP) 0.1 Draft](spec/OHBP-0.1.md)
-is open for review, not a recognised USB standard or a stable production
-interface. This repository contains design documents and initial test vectors.
+**Project status:** [OpenHIDBus Protocol](spec/openhidbus-protocol.md) is
+the normative reference for the current design. OpenHIDBus is not a recognised
+USB standard or a stable production interface; see [project status](docs/status.md)
+for implementation and release readiness. This repository contains design
+documents and initial test vectors.
 There are no working host packages, firmware releases or verified platforms yet.
 
 ## How it would work
 
-1. Find a candidate HID collection and confirm the protocol and version.
-2. Discover the adapter's buses, speeds, features and transfer limits.
+1. Find a candidate controller HID interface and confirm the protocol and
+   version.
+2. Discover that controller's bus type, speeds, features and transfer limits.
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.
 4. Check the correlated result. A missing reply does not mean it is safe to retry.
 
-USB report boundaries never define bus transaction boundaries. An adapter can
-use a small fixed buffer and advertise its own limits. No particular MCU,
-operating system, USB stack or programming language defines OHBP.
+USB report boundaries never define bus transaction boundaries. Each
+independent controller has its own HID interface, so separate controllers can
+execute bus operations concurrently. An adapter can use a small fixed buffer
+and advertise its own limits. No particular MCU, operating system, USB stack
+or programming language defines OHBP.
 
 ## Repository guide
 
 | Path | Purpose |
 | --- | --- |
-| [spec/](spec/OHBP-0.1.md) | Proposed wire contract and open design questions |
-| [Host API profile](spec/host-api.md) | Planned Python compatibility facades and .NET API mapping |
+| [spec/](spec/openhidbus-protocol.md) | Proposed wire contract and open design questions |
+| [Project status](docs/status.md) | Implementation maturity and version/release policy |
+| [Host API profile](spec/host-api.md) | Planned Python compatibility facades, .NET mapping and Rust-native API |
 | [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
 | [docs/](docs/architecture.md) | Layer boundaries, design trade-offs and [roadmap](docs/roadmap.md) |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
@@ -38,7 +46,7 @@ operating system, USB stack or programming language defines OHBP.
 
 ## Participate
 
-Start with the [open questions](spec/OHBP-0.1.md#open-design-questions).
+Start with the [open questions](spec/openhidbus-protocol.md#open-design-questions).
 Independent decoder reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).

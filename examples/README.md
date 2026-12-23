@@ -5,7 +5,7 @@ not instructions to operate an unknown peripheral.
 
 ## Read two bytes from an I²C register
 
-In `combined-register-read` in the [corpus](../tests/conformance/ohbp-0.1.json),
+In `combined-register-read` in the [corpus](../tests/conformance/ohbp-development.json),
 `34 12` identifies transaction `0x1234`. The nine body bytes are:
 
 ```text

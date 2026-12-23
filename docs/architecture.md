@@ -1,8 +1,10 @@
 # OpenHIDBus architecture
 
-Design proposal, not an implementation inventory. The
-[OHBP draft](../spec/OHBP-0.1.md) owns all field definitions, validation
+Design overview, not an implementation inventory. The
+[OHBP specification](../spec/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
+The current profile covers I²C and SPI; additional interface families require
+an explicit protocol revision.
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
 
@@ -16,6 +18,12 @@ The host has two user-facing layers:
 2. **CLI tools** provide familiar, scriptable operations inspired by
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
+
+Each discovered HID interface represents one independently usable physical
+bus controller. A physical adapter may therefore appear as several controller
+interfaces. A library session allows one request at a time on its interface,
+while sessions for independent controllers can execute bus operations
+concurrently.
 
 The first reference CLI will be Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
@@ -46,7 +54,7 @@ reissue the command: even a read can consume a FIFO entry.
 | --- | --- |
 | Inline configuration | A few repeated bytes instead of stale state or races between configure and transfer calls |
 | Discrete nominal speeds by index | Extra discovery traffic instead of ambiguous rounding; rediscover after reset |
-| One request at a time | Less throughput than pipelining, but bounded buffers, straightforward ownership and ordering |
+| One request per interface | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |

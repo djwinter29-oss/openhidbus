@@ -1,7 +1,7 @@
 # Security policy
 
 OpenHIDBus is an experimental specification with no supported production
-releases. Reports about the current draft, fixtures and future implementations
+releases. Reports about the current protocol design, fixtures and future implementations
 are welcome. No response time or security certification is promised.
 
 ## Private reporting
