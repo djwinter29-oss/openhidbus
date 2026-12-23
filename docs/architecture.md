@@ -28,7 +28,8 @@ operations concurrently. The diagram shows a controller data path; the
 separate management interface is not pictured.
 Requests and responses stay on the same logical page and HID interface.
 Adapter identity and firmware are on management. Each I²C channel exposes
-static capabilities and a snapshot of its current clock via a read-only Feature report on its existing
+static capabilities and a coherent snapshot of its clock and controller
+state via a read-only Feature report on its existing
 interface. A second logical address would duplicate routing without adding
 isolation. Feature reads share the USB control endpoint; clock changes
 remain ordered with transfers on the interrupt endpoints. SPI uses INFO
@@ -76,6 +77,9 @@ report. Compacting the envelope might improve larger transfers but changes
 the shared I²C/SPI binding, validation and compatibility; it cannot remove
 the request/response round trip for small operations. Evaluate it as a
 separate revision against measured results, not an I²C-only shortcut.
+The I²C recovery barrier stays on the ordered command path. A separate
+control-path barrier would require an explicit ordering contract across
+endpoints; it is not assumed to fence pending interrupt traffic.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space

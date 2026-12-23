@@ -107,7 +107,7 @@ Resolve it through the [common page](#common-feature-report-layout) and
 verify Application usage `0x0010` on the [vendor Usage Page](#hid-interface-reference).
 
 1. **Discover:** acquire ownership and read capabilities and the current
-   clock in one INFO Feature report.
+   clock and controller state in one INFO Feature report.
 2. **Prepare:** [synchronize](#i2c_sync-0x14) if the prior handoff is
    uncertain. Change the clock only if needed.
 3. **Transfer:** send one complete operation and wait for its result.
@@ -119,7 +119,7 @@ denotes a core command. Only commands use
 
 | Access | Request body | Success data |
 | --- | --- | --- |
-| FEATURE:0x03 INFO | HID GET_REPORT | [Capabilities and current clock](#i²c-info-capabilities) |
+| FEATURE:0x03 INFO | HID GET_REPORT | [Capabilities, clock and controller state](#i²c-info-capabilities) |
 | COMMAND:0x03 SET_CONFIG | `clock_khz:u16` | Applied `clock_khz:u16` |
 | COMMAND:0x15 I2C_TRANSFER | `target:u16, w:u16, r:u16, tx:bytes[w]` | `rx:bytes[r]` |
 | COMMAND:0x14 I2C_SYNC | `token:bytes[8]` | Echo token; [recovery only](#i2c_sync-0x14) |
@@ -140,7 +140,7 @@ or wait for a transaction to complete. A read is not a recovery barrier.
 | ---: | --- | --- |
 | 0 | u8 | Report ID `0x03` |
 | 1 | u8 | Logical page, exactly `0x10 + i` |
-| 2 | u8 | `features`: bit 0 ten-bit addressing, 1 write-read, 2 address probe; others zero |
+| 2 | u8 | `features`: bit 0 ten-bit addressing, 1 write-read, 2 address probe, 3 monitored multi-master acquisition; others zero |
 | 3 | u8 | `speed_count`: 1..16 |
 | 4 | u16 | `buffer_bytes`: read-only payload capacity, at least `max(max_write, max_read)` |
 | 6 | u16 | `max_write`: positive write byte limit |
@@ -150,7 +150,8 @@ or wait for a transaction to complete. A read is not a recovery barrier.
 | 14 | u16 | `clock_khz`: currently committed nominal clock, one of the supported rates |
 | 16 | u16[speed_count] | Supported nominal clocks in whole kHz, strictly increasing, 1..1000 |
 | 16 + 2 * speed_count | bytes[32 - 2 * speed_count] | Zero padding through byte 47 |
-| 48 | bytes[16] | Extension area, all zero in this draft |
+| 48 | u8 | `controller_state`: 0 operational, 1 inhibited; other values reserved |
+| 49 | bytes[15] | Reserved zero |
 
 Use a finite host deadline. Before any channel command validate the
 descriptor, length, ID, page, all fields and padding. Fail discovery on
@@ -161,12 +162,36 @@ is informational payload capacity, not a transaction limit, allocation
 size or a requirement for contiguous RAM. For separate buffers report the
 largest usable single-phase capacity. Hosts validate transfers against
 `max_write` and `max_read` even if `buffer_bytes` is larger.
-Advertising optional features implies support for every valid combination:
-for example, ten-bit addressing plus probing requires a ten-bit probe.
-A device MUST NOT advertise features whose combinations it cannot execute.
 
-**Extension policy:** In `(0,0)` reject nonzero extension bytes. In a
-released major, a later minor MAY assign bytes 48..63 to optional
+`controller_state` is local to this HID interface. It reports neither bus
+idle nor target health. At startup and after reset or reconnect, publish 0
+only once initialization and the [safe-resume conditions](#i²c-bus-rules)
+succeed. A channel that fails initialization MAY still enumerate with state
+1 if it can provide valid INFO (including a committed nominal clock) and
+enforce inhibition. Do not expose a channel with fabricated discovery data.
+Inhibition and recovery on one channel MUST NOT change sibling state.
+
+Each GET_REPORT MUST sample the clock and state together at one instant
+during the read. A read overlapping a transition may reflect either side,
+never a pair that did not coexist. Publish inhibition before returning the
+failure that caused it. Reads begun afterwards MUST show 1 until safe
+clearance. Static fields do not change during these transitions.
+
+Hosts MUST NOT let a late read replace a newer verified clock or state.
+Discard unordered snapshots for cache updates. A command result takes
+precedence over an earlier snapshot: CONTROLLER_INHIBITED establishes 1;
+INTERNAL invalidates cached readiness but does not by itself prove inhibition.
+While state is 1 or readiness is unknown, withhold normal commands and
+obtain a fresh operational snapshot before resuming. State 0 is not a
+guarantee about a later command and never releases a SYNC quarantine.
+
+The [shared combination rule](#discovery-rules-for-both-families) includes
+ten-bit probing when bits 0 and 2 are advertised, and ten-bit write-read
+when bits 0 and 1 are advertised.
+
+**Extension policy:** In `(0,0)` accept only defined value zero or one at
+byte 48 and reject nonzero bytes 49..63. In a released major, a later minor
+MAY assign bytes 49..63 to optional
 information only. Interpret assignments by the version advertised on
 the common page. A device sends zero in unassigned bytes. Hosts reject
 nonzero unassigned bytes for known versions and ignore the entire area
@@ -175,8 +200,9 @@ or safe use of the base fields. The rate table never extends into this area.
 
 ### I²C channel configuration
 
-The clock is the only mutable INFO field. Read it with GET_REPORT.
-To change it, use the mandatory SET_CONFIG command with exactly two
+The clock is the only host-mutable INFO field; `controller_state` is
+maintained by the adapter. Read both with GET_REPORT.
+To change the clock, use the mandatory SET_CONFIG command with exactly two
 little-endian bytes at body offset zero. Reject wrong lengths with MALFORMED.
 
 * Zero is INVALID; an unadvertised nonzero
@@ -201,10 +227,8 @@ little-endian bytes at body offset zero. Reject wrong lengths with MALFORMED.
   channel lock from checking the shared clock through validation of
   the dependent transfer result. All target handles on one interface
   MUST share one verified clock cache; skip SET_CONFIG when it matches.
-* A concurrent Feature read MUST return a coherent snapshot with either
-  the old or new clock, never mixed bytes. Reads started after OK MUST
-  reflect the committed change until another change or reset. Hosts MUST
-  NOT let a late read overwrite a newer verified clock in their cache.
+* [INFO reads](#i²c-info-capabilities) started after OK MUST reflect
+  the committed change until another change or reset.
   Invalidate the cached clock on uncertain completion or ownership loss.
 
 Example: send `90 01` to select 400 kHz. Success returns `90 01`.
@@ -246,6 +270,15 @@ within the [execution deadline](#ownership-timing-and-recovery).
 clocks, or 46.44 ms before START/STOP timing, stretching, scheduling and
 cleanup. Budget for the slowest advertised rate under concurrent load.
 
+`operation_ms` is a channel-wide upper bound, not a per-target guarantee
+that a particular amount of clock stretching will be tolerated. This
+profile has no per-request device timeout. A host MAY impose a shorter
+local wait, but a local timeout or cancellation after submission does not
+abort the bus operation or establish its result; apply the shared
+[unknown-completion rules](#ownership-timing-and-recovery).
+The host-visible value bounds the complete result, not a particular instant
+at which the controller must initiate abort.
+
 #### Shared I²C payload buffer (non-normative)
 
 Each independent channel can reuse one `max(max_write, max_read)` byte
@@ -257,7 +290,9 @@ the request fields and progress counters separate from the payload.
 2. Before a read, clear the entire receive area (`max_read` bytes) to zero.
    For write-read, wait until the write succeeds and the controller and DMA
    have released `tx`. Clear before reception starts, without inserting a
-   STOP. Use separate storage if the driver cannot guarantee this ordering.
+   STOP. This approach requires a controller and driver that permit the
+   necessary work between phases without violating bus timing or stretching
+   beyond an applicable limit. Use separate storage if they cannot.
 3. Fill the buffer from offset zero with actual bus data. Only a successful
    read of all `r` bytes makes them available as response data. Never use
    initialization zeros to complete a short read. Retain the result until
@@ -329,20 +364,56 @@ With bit 15 clear, require address `0x08..0x77` (reserved ranges excluded).
 With bit 15 set, require feature bit 0 and address `0..0x3ff` (for example,
 `0x2ab` encodes as `ab 82`). The field contains no R/W bit.
 Require `w <= max_write` and `r <= max_read`.
-Apply the selected configuration before START.
-If the bus is not free at acquisition, return BUS_BUSY without generating
-START or waiting for another master to finish. Observe the required bus-free
-interval. Controllers MUST honour target clock stretching during transfer,
-waiting for SCL to rise within the execution budget; an expired transfer
-returns BUS_TIMEOUT.
+Apply the committed clock before START. Honour target clock stretching
+until the [abort cutoff](#ownership-timing-and-recovery).
+
+**Acquisition policy.** Feature bit 3 advertises reliable third-party
+START/STOP tracking and arbitration, not the wiring or number of masters.
+The system integrator establishes topology outside OHBP. The timed-only
+path requires a documented single-master guarantee enforced by the board
+configuration. A capable controller may use that path in such a deployment.
+Otherwise use monitored acquisition, including when topology is unknown.
+Without bit 3 in that case the host MUST refuse bus access locally and
+the adapter MUST reject any attempted acquisition with BUS_BUSY. Neither
+an exclusive HID open nor SET_CONFIG establishes physical exclusivity.
+
+**Unknown history.** At startup or after loss of reliable tracking (including
+sleep or peripheral disable), discard cached idle. In monitored mode,
+require an observed STOP or a documented system reset observed by the
+adapter that quiesces **all** bus masters with tracking active before
+any can restart. USB reconnect, local controller reset or a long high data
+bit alone is not evidence. Until such an event return BUS_BUSY immediately;
+a quiet shared bus may require coordinated initialization. In single-master
+mode both lines high suffice to begin qualification without a prior STOP.
+
+**Qualification.** For unknown history, require both lines continuously high
+for the applicable I²C bus-free time followed by an additional guard of
+`max(50, ceil(1000 / min_rate_khz))` microseconds (integer ceiling, slowest
+advertised rate). With continuously known history, an ordinary STOP requires
+only the bus-free time. Do not reapply these intervals to a repeated START.
+A peer START marks the bus busy until STOP. A new STOP during qualification
+restarts the full required interval, including at its boundary. Process line
+events before timer expiry and recheck immediately before driving START.
+Never wait for a peer to finish within a request. Budget the full applicable
+intervals before the abort cutoff inside `operation_ms`; if qualification
+cannot finish before the cutoff, return BUS_BUSY without START. The adapter
+MUST reserve time for worst-case qualification as well as the nominal
+maximum transfer when advertising its execution budget.
 
 | Condition | Result |
 | --- | --- |
-| Another master owns the bus, or SDA or SCL is low when acquiring it | BUS_BUSY; no START |
-| Required bus-free interval has not elapsed | Observe the interval before START; respect the operation budget |
-| Clock stretching stalls progress through the execution deadline | BUS_TIMEOUT |
+| Another master owns the bus, acquisition guard is interrupted, or SDA or SCL is low when acquiring it | BUS_BUSY; no START |
+| Required monitoring or evidence of idle is absent | BUS_BUSY; no START |
+| Known STOP, but its bus-free interval has not elapsed | Wait for the remaining interval before START; respect the abort cutoff |
+| Clock stretching stalls progress until the abort cutoff | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
 | Arbitration is lost after START | ARBITRATION_LOST; release lines without STOP |
-| STOP cannot complete within the execution deadline | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
+| STOP stalls until the abort/cleanup cutoff | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
+| STOP fails for an unclassified controller reason | BUS_ERROR if cleanup establishes a safe state; otherwise INTERNAL |
+
+For a STOP failure during cleanup after an earlier bus failure, retain the
+first failure if cleanup establishes a safe state; unsafe cleanup takes
+precedence as INTERNAL. The cutoff reserves cleanup time within the
+advertised execution deadline.
 
 Seven-bit address phases send `(address << 1) | direction` (write 0,
 read 1). Ten-bit address-write sends `11110 A9 A8 0` then `A7..A0`;
@@ -357,13 +428,37 @@ guess. Unsafe cleanup still takes precedence. Never start the second
 phase after failure.
 The master ACKs all but the last received byte and NACKs the last normally.
 No intermediate STOP, other command or automatic retry is permitted.
-Issue STOP on failure if still in control and possible. After arbitration
-loss release the lines without STOP. Report BUS_TIMEOUT on stalled progress
-at the execution deadline. If not safe to resume, reject new transfers with
-BUS_BUSY until idle or reset. Recovery is implementation-specific; document
-it and avoid unsolicited clocks on shared buses. Firmware owns controller
-cleanup; physical bus clearing is board-specific. SYNC orders communication
-only: it neither generates recovery clocks nor proves the wires are idle.
+On failure attempt STOP if still in control and possible, never after
+arbitration loss.
+Apply the result table above to any timeout, failure or abort. Firmware owns
+controller cleanup; physical bus clearing is board-specific. Avoid
+unsolicited recovery clocks on shared buses.
+
+At initialization and after an abort, a controller is safe to resume
+only when any old operation
+cannot generate further bus activity, its DMA and other hardware work have
+stopped, and late completions cannot modify the channel or produce an old
+response. The controller must have released its SDA and SCL drives; this
+does not require another master or a stuck target to release the physical
+lines. If these conditions cannot be established, return INTERNAL for the
+operation that encountered the failure and inhibit further transfers.
+Subsequent I2C_TRANSFER and SET_CONFIG requests return CONTROLLER_INHIBITED
+after normal request validation; the submitted operation does not start.
+No OHBP command clears inhibition. Only successful local initialization,
+cleanup or documented controller reset establishing all these conditions
+can clear it. Publish the transition in [INFO](#i²c-info-capabilities).
+Recheck bus availability separately; clearance does not undo prior effects.
+
+This profile does not define a portable bus-clear command and does not
+permit an automatic bus-clear sequence. Clocking a stuck target is an
+electrical recovery policy, not command completion, and may disturb another
+master or a target's state. Board firmware MAY provide an explicit
+implementation-specific recovery path outside OHBP, but it MUST NOT be
+triggered by an OHBP transfer, SET_CONFIG, SYNC, reset or retry. A device
+must otherwise remain inhibited until independent recovery establishes the
+safe-resume conditions. A future profile may add a separately advertised,
+explicit recovery command only with defined electrical effects, authorization
+and target-safety requirements.
 
 #### I2C_SYNC `0x14`
 
@@ -394,8 +489,11 @@ or TRANSFER. A continuing clean session needs no per-transfer handshake.
    token, even if OUT is blocked. Use ordinary framing and a finite overall
    deadline covering prior execution, draining and the entire handshake.
    Use a fresh token even across process restarts, not a counter reset on open.
-   For example, use a persistent, atomically advanced per-interface sequence
-   that cannot repeat across owners while a stale reply can survive.
+   The host MUST use a cryptographically strong random source or an
+   equivalent broker or durable counter scoped to the physical adapter and
+   channel. It MUST not reuse a token retained in its current owner state.
+   A random source does not need a durable broker or persistent device
+   identifier.
    If a pending response cannot be drained, old host I/O cannot be fenced,
    or the OUT path never accepts SYNC before the finite deadline, recovery
    fails locally and the interface remains quarantined. Do not declare the
@@ -409,19 +507,54 @@ or TRANSFER. A continuing clean session needs no per-transfer handshake.
    and validation to SYNC, including duplicate-ID checks.
 4. **Device:** Return OK only after all earlier work is quiescent and no
    old callback or report can follow the echo. If cleanup cannot guarantee
-   this, return INTERNAL and inhibit transfers until safe. Record the SYNC
-   ID normally. The physical bus may still be busy on the next transfer.
+   this, return INTERNAL and inhibit transfers until safe. An already
+   inhibited channel rejects SYNC during validation, before the barrier.
+   Even a successful barrier does not establish physical bus idle.
 5. **Host:** Discard stale reports until a complete, valid OK response
    matches this interface, version, command, ID **and token**. Discard
    stale fragmented echoes as complete messages, never mixing fragments
    across message boundaries. A matching DUPLICATE is not success: stay
    isolated and use a new ID and token for any new attempt. Only after OK
-   start a fresh INFO Feature read and validate the snapshot before
+   start a fresh INFO Feature read and require a valid state-0 snapshot before
    resuming transfers. SYNC preserves the committed clock. A read started
    before the echo cannot resolve a lost SET_CONFIG reply. On error,
-   missing echo, failed readback or deadline expiry,
+   missing echo, failed readback (including state 1) or deadline expiry,
    fail locally and keep the channel isolated. A new SYNC attempt uses a
    fresh ID and token; never replay the old transfer automatically.
+
+Apply the [normal ID rules](#ownership-timing-and-recovery) to SYNC,
+including rejection for inhibition. An error has no token and cannot
+establish a barrier.
+
+**Token allocation:** Treat the eight-byte token as a nonce, scoped by the
+physical adapter and channel. Use either a cryptographically strong random
+source or an equivalent broker or durable counter; a host that cannot
+guarantee token freshness by either method MUST fail closed and keep the
+channel quarantined. A random collision is possible in the mathematical
+sense but is negligible for 64 random bits compared with the finite number
+of stale reports that one channel can retain. The transaction
+ID, command and protocol version are also part of response correlation.
+Hosts MUST reject a token already retained in the current synchronization
+attempt. A broker or durable counter MAY replace randomness where it can
+reliably establish a device- and channel-specific namespace, but is not
+required. A device ID alone is not such a namespace because IDs can be
+absent or duplicated, and an exclusive open alone does not establish token
+history.
+
+If the host cannot establish token freshness or cannot establish the required
+I/O fencing, it MUST keep the channel quarantined. A coordinated, confirmed
+reset or disconnect and fresh enumeration is the existing last resort;
+it affects sibling channels and does not resolve prior bus effects.
+After such a barrier with no intervening owner, the fresh-reset rule above
+applies. Implementations MUST NOT assume that reopening, process exit or
+an unverified reset removed old replies.
+
+**Portability limitation (non-normative):** For each OS, backend and adapter,
+exclusive ownership, cancellation and joining of old I/O, Input draining
+concurrent with blocked Output, and fragmented echo delivery must be
+demonstrated. A backend that cannot provide these operations cannot claim
+to synchronize an unclean I²C handoff; it MUST remain quarantined. This is
+a transport limitation, not permission to weaken token or I/O correlation.
 
 For example, after losing the response to ID 5 on I²C 0, drain that
 interface and send SYNC ID 6 with body `01 02 03 04 05 06 07 08`.
@@ -612,8 +745,9 @@ GET_REPORT Feature 03:
 03 10 02 01 20 00 20 00 20 00 f4 01 e8 03 64 00 64 00 + 46 zeros
 ```
 
-This channel supports write-read, 32 bytes in each direction and one
-clock. Bytes 14–15 give the current 100 kHz setting (`64 00`); bytes
+This single-master installation uses an operational channel (byte 48 is
+zero) supporting write-read, 32 bytes in each direction and one clock.
+Bytes 14–15 give the current 100 kHz setting (`64 00`); bytes
 16–17 list that same rate as supported. No configuration command is needed.
 Transaction `0x1234` writes one register byte, issues a
 repeated START and reads two bytes without releasing the bus.
@@ -664,7 +798,7 @@ MUST NOT infer functionality from them. See [Extending OHBP](#extending-ohbp).
 | --- | --- | --- | --- | --- | --- | --- |
 | Each channel | `0x01` | `0x0002` | Output | Host to device, interrupt OUT | `R_out` | Request fragment |
 | Each channel | `0x02` | `0x0003` | Input | Device to host, interrupt IN | `R_in` | Response fragment |
-| I²C only | `0x03` | `0x0005` | Feature | Device to host, control GET_REPORT | 64 | I²C capabilities and current clock |
+| I²C only | `0x03` | `0x0005` | Feature | Device to host, control GET_REPORT | 64 | I²C capabilities, clock and controller state |
 
 The [common page](#common-page-0x00) defines its Feature report.
 All application and report usages are on HID Usage Page `0xFF00`; report ID `0x00` is
@@ -757,6 +891,10 @@ status is VERSION; they MUST reject other mismatched responses.
 The current protocol design uses major/minor `(0,0)`. This fixed value
 identifies the unversioned design profile, not a `0.0.0` release or a
 revision of this document. It cannot distinguish incompatible design edits.
+Draft peers MUST pin the same specification source revision when testing
+interoperability; matching `(0,0)` alone is not a compatibility claim
+between draft implementations. No draft implementation may claim released
+compatibility.
 The host reads the common Feature report first. Its version identifies the
 device's highest supported protocol version. For `(0,0)`, the host MUST
 support exactly that profile. A channel request with an unsupported version
@@ -816,7 +954,8 @@ zero-based index below `speed_count`.
 
 Capabilities MUST remain constant for a given profile until reset or
 disconnect. Hosts SHOULD cache validated capabilities for the open channel
-session. The [I²C clock](#i²c-channel-configuration) is live state, not a capability.
+session. The [I²C clock](#i²c-channel-configuration) and controller state
+are live state, not capabilities.
 Never substitute another setting.
 Actual clock tolerance is implementation-specific and MUST be documented.
 All advertised combinations MUST work within the stated limits, subject to
@@ -840,22 +979,37 @@ an oversized bus operation into smaller transactions.
 | `0x04 UNSUPPORTED` | Absent bus, optional feature, mode or speed setting |
 | `0x05 INVALID` | Invalid enum, address, select, zero clock or zero SPI count |
 | `0x06 LIMIT` | Exceeds advertised or binding capacity |
-| `0x07 BUS_BUSY` | Bus unavailable before start |
+| `0x07 BUS_BUSY` | Bus currently unavailable before START; later retry may proceed without device reset |
 | `0x08 DUPLICATE` | Last completed request ID reused |
 | `0x09 FRAGMENT_TIMEOUT` | Incomplete request expired before execution |
+| `0x0a CONTROLLER_INHIBITED` | Valid I²C command not started because safe controller operation has not been established |
 | `0x10 ADDRESS_NACK` | I²C address phase rejected |
 | `0x11 DATA_NACK` | I²C data byte rejected |
 | `0x12 ARBITRATION_LOST` | Lost I²C bus ownership |
-| `0x13 BUS_TIMEOUT` | Execution deadline reached |
+| `0x13 BUS_TIMEOUT` | Execution budget exhausted or abort cutoff reached |
 | `0x14 BUS_ERROR` | Other controller failure during execution |
-| `0x15 INTERNAL` | Device failure; effects unknown |
+| `0x15 INTERNAL` | Device/controller failure encountered while processing this operation; effects unknown |
 
-Errors `0x01..0x09` have empty bodies and do not execute the submitted
+Status values `0x0b..0x0f` are unassigned and MUST be treated as protocol
+errors. They are reserved for later pre-execution conditions, not for
+implementation-specific reuse.
+
+CONTROLLER_INHIBITED is an I²C result only. A SPI command or any command on
+a non-I²C interface carrying that status is an impossible response and MUST
+fail locally as a protocol error. The I²C validation table below defines
+which commands may return it.
+
+Errors `0x01..0x0a` have empty bodies and do not execute the submitted
 operation (an earlier duplicate may have executed). `0x10..0x14` carry
 `sent:u16, received:u16` only. Counts are confirmed complete data bytes,
 excluding addressing, counting only ACKed writes on I²C and complete pairs
 on SPI (equal counts). Use `0xffff` for an unknown count; otherwise never
-exceed the request. No partial read data is returned. INTERNAL is empty.
+exceed the request. No partial read data is returned. INTERNAL and
+CONTROLLER_INHIBITED are empty. CONTROLLER_INHIBITED proves the submitted
+operation did not start, but says nothing about any earlier operation
+or the current physical bus state. INTERNAL from an
+operation that entered execution remains uncertain and can include partial
+cleanup.
 Even zero counts do not prove absence of side effects. Unknown statuses
 are protocol failures, never success. Hosts MUST reject impossible results
 (for example DATA_NACK on SPI, unequal SPI counts or received bytes on a
@@ -873,10 +1027,29 @@ this order, stopping at the first failure:
    SPI length (INVALID), then advertised modes, optional features, flags,
    polarity and speed setting
    (UNSUPPORTED), then data maxima (LIMIT).
-5. For transfers, check controller availability (BUS_BUSY), then execute once. Only execution
-   can produce bus progress. Report the first bus failure; if cleanup
-   cannot establish a safe controller state, return INTERNAL and inhibit
-   further transfers until safe or reset.
+5. For I2C_TRANSFER, SET_CONFIG and I2C_SYNC, return CONTROLLER_INHIBITED
+   when the channel remains inhibited, after completing steps 1 through 4.
+   For I2C_TRANSFER, then check bus acquisition (BUS_BUSY) and execute once.
+   Only execution can produce bus progress. Report the first bus failure;
+   if cleanup cannot establish a safe controller state, return INTERNAL and
+   inhibit the channel. For I²C see the
+   [safe-resume conditions](#i²c-bus-rules).
+
+For ARBITRATION_LOST, report `sent` and `received` using the same
+confirmed-complete-byte rules as other execution errors: count ACKed I²C
+write bytes and complete received bytes, excluding addressing and an
+incomplete current octet. Use `0xffff` for a used direction whose count
+cannot be established. Arbitration loss never generates STOP; releasing
+the controller drive is the required cleanup action.
+
+The result of CONTROLLER_INHIBITED confirms only that this request did not
+execute. It does not reset transaction state, clear inhibition, authorize a
+retry of an uncertain earlier request or permit a later command to skip
+normal ownership and synchronization.
+
+Draft `(0,0)` peers MUST use the same source revision when relying on this
+status. An implementation built before assignment of `0x0a` is not
+compatible with an implementation that emits CONTROLLER_INHIBITED.
 
 ## USB HID binding
 
@@ -1002,6 +1175,11 @@ and data under one select. Send successive fragments without per-fragment
 acknowledgements; a successful transfer has only one OHBP result.
 Queue USB I/O independently of controller work. Measure round-trip latency
 and sustained payload rate separately from the nominal peripheral clock.
+Compare report counts and latency at 1, 39, 40 and 258 write bytes and
+1, 45, 46 and 256 read bytes, where supported, using both the baseline
+and other descriptor sizes. Also measure buffer clearing and repeated-START
+timing on controllers that share storage. These are measurement targets,
+not performance claims or reasons to change the current wire format.
 
 Require the exact report size for this interface and direction, correct
 report direction, matching nonzero outer and inner IDs, contiguous offsets
@@ -1034,8 +1212,9 @@ This state machine applies to channel commands, not Feature reports.
 | Receive | Next valid slice | Advance offset; remain in Receive or enter Validate at T |
 | Receive | Valid first I²C SYNC slice on I²C, before conflict handling | Replace partial assembly; Validate if complete, otherwise Receive |
 | Receive | Conflict, bad padding or gap expiry | Clear assembly; Respond with the framing error for the original identifiable request, otherwise return to Idle |
-| Validate | Complete message | Apply validation order; Respond on error, INFO, completed I²C configuration or SYNC barrier; enter Execute for transfers |
-| Execute | Completion, failure or execution deadline | Finish or abort, clean up, then Respond once |
+| Validate | Otherwise valid I²C SYNC while inhibited | Record ID on entry to Respond; return CONTROLLER_INHIBITED without entering the barrier |
+| Validate | Other complete message | Apply validation order; Respond on error, INFO, completed I²C configuration or SYNC barrier; enter Execute for transfers |
+| Execute | Completion, failure or abort cutoff | Finish or abort, clean up within the execution deadline, then Respond once |
 | Respond | Final Input delivered to the USB host | Release response state and return to Idle |
 | Any | USB reset or disconnect | Invalidate pending work and reports; apply reset rules below |
 
@@ -1082,6 +1261,9 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   If the host receives a complete, validated DUPLICATE matching that first
   new command, it MAY submit that same new command with the next nonzero
   ID; the duplicate result confirms that submission was not executed.
+  Permit at most one such fresh-ID submission. A second DUPLICATE is an
+  unexpected protocol failure; fail explicitly and quarantine the channel
+  rather than looping.
   This does not authorize replay of an earlier uncertain operation. An
   invalid, stale, missing or timed-out reply provides no such assurance:
   quarantine and use the recovery procedure instead. On an initial SPI
@@ -1092,10 +1274,21 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   unrelated traffic never extends the deadline. The device sends
   FRAGMENT_TIMEOUT for an identifiable partial request. Hosts fail locally
   on incomplete responses. `operation_ms` bounds execution from complete
-  request receipt to result ready, including validation and cleanup.
-  Reserve worst-case abort and cleanup time **inside** this budget; stop
-  stalled work early enough to return BUS_TIMEOUT within it. Device limits MUST
-  account for the slowest supported maximum transfer. USB delivery and
+  request receipt to result ready, including validation, abort and cleanup.
+  The device MUST determine an abort cutoff early enough to reserve worst-case
+  abort, cleanup and result preparation within that budget. If an executing
+  transfer remains incomplete at the cutoff, abort it; do not wait until the
+  result-ready deadline to begin cleanup. Return BUS_TIMEOUT if cleanup is
+  safe, or INTERNAL if it is not. For I²C acquisition before START, return
+  BUS_BUSY instead when qualification cannot complete before the cutoff.
+  Preserve an earlier bus failure as specified by the bus rules. The cutoff
+  is not a wire field: the observable contract is a definitive result
+  within `operation_ms`, not disclosure of an internal timer. Implementations
+  and conformance fixtures MUST exercise that boundary rather than assume a
+  universal percentage or fixed reserve. The cutoff may depend on the
+  operation. Advertised limits MUST allow nominal maximum transfers to
+  finish before it at the slowest supported rate, including applicable
+  timing and scheduling overhead. USB delivery and
   host scheduling are extra; hosts SHOULD allow documented margin and
   MUST bound waits. Initial SPI INFO uses a finite implementation-specific
   host deadline covering the entire response, including all fragments,
@@ -1121,7 +1314,10 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
 * On USB reset or disconnect, the adapter MUST invalidate all assemblies,
   ID history, queued responses and late driver completions. Abort active
   work safely, release bus resources and restore inactive selects before
-  accepting new requests. Start idle; never resume an interrupted transfer.
+  accepting new transfers. Start framing idle; never resume an interrupted
+  transfer. If I²C cleanup cannot establish the
+  [safe-resume conditions](#i²c-bus-rules), keep that channel's transfers
+  inhibited even after reset or reconnect.
   The host MUST reacquire ownership, verify identity, read a fresh common
   Feature report and channel INFO, and
   invalidate all old configuration before further transfers. This barrier
@@ -1181,6 +1377,13 @@ Non-normative; changes need review and new vectors before adoption.
 * Which host backends can guarantee ordered draining and cancellation for
   I²C SYNC across an unclean ownership handoff?
 * Which additional timing guarantees merit portable discovery fields?
+* Which controllers can establish the specified multi-master bus state and
+  implement the optional shared-buffer approach without disrupting timing?
+
+The bus-state, deadline and safe-resume clarifications retain the existing
+wire layout and status assignments, but impose behavior that some earlier
+draft implementations or multi-master deployments may not satisfy. They
+require conformance and platform validation before compatibility is claimed.
 
 ## Specification and ownership
 

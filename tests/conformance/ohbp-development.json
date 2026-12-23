@@ -68,6 +68,18 @@
       "expected": "accept"
     },
     {
+      "name": "i2c-info-inhibited",
+      "interface": "i2c",
+      "report": "03100201200020002000f401e8036400640000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000",
+      "expected": "accept"
+    },
+    {
+      "name": "i2c-info-monitored",
+      "interface": "i2c",
+      "report": "03100a01200020002000f401e8036400640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "accept"
+    },
+    {
       "name": "i2c1-info",
       "interface": "i2c1",
       "report": "03110702020120002000f401e8039001640090010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
@@ -106,7 +118,7 @@
     {
       "name": "i2c-info-unknown-extension",
       "interface": "i2c",
-      "report": "03100210200020002000f401e80364000a0014001e00280032003c00460050005a0064009600c8002c0190012003e80301000000000000000000000000000000",
+      "report": "03100210200020002000f401e80364000a0014001e00280032003c00460050005a0064009600c8002c0190012003e80300010000000000000000000000000000",
       "expected": "reject"
     },
     {
@@ -288,6 +300,23 @@
       "bus": ["I2C_TRANSFER address=0x50 tx=10ab"]
     },
     {
+      "name": "i2c-inhibited-request",
+      "interface": "i2c",
+      "request": "4f4842500000001505000800000050000200000010ab",
+      "response": "4f48425000000115050000000a00",
+      "bus": []
+    },
+    {
+      "name": "i2c-inhibited-sync",
+      "interface": "i2c",
+      "request": "4f484250000000140600080000000102030405060708",
+      "response": "4f48425000000114060000000a00",
+      "bus": [],
+      "report_sizes": {"output": 19, "input": 19},
+      "output": ["01060000004f48425000000014060008000000", "0106000e000102030405060708000000000000"],
+      "input": ["02060000004f48425000000114060000000a00"]
+    },
+    {
       "name": "i2c-read",
       "interface": "i2c",
       "request": "4f48425000000015060006000000500000000200",
@@ -307,6 +336,20 @@
       "request": "4f4842500000001507000800000050000200020010ab",
       "response": "4f4842500000011507000400110001000000",
       "bus": ["I2C_TRANSFER address=0x50 tx=10ab DATA_NACK on byte 2 STOP no read"]
+    },
+    {
+      "name": "i2c-ten-bit-probe",
+      "interface": "i2c1",
+      "request": "4f48425000000015160006000000ab8200000000",
+      "response": "4f48425000000115160000000000",
+      "bus": ["I2C_TRANSFER address=0x2ab address-write ACK STOP"]
+    },
+    {
+      "name": "i2c-ten-bit-combined",
+      "interface": "i2c1",
+      "request": "4f48425000000015170007000000ab820100020010",
+      "response": "4f48425000000115170002000000abcd",
+      "bus": ["I2C_TRANSFER address=0x2ab tx=10 repeated START rx=abcd STOP"]
     },
     {
       "name": "i2c-stop-timeout",

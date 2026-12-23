@@ -42,8 +42,11 @@ buffer capacity and the current clock. Feature flags now occupy one byte,
 the rate count moves to byte 3 and bytes 14–15 hold the clock. SET_CONFIG
 still echoes two clock bytes. Reject old layouts; do not try a fallback.
 The earlier 24-rate draft is incompatible for channels advertising more
-than 16 rates or rates above 1000 kHz. Advertise a supported subset, zero
-bytes 48..63 and recheck the execution budget at the slowest rate.
+than 16 rates or rates above 1000 kHz. Advertise a supported subset and
+recheck the execution budget at the slowest rate. Update draft peers
+together for monitored acquisition (bit 3), live controller state (byte
+48) and CONTROLLER_INHIBITED (`0x0a`). Only bytes 49..63 remain reserved
+in the extension area. The capability does not identify the bus topology.
 
 I²C uses a firmware-initialized per-channel clock, not an inline speed
 index. The six-byte transfer prefix uses a new opcode `0x15` so an older

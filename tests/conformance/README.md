@@ -3,7 +3,7 @@
 [Seed vectors](ohbp-development.json) follow this [format](../../schemas/README.md).
 Run `python3 -m unittest discover -s tests/conformance -p 'test_i2c.py'`
 from the repository root. These standard-library checks exercise I²C
-Feature vectors and deterministic fake-channel interleavings, not a host
+Feature vectors, controller transitions and timed acquisition traces, not a host
 backend or real firmware. All language implementations
 must pass the same golden corpus for the roles they implement. Independently
 review expected bytes; do not regenerate expectations from the codec under test.
@@ -26,7 +26,10 @@ It starts at 400 kHz with a 258-byte buffer but retains 32-byte transfer
 limits. `spi1` adds a second speed
 (2000000 Hz), modes 1..3, LSB first and active-high select 1 to `spi`.
 No other speeds or features. Default output and input report sizes
-are both 64 bytes, including report IDs.
+are both 64 bytes, including report IDs. Both I²C buses have an explicit
+single-master policy unless a scenario specifies otherwise. The
+`i2c-inhibited-request` and `i2c-inhibited-sync` exchanges start with
+`i2c-info-inhibited` (failed initialization), not the operational default.
 
 Two cases use separate synthetic adapters, not additional interfaces on the
 fixture above: `management_spi_only` maps SPI page `0x30` to interface 9;
@@ -70,6 +73,7 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Reuse the last completed ID for SYNC, then lose a second attempt's echo | DUPLICATE and timeout both leave quarantine in force; no automatic transfer retry |
 | Complete `i2c-write` with ID 5, verify a clean release, then a new owner submits a new write using ID 5 | DUPLICATE with no second bus call; the new owner may submit that new write once with ID 6 |
 | Repeat the clean-handoff collision but lose or corrupt the duplicate response | Completion is uncertain; quarantine and synchronize, never automatically resend the write |
+| Receive DUPLICATE again for the fresh-ID submission | Fail explicitly and quarantine rather than resubmitting repeatedly |
 | Deliver an old driver callback after SYNC and readback | No stale report, cache change or extra bus call |
 | Send the first Output of `combined-register-read`; wait 499 ms and send the second | One combined call; normal result |
 | Repeat with a 500 ms gap | FRAGMENT_TIMEOUT for `0x1234`; late continuation discarded; no bus call |
@@ -87,10 +91,21 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Advertise 16 increasing I²C rates then change count to 17 | Full table accepted; overflow into extension area rejected |
 | Advertise combined 258/256 bytes at 10 kHz and 100 ms | Reject impossible budget: 4644 clocks cannot fit into 1000 clock periods |
 | Controller reports a NACK without phase or write progress | BUS_ERROR, unknown sent count and zero received on a write; no retry |
+| After unsafe cleanup, validly submit `i2c-inhibited-request` | Return CONTROLLER_INHIBITED with no bus call; Feature state byte 48 is 1; preserve the earlier unknown outcome |
+| Submit malformed or invalid data while the controller is inhibited | Return MALFORMED or the validation error before CONTROLLER_INHIBITED |
+| Unplug/replug with failed then successful controller initialization | Valid INFO reports state 1 until safe initialization; only then report 0. Reacquire ownership and rediscover after each reconnect |
+| Send `i2c-inhibited-sync`, then reuse its ID | No barrier or bus call; CONTROLLER_INHIBITED then DUPLICATE. Keep quarantine even after local cleanup until fresh SYNC and operational readback |
+| Deliver an old operational snapshot after unsafe cleanup, or state 1 during post-SYNC readback | Late data cannot restore readiness; failed readback requires another barrier. Other channels remain independent |
+| Power up `i2c-info-monitored` on shared wiring, or lose monitoring during a long high data bit | BUS_BUSY without START even after the guard; require STOP or documented all-master quiescence, not USB reset alone |
+| At 100 kHz with a 5 us fixture bus-free time, observe STOP at 0 and again at 55 us | Restart qualification at the boundary; no START before 110 us. A competing START just before acquisition yields BUS_BUSY |
+| Use confirmed single-master wiring with bit 3 clear or set, then unknown wiring with bit 3 clear | Timed startup permitted in the former; refuse locally in the latter and reject injected requests with BUS_BUSY |
+| Qualify a shared 1 kHz monitored channel after a witnessed all-master reset | Require the bus-free interval followed by a 1000 us guard |
+| Lose arbitration during addressing, after one ACKed write byte or after one received byte in separate transactions | ARBITRATION_LOST with confirmed counts or `0xffff` for an unknown used direction; never issue STOP |
 | Run `i2c-stop-timeout` and `i2c-stop-unsafe-cleanup` | ACKed data is not success without STOP; safe cleanup yields BUS_TIMEOUT with two sent bytes; unsafe cleanup yields INTERNAL and inhibits transfers |
+| STOP fails for an unclassified controller error, or fails after an earlier NACK | With safe cleanup report BUS_ERROR for the STOP failure or retain the earlier NACK; unsafe cleanup takes precedence as INTERNAL |
 | Hold SDA or SCL low at acquisition, then release it; hold the bus-free interval incomplete | Return BUS_BUSY without START while a line is low; after release observe the full bus-free interval before START |
-| Advertise ten-bit and probe, or ten-bit and combined support | The advertised combinations work together; otherwise omit at least one capability |
-| Read I²C Feature 3 during assembly, execution and pending Input; attempt SET_REPORT | Return identical bytes without waiting for the bus or changing fragment deadlines, ID history, clock or pending result; reject the write |
+| Run `i2c-ten-bit-probe` and `i2c-ten-bit-combined` on `i2c1` | Both advertised combinations work; a device unable to support a combination must not advertise it |
+| Read I²C Feature 3 during assembly, execution and pending Input; attempt SET_REPORT | Static bytes stay identical; bytes 14–15 and 48 reflect one instant, before or after any concurrent transition. Do not wait for the bus or disturb deadlines, ID history or pending result; reject the write |
 | Verify I²C descriptor with 19-byte Output and 20-byte Input, then remove Feature 3 | `config-asymmetric-report-sizes` works with fixed 64-byte INFO; missing Feature fails discovery without command fallback |
 | Explicit ten-bit probe of `0x2ab` on `i2c1` | `S F4 ACK AB ACK P`, no data; discovery never issues probes |
 | While the write executes, start draining Input and submitting SYNC; stall delivery of the write result | OUT remains backpressured until the prior result drains; echo follows it; I²C 1 and SPI continue with unchanged ID history and deadlines |

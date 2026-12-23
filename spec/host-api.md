@@ -22,6 +22,10 @@ verified USB parent; never use enumeration order or equate a page with a USB
 interface number. Reject ambiguous matches. Cache the validated common Feature report and
 validated channel capabilities per open session (I²C Feature read or SPI command);
 do not query capabilities or set configuration before every transfer.
+Keep live I²C clock and readiness per interface, following the
+[snapshot ordering rules](openhidbus-protocol.md#i²c-info-capabilities).
+Require monitored acquisition for shared or unknown topology; never infer
+single-master wiring from a feature bit or an exclusive open.
 After uncertain completion, invalidate the affected session. Treat unknown
 prior I²C ownership as unclean, even after a successful exclusive open. Use
 [I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) followed by a fresh INFO Feature read on that

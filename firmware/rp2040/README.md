@@ -24,7 +24,8 @@ hardware claims. See the [architecture](../../docs/architecture.md).
 Budget one interrupt IN endpoint for management and one interrupt IN/OUT
 pair and independent transfer state per active channel. Generate the common
 and I²C Feature reports from board tables and build metadata. Snapshot
-the selected channel's committed clock atomically for each I²C Feature read.
+the selected channel's committed clock and controller state atomically.
+Document the physical bus topology separately from monitoring capability.
 Publish a complete snapshot without blocking the USB callback on a bus
 lock. Route GET_REPORT by interface, type and ID, independently of the
 command dispatcher. Use nonblocking controller work so waiting for SCL on
