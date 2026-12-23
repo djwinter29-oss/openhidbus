@@ -11,14 +11,17 @@ or hardware validation evidence.
 ## Contract first
 
 * Read [OHBP](../spec/openhidbus-protocol.md) and the [architecture](../docs/architecture.md)
-  first. Specify observable changes before coding them. Update the spec,
+  first. Follow the [ownership map](../spec/openhidbus-protocol.md#specification-and-ownership)
+  and avoid copying normative rules between sections. Specify observable
+  changes before coding them. Update the spec,
   relevant conformance vectors, tests and examples in the same change.
   Do not let a library, schema, generator or reference board define the wire.
 * Preserve existing encodings, status meanings and transaction boundaries.
   Document compatibility impact, negotiation and migration for revisions.
   Raise ambiguous requirements for review rather than guessing.
-* Keep transaction state scoped to one controller HID interface. Permit
-  independent controllers to execute concurrently; serialize operations
+* Keep transaction state scoped to each controller HID interface. The
+  management interface uses a read-only Feature report. Permit independent
+  controllers to execute concurrently; serialize operations
   sharing one controller or physical bus.
 * Do not add a bus family or repurpose a reserved value without an approved
   specification change, capability definitions, conformance vectors and

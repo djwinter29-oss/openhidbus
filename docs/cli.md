@@ -30,7 +30,13 @@ open.
 | Perform one atomic I²C write-read | `ohbp i2c write-read --device <selector> --address 0x50 --write 10 --read-length 2` |
 | Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --speed 1000000 --tx 9f00` |
 
-Every bus operation MUST identify its adapter and target explicitly or
+Display the adapter selector, logical page, bus type and channel ID for each
+entry. Display the I²C and SPI channel counts from management discovery.
+`device info` also shows firmware as major.minor.patch (or unavailable),
+the separate wire version, rates, limits and applicable select polarities.
+Do not reset a shared adapter implicitly to recover a failed command.
+
+Every bus operation MUST identify its adapter, channel and target explicitly or
 through an unambiguous user configuration. Validate advertised settings and
 transfer limits before submission. Never silently split a bus transaction,
 round a requested speed or retry an operation with uncertain completion.
@@ -39,7 +45,7 @@ transport failures and unknown completion.
 
 ## Safe discovery
 
-`device list` and `device info` discover and query controller interfaces;
+`device list` and `device info` discover management and controller interfaces;
 multiple listed interfaces may share an adapter identifier. They MUST NOT
 scan I²C addresses or issue speculative bus probes. In particular,
 do not reproduce `i2cdetect`-style address probing by default: some targets

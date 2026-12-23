@@ -15,6 +15,19 @@ multiple entries may refer to the same physical adapter. A session permits
 one outstanding request per interface. Sessions for independent controller
 interfaces MUST be usable concurrently.
 
+Expose the adapter identifier, logical page, bus type, channel ID, firmware
+version (or unavailable) and negotiated protocol version separately. Query
+the management interface first and resolve its page mapping on the same
+verified USB parent; never use enumeration order or equate a page with a USB
+interface number. Reject ambiguous matches. Cache the validated common Feature report and
+one validated channel INFO per open session;
+do not query capabilities or set configuration before every transfer.
+After uncertain completion, invalidate the affected session. Use
+[I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) and fresh INFO on that
+interface without disturbing sibling sessions. For SPI follow the
+[reset rules](openhidbus-protocol.md#ownership-timing-and-recovery).
+An actual adapter reset invalidates sibling sessions too.
+
 ## Python compatibility goal
 
 The goal is that an application using the supported `smbus2` and `spidev`
@@ -88,9 +101,9 @@ explicitly.
 | `read_byte_data`, `write_byte_data` | Register byte followed by read, or register plus value write |
 | `read_word_data`, `write_word_data` | Register plus two data bytes; SMBus word byte order |
 | `read_i2c_block_data`, `write_i2c_block_data` | Register plus fixed-size block; bounded by OHBP capabilities and the target API's length rules |
-| `i2c_rdwr` with one write message | One `I2C_WRITE` |
-| `i2c_rdwr` with one read message | One `I2C_READ` |
-| `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_WRITE_READ` with repeated START |
+| `i2c_rdwr` with one write message | One `I2C_TRANSFER` with `r=0` |
+| `i2c_rdwr` with one read message | One `I2C_TRANSFER` with `w=0` |
+| `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_TRANSFER` with both counts positive and repeated START |
 | Other message sequences | Explicit unsupported-operation error unless a future OHBP command preserves their exact START/STOP semantics |
 
 SMBus PEC, quick commands, SMBus variable-length block operations, process
@@ -209,7 +222,8 @@ SpiDev.writebytes2(values) -> None
 Supported settings are `mode`, `max_speed_hz`, `bits_per_word`, `lsbfirst`
 and `cshigh`. The OHBP mapping supports modes 0-3 when advertised,
 advertised discrete clock rates, eight-bit words, and advertised bit order
-and chip-select polarity. Assigning `max_speed_hz` MUST select an exact
+and fixed chip-select polarity. `cshigh` must match the selected line's
+advertised polarity; it cannot reconfigure the line. Assigning `max_speed_hz` MUST select an exact
 advertised rate; the facade MUST NOT silently round. `bits_per_word` other
 than 8 and settings such as `no_cs`, `threewire`, `loop`, `read0` and
 `mosi_idle_low` MUST fail explicitly.

@@ -19,11 +19,16 @@ The host has two user-facing layers:
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
 
-Each discovered HID interface represents one independently usable physical
-bus controller. A physical adapter may therefore appear as several controller
-interfaces. A library session allows one request at a time on its interface,
-while sessions for independent controllers can execute bus operations
-concurrently.
+Each adapter has a management HID interface for logical page `0x00` and a
+separate HID interface for each independently usable bus controller. The
+management Feature report maps logical I²C pages `0x10..0x1F` and SPI pages
+`0x30..0x3F` to USB interface numbers. Each interface has independent
+request state; sessions for independent controllers can execute bus
+operations concurrently. The diagram shows a controller data path; the
+separate management interface is not pictured.
+Requests and responses stay on the same logical page and HID interface.
+Adapter identity and firmware are on management; each bus interface
+provides its own INFO and transfer commands.
 
 The first reference CLI will be Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
@@ -53,7 +58,8 @@ reissue the command: even a read can consume a FIFO entry.
 | Choice | Trade-off |
 | --- | --- |
 | Inline configuration | A few repeated bytes instead of stale state or races between configure and transfer calls |
-| Discrete nominal speeds by index | Extra discovery traffic instead of ambiguous rounding; rediscover after reset |
+| Management and controller interfaces | An additional HID interface and interrupt IN endpoint; adapter-wide Feature report discovery without scanning bus targets |
+| One INFO table per channel | Cache exact rates and limits for the session; larger tables fragment instead of requiring one round trip per speed |
 | One request per interface | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
@@ -63,8 +69,13 @@ Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space
 before publishing capabilities. Reject oversize input early. A driver that
 cannot preserve repeated START must not advertise combined transfers.
-If keeping USB responsive requires deferred work, queue a single validated
-operation outside the USB callback and enforce the execution deadline there.
+Defer at most one validated operation per channel outside USB callbacks.
+Service channels independently and budget cleanup within each deadline.
+After an uncertain exchange, do not treat reopening a handle as recovery:
+[I²C SYNC](../spec/openhidbus-protocol.md#i2c_sync-0x14) orders recovery
+on just that interface. Drain Input concurrently with the SYNC write so
+an unread result cannot block recovery. SPI still requires the
+[adapter reset barrier](../spec/openhidbus-protocol.md#ownership-timing-and-recovery).
 
 ## Portability boundaries
 

@@ -5,9 +5,15 @@ for portability. This is a test interchange convention, not another
 protocol definition. The [specification](../spec/openhidbus-protocol.md) takes precedence;
 resolve discrepancies before accepting new fixtures.
 
-* `profile`: profile identifier. Optional `interface` selects the I²C or SPI
-  controller interface. `cases` are independent exchanges, each starting
-  idle with no previous ID on that interface. `name` is unique within the file.
+* `profile`: profile identifier. All `name` values are unique within the file.
+  Interface labels are fixture selectors, not wire values.
+* `feature_cases`: independent common-page `GET_REPORT` results. Each has
+  `interface` (`management`, `management_spi_only` or `management_max`),
+  `report` (hexadecimal, including ID) and `expected` (`accept` or `reject`).
+  The descriptor declares a 64-byte Feature report ID 1. Negative reports
+  are malformed host inputs; do not generate them as valid device reports.
+* `cases`: independent channel exchanges on `i2c`, `spi`, `i2c1` or `spi1`,
+  each starting idle with no previous ID on that interface.
 * `request` and `response`: exact core messages as contiguous hexadecimal
   strings, two digits per octet in wire order. Never parse them as integers.
 * `bus`: ordered expected controller calls as descriptive strings; empty

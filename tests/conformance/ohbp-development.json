@@ -1,24 +1,133 @@
 {
   "profile": "OHBP development",
+  "feature_cases": [
+    {
+      "name": "adapter-discovery",
+      "interface": "management",
+      "report": "014f4842500000000000000000000000000000000000000102030202100211043003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "accept"
+    },
+    {
+      "name": "adapter-discovery-spi-only",
+      "interface": "management_spi_only",
+      "report": "014f4842500000000000000000000000000000000000000102030001300900000000000000000000000000000000000000000000000000000000000000000000",
+      "expected": "accept"
+    },
+    {
+      "name": "adapter-discovery-fourteen-channels",
+      "interface": "management_max",
+      "report": "014f4842500000000000000000000000000000000000000102030e0010021103120413051406150716081709180a190b1a0c1b0d1c0e1d0f0000000000000000",
+      "expected": "accept"
+    },
+    {
+      "name": "feature-wrong-magic",
+      "interface": "management",
+      "report": "014e4f50450000000000000000000000000000000000000102030202100211043003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-wrong-report-id",
+      "interface": "management",
+      "report": "024f4842500000000000000000000000000000000000000102030202100211043003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-unsupported-version",
+      "interface": "management",
+      "report": "014f4842500100000000000000000000000000000000000102030202100211043003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-short",
+      "interface": "management",
+      "report": "014f48425000000000000000000000000000000000000001020302021002110430033105000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-invalid-count",
+      "interface": "management",
+      "report": "014f4842500000000000000000000000000000000000000102030f02100211043003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-duplicate-interface",
+      "interface": "management",
+      "report": "014f4842500000000000000000000000000000000000000102030202100211023003310500000000000000000000000000000000000000000000000000000000",
+      "expected": "reject"
+    },
+    {
+      "name": "feature-nonzero-padding",
+      "interface": "management",
+      "report": "014f4842500000000000000000000000000000000000000102030202100211043003310500000000000000000000000000000000000000000000000000000001",
+      "expected": "reject"
+    }
+  ],
   "cases": [
+    {
+      "name": "retired-adapter-info-command",
+      "interface": "i2c",
+      "request": "4f48425000000004030000000000",
+      "response": "4f48425000000104030000000300",
+      "bus": []
+    },
     {
       "name": "combined-register-read",
       "interface": "i2c",
-      "request": "4f48425000000012341209000000000050000100020010",
-      "response": "4f48425000000112341202000000abcd",
-      "bus": ["I2C_WRITE_READ address=0x50 tx=10 rx=abcd"],
+      "request": "4f48425000000013341209000000000050000100020010",
+      "response": "4f48425000000113341202000000abcd",
+      "bus": ["I2C_TRANSFER address=0x50 tx=10 rx=abcd"],
       "report_sizes": {
         "output": 19,
         "input": 19
       },
       "output": [
-        "01341200004f48425000000012341209000000",
+        "01341200004f48425000000013341209000000",
         "0134120e000000500001000200100000000000"
       ],
       "input": [
-        "02341200004f48425000000112341202000000",
+        "02341200004f48425000000113341202000000",
         "0234120e00abcd000000000000000000000000"
       ]
+    },
+    {
+      "name": "i2c-sync",
+      "interface": "i2c",
+      "request": "4f484250000000140600080000000102030405060708",
+      "response": "4f484250000001140600080000000102030405060708",
+      "bus": [],
+      "report_sizes": {
+        "output": 19,
+        "input": 19
+      },
+      "output": [
+        "01060000004f48425000000014060008000000",
+        "0106000e000102030405060708000000000000"
+      ],
+      "input": [
+        "02060000004f48425000000114060008000000",
+        "0206000e000102030405060708000000000000"
+      ]
+    },
+    {
+      "name": "i2c-sync-short-token",
+      "interface": "i2c",
+      "request": "4f4842500000001406000700000001020304050607",
+      "response": "4f48425000000114060000000100",
+      "bus": []
+    },
+    {
+      "name": "i2c-sync-on-spi",
+      "interface": "spi",
+      "request": "4f484250000000140600080000000102030405060708",
+      "response": "4f48425000000114060000000400",
+      "bus": []
+    },
+    {
+      "name": "retired-i2c-write",
+      "interface": "i2c",
+      "request": "4f4842500000001005000800000000005000020010ab",
+      "response": "4f48425000000110050000000300",
+      "bus": []
     },
     {
       "name": "spi-two-bytes",
@@ -31,7 +140,7 @@
       "name": "discovery-asymmetric-report-sizes",
       "interface": "i2c",
       "request": "4f48425000000001010000000000",
-      "response": "4f484250000001010100150000000000000000000000000000000000000001f401e803",
+      "response": "4f484250000001010100140000000100f401e80302002000200000000100a0860100",
       "bus": [],
       "report_sizes": {
         "output": 19,
@@ -41,10 +150,143 @@
         "01010000004f48425000000001010000000000"
       ],
       "input": [
-        "02010000004f4842500000010101001500000000",
-        "0201000f00000000000000000000000000000000",
-        "0201001e0001f401e80300000000000000000000"
+        "02010000004f4842500000010101001400000001",
+        "0201000f0000f401e80302002000200000000100",
+        "0201001e00a08601000000000000000000000000"
       ]
+    },
+    {
+      "name": "spi-discovery-single-report",
+      "interface": "spi",
+      "request": "4f48425000000001010000000000",
+      "response": "4f484250000001010100150000000200f401e8031000000000002000010140420f0000",
+      "bus": [],
+      "report_sizes": {"output": 64, "input": 64},
+      "output": [
+        "01010000004f48425000000001010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "input": [
+        "02010000004f484250000001010100150000000200f401e8031000000000002000010140420f0000000000000000000000000000000000000000000000000000"
+      ]
+    },
+    {
+      "name": "spi-mixed-selects-discovery",
+      "interface": "spi1",
+      "request": "4f48425000000001010000000000",
+      "response": "4f484250000001010100190000000201f401e803f100000000002000020240420f0080841e0002",
+      "bus": []
+    },
+    {
+      "name": "spi-mode3-lsb-active-high",
+      "interface": "spi1",
+      "request": "4f484250000000200200080000000103030102009f00",
+      "response": "4f4842500000012002000200000000ef",
+      "bus": ["SPI_EXCHANGE cs=1 active-high mode=3 LSB-first hz=2000000 tx=9f00 rx=00ef"]
+    },
+    {
+      "name": "ten-bit-standalone-read",
+      "interface": "i2c1",
+      "request": "4f484250000000130300080000000001ab0200000100",
+      "response": "4f48425000000113030001000000ab",
+      "bus": ["I2C_TRANSFER address=0x2ab rx=ab"]
+    },
+    {
+      "name": "i2c-write",
+      "interface": "i2c",
+      "request": "4f4842500000001305000a000000000050000200000010ab",
+      "response": "4f48425000000113050000000000",
+      "bus": ["I2C_TRANSFER address=0x50 tx=10ab"]
+    },
+    {
+      "name": "i2c-read",
+      "interface": "i2c",
+      "request": "4f484250000000130600080000000000500000000200",
+      "response": "4f48425000000113060002000000abcd",
+      "bus": ["I2C_TRANSFER address=0x50 rx=abcd"]
+    },
+    {
+      "name": "i2c-nack-before-repeated-start",
+      "interface": "i2c",
+      "request": "4f4842500000001307000a000000000050000200020010ab",
+      "response": "4f4842500000011307000400110001000000",
+      "bus": ["I2C_TRANSFER address=0x50 tx=10ab DATA_NACK on byte 2 STOP no read"]
+    },
+    {
+      "name": "i2c-stretch-timeout",
+      "interface": "i2c",
+      "request": "4f484250000000130800080000000000500000000200",
+      "response": "4f4842500000011308000400130000000100",
+      "bus": ["I2C_TRANSFER address=0x50 length=2 BUS_TIMEOUT after byte 1 cleanup within budget"]
+    },
+    {
+      "name": "spi-partial-failure",
+      "interface": "spi",
+      "request": "4f484250000000200900080000000000000002009f00",
+      "response": "4f4842500000012009000400140001000100",
+      "bus": ["SPI_EXCHANGE cs=0 tx=9f00 BUS_ERROR after pair 1 deselect"]
+    },
+    {
+      "name": "spi-wrong-polarity",
+      "interface": "spi",
+      "request": "4f484250000000200a00080000000000020002009f00",
+      "response": "4f484250000001200a0000000400",
+      "bus": []
+    },
+    {
+      "name": "spi-unsupported-mode",
+      "interface": "spi",
+      "request": "4f484250000000200b00080000000003000002009f00",
+      "response": "4f484250000001200b0000000400",
+      "bus": []
+    },
+    {
+      "name": "spi-reserved-flag-before-invalid-select",
+      "interface": "spi",
+      "request": "4f484250000000200c00080000000000040102009f00",
+      "response": "4f484250000001200c0000000100",
+      "bus": []
+    },
+    {
+      "name": "i2c-on-spi-channel",
+      "interface": "spi",
+      "request": "4f484250000000130d00080000000000500000000200",
+      "response": "4f484250000001130d0000000400",
+      "bus": []
+    },
+    {
+      "name": "i2c-unadvertised-speed",
+      "interface": "i2c",
+      "request": "4f484250000000130e00080000000100500000000200",
+      "response": "4f484250000001130e0000000400",
+      "bus": []
+    },
+    {
+      "name": "i2c-zero-lengths",
+      "interface": "i2c",
+      "request": "4f484250000000130f00080000000000500000000000",
+      "response": "4f484250000001130f0000000500",
+      "bus": []
+    },
+    {
+      "name": "i2c-maximum-read",
+      "interface": "i2c",
+      "request": "4f484250000000131000080000000000500000002000",
+      "response": "4f48425000000113100020000000000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "bus": ["I2C_TRANSFER address=0x50 rx=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"]
+    },
+    {
+      "name": "i2c-over-limit",
+      "interface": "i2c",
+      "request": "4f484250000000131100080000000000500000002100",
+      "response": "4f48425000000113110000000600",
+      "bus": []
+    },
+    {
+      "name": "retired-caps-command",
+      "interface": "i2c",
+      "request": "4f4842500000000212000100000001",
+      "response": "4f48425000000102120000000300",
+      "bus": []
     },
     {
       "name": "version-mismatch",
@@ -56,8 +298,8 @@
     {
       "name": "write-count-exceeds-body",
       "interface": "i2c",
-      "request": "4f4842500000001003000700000000005000020010",
-      "response": "4f48425000000110030000000100",
+      "request": "4f48425000000013030009000000000050000200000010",
+      "response": "4f48425000000113030000000100",
       "bus": []
     },
     {

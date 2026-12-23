@@ -3,6 +3,13 @@
 These are paper examples using the [fixture device](../tests/conformance/README.md),
 not instructions to operate an unknown peripheral.
 
+Start with [bus addressing](../spec/openhidbus-protocol.md#addressing-a-bus)
+and the [64-byte HID exchanges](../spec/openhidbus-protocol.md#wire-examples).
+For readers familiar with the [PicoUart HID Report Reference](https://github.com/djwinter29-oss/PicoUart/blob/main/docs/design/usb/hid-report-reference.md),
+the distinction is important: PicoUart uses channel-specific monitoring
+report IDs. OHBP selects controllers by HID interface and reuses the
+same two report IDs. The protocols are not wire-compatible.
+
 ## Read two bytes from an I²C register
 
 In `combined-register-read` in the [corpus](../tests/conformance/ohbp-development.json),

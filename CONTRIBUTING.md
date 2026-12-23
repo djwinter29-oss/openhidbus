@@ -10,10 +10,12 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
 
 1. For a wire change, open a design discussion in a repository issue.
    Identify the affected specification section, a use case, alternatives and
-   impact on existing peers, small controllers and host portability.
+   impact on existing peers, small controllers and host portability. Use the
+   [ownership map](spec/openhidbus-protocol.md#specification-and-ownership)
+   to find the authoritative section.
 2. Branch from the current default branch. Specify exact bytes, validation,
    failure behaviour and recovery before changing implementations.
-   Update shared tests and examples alongside the specification.
+   Update affected tests, fixtures and examples alongside the specification.
 3. Keep changes focused. Use existing tools where available and justify
    dependencies. Do not commit generated build products, private data or
    proprietary captures.

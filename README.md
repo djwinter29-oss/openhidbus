@@ -15,9 +15,10 @@ There are no working host packages, firmware releases or verified platforms yet.
 
 ## How it would work
 
-1. Find a candidate controller HID interface and confirm the protocol and
-   version.
-2. Discover that controller's bus type, speeds, features and transfer limits.
+1. Find a candidate management HID interface. Read adapter identity,
+   firmware, channel counts and logical page mappings from its Feature report.
+2. Select logical page `0x10 + index` for I²C or `0x30 + index` for SPI.
+   Resolve its USB interface and read its capabilities using INFO.
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.
 4. Check the correlated result. A missing reply does not mean it is safe to retry.
@@ -32,7 +33,7 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [spec/](spec/openhidbus-protocol.md) | Proposed wire contract and open design questions |
+| [spec/](spec/openhidbus-protocol.md) | [Protocol and section ownership](spec/openhidbus-protocol.md#specification-and-ownership), [bus addressing](spec/openhidbus-protocol.md#addressing-a-bus) and [wire examples](spec/openhidbus-protocol.md#wire-examples) |
 | [Project status](docs/status.md) | Implementation maturity and version/release policy |
 | [Host API profile](spec/host-api.md) | Planned Python compatibility facades, .NET mapping and Rust-native API |
 | [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
@@ -46,7 +47,8 @@ or programming language defines OHBP.
 
 ## Participate
 
-Start with the [open questions](spec/openhidbus-protocol.md#open-design-questions).
+Start with the [open questions](spec/openhidbus-protocol.md#open-design-questions)
+or the [principles for extending OHBP](spec/openhidbus-protocol.md#extending-ohbp).
 Independent decoder reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).
