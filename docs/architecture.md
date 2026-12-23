@@ -27,8 +27,12 @@ request state; sessions for independent controllers can execute bus
 operations concurrently. The diagram shows a controller data path; the
 separate management interface is not pictured.
 Requests and responses stay on the same logical page and HID interface.
-Adapter identity and firmware are on management; each bus interface
-provides its own INFO and transfer commands.
+Adapter identity and firmware are on management. Each I²C channel exposes
+static capabilities and a snapshot of its current clock via a read-only Feature report on its existing
+interface. A second logical address would duplicate routing without adding
+isolation. Feature reads share the USB control endpoint; clock changes
+remain ordered with transfers on the interrupt endpoints. SPI uses INFO
+as a command.
 
 The first reference CLI will be Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
@@ -45,7 +49,8 @@ status and partial counts even when mapping to a narrower language API.
 
 ## Example lifetime
 
-For a register read the host obtains ownership, confirms identity and
+For a register read the host obtains ownership, confirms identity,
+synchronizes if the prior handoff is unknown and
 checks combined support, speed and both byte limits. The session assigns
 one ID. The device stages the complete request within its advertised
 capacity, validates it, and invokes **one** combined controller method.
@@ -57,13 +62,20 @@ reissue the command: even a read can consume a FIFO entry.
 
 | Choice | Trade-off |
 | --- | --- |
-| Inline configuration | A few repeated bytes instead of stale state or races between configure and transfer calls |
+| Channel configuration | One I²C session per controller avoids redundant clock changes; alternating target speeds may add one exchange per transfer. SPI keeps settings inline |
 | Management and controller interfaces | An additional HID interface and interrupt IN endpoint; adapter-wide Feature report discovery without scanning bus targets |
-| One INFO table per channel | Cache exact rates and limits for the session; larger tables fragment instead of requiring one round trip per speed |
+| One capability table per channel | Fixed-size I²C discovery bounds storage and the number of rates; SPI INFO may fragment |
 | One request per interface | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |
+
+Shared framing costs 19 bytes before the command body at the 64-byte
+baseline. I²C transfers fit 39 write bytes or 45 response bytes in one
+report. Compacting the envelope might improve larger transfers but changes
+the shared I²C/SPI binding, validation and compatibility; it cannot remove
+the request/response round trip for small operations. Evaluate it as a
+separate revision against measured results, not an I²C-only shortcut.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space

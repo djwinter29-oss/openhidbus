@@ -13,6 +13,9 @@ integration. There is no build or flashable firmware yet.
 
 Keep SDK types out of the middle three layers. Derive advertised settings
 from board wiring, achievable clocks, memory and driver guarantees. Keep
+an independent volatile [I²C configuration](../../spec/openhidbus-protocol.md#i²c-channel-configuration)
+per controller. Initialize its clock from board policy, not a host default;
+report payload capacity without exposing a resize operation. Keep
 selects inactive at startup; document pin assignments, voltage levels,
 pull-ups and recovery policy per board. Validate repeated START, final
 NACK, SPI edges and disconnect cleanup with captured traces before making
@@ -20,13 +23,18 @@ hardware claims. See the [architecture](../../docs/architecture.md).
 
 Budget one interrupt IN endpoint for management and one interrupt IN/OUT
 pair and independent transfer state per active channel. Generate the common
-Feature report and channel INFO from board tables and firmware build metadata. Keep
-USB callbacks short; use nonblocking controller work so waiting for SCL on
+and I²C Feature reports from board tables and build metadata. Snapshot
+the selected channel's committed clock atomically for each I²C Feature read.
+Publish a complete snapshot without blocking the USB callback on a bus
+lock. Route GET_REPORT by interface, type and ID, independently of the
+command dispatcher. Use nonblocking controller work so waiting for SCL on
 one channel does not stall another. Reserve abort time within each deadline,
 and invalidate pending callbacks on reset before accepting new requests.
 Handle I²C SYNC in the affected channel's dispatcher, not the bus driver.
 Drain prior results and fence late completions before echoing the token;
 do not reset other controllers or issue bus clocks for synchronization.
+Map controller failures using the [I²C bus rules](../../spec/openhidbus-protocol.md#i²c-bus-rules).
+Preserve unknown progress when the driver cannot reliably report it.
 Use the [shared I²C payload buffer lifecycle](../../spec/openhidbus-protocol.md#shared-i²c-payload-buffer-non-normative)
 per channel where the controller permits it. Verify with nonzero write data
 and a simulated short read that neither stale bytes nor zero fill escape

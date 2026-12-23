@@ -13,16 +13,17 @@ same two report IDs. The protocols are not wire-compatible.
 ## Read two bytes from an I²C register
 
 In `combined-register-read` in the [corpus](../tests/conformance/ohbp-development.json),
-`34 12` identifies transaction `0x1234`. The nine body bytes are:
+`34 12` identifies transaction `0x1234`. After verifying the channel clock
+in the `i2c-info` Feature report, the seven transfer body bytes are:
 
 ```text
-00 00 50 00  01 00  02 00  10
-speed/mode/address | write 1 | read 2 | register
+50 00  01 00  02 00  10
+target | write 1 | read 2 | register
 ```
 
 At 19 bytes per report, five bytes belong to HID framing. The first report
 holds just the 14-byte header. The second starts at offset `0x000e` and
-ends in five padding zeros. Only now can the adapter start the bus:
+ends in seven padding zeros. Only now can the adapter start the bus:
 
 ```text
 START  A0 ACK  10 ACK  repeated START  A1 ACK  AB ACK  CD NACK  STOP

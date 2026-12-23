@@ -18,7 +18,8 @@ There are no working host packages, firmware releases or verified platforms yet.
 1. Find a candidate management HID interface. Read adapter identity,
    firmware, channel counts and logical page mappings from its Feature report.
 2. Select logical page `0x10 + index` for I²C or `0x30 + index` for SPI.
-   Resolve its USB interface and read its capabilities using INFO.
+   Resolve its USB interface. For I²C, read the [Feature report](spec/openhidbus-protocol.md#i²c-info-capabilities)
+   for capabilities and the current clock. For SPI, send INFO.
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.
 4. Check the correlated result. A missing reply does not mean it is safe to retry.

@@ -20,13 +20,18 @@ version (or unavailable) and negotiated protocol version separately. Query
 the management interface first and resolve its page mapping on the same
 verified USB parent; never use enumeration order or equate a page with a USB
 interface number. Reject ambiguous matches. Cache the validated common Feature report and
-one validated channel INFO per open session;
+validated channel capabilities per open session (I²C Feature read or SPI command);
 do not query capabilities or set configuration before every transfer.
-After uncertain completion, invalidate the affected session. Use
-[I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) and fresh INFO on that
+After uncertain completion, invalidate the affected session. Treat unknown
+prior I²C ownership as unclean, even after a successful exclusive open. Use
+[I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) followed by a fresh INFO Feature read on that
 interface without disturbing sibling sessions. For SPI follow the
 [reset rules](openhidbus-protocol.md#ownership-timing-and-recovery).
 An actual adapter reset invalidates sibling sessions too.
+After a verified clean handoff, handle a confirmed duplicate ID on the
+first new I²C command as specified in the
+[ownership rules](openhidbus-protocol.md#ownership-timing-and-recovery);
+never apply that exception to a lost or uncertain result.
 
 ## Python compatibility goal
 
@@ -65,6 +70,17 @@ the expected import environment, configures selectors, and uses operations
 in the tested support matrix.
 
 ## I²C API
+
+Use the [channel configuration](openhidbus-protocol.md#i²c-channel-configuration)
+to check the firmware's clock before changing it. Convert Hz to whole kHz
+exactly. All handles on a controller share one session, lock and verified
+clock cache. Under that lock compare the requested clock, issue SET_CONFIG
+only on a mismatch, verify its echo and retain the lock through transfer
+result validation. A late Feature read from an older session or before a
+clock change must not update the cache. Reject
+empty reads, writes and empty phases of combined APIs locally rather than
+turning them into probes or different transactions. Only an explicit probe
+API may submit two zero lengths, and only when advertised.
 
 ### Python: `smbus2`
 

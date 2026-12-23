@@ -7,10 +7,11 @@ resolve discrepancies before accepting new fixtures.
 
 * `profile`: profile identifier. All `name` values are unique within the file.
   Interface labels are fixture selectors, not wire values.
-* `feature_cases`: independent common-page `GET_REPORT` results. Each has
-  `interface` (`management`, `management_spi_only` or `management_max`),
+* `feature_cases`: independent `GET_REPORT` results. Each has
+  `interface` (`management`, `management_spi_only`, `management_max`, `i2c` or `i2c1`),
   `report` (hexadecimal, including ID) and `expected` (`accept` or `reject`).
-  The descriptor declares a 64-byte Feature report ID 1. Negative reports
+  The fixture declares 64-byte Feature reports: ID 1 on management
+  interfaces and ID 3 on I²C interfaces. Negative reports
   are malformed host inputs; do not generate them as valid device reports.
 * `cases`: independent channel exchanges on `i2c`, `spi`, `i2c1` or `spi1`,
   each starting idle with no previous ID on that interface.

@@ -1,7 +1,8 @@
 # Development roadmap
 
 Experimental, without release dates or compatibility commitments.
-The current baseline is a written proposal and seed fixtures only.
+The current baseline is a written proposal, seed fixtures and focused
+[hardware-free I²C checks](../tests/conformance/README.md).
 
 1. **Review the wire contract.** Hand-check the [specification](../spec/openhidbus-protocol.md)
    against the [examples](../examples/README.md). Extend vectors through

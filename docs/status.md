@@ -20,9 +20,10 @@ repository revisions are not guaranteed to interoperate. Use matching
 revisions when testing.
 
 The current discovery layout replaces the earlier 21-byte INFO and
-separate CAPS/SPEED queries. Commands `0x02` and `0x03` are unassigned.
+separate CAPS/SPEED queries. Command `0x02` (formerly GET_CONFIG) is
+unassigned; `0x03` remains I²C SET_CONFIG.
 Update both peers and fixtures together: validate the whole INFO table,
-use `bus_type` and `channel_id`, and check fixed per-select polarity
+check SPI `bus_type`, `channel_id` and fixed per-select polarity
 instead of the old SPI feature bit 1. Do not fall back on a length guess.
 Firmware versions such as 1.2.3 are independent of protocol and package
 releases.
@@ -34,10 +35,22 @@ remains required after resolving the mapping and does not repeat adapter
 identity or firmware version. Update both peers and fixtures together; the
 `(0,0)` marker does not distinguish these discovery changes.
 
-I²C now uses one `I2C_TRANSFER` command instead of the three former
-opcodes, plus an interface-local `I2C_SYNC` recovery handshake. The new
-encoding is incompatible with earlier drafts. Do not fall back to an older
-transfer command. SPI transfers and recovery are unchanged.
+I²C discovery now requires a read-only Feature report on each I²C interface
+instead of the SPI INFO command. Update descriptors and both peers together:
+the table carries at most 16 rates in kHz and includes
+buffer capacity and the current clock. Feature flags now occupy one byte,
+the rate count moves to byte 3 and bytes 14–15 hold the clock. SET_CONFIG
+still echoes two clock bytes. Reject old layouts; do not try a fallback.
+The earlier 24-rate draft is incompatible for channels advertising more
+than 16 rates or rates above 1000 kHz. Advertise a supported subset, zero
+bytes 48..63 and recheck the execution budget at the slowest rate.
+
+I²C uses a firmware-initialized per-channel clock, not an inline speed
+index. The six-byte transfer prefix uses a new opcode `0x15` so an older
+`0x13` request cannot be parsed as a different transaction. Zero lengths
+now request an optional explicit probe. Upgrade hosts, firmware and vectors
+together; never guess layouts or retry old commands. SPI and HID framing
+are unchanged.
 
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor

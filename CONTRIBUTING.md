@@ -24,7 +24,8 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
    for protocol changes. Record platform and fixture details for hardware
    claims. Flag unresolved questions explicitly.
 
-There is no build or automated conformance runner yet. For documentation,
+Run the [hardware-free I²C checks](tests/conformance/README.md) for protocol
+changes. They do not replace independent implementation tests. For documentation,
 check links and terminology. For fixtures, parse the JSON, independently
 calculate lengths, offsets and padding, and walk the expected bus actions
 and rejection paths. JSON syntax alone does not establish conformance.
