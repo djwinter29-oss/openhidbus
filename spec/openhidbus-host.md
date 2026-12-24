@@ -195,27 +195,29 @@ cannot be detected or fixed by the host; see
 Only one request is outstanding per channel, so the host knows the
 command from the matching `id`.
 
-**Input assembly.** The host backend MUST provide complete logical HID
-reports, whether the OS or backend assembles USB packets. The host uses
-the report ID and descriptor-derived `R_i` to route each complete report
-and MUST reject an unknown ID or incomplete logical report before channel
-correlation. It MUST NOT infer a channel from a USB packet or treat
-API-only buffer bytes as OHBP data. It MUST NOT fill in missing report
-bytes.
+**Input assembly.** The host backend MUST provide complete 64-byte HID
+reports. The host routes each report by ID, validates its frame and
+reassembles a complete message before correlation as specified in
+[response correlation](openhidbus-protocol.md#data-reports). It MUST NOT
+infer a channel from a USB packet or treat API-only buffer bytes as OHBP
+data. It MUST NOT fill in missing report bytes. Invalid framing, including
+nonzero frame padding, follows the protocol's host-recovery rule.
 
-**Stale reports.** Hosts MUST silently discard an Input report for the
+**Stale messages.** Hosts MUST discard a complete Input message for the
 channel whose `id` is not that of the outstanding request, or that
-arrives when no request is outstanding. A report with an older `epoch`
+arrives when no request is outstanding. A message with an older `epoch`
 is a normal leftover of a [channel reset](#channel-reset-procedure), not
-an invalid reply. Hosts MUST count stale reports per channel. A stale report carrying the current epoch cannot answer any of
-this owner's requests, so the host MUST report it as a possible
-ownership or device fault; the outstanding request keeps waiting for its
-own response.
+an invalid reply. Identify stale messages before comparing their body,
+echoed fields or counts against the outstanding request. Hosts MUST count
+stale messages per channel. A stale message carrying the current epoch
+cannot answer any of this owner's requests, so the host MUST report it as
+a possible ownership or device fault; the outstanding request keeps
+waiting for its own response.
 
-Hosts MUST treat as an **invalid reply** an Input report with the
+Hosts MUST treat as an **invalid reply** an Input message with the
 outstanding `id`:
 
-* whose length is not `R`;
+* whose logical length does not match the status, counts and command;
 * whose other [echoed fields](openhidbus-protocol.md#data-reports)
   differ from the outstanding request;
 * with an unassigned status, or a status the family never returns;
@@ -225,8 +227,7 @@ outstanding `id`:
   counts other than the request's, received bytes on an I²C write or
   any body on an error status;
 * for SPI, an OK with RX set, read-only or full duplex, whose body is
-  not exactly `count` received bytes, or an OK without RX with any body;
-* with nonzero padding.
+  not exactly `count` received bytes, or an OK without RX with any body.
 
 An invalid reply is [completion unknown](#unknown-completion-and-recovery)
 for the outstanding request.
@@ -278,7 +279,8 @@ are for monitoring and troubleshooting, never for control decisions.
 * A command result takes precedence over an earlier snapshot:
   CONTROLLER_INHIBITED and INTERNAL each establish state 1, because the
   device publishes inhibition before sending INTERNAL; INTERNAL also
-  leaves the operation's completion unknown.
+  leaves the operation's completion unknown. Record it, do not replay,
+  and reset before another request; use the new epoch and `seq` 1.
 * While state is 1 or 2 or readiness is unknown, withhold normal commands
   and obtain a fresh operational snapshot before resuming.
 * State 0 is not a guarantee about a later command and never ends
@@ -341,6 +343,9 @@ Build each `id` from the
 
 A lost or uncertain response, and an ownership handoff, are followed by
 a reset that changes the epoch, so a new owner need not know earlier IDs.
+On DUPLICATE, report that the duplicate submission did not execute; an
+earlier result belongs only to its original logical request. Follow the
+[ID action table](openhidbus-protocol.md#transaction-ids) before reuse.
 
 #### Detecting a second client
 
@@ -501,9 +506,18 @@ arrival, possibly with a new handle or path.
   exclusive open does not prove that a previous owner left the channel
   idle;
 * after completion unknown: a timeout, or a lost or invalid response;
+* after an IN endpoint clear, before that channel's next data request or
+  clock write; apply the [IN-clear recovery rule](openhidbus-protocol.md#endpoint-halt)
+  before the backend resumes Input delivery or accepts new Output or clock
+  writes;
+* after an OUT endpoint clear, if the channel has an unresolved request or
+  response, including a partially sent request; apply the
+  [OUT-clear recovery rule](openhidbus-protocol.md#endpoint-halt) before
+  the backend resumes Input delivery or accepts new Output or clock writes;
 * to clear inhibition (`controller_state` 1).
 
-A continuing session needs no reset between transfers.
+A continuing session needs no reset between transfers unless recovery
+requires one.
 
 **Procedure.** The wire request and the device obligations are defined in
 [Channel reset](openhidbus-protocol.md#channel-reset). Only the channel
@@ -514,10 +528,10 @@ unavailable until a new USB session or adapter power cycle. A USB reset
 invalidates the baseline: rediscover rather than comparing epochs across
 USB sessions.
 
-1. Hold exclusive ownership of the channel. Stop submitting, then cancel
-   and join every Output write for the channel so that none can reach the
-   device after the reset. Settle all earlier channel Feature writes,
-   including during ownership handoff, as required by
+1. Hold exclusive ownership of the channel. Before submitting the reset,
+   stop submitting, then cancel and join every Output write for the channel
+   so that none can still reach the device. Settle all earlier channel
+   Feature writes, including during ownership handoff, as required by
    [Feature write ordering](#feature-write-ordering).
 2. With a finite deadline, wait for any previous reset to finish. Read
    a fresh INFO snapshot with `controller_state` 0 or 1 and note its

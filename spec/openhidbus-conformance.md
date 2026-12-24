@@ -52,6 +52,36 @@ are separate evidence and never substitute for them.
 | `HID` | [USB HID binding](openhidbus-protocol.md#usb-hid-binding) | Both report-ID prefix conventions; control-endpoint stall paths, including every non-Feature report type and `SET_REPORT(Input)`, and Feature report-ID byte checks; Feature `wLength` above 64 (64 bytes then a zero-length packet), at 64 (no zero-length packet) and below 64 (stall); descriptor/INFO mismatch and every size-rule violation rejected before any bus operation, including 64 beside a larger report and 1023 alone; Feature requests answered or stalled while all channels execute, reset or hold unread Input; `SET_IDLE`, `GET_IDLE` and `SET_PROTOCOL` stalled or accepted without changing OHBP state; `SET_INTERFACE` stalled or ending the session; suspend and resume preserving a held response |
 | `FRAME` | [Report framing](openhidbus-protocol.md#report-framing) | On 64-byte-only and mixed 63/271/1023-byte interfaces: each Output discard row, followed immediately by an accepted request; zero bytes after the report up to `L` accepted and padding to 64 or another multiple of 64 rejected when `L > 64`; an empty packet ignored outside a transfer and ending one inside it; no evaluation before the terminating short packet; an unfinished 271-byte transfer followed by reset and flush, then an accepted request; the same transfer joined by a report of matching length executing nothing after the reset; a flush alone causing no response; no effect from elapsed time or suspend; `CLEAR_FEATURE(ENDPOINT_HALT)` dropping an unfinished Output and never restoring a pre-reset or stale Input; Input reports of every size ending without padding, a zero-length packet or interleaving |
 
+### OHBP 0.2 recovery and correlation vectors
+
+These scenarios are for the 0.2 fixed-frame profile. Each starts with
+fresh channel state and uses a controllable host and device fake. Unless
+otherwise stated, the channel starts at epoch 2 and state 0; its epoch and
+state and any sibling channels remain unchanged. A successful reset in a
+scenario advances the affected channel to epoch 3 and state 0.
+
+| Vector | Input and initial state | Expected observation |
+| --- | --- | --- |
+| `RES-ARB-01` | I²C write of 8 bytes; arbitration is lost after 3 ACKed payload bytes | `ARBITRATION_LOST`, `write_count` 3, `read_count` 0, empty body; release lines without STOP |
+| `RES-ARB-02` | I²C write-read of 4 and 2 bytes; write completes, then arbitration is lost while releasing the final read NACK | `ARBITRATION_LOST`, `write_count` 4, `read_count` 2, empty body; no STOP |
+| `RES-ARB-03` | I²C write of 8 bytes; arbitration is lost with unreportable write progress | `ARBITRATION_LOST`, `write_count` `0xffff`, `read_count` 0, empty body; no STOP |
+| `FRAME-CLEAR-01` | Two channels in Respond: one response has sent a non-final frame, the other has not started. Clear IN before either final completion is recorded | Both undelivered responses are invalidated; no pre-clear frame is retransmitted after the endpoint clear; no later frame of either response is sent; a channel reset clears each channel before reuse |
+| `FRAME-CLEAR-02` | Record channel A's final-frame completion before IN clear; channel B remains in Respond. Deliver a delayed completion for B after reset and a new response is armed | A remains delivered; B is invalidated. B's late completion cannot release or replace its new response; sibling work remains serviceable |
+| `FRAME-CLEAR-03` | The host validates channel A's final response but the device has not recorded its ACK; another channel causes an IN clear | The validated result remains valid. Before reusing A or any other channel, the host applies normal completion-unknown recovery and does not replay the request |
+| `FRAME-CLEAR-04` | An automatic IN clear occurs while channels are in use | Unresolved responses are invalidated. The host resumes at a known report boundary and resets only channels whose completion is uncertain before reuse |
+| `FRAME-CLEAR-05` | An automatic IN clear has an uncertain outcome; attempt later Input or Output | Stop new work, establish or confirm the endpoint/report state, and reset unresolved channels. If confirmation fails, reuse requires a confirmed new USB session |
+| `FRAME-CLEAR-06` | A channel clock write was submitted before a successful IN clear and has not settled | Settle the earlier write before recovery reset; do not allow a new clock write or data request until the reset completes |
+| `FRAME-OUT-CLEAR-01` | An automatic OUT clear occurs with a partially sent request on A and an unresolved response on B | Partial and incomplete Output is discarded. A and B are treated as completion unknown and reset before reuse; C remains usable |
+| `FRAME-OUT-CLEAR-02` | An OUT clear has an uncertain outcome with a request unresolved | Stop new work, report unknown completion, and do not replay. Reuse requires confirmed endpoint state or, if confirmation fails, a confirmed new USB session |
+| `RST-OUTPUT-01` | An earlier host Output for a channel remains queued when reset is requested | The host stops new Output and settles the queued write before submitting reset. If it cannot settle the write, it keeps the channel out of use |
+| `TID-DUP-01` | A known successful request A at epoch 2, `seq` 5 is followed by different request B using the same ID | B gets DUPLICATE and does not execute. A's retained result is not returned as B's result; no automatic retry occurs. The next genuinely new request may use `seq` 6 |
+| `TID-DUP-02` | A duplicate is rejected but the earlier result is unavailable or indicates INTERNAL | Report the duplicate submission as not executed and the earlier outcome as unknown; reset before another request, using the confirmed new epoch and `seq` 1 |
+| `HOST-OWN-01` | After confirming epoch 2, wait for an I²C read of 1 byte. Deliver a well-framed epoch-1 response with 8 read bytes, then the valid epoch-2 response | Discard the old response without comparing its count or body with the current request; do not reset or invalidate the current request, and accept its matching response |
+| `HOST-OWN-02` | Wait for a current-epoch response; deliver a well-framed message too short to contain its five-byte `id` | Treat it as invalid, retain unknown completion, and reset before reuse |
+| `HOST-OWN-03` | Wait for a current-epoch response; deliver a frame for that channel containing an old `id` but invalid nonzero frame padding | Reject the invalid frame before using its `id`; retain unknown completion and reset before reuse |
+| `HOST-OWN-04` | Wait for `seq` 5 at epoch 2; deliver a well-framed message with `seq` 4 at epoch 2, then the matching response | Discard the mismatched message, report a possible ownership or device fault, continue waiting and accept the matching response |
+| `HOST-RESP-01` | An outstanding request at epoch 2, `seq` 5 receives a matching INTERNAL response | Record unknown completion and inhibition; never replay. Reset before another request, and use the confirmed new epoch with `seq` 1 |
+
 ## Freeze gate
 
 Before a minor is frozen:

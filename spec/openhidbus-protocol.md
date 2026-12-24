@@ -299,12 +299,21 @@ padding.
 request offsets `6..7` (I²C `address`; SPI `flags` and `cs`) exactly as
 received. A pre-execution rejection has zero counts and no `data`.
 
-**Response correlation.** The host MUST validate the whole response, then
-match it by report ID and `id`. A channel has at most one outstanding
-request, so `id` also tells the host which layout to expect. The host MUST
-discard a response whose `epoch` differs from the one it last confirmed
-for that channel. A STALE_EPOCH response echoes the request's `epoch`, so
-it still matches. See
+**Response correlation.** The host first validates and reassembles frames
+for an advertised Input report ID. A complete message must contain at
+least the five-byte `id`; otherwise it is invalid. The host MUST discard
+a complete message whose `epoch` differs from the one it last confirmed
+for that channel, without comparing its body or echoed fields with the
+current request. A message with the confirmed epoch but another `seq`
+cannot answer the current request; discard it and report a possible
+ownership or device fault while continuing to wait.
+
+Only after matching the report ID and `id` to an outstanding request does
+the host validate the complete response, including its length, status,
+echoed fields and counts against that request. A STALE_EPOCH response
+echoes the request's `epoch`, so it still matches. Invalid framing or a
+message too short to identify follows [host recovery](#input-transfers).
+See
 [validating a response](openhidbus-host.md#validating-a-response).
 
 Frames carry no version or direction field. The version comes from
@@ -1141,8 +1150,9 @@ operation with uncertain completion.
 * **Sequence.** The first request after a confirmed reset uses `seq` 1.
   A host retains that sequence while assembling or replacing an
   incomplete message; the `id` appears in the message's first frame.
-  The host advances to the next sequence only after the complete request
-  and its response have both been confirmed; 255 is followed by 1.
+  Except when recovery requires a reset, the host advances to the next
+  sequence only after the complete request and its response have both
+  been confirmed; 255 is followed by 1.
   A complete message with `seq` 0 is discarded.
 * **Duplicate.** When the device arms the primary response to a request,
   that `id` becomes the channel's last completed ID, whatever the status.
@@ -1159,10 +1169,11 @@ The host advances or recovers from an `id` as follows:
 
 | Observed event | Host action |
 | --- | --- |
-| Valid response other than STALE_EPOCH or DUPLICATE | Record it, then advance `seq` for the next request |
+| Valid response other than STALE_EPOCH, DUPLICATE or INTERNAL | Record it, then advance `seq` for the next request |
 | BUS_BUSY response | No bus activity occurred; after recording the response, advance `seq` if retrying |
 | STALE_EPOCH | Stop; confirm ownership and a new epoch through reset before reuse |
-| DUPLICATE | If the host retained a validated result for that earlier `id`, reuse that result and advance `seq` for a genuinely new request. If it did not retain a result, keep completion unknown and reset the channel before reuse. Never infer the earlier result, change its payload and retry automatically, or reuse that ID |
+| DUPLICATE | The duplicate submission did not execute. A retained earlier result belongs only to its original logical request; never present it as the result of a different request, even with identical payload. If that earlier outcome is known and no completion remains uncertain, advance `seq` for a genuinely new request. Otherwise retain the earlier outcome as unknown and reset before reuse. Never replay automatically or reuse the ID |
+| INTERNAL | Record the result as completion unknown; do not replay. Reset before another request, which uses the confirmed new epoch and `seq` 1 |
 | Complete request discarded with no response | Completion is unknown; time out and reset before reuse |
 | Output or response loss, timeout, or cancellation that leaves completion uncertain | Never advance for retransmission; reset before reuse |
 
@@ -1225,17 +1236,6 @@ The device may continue holding a complete response; a host that loses
 ownership of that response MUST reset the channel before submitting
 another request. A stale response that later reaches a host is diagnostic
 of the old session/epoch and does not change the current response slot.
-
-An accepted STALE_EPOCH or DUPLICATE response occupies the channel's
-one response slot until delivery or reset. A host MUST apply the
-[ID action table](#transaction-ids) to that response: STALE_EPOCH always
-requires reset before reuse; DUPLICATE permits sequence advance only when
-the earlier result was already validated, otherwise it retains unknown
-completion and requires reset.
-Cancellation of a host read, an IN halt or a lost read does not release
-this response slot. A channel reset or a new USB session supersedes it;
-transport loss alone leaves it uncertain and MUST NOT be treated as a
-new result or permit a retry.
 
 **Back-to-back requests.** Processing recorded IN completions first (see
 the [state machine](#per-channel-state-machine)) prevents discarding a
@@ -1339,12 +1339,15 @@ For an OK response, the counts MUST be:
 * **`0xffff` (unknown).** Used only in `0x10..0x14` for an active
   direction whose count cannot be established; never replace a known
   count or pair `0xffff` with read data.
-* **`ADDRESS_NACK` and `ARBITRATION_LOST`.** Address phases are not
-  counted in `write_count`. Every `ADDRESS_NACK` reports
+* **`ADDRESS_NACK`.** Address phases are not counted in `write_count`.
+  Every `ADDRESS_NACK` reports
   `read_count == 0`, with `write_count == 0` on the first address phase
   and `write_count == w` on the read address after Sr.
-  `ARBITRATION_LOST` follows the same count rules and releases the bus
-  without generating STOP.
+* **`ARBITRATION_LOST`.** Release the bus without generating STOP.
+  Report the confirmed counts at the point of loss, including any
+  ACKed writes or complete reads before loss. Use `0xffff` only for an
+  active direction whose progress cannot be established; the bounds
+  and combined-transfer phase rules above still apply.
 
 ### Per-channel state machine
 
@@ -1359,7 +1362,8 @@ none. Transport failure MUST NOT cause re-execution or response replay
 
 Once any response frame becomes eligible for transmission, the status,
 counts and body of that logical response MUST remain immutable until the
-response is delivered or superseded by a channel reset or session end.
+response is delivered, invalidated by an IN clear, or superseded by a
+channel reset or session end.
 
 | State | Event | Required action and next state |
 | --- | --- | --- |
@@ -1368,7 +1372,7 @@ response is delivered or superseded by a channel reset or session end.
 | Validate | Request | Apply the family's request-processing table; Respond on error; otherwise Execute |
 | Execute | Completion, failure or abort cutoff | Finish or abort, clean up within the execution deadline, then Respond once |
 | Respond | Device USB controller reports successful completion of the final response frame (host ACK) | Release primary response state and return to Idle |
-| Respond | [IN endpoint cleared](#endpoint-halt) | Follow the [IN clear rules](#endpoint-halt) |
+| Respond | [IN endpoint cleared](#endpoint-halt) | Invalidate an undelivered response and return to Idle |
 | Any | [Channel reset](#channel-reset) accepted | Publish state 2, discard queued Output frames and partial messages; enter Resetting |
 | Resetting | Reset procedure finished | Publish the new `reset_epoch` and state 0 or 1; Idle with no response |
 | Any | USB reset, configuration change, non-stalled `SET_INTERFACE`, or detach with VBUS loss sensed | Abort, invalidate pending work and reports, and initialize; see [USB reset and disconnect](#usb-reset-and-disconnect) |
@@ -1380,8 +1384,9 @@ response is delivered or superseded by a channel reset or session end.
   IN completion the USB controller has already recorded for that channel.
 * Never withhold or stall the shared OUT endpoint because one channel is
   busy, and never queue, replace or run parallel commands on one channel.
-* Hold a pending response until its final frame completes on USB or a
-  reset supersedes it; do not drop it on an execution timeout.
+* Hold a pending response until its final frame completes on USB, an IN
+  clear invalidates it, or a reset supersedes it; do not drop it on an
+  execution timeout.
 * Sibling channels MUST remain serviceable.
 
 ### Controller state
@@ -1475,9 +1480,9 @@ the reset was accepted.
 3. aborts any executing request as at the [abort cutoff](#deadlines). On
    I²C, attempt STOP if still in control, never after arbitration loss; on
    SPI, apply the [SPI abort sequence](openhidbus-device.md#spi-abort-sequence);
-4. discards any undelivered response. A started frame completes or is
-   withdrawn, and no later frame of that response is sent. A late
-   completion MUST NOT affect a newer response;
+4. discards any undelivered response. If a frame has already started, it
+   may finish without sending any later frame. A late completion MUST NOT
+   affect a newer response;
 5. clears the transaction-ID history;
 6. reinitializes the controller with every SPI select inactive, and
    restores and verifies the committed clock;
@@ -1507,9 +1512,11 @@ deadline is not extended and `reset_epoch` increments once.
 change another channel's bus or controller state.
 
 **Host side.** A reset does not cancel Output queued in the host or drain
-its Input. Before reusing the channel, the host MUST ensure that earlier
-Output can no longer be sent and drop any partial response. It rejects
-complete old responses by their stale `epoch`.
+its Input. Before submitting a reset, the host MUST stop new Output for
+that channel and ensure that earlier Output can no longer reach the
+adapter. If it cannot establish this, it MUST keep the channel out of
+use. Before reuse, drop any partial response and reject complete old
+responses by their stale `epoch`.
 
 `reset_epoch` is 0 after device initialization, including USB reset or
 reconnect. It is only compared for equality.
@@ -1612,6 +1619,13 @@ history and late driver completions, and reinitializes every channel as
 at power-up (publishing `controller_state` 1 if cleanup cannot establish
 safe resume). `max_message_size` is static configuration data; hosts
 MUST still rediscover and validate every channel after re-enumeration.
+After an observed or suspected session end, the host MUST stop submitting
+work until it has drained and discarded every queued Input report and
+re-established a report boundary. Epoch zero is not sufficient to
+distinguish a stale response from a response in the new session. Before
+the first request in a new session, the host MUST also drop any queued
+Input report for that channel; an already queued report cannot belong to
+a request not yet sent in the new session.
 
 **Interface change.** The OHBP interface uses only alternate setting 0.
 The device MUST either stall `SET_INTERFACE` or handle it as an
@@ -1707,10 +1721,9 @@ the device's USB controller reports successful completion of the END frame,
 meaning it saw the host's ACK. This does not show that the host application
 received or validated it.
 
-“Exactly once” means one complete logical response through the selected
-device USB controller and host backend path. It does not promise delivery
-to multiple application readers or preserve a response across a
-process/reader ownership handoff.
+The device does not replay a logical response. Successful device delivery
+does not guarantee that the host application receives or validates the
+complete response; a lost response leaves the outcome unknown.
 
 **Host recovery.** If an Input failure, invalid frame, invalid response,
 cancelled read, lost report or local timeout leaves a request's result
@@ -1728,8 +1741,10 @@ anything, and the OS may keep polling. After cancellation, reader loss or
 an ownership change, the host MUST resume at a known 64-byte report
 boundary before it submits work or accepts results, and ignore
 continuation frames until a START. If the backend cannot provide that
-boundary, a confirmed new USB session is required. A complete stale
-response is discarded and does not invalidate a current request.
+boundary, the host MUST NOT use the interface. It may resolve this after
+an explicit, confirmed new USB session or backend reader reset.
+A complete stale response is discarded and does not invalidate a current
+request.
 
 #### Endpoint halt
 
@@ -1742,13 +1757,20 @@ channel epoch or controller state and creates no bus activity.
 
 * A successful OUT clear drops incomplete Output frames and incomplete
   logical messages on all channels.
-* A successful IN clear discards incomplete or partial responses on all
-  channels.
-* The host stops Output and Input work for channels with unresolved
-  requests or responses, completes a [channel reset](#channel-reset) for
-  each affected channel, and never replays an uncertain operation.
-* If the clear is uncertain or cannot be confirmed, the host MUST stop
-  using the interface and establish a confirmed USB session before reuse.
+* On a successful IN clear, first process any final-frame completions
+  already recorded by the USB controller. Invalidate every remaining
+  undelivered response. The USB controller MUST discard or withdraw any
+  frame started before the clear before resuming IN delivery at the
+  cleared endpoint's data-toggle state; send no later frame of that
+  response. A late completion MUST NOT affect a newer response.
+* A successful OUT clear drops incomplete Output frames and incomplete
+  logical messages on all channels. A host that cannot identify the
+  affected channel recovers every channel with outstanding work.
+* If a host-initiated clear is uncertain, the host MAY retry that same
+  clear once with a finite control-transfer deadline. If it is still
+  uncertain or cannot confirm the endpoint state, stop using the
+  interface and require a confirmed new USB session before reuse.
+  Never infer success from a timeout or replay an uncertain operation.
 
 
 #### Host backends
@@ -1766,7 +1788,8 @@ does not cover another.
 | Input | Return each 64-byte report whole, separately and once |
 | Cancelled read or new reader | Preserve or re-establish the [report boundary](#input-transfers) |
 | IN halt | Report the failure, or let the host detect it by timeout |
-| New USB session | Never expose Input from an earlier session |
+| Endpoint clear | Report a failed or uncertain explicit clear; it need not expose an automatic clear as a separate event |
+| New USB session | Establish a new report boundary and never deliver ambiguous old-session Input to new work |
 
 ### Report descriptor
 
@@ -1925,10 +1948,11 @@ or Fail for framing, execution, delivery or recovery.
 | High | Wrong message length | All | An early END returns MALFORMED if the fixed header is complete, otherwise nothing. Neither causes bus activity. |
 | High | Uncertain Output | All | Interrupt a write at each frame and lose confirmation of the last. The host resets only that channel and never replays. |
 | High | Control-read stall | All | `GET_REPORT(Input)` stalls when idle and with a response pending. Enumeration succeeds and the response still arrives once over interrupt IN. |
+| High | USB session boundary | All | Reset or reconfigure the USB interface with queued Input reports from the old session. Verify the host discards old reports, does not submit work while the queue is ambiguous, and accepts work only after a known report boundary and rediscovery. |
 | Medium | START replaces partial message | Multi-frame | Send part of a request, then a complete multi-frame replacement with the same `seq`. Only the replacement executes, once. Repeat with an unexpected index inside the replacement: neither executes. |
-| Medium | Reset fencing | All | Reset with a request executing, with a response pending and, where multi-frame, with each partly transferred. Nothing old survives, any sibling is unaffected and the next START is accepted. |
-| Medium | IN clear | All | Clear IN while idle and while a response is pending or partly delivered. Verify partial responses are discarded, no later frame is replayed and every affected channel is reset before reuse. |
-| Medium | OUT clear | All | Clear OUT with partial and complete-but-unconfirmed requests. Verify partial messages are discarded, no affected request is replayed and every affected channel is reset before reuse. |
+| Medium | Reset fencing | All | Settle queued host Output before reset; also reset with a request executing, with a response pending and, where multi-frame, with each partly transferred. Nothing old survives, any sibling is unaffected and the next START is accepted. |
+| Medium | IN clear | All | Clear IN while idle and while responses are pending or partly delivered. Include a validated host result whose final ACK was not recorded by the device and an uncertain clear. Verify undelivered responses are invalidated, a frame started before the clear is not retransmitted after the cleared toggle state, no later frame is sent, late completions cannot affect newer work, and the host resumes at a known report boundary. Retry an uncertain clear once; if it remains uncertain, require a confirmed new USB session. |
+| Medium | OUT clear | All | Clear OUT with partial and complete-but-unconfirmed requests. Verify partial messages are discarded, no affected request is replayed, affected channels are reset before reuse, and an uncertain clear follows the bounded retry and new-session rule. |
 | Medium | Lost host completion | All | Cancel a read, change readers, and drop the host completion after an ACKed END. The device releases the response once; the host treats the result as unknown and resets. |
 | Low | Polling cost | All | Measure frame opportunities and sibling wait time for short, typical and maximum messages. |
 
