@@ -34,9 +34,10 @@ lock. Route GET_REPORT by type and report ID, independently of the
 command dispatcher. Use nonblocking controller work so waiting for SCL on
 one channel does not stall another. Reserve abort time within each deadline,
 and invalidate pending callbacks on reset before accepting new requests.
-Handle I²C SYNC in the affected channel's dispatcher, not the bus driver.
-Drain prior results and fence late completions before echoing the token;
-do not reset other controllers or issue bus clocks for synchronization.
+Handle an I²C channel reset Feature write in the affected channel's
+dispatcher: abort, discard pending results and fence late completions
+before completing the control request. Do not reset other controllers or
+issue bus clocks other than the abort STOP.
 Map controller failures using the [I²C bus rules](../../spec/openhidbus-protocol.md#i²c-bus-rules).
 Preserve unknown progress when the driver cannot reliably report it.
 Use the [shared I²C payload buffer lifecycle](../../spec/openhidbus-protocol.md#shared-i²c-payload-buffer-non-normative)

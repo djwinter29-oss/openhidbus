@@ -3,8 +3,11 @@
 [Seed vectors](ohbp-development.json) follow this [format](../../schemas/README.md).
 Run `python3 -m unittest discover -s tests/conformance -p 'test_i2c.py'`
 from the repository root. These standard-library checks exercise I²C
-Feature vectors, controller transitions and timed acquisition traces, not a host
-backend or real firmware. All language implementations
+Feature vectors, channel-reset writes, controller transitions, reset
+recovery and timed acquisition traces, not a host backend or real firmware.
+Exchange and INFO vectors predate the flat I²C data report and the
+single-clock INFO layout; they are pending update and do not demonstrate
+conformance to the current specification. All language implementations
 must pass the same golden corpus for the roles they implement. Independently
 review expected bytes; do not regenerate expectations from the codec under test.
 
@@ -27,8 +30,8 @@ limits. `spi1` adds a second speed
 No other speeds or features. Default output and input report sizes
 are both 64 bytes, including report IDs. Both I²C buses have an explicit
 single-master policy unless a scenario specifies otherwise. The
-`i2c-inhibited-request` and `i2c-inhibited-sync` exchanges start with
-`i2c-info-inhibited` (failed initialization), not the operational default.
+`i2c-inhibited-request` exchange starts with `i2c-info-inhibited`
+(failed initialization), not the operational default.
 
 Two cases use separate synthetic adapters, not additional channels on the
 fixture above: `adapter_spi_only` has one SPI channel and no I²C channels;
@@ -48,7 +51,7 @@ requests are decoder inputs, not requests a normal host should generate.
 | Discovery and evolution | Feature report ID, magic, version, 64-byte length and zero padding, channel counts, I²C INFO report-ID copy, INFO lengths, rates, polarity padding, unsupported versions and commands |
 | Encoding | Every command, endian-sensitive values, minimum, maximum and one past maximum |
 | Invalid input | Short headers, inconsistent counts, trailing bytes, reserved bits, overflow, invalid statuses and no dispatch |
-| Correlation | Zero, wrap, duplicate and mismatched IDs, stale replies, reset and contention |
+| Correlation | Zero, wrap, duplicate and mismatched IDs, stale replies, channel reset and contention |
 | Framing | Exact fit, one byte over, short final slice, padding, asymmetric sizes, gaps, reordering and repeated fragments |
 | Multi-channel concurrency | Interleaved reports of different report IDs, same transaction ID on separate channels, independent deadlines and overlapping I²C/SPI bus-active intervals |
 | I²C | Address modes, repeated START without STOP, final NACK, address/data NACK, arbitration loss and stuck bus |
@@ -68,23 +71,23 @@ independent runs. Start each row with fresh state and a virtual clock.
 
 | Stimulus | Expected observation |
 | --- | --- |
-| Acquire a channel after a process crash or with no evidence of clean release | No normal command before SYNC and a new validated Feature snapshot; fail closed if old I/O cannot be fenced |
-| Reuse the last completed ID for SYNC, then lose a second attempt's echo | DUPLICATE and timeout both leave quarantine in force; no automatic transfer retry |
-| Complete `i2c-write` with ID 5, verify a clean release, then a new owner submits a new write using ID 5 | DUPLICATE with no second bus call; the new owner may submit that new write once with ID 6 |
-| Repeat the clean-handoff collision but lose or corrupt the duplicate response | Completion is uncertain; quarantine and synchronize, never automatically resend the write |
+| Acquire a channel after a process crash or with no evidence of clean release | No clock write or command before `i2c-reset` completes and a new validated Feature snapshot shows state 0; fail closed if old I/O cannot be fenced |
+| Stall or time out `i2c-reset`, then write it again | Repeating is safe; one completed reset and a fresh snapshot are required before resuming; no automatic transfer retry |
+| Complete `i2c-write` with ID 5, then a new owner resets the channel and submits a new write using ID 5 | Reset cleared ID history: the write executes once, no DUPLICATE. On `spi`, the same handoff with `spi-two-bytes` yields DUPLICATE with no bus call; the new owner may submit once with ID 3 |
+| Repeat the SPI handoff collision but lose or corrupt the duplicate response | Completion is uncertain; quarantine and use coordinated reset or disconnect, never automatically resend the exchange |
 | Receive DUPLICATE again for the fresh-ID submission | Fail explicitly and quarantine rather than resubmitting repeatedly |
-| Deliver an old driver callback after SYNC and readback | No stale report, cache change or extra bus call |
+| Deliver an old driver callback after a channel reset and readback | No stale report, cache change or extra bus call |
 | Send the first Output of `combined-register-read`; wait 499 ms and send the second | One combined call; normal result |
 | Repeat with a 500 ms gap | FRAGMENT_TIMEOUT for `0x1234`; late continuation discarded; no bus call |
 | Repeat the first Output instead of the continuation | MALFORMED for the original request; no bus call |
 | Submit `i2c-write` twice with ID 5, consuming the first result | One write; second result DUPLICATE, empty body |
 | Hold that write in Execute, then hold its response unread at the USB endpoint; meanwhile send another I²C 0 request and an SPI 0 request | The extra I²C 0 Output is discarded without reply or ID record; original reply preserved; the shared OUT endpoint keeps accepting reports and SPI 0 progresses |
 | Start `combined-register-read` and `spi-two-bytes` using ID `0x1234` on both; hold I²C in stretch while SPI completes | Separate replies; no duplicate; SPI clocks before I²C resumes |
-| Lose the `i2c-write` reply; reopen with ordered exclusive access, verify `i2c-info`, use `i2c-sync` then reread Feature `0x10` | Original outcome unknown; no replay; only I²C 0 quarantined until matching echo and validated fresh snapshot; next command uses ID 7 |
+| Lose the `i2c-write` reply; cancel and join pending Output, write `i2c-reset`, discard earlier Input, then reread Feature `0x10` | Original outcome unknown; no replay; no Input for ID 5 after the reset; only I²C 0 isolated until a fresh state-0 snapshot; next command uses ID 6 |
 | Read `i2c1-info`, run `i2c1-set-clock`, then read `i2c1-info-after-set` | Only bytes 14–15 change from `90 01` to `64 00`; next transfer uses 100 kHz; sibling channels unchanged |
 | Overlap the Feature read with that SET and deliver the older read late | Snapshot is entirely old or new, never `90 00` or `64 01`; late completion cannot overwrite the verified new clock |
 | Start fresh and submit `i2c-capacity-write` | MALFORMED, clock remains 400 kHz and capacity 258; no bus activity |
-| Lose the `i2c1-set-clock` response after commit, synchronize and read back; then reset USB | SYNC preserves 100 kHz, no automatic replay; reset restores the fixture's 400 kHz initialization |
+| Lose the `i2c1-set-clock` response after commit, reset the channel and read back; then reset USB | Channel reset preserves 100 kHz, no automatic replay; USB reset restores the fixture's 400 kHz initialization |
 | Race two callers needing different clocks on one channel | Each SET and dependent transfer holds the owner lock as a unit; no clock change mid-transaction |
 | Supply zero, duplicate or decreasing I²C rates, a snapshot clock absent from the list, an old four-byte reply or a mismatched SET echo | Host rejects before bus access |
 | Advertise 16 increasing I²C rates then change count to 17 | Full table accepted; overflow into extension area rejected |
@@ -93,8 +96,8 @@ independent runs. Start each row with fresh state and a virtual clock.
 | After unsafe cleanup, validly submit `i2c-inhibited-request` | Return CONTROLLER_INHIBITED with no bus call; Feature state byte 48 is 1; preserve the earlier unknown outcome |
 | Submit malformed or invalid data while the controller is inhibited | Return MALFORMED or the validation error before CONTROLLER_INHIBITED |
 | Unplug/replug with failed then successful controller initialization | Valid INFO reports state 1 until safe initialization; only then report 0. Reacquire ownership and rediscover after each reconnect |
-| Send `i2c-inhibited-sync`, then reuse its ID | No barrier or bus call; CONTROLLER_INHIBITED then DUPLICATE. Keep quarantine even after local cleanup until fresh SYNC and operational readback |
-| Deliver an old operational snapshot after unsafe cleanup, or state 1 during post-SYNC readback | Late data cannot restore readiness; failed readback requires another barrier. Other channels remain independent |
+| Write `i2c-reset` while inhibited with cleanup still failing, then after cleanup succeeds | First reset completes with state 1 and no bus call; transfers remain refused. A later reset and fresh state-0 snapshot resume the channel; local cleanup alone does not |
+| Deliver an old operational snapshot after unsafe cleanup, or state 1 during post-reset readback | Late data cannot restore readiness; state 1 requires another reset. Other channels remain independent |
 | Power up `i2c-info-monitored` on shared wiring, or lose monitoring during a long high data bit | BUS_BUSY without START even after the guard; require STOP or documented all-master quiescence, not USB reset alone |
 | At 100 kHz with a 5 us fixture bus-free time, observe STOP at 0 and again at 55 us | Restart qualification at the boundary; no START before 110 us. A competing START just before acquisition yields BUS_BUSY |
 | Use confirmed single-master wiring with bit 3 clear or set, then unknown wiring with bit 3 clear | Timed startup permitted in the former; refuse locally in the latter and reject injected requests with BUS_BUSY |
@@ -107,12 +110,12 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Read I²C Feature `0x10` during assembly, execution and pending Input; attempt SET_REPORT | Static bytes stay identical; bytes 14–15 and 48 reflect one instant, before or after any concurrent transition. Do not wait for the bus or disturb deadlines, ID history or pending result; reject the write |
 | Verify I²C descriptor with 19-byte Output and 20-byte Input, then remove Feature `0x10` | `config-asymmetric-report-sizes` works with fixed 64-byte INFO; missing Feature fails discovery without command fallback |
 | Explicit ten-bit probe of `0x2ab` on `i2c1` | `S F4 ACK AB ACK P`, no data; discovery never issues probes |
-| While the write executes, start draining Input and submit SYNC; stall delivery of the write result | That SYNC is discarded; after the write result drains, the host's fresh SYNC attempt with a new ID and token is echoed; I²C 1 and SPI continue with unchanged ID history and deadlines |
-| Send only the first Output of `combined-register-read`, then both `i2c-sync` Outputs before expiry at report size 19 | Discard the incomplete transfer without reply or bus access; echo only the complete token |
-| Queue an old fragmented SYNC reply with the same ID and a different token before the new echo | Ignore the stale result; require a Feature read started after the exact echo before resuming transfers |
-| Fail cleanup, lose the echo, fail clock verification or lack ordered host cancellation | Channel remains isolated; no automatic reset or transfer replay; siblings remain usable |
-| Attempt SYNC on SPI after uncertain completion | Host must not attempt this; SPI still requires coordinated reset or disconnect. `i2c-sync-on-spi` tests rejection on an idle SPI decoder |
-| Prevent old Input draining, block OUT until the SYNC deadline, or make old host I/O impossible to fence | Recovery fails locally and that channel stays quarantined; no silent success or automatic device reset; sibling channels remain usable |
+| While the write executes or its result is undelivered, write `i2c-reset` | Reset is accepted: abort with STOP if still in control, no Input for ID 5, ID history empty, clock unchanged; I²C 1 and SPI continue with unchanged ID history and deadlines |
+| Send only the first Output of `combined-register-read`, then write `i2c-reset` before expiry | Discard the incomplete request without reply or bus access |
+| Queue an old reply in host buffers before the reset completes, or a Feature read started before it | Discard both; require a Feature read started after the reset before resuming transfers |
+| Fail cleanup or clock verification during reset, or lack ordered host cancellation | Channel remains isolated; no automatic USB reset or transfer replay; siblings remain usable |
+| Send retired command `0x14` (`retired-i2c-sync`) on I²C; write `i2c-reset` variants from `feature_writes` | UNKNOWN_COMMAND with no bus call; only the exact reset write is accepted; others stall and change nothing. SPI recovery still requires coordinated reset or disconnect |
+| Prevent old Input draining or make old host Output impossible to cancel and join before the reset | Recovery fails locally and that channel stays out of use; no silent success or automatic USB reset; sibling channels remain usable |
 | Reset during execution, then deliver a late driver completion | No stale Input; selects inactive, old sessions invalidated, ID history empty |
 | Truncate the SPI INFO bitmap or set bit 7, or return a `channel_id` that differs from the report ID | Host rejects discovery before transfer |
 | Set a count above 16 or both counts to zero; truncate the report; set a reserved byte | Host rejects the Device Identity report before using any channel |
@@ -142,12 +145,12 @@ Verify Feature report GET_REPORT support and report-ID normalization with
 hidapi and HidSharp on each OS, including SET_REPORT rejection. Verify
 routing by report ID, including two same-family channels, interleaved Input,
 interrupt OUT delivery, asymmetric sizes, reset coordination and overlapping
-controller traces. Exercise SYNC during busy channels with concurrent Input draining
-and stale replies on each backend; verify clock changes on a logic analyser.
+controller traces. Exercise channel reset during busy channels with pending
+Input and stale replies on each backend; verify clock changes on a logic analyser.
 Record report counts, round-trip latency and sustained
 payload rate separately at each tested polling interval.
 For the framing benchmark, count reports for 1, 39, 40 and 258 write bytes
 and 1, 45, 46 and 256 read bytes at the baseline and alternate sizes.
 Compare fixed and alternating clocks, counting SET_CONFIG separately.
-Measure recovery with pending Input and sibling traffic, not only idle SYNC.
+Measure recovery with pending Input and sibling traffic, not only an idle reset.
 Report untested combinations as untested, never as passing software tests.

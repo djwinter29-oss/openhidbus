@@ -38,8 +38,7 @@ uses report ID `0x10 + i` and SPI channel `i` uses `0x30 + i` for Output,
 Input and, on I²C, the INFO Feature report, replacing report IDs
 `0x01`/`0x02`/`0x03`. I²C INFO byte 1 now repeats the report ID. All
 channels share `R_out`, `R_in` and one endpoint pair; a busy channel's
-Output reports are discarded instead of backpressured, so a SYNC sent
-during earlier work may need a fresh attempt. Per-channel INFO does not
+Output reports are discarded instead of backpressured. Per-channel INFO does not
 repeat adapter identity or firmware version. Update both peers and fixtures
 together; the `(0,0)` marker does not distinguish these discovery changes.
 
@@ -62,6 +61,13 @@ index. The six-byte transfer prefix uses a new opcode `0x15` so an older
 now request an optional explicit probe. Upgrade hosts, firmware and vectors
 together; never guess layouts or retry old commands. SPI and HID framing
 are unchanged.
+
+I2C_SYNC (`0x14`) and its token are removed; `0x14` now returns
+UNKNOWN_COMMAND. I²C recovery is a channel reset written to offset 10 of the
+channel's INFO Feature report: it aborts and discards work, clears ID
+history and keeps the clock. Hosts reset after acquiring ownership, after
+unknown completion and to clear inhibition. Update hosts, firmware and
+vectors together.
 
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor

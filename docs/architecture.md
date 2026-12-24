@@ -95,9 +95,9 @@ cannot preserve repeated START must not advertise combined transfers.
 Defer at most one validated operation per channel outside USB callbacks.
 Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as recovery:
-[I²C SYNC](../spec/openhidbus-protocol.md#i2c_sync-0x14) orders recovery
-on just that interface. Drain Input concurrently with the SYNC write so
-an unread result cannot block recovery. SPI still requires the
+an [I²C channel reset](../spec/openhidbus-protocol.md#i²c-channel-reset)
+recovers just that channel; discard its Input reports received before the
+reset completes. SPI still requires the
 [adapter reset barrier](../spec/openhidbus-protocol.md#ownership-timing-and-recovery).
 
 ## Portability boundaries

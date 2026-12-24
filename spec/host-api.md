@@ -30,12 +30,12 @@ Require monitored acquisition for shared or unknown topology; never infer
 single-master wiring from a feature bit or an exclusive open.
 After uncertain completion, invalidate the affected session. Treat unknown
 prior I²C ownership as unclean, even after a successful exclusive open. Use
-[I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) followed by a fresh INFO Feature read on that
-channel without disturbing sibling sessions. For SPI follow the
+an [I²C channel reset](openhidbus-protocol.md#i²c-channel-reset) followed by a fresh INFO Feature
+read on that channel without disturbing sibling sessions. For SPI follow the
 [reset rules](openhidbus-protocol.md#ownership-timing-and-recovery).
 An actual adapter reset invalidates sibling sessions too.
-After a verified clean handoff, handle a confirmed duplicate ID on the
-first new I²C command as specified in the
+On SPI, handle a confirmed duplicate ID on a new owner's first command
+as specified in the
 [ownership rules](openhidbus-protocol.md#ownership-timing-and-recovery);
 never apply that exception to a lost or uncertain result.
 

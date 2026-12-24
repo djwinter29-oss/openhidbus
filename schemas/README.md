@@ -14,6 +14,10 @@ resolve discrepancies before accepting new fixtures.
   and the channel report ID (`0x10` for `i2c`, `0x11` for `i2c1`) for
   I²C INFO. Negative reports are malformed host inputs; do not generate
   them as valid device reports.
+* `feature_writes`: independent I²C Feature `SET_REPORT` data for a
+  channel reset or clock write. Each has `fixture` (`i2c`), `report`
+  (64 bytes, hexadecimal, including ID) and `expected` (`accept` or
+  `reject`); a device stalls rejected writes and changes nothing.
 * `cases`: independent channel exchanges on `i2c`, `spi`, `i2c1` or `spi1`
   (report IDs `0x10`, `0x30`, `0x11` and `0x31`), each starting idle with
   no previous ID on that channel.
