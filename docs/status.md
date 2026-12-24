@@ -13,11 +13,29 @@ deferral before a stable release.
 ## Version and release policy
 
 Development design changes do not receive incremental protocol version
-numbers. The current design and seed vectors use wire major/minor `(0,0)`;
-that fixed marker is not a release version and does not distinguish
-incompatible edits. Development implementations and vectors from different
-repository revisions are not guaranteed to interoperate. Use matching
-revisions when testing.
+numbers. `(0,0)` appears in this history only as a historical marker for
+development revisions; it is not an assigned release version and does not
+distinguish incompatible edits. Development implementations and vectors
+from different repository revisions are not guaranteed to interoperate.
+Use matching revisions when testing.
+
+The current draft is **OHBP 0.1**, identified in the Device Identity
+report by `protocol_major = 0` and `protocol_minor = 1`. Conformance
+corpora MUST record their represented wire version; an implementation
+passes 0.1 vectors only if it implements that exact draft, not merely
+because it shares an earlier `(0,0)` historical marker. No stable release
+exists until this protocol is frozen and its independent implementation
+evidence is recorded.
+
+The current 0.1 draft uses a five-byte transaction ID: `seq` followed by
+a 32-bit `reset_epoch` that increments without wrapping. Both channel INFO
+layouts also carry descriptor-derived `report_size`, and data report
+headers use the resulting 51-byte I²C and 53-byte SPI payloads at
+`R_i = 64`. Per-channel report sizes remain firmware-selected from the
+family-specific bounds up to 1023 bytes. If any report exceeds 64 bytes,
+no report on that adapter may be a multiple of 64. All peers, examples and fixtures
+must use this layout; the earlier historical layout entries below are not
+current encodings.
 
 The current discovery layout replaces the earlier 21-byte INFO and
 separate CAPS/SPEED queries. Command `0x02` (formerly GET_CONFIG) is
@@ -141,10 +159,7 @@ multi-master acquisition (feature bit 3) and `line_state` are removed:
 reserved, and a `topology` 0 channel rejects every request with
 UNSUPPORTED. Diagnostics shrink to `transactions` (offset 24), `faults`
 (28) and `resets` (32); offsets 36..62 are reserved in both families.
-These features are listed as [open questions](open-questions.md). The
-C# codec (`I2cInfo`), the shared vectors and their Python checks still
-implement the earlier layout and must be updated before they count as
-evidence for this draft.
+These features are listed as [open questions](open-questions.md).
 
 A following review made `topology` 0 reserved: a 0.1 device never
 exposes a shared or unknown I²C bus as a channel, and hosts reject INFO
@@ -170,8 +185,7 @@ is checked even for invalid directions. Request-processing steps shift by
 one. The wire examples, the shared data-report vectors, the Python
 models and the C# codec (`I2cTransfer`, `SpiExchange`, `TransactionId`)
 implement the new IDs, STALE_EPOCH, the commands `0x20`/`0x40` and the
-SPI directions and payload. Their INFO handling still lags as described
-above.
+SPI directions and payload.
 
 USB lifecycle events are now separated at `(0,0)`. On a USB reset or
 `SET_CONFIGURATION`, the device aborts safely as soon as it sees the
@@ -195,7 +209,7 @@ replaced by one 32-bit `clock_hz` at bytes 12..15. It is written as a
 ceiling in Hz and read back as the committed rate. `min_hz` now includes
 the execution budget, so the only rejected ceilings are zero and those
 below `min_hz`. The SPI vectors, the Python model and the C# `SpiInfo`
-follow this change; their handling of `min_hz` and `max_hz` still lags.
+follow this change.
 
 SPI INFO bytes 8..9 are now permanently unassigned, so the I²C
 `clock_khz` offset never takes a second meaning. Requests that return
@@ -203,9 +217,33 @@ STALE_EPOCH or DUPLICATE also become the last completed ID, as the rule
 "whatever its status" already implied. Neither change alters an existing
 encoding.
 
+The I²C clock now matches SPI at `(0,0)`: one 32-bit `clock_hz` at INFO
+bytes 12..15, written exactly (1..1000000 Hz) and read back. I²C bytes
+8..9 are reserved, and `std_clocks`, `topology` and `stretch_ms` move to
+16, 17 and 18..19, with 20..23 reserved. The `resets` counter is dropped
+because `reset_epoch` already counts channel resets, so diagnostics are
+`transactions` (24) and `faults` (28) and bytes 32..62 are reserved. The
+I²C execution budget now counts START, repeated START and STOP and uses
+64-bit arithmetic, and the stretch tolerance is named. The C# codecs
+(`I2cInfo`, `SpiInfo`), the shared vectors and the Python models now
+implement the current INFO layouts, Feature writes, `min_hz`/`max_hz`
+and single-master acquisition, and all pass. These are fakes and
+vectors, not hardware evidence.
+
 The single-collection report descriptor has not been tested on Windows
 HID, Linux hidraw or macOS IOHIDManager. Freezing 0.1 waits on that
 check; see [open questions](open-questions.md).
+
+The latest 0.1 draft makes the end of every data transfer visible. On an
+adapter with any report above 64 bytes, no report size may be a multiple
+of 64, so 64 becomes 63 there and the maximum is 1023 instead of 1024.
+Zero bytes after a report are ignored, and a defined reset-and-flush
+sequence recovers from an abandoned Output. This replaces the earlier
+draft rule that disabled OUT until a new USB session. Report layouts are
+unchanged, and adapters using only 64-byte reports keep their sizes.
+Adapters with sizes such as 320, 512 or 1024 must change them. A Python
+model covers the framing rules; the Windows gate, USB stacks and hardware
+are untested.
 
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor

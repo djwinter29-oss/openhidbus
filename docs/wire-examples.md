@@ -55,19 +55,22 @@ poll INFO until the reset completes:
 
 ```text
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 00 00 00 00 a0 86 01 00 02 01 + 45 zeros
+20 02 00 20 00 20 00 e8 03 40 00 00 00 00 00 00 00
+a0 86 01 00 02 01 + 41 zeros
 SET_REPORT Feature 20:
 20 00 00 00 00 00 00 00 00 00 00 01 + 52 zeros
 GET_REPORT Feature 20:
-20 02 02 20 00 20 00 e8 03 00 00 00 00 a0 86 01 00 02 01 + 45 zeros
+20 02 02 20 00 20 00 e8 03 40 00 00 00 00 00 00 00
+a0 86 01 00 02 01 + 41 zeros
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 00 00 00 01 a0 86 01 00 02 01 + 45 zeros
+20 02 00 20 00 20 00 e8 03 40 00 00 01 00 00 00 00
+a0 86 01 00 02 01 + 41 zeros
 ```
 
 After the report ID `20`, the data bytes describe a channel supporting
 write-read and 32 bytes in each direction, with a one-second
-`operation_ms` (`e8 03`). Bytes 8–9 are reserved; `clock_hz` at offsets
-12–15 gives the current 100 kHz setting (`a0 86 01 00`, 100,000 Hz).
+`operation_ms` (`e8 03`). `report_size` is 64 (`40 00`); `clock_hz` at
+offsets 16–19 gives the current 100 kHz setting (`a0 86 01 00`, 100,000 Hz).
 `std_clocks` `02` guarantees 100 kHz,
 `topology` `01` is a single-master configuration, and `stretch_ms` is zero. The
 second read shows the reset in progress (`controller_state` 2); the third
@@ -78,12 +81,12 @@ are still zero. No clock write is needed.
 Each transaction ID is `seq` then `epoch`, as described in
 [choosing transaction IDs](../spec/openhidbus-host.md#choosing-transaction-ids).
 After the reset the confirmed epoch is 1, so the first transaction is
-`seq` 1, epoch 1 (`01 01`). It writes one register byte, issues a
+`seq` 1 followed by 32-bit epoch 1 (`01 01 00 00 00`). It writes one register byte, issues a
 repeated START and reads two bytes without releasing the bus:
 
 ```text
-OUT 21 | 01 01 20 50 00 01 00 02 00 | 10 + 53 zeros
-IN  21 | 01 01 00 50 00 01 00 02 00 | ab cd + 52 zeros
+OUT 21 | 01 01 00 00 00 20 50 00 01 00 02 00 | 10 + 50 zeros
+IN  21 | 01 01 00 00 00 00 50 00 01 00 02 00 | ab cd + 49 zeros
 ```
 
 The controller sends `a0 10` on the bus (address `0x50` with R/W 0, then
@@ -99,8 +102,8 @@ back to confirm:
 
 ```text
 SET_REPORT Feature 20:
-20 00 00 00 00 00 00 00 00 00 00 00 00 80 1a 06 00 + 47 zeros
-GET_REPORT Feature 20: clock_hz at offset 12 reads 80 1a 06 00
+20 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 1a 06 + 44 zeros
+GET_REPORT Feature 20: clock_hz at offset 16 reads 80 1a 06 00
 ```
 
 ## Discover SPI 1
@@ -110,14 +113,15 @@ generated.
 
 ```text
 GET_REPORT Feature 42:
-42 f1 00 20 00 02 02 e8 03 00 00 00 00 80 84 1e 00 20 a1 07 00 00 12 7a 00 + 39 zeros
+42 f1 00 20 00 02 02 e8 03 40 00 00 00 00 00 00 00
+80 84 1e 00 20 a1 07 00 00 12 7a 00 + 36 zeros
 ```
 
 * `features` `f1`: LSB first is available and modes 0 to 3 are
   advertised.
 * `controller_state` `00`, `max_exchange` 32 (`20 00`), two selects
   (`02`), and `cs_high` `02`: CS 0 is active-low and CS 1 active-high.
-* `operation_ms` 1000 (`e8 03`), reserved bytes 8..9, `reset` and
+* `operation_ms` 1000 (`e8 03`), `report_size` 64 (`40 00`), `reset` and
   `reset_epoch` 0, `clock_hz` 2,000,000 (`80 84 1e 00`), `min_hz`
   500,000 (`20 a1 07 00`) and `max_hz` 8,000,000 (`00 12 7a 00`).
 
@@ -132,9 +136,10 @@ On a controller that can produce 1 MHz and 2 MHz the device commits
 
 ```text
 SET_REPORT Feature 42:
-42 00 00 00 00 00 00 00 00 00 00 00 00 60 e3 16 00 + 47 zeros
+42 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 60 e3 16 + 44 zeros
 GET_REPORT Feature 42:
-42 f1 00 20 00 02 02 e8 03 00 00 00 01 40 42 0f 00 20 a1 07 00 00 12 7a 00 + 39 zeros
+42 f1 00 20 00 02 02 e8 03 40 00 00 01 00 00 00 00
+40 42 0f 00 20 a1 07 00 00 12 7a 00 + 36 zeros
 ```
 
 The write carries `clock_hz` 1,500,000 (`60 e3 16 00`); the read-back
@@ -143,13 +148,14 @@ reset after discovery.
 
 ## Exchange two bytes on SPI 1, CS 1
 
-The reset confirmed epoch 1, so use `seq` 1, epoch 1 (`01 01`), flags `3f` (mode 3, LSB first, active-high, TX and
+The reset confirmed epoch 1, so use `seq` 1 followed by 32-bit epoch 1
+(`01 01 00 00 00`), flags `3f` (mode 3, LSB first, active-high, TX and
 RX), CS 1 and two data bytes. The response echoes `flags` and `cs` and
 contains `00 ef` in receive order.
 
 ```text
-OUT 43 | 01 01 40 3f 01 02 00 | 9f 00 + 54 zeros
-IN  43 | 01 01 00 3f 01 02 00 | 00 ef + 54 zeros
+OUT 43 | 01 01 00 00 00 40 3f 01 02 00 | 9f 00 + 51 zeros
+IN  43 | 01 01 00 00 00 00 3f 01 02 00 | 00 ef + 51 zeros
 ```
 
 To use CS 0 instead, keep report `0x43` and change `cs` and the expected
@@ -162,8 +168,8 @@ exchange (`seq` 3, flags `2f`, RX only) carries exactly one fill byte,
 `12 34`; every byte after the fill byte is zero padding:
 
 ```text
-OUT 43 | 02 01 40 1f 01 01 00 | 06 + 55 zeros
-IN  43 | 02 01 00 1f 01 01 00 | + 56 zeros
-OUT 43 | 03 01 40 2f 01 02 00 | ff + 55 zeros
-IN  43 | 03 01 00 2f 01 02 00 | 12 34 + 54 zeros
+OUT 43 | 02 01 00 00 00 40 1f 01 01 00 | 06 + 52 zeros
+IN  43 | 02 01 00 00 00 00 1f 01 01 00 | + 53 zeros
+OUT 43 | 03 01 00 00 00 40 2f 01 02 00 | ff + 52 zeros
+IN  43 | 03 01 00 00 00 00 2f 01 02 00 | 12 34 + 51 zeros
 ```

@@ -9,7 +9,8 @@ public sealed record SpiInfo(
     int CsCount,
     byte CsHigh,
     int OperationMs,
-    byte ResetEpoch,
+    int ReportSize,
+    uint ResetEpoch,
     uint ClockHz,
     uint MinHz,
     uint MaxHz,
@@ -36,17 +37,23 @@ public sealed record SpiInfo(
         else
         {
             Wire.Require((features & ~KnownFeatures) == 0, "Reserved features bit set");
-            Wire.Require(Wire.AllZero(d[8..10]) && Wire.AllZero(d[32..]), "Nonzero reserved bytes");
+            Wire.Require(Wire.AllZero(d[15..16]) && Wire.AllZero(d[28..40])
+                && Wire.AllZero(d[48..]), "Nonzero reserved bytes");
         }
         Wire.Require((features & 0xf0) != 0, "No SPI mode advertised");
         Wire.Require(d[1] <= 2, $"Unknown controller_state {d[1]}");
         int maxExchange = Wire.U16(d, 2), csCount = d[4];
-        Wire.Require(maxExchange > 0 && maxExchange <= Math.Min(rOut, rIn) - 8,
-            "max_exchange outside 1..min(R_out, R_in)-8");
+        int reportSize = Wire.U16(d, 8);
+        Wire.Require(rOut == rIn && reportSize == rOut && reportSize is >= 12 and <= 1023,
+            "Descriptor and INFO R_i differ or are outside 12..1023");
+        Wire.Require(reportSize <= 64 || reportSize % 64 != 0,
+            "R_i above 64 is a multiple of 64");
+        Wire.Require(maxExchange > 0 && maxExchange <= reportSize - 11,
+            "max_exchange outside 1..R_i-11");
         Wire.Require(csCount is >= 1 and <= 8, "cs_count outside 1..8");
         Wire.Require(d[5] >> csCount == 0, "cs_high bit at or above cs_count");
         int operationMs = Wire.U16(d, 6);
-        uint clock = Wire.U32(d, 12), minHz = Wire.U32(d, 16), maxHz = Wire.U32(d, 20);
+        uint clock = Wire.U32(d, 16), minHz = Wire.U32(d, 20), maxHz = Wire.U32(d, 24);
         Wire.Require(operationMs > 0, "operation_ms is zero");
         Wire.Require(d[10] == 0, "reset reads nonzero");
         Wire.Require(minHz > 0 && minHz <= clock && clock <= maxHz,
@@ -54,7 +61,8 @@ public sealed record SpiInfo(
         Wire.Require((long)operationMs * minHz >= 8000L * maxExchange,
             "Execution budget impossible at min_hz");
         return new SpiInfo(reportId, features, (ControllerState)d[1], maxExchange, csCount,
-            d[5], operationMs, d[11], clock, minHz, maxHz, ChannelDiagnostics.Read(d));
+            d[5], operationMs, reportSize, Wire.U32(d, 11), clock, minHz, maxHz,
+            ChannelDiagnostics.Read(d));
     }
 
     /// <summary>
@@ -66,7 +74,7 @@ public sealed record SpiInfo(
         if (!ChannelWrite.TryRead(report, ReportId, out uint clock, out byte reset))
             return false;
         if (reset != 0)
-            return reset == 1;
+            return reset == 1 && ResetEpoch != uint.MaxValue;
         return clock >= MinHz && State == ControllerState.Operational;
     }
 }

@@ -37,8 +37,8 @@ cannot reorder with a transfer on the shared interrupt endpoints.
 
 Trade-offs of the single interface: the report ID alone names a channel, so
 there is no interface-to-channel mapping to resolve, and an adapter needs
-only two interrupt endpoints for up to 16 channels per family. All channels
-share one Output size, one Input size and one endpoint pair, so the device
+only two interrupt endpoints for up to 16 channels per family. Each channel
+selects its paired Output and Input size; all channels share one endpoint pair, so the device
 must keep the OUT endpoint serviceable while any channel is busy and
 discards Output reports for a busy channel rather than backpressuring them.
 An exclusive OS open claims the whole adapter; per-channel ownership between
@@ -73,22 +73,23 @@ reissue the command: even a read can consume a FIFO entry.
 | Choice | Trade-off |
 | --- | --- |
 | Channel configuration | One clock per channel, written through the INFO Feature report, avoids redundant clock changes; alternating target speeds add one control transfer. SPI keeps mode, bit order and select inline but its clock is a channel ceiling |
-| One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels share report sizes and endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
+| One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels choose sizes independently but share endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
 | One INFO Feature report per channel | Fixed-size discovery bounds storage, and the same report carries the clock, reset and state for both families; SPI advertises its committed rate and bounds in Hz, not a rate list |
 | One request per channel | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |
 
-The flat I²C data report spends 10 bytes, including the report ID and a
-two-byte target address, before the data; the SPI report spends 8. At the
-64-byte baseline one report carries up to 54 I²C write or read bytes, or a
-56-byte SPI exchange.
+The flat I²C data report spends 13 bytes, including the report ID and a
+two-byte target address, before the data; the SPI report spends 11. At the
+64-byte baseline one report carries up to 51 I²C write or read bytes, or a
+53-byte SPI exchange.
 There is no fragmentation: a larger transfer needs larger reports, not more
 of them, and it cannot remove the request/response round trip for small
 operations. The channel reset is a Feature write on the control endpoint;
-it does not fence interrupt traffic by itself, so the device discards
-buffered Output and the host drains queued Input around it.
+it does not fence interrupt traffic by itself. The host stops earlier
+Output, clears an unfinished multi-packet Output with a reset and a flush,
+and drains stale Input around reset.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space

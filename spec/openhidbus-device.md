@@ -26,7 +26,7 @@ operating system; no section depends on a particular controller.
 5. [Scheduling independent channels](#scheduling-independent-channels)
 6. [Diagnostic counters](#diagnostic-counters)
 7. [Report transfers](#report-transfers)
-7. [Device conformance](#device-conformance)
+8. [Device conformance](#device-conformance)
 
 Informative implementation techniques, such as a shared I²C payload
 buffer, are in the [device implementation guide](../docs/device/implementation-guide.md).
@@ -212,13 +212,17 @@ the controller, bounded as in
 the accepted reset write that started it; a joining reset never
 extends it. It never waits for USB. Publish the new `reset_epoch`
 as soon as that work finishes, in one atomic update with the resulting
-`controller_state`.
+`controller_state`. At `0xffffffff`, stall a further reset before changing
+channel state: this value never wraps and requires a new USB session or
+adapter power cycle.
 
-**Old Input reports.** Withdraw this channel's queued Input reports
-where the USB stack allows it, and arm no new one for work accepted
-before the reset. A report already armed on the IN endpoint that cannot
-be withdrawn is simply left to be delivered: the host discards it by the
-old `epoch` in its `id`. Never delay publication, or another channel, to wait for it.
+**Old Input reports.** Withdraw this channel's not-yet-started Input
+reports where the USB stack allows it, and arm no new one for work accepted
+before the reset. A report already started finishes without interleaving;
+a report that cannot be withdrawn may be delivered and discarded by the
+host using its old `epoch`. Its completion MUST NOT release a later
+generation's response state. Never delay epoch publication or sibling bus
+execution to wait for it.
 
 **Expected trace.** Channel A has an old response armed on the IN
 endpoint when the host stops reading Input reports; the host then resets
@@ -242,18 +246,20 @@ states what the device guarantees; this section adds how to schedule it.
   report or reset on one channel MUST NOT delay another
   channel's bus execution or result-ready time.
 * The interrupt IN endpoint is shared, so delivery of a ready result
-  depends on host polling. Arbitrate ready Input reports fairly, for
-  example round-robin by channel, so that once polling resumes every
-  ready report is transmitted after a bounded number of other reports.
+  depends on host polling. Arbitrate ready Input reports fairly: once a
+  channel is ready, no other channel is selected more than once before
+  it. An already-started report completes before another selection.
 * Sharing CPU, memory or DMA between channels is permitted if scheduling
   meets every advertised deadline under concurrent load.
 * **Delivery before the next request.** Recognise delivery of a
   channel's response before handling an Output report that the USB host
   sent after receiving it. Where the USB stack can report a new OUT
   transfer before the completion of an earlier IN transfer, first
-  process any pending IN completion for the channel, for example by
-  checking the IN endpoint status, and discard the report as arriving
-  during Respond only if the response is still undelivered.
+  process any IN completion the controller has already recorded, for
+  example by checking the IN endpoint status, as
+  [request acceptance](openhidbus-protocol.md#request-acceptance)
+  requires. Discard the report as arriving during Respond only if the
+  response is still undelivered.
 * The [abort cutoff](openhidbus-protocol.md#deadlines) is not a wire
   field. Fixtures MUST exercise the `operation_ms` boundary rather than
   assume a universal percentage or fixed reserve.
@@ -279,12 +285,19 @@ defines what each counter means; this section adds how to keep them.
 
 ## Report transfers
 
-A data report larger than `wMaxPacketSize` arrives in several packets,
-which the USB stack assembles; OHBP sees only the complete report.
-When choosing `R` above `wMaxPacketSize`, prefer a value that is not a
-multiple of it: the final short packet then ends each transfer, and the
-firmware needs no zero-length-packet handling. This is advice, not a
-wire rule.
+[Report framing](openhidbus-protocol.md#report-framing) defines how a
+transfer ends and which transfers are discarded. To implement it:
+
+* Keep one Output assembly for the interface: the report ID, a byte count,
+  a flag for a nonzero byte beyond `R_i`, and a flag for a reset. Store
+  only the first `R_i` bytes.
+* Finish the assembly on a packet shorter than 64 bytes, or on every
+  nonempty packet if no report exceeds 64 bytes. The USB stack must
+  therefore expose the length of the last packet of each OUT transfer.
+* When a channel reset is accepted, and again when it completes, set the
+  reset flag if the unfinished assembly carries that channel's report ID.
+* Never finish or drop an assembly on a timer or on suspend. Drop it on
+  `CLEAR_FEATURE(ENDPOINT_HALT)` for OUT and at every USB session end.
 
 ## Device conformance
 
@@ -300,6 +313,7 @@ are separate evidence and never substitute for vectors.
 | `DEV-I2C-ERR` | [Bus errors](#bus-errors) | Each row with its status, progress counts and STOP behaviour |
 | `DEV-SPI-MODE` | [Exchange](#exchange) | Pin traces for consecutive exchanges switching CPOL 0→1 and 1→0: every select inactive while settings change, SCK at the new idle level before select assertion, and exactly `8*n` clock cycles |
 | `DEV-SPI-ABT` | [SPI abort sequence](#spi-abort-sequence) | Every trace row for CPOL 0 and 1, at the abort cutoff and in a reset |
-| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; a joining reset neither restarting nor extending cleanup; repeated reset writes do not delay bus work |
+| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; a joining reset neither restarting nor extending cleanup; repeated reset writes do not delay bus work; pre-reset packets already in the OUT FIFO are drained and marked before epoch/state 0 publication, and packet arrivals during reset are discarded |
 | `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes; a request sent right after its predecessor's IN completion is never discarded, including when the OUT completion is reported first |
+| `DEV-SUSP` | [USB reset and disconnect](openhidbus-protocol.md#usb-reset-and-disconnect) | Suspend during execution on a device that cannot sustain it: STOP or select deassertion before power is reduced, and the held result delivered after resume; state lost in suspend always followed by a new USB session |
 | `DEV-DIAG` | [Diagnostic counters](#diagnostic-counters) | No torn or mutually inconsistent counters in INFO read concurrently with maximum-rate transfers on every channel; result-ready times unchanged with counting active; reset and fault cleanup times unchanged by counting |

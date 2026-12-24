@@ -3,7 +3,7 @@ namespace OpenHidBus.Protocol;
 /// <summary>I²C data report <c>0x21 + 2i</c> codec for I2C_TRANSFER.</summary>
 public static class I2cTransfer
 {
-    private const int Header = 10;
+    private const int Header = 13;
     private const ushort Unknown = 0xffff;
 
     /// <summary><c>address</c> bit 15: ten-bit address.</summary>
@@ -28,7 +28,7 @@ public static class I2cTransfer
     /// <paramref name="lastId"/> is the channel's last completed whole ID, or 0 for none.
     /// Steps that need live bus state are not modelled.
     /// </summary>
-    public static DeviceDecision Evaluate(I2cInfo info, ushort lastId, ReadOnlySpan<byte> output, int rOut = 64)
+    public static DeviceDecision Evaluate(I2cInfo info, ulong lastId, ReadOnlySpan<byte> output, int rOut = 64)
     {
         if (output.Length != rOut || output[0] != info.ReportId + 1)
             return DeviceDecision.Discard;
@@ -36,14 +36,14 @@ public static class I2cTransfer
             return DeviceDecision.Discard;
         if (TransactionId.Epoch(output) != info.ResetEpoch)
             return DeviceDecision.Respond(OhbpStatus.StaleEpoch);
-        if (Wire.U16(output, 1) == lastId)
+        if (TransactionId.Read(output) == lastId)
             return DeviceDecision.Respond(OhbpStatus.Duplicate);
-        byte cmd = output[3];
+        byte cmd = output[6];
         if (cmd != Commands.I2cTransfer)
             return DeviceDecision.Respond(OhbpStatus.UnknownCommand);
 
-        ushort address = Wire.U16(output, 4);
-        int w = Wire.U16(output, 6), r = Wire.U16(output, 8);
+        ushort address = Wire.U16(output, 7);
+        int w = Wire.U16(output, 9), r = Wire.U16(output, 11);
         var data = output[Header..];
         if ((address & ReservedAddressBits) != 0 || w > data.Length || !Wire.AllZero(data[w..]))
             return DeviceDecision.Respond(OhbpStatus.Malformed);
@@ -66,9 +66,9 @@ public static class I2cTransfer
     public static byte[] ErrorResponse(ReadOnlySpan<byte> request, OhbpStatus status, int rIn = 64)
     {
         var response = new byte[rIn];
-        request[..3].CopyTo(response);
-        response[3] = (byte)status;
-        request[4..6].CopyTo(response.AsSpan(4));
+        request[..6].CopyTo(response);
+        response[6] = (byte)status;
+        request[7..9].CopyTo(response.AsSpan(7));
         return response;
     }
 
@@ -80,13 +80,13 @@ public static class I2cTransfer
     {
         Wire.Require(response.Length == rIn, "Input report length is not R_in");
         Wire.Require(response[0] == request[0], "Response report ID differs");
-        Wire.Require(response[1..3].SequenceEqual(request[1..3]), "Response ID differs");
-        Wire.Require(response[4..6].SequenceEqual(request[4..6]), "Response address differs");
-        Wire.Require(Commands.IsKnownStatus(response[3]), $"Unknown status 0x{response[3]:x2}");
-        var status = (OhbpStatus)response[3];
+        Wire.Require(response[1..6].SequenceEqual(request[1..6]), "Response ID differs");
+        Wire.Require(response[7..9].SequenceEqual(request[7..9]), "Response address differs");
+        Wire.Require(Commands.IsKnownStatus(response[6]), $"Unknown status 0x{response[6]:x2}");
+        var status = (OhbpStatus)response[6];
 
-        int wc = Wire.U16(request, 6), r = Wire.U16(request, 8);
-        int wp = Wire.U16(response, 6), rp = Wire.U16(response, 8);
+        int wc = Wire.U16(request, 9), r = Wire.U16(request, 11);
+        int wp = Wire.U16(response, 9), rp = Wire.U16(response, 11);
         var body = response[Header..];
 
         if (status == OhbpStatus.Ok)
@@ -103,8 +103,12 @@ public static class I2cTransfer
         }
 
         bool wKnown = wp != Unknown, rKnown = rp != Unknown;
+        Wire.Require(wc == 0 ? wp == 0 : true, "Write progress present for a write-only count of zero");
+        Wire.Require(r == 0 ? rp == 0 : true, "Read progress present for a read count of zero");
         Wire.Require(!wKnown || wp <= wc, "Write progress out of range");
         Wire.Require(rKnown ? rp <= r : r > 0, "Read progress out of range");
+        Wire.Require(wc == 0 || r == 0 || wKnown && wp == wc || rp == 0,
+            "Read progress before an incomplete combined write");
         Wire.Require(!rKnown || rp == 0 || !wKnown || wp == wc, "Read progress before the write completed");
         switch (status)
         {

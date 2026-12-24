@@ -18,7 +18,8 @@ SPI_CASES = {c["name"]: c for c in CORPUS["spi_cases"]}
 
 FIXTURES = {"spi": ("spi-info", 0x40), "spi1": ("spi1-info", 0x42)}
 # Rates each fixture controller can produce, highest first.
-PRODUCIBLE_HZ = {0x40: (1_000_000, 250_000), 0x42: (2_000_000, 1_000_000)}
+PRODUCIBLE_HZ = {0x40: (250_000, 1_000_000),
+                 0x42: (500_000, 1_000_000, 2_000_000, 8_000_000)}
 REPORT = 64
 DISCARD = "discard"
 EXECUTED = {0x00, 0x13, 0x14, 0x15}
@@ -60,40 +61,50 @@ def validate_spi_info(report: bytes, report_id: int, *,
     (max_exchange,) = struct.unpack_from("<H", d, 2)
     cs_count, cs_high = d[4], d[5]
     (operation_ms,) = struct.unpack_from("<H", d, 6)
-    reset, epoch = d[10], d[11]
-    (clock_hz,) = struct.unpack_from("<I", d, 12)
+    (data_report_size,) = struct.unpack_from("<H", d, 8)
+    reset = d[10]
+    (epoch,) = struct.unpack_from("<I", d, 11)
+    clock_hz, min_hz, max_hz = struct.unpack_from("<3I", d, 16)
+    transactions, faults = struct.unpack_from("<2I", d, 40)
     if newer_minor:
         features &= 0xF1
-    if (features & 0x0E or state > 2 or reset or any(d[8:10])
-            or (not newer_minor and any(d[16:]))):
+    if (features & 0x0E or state > 2 or reset
+            or data_report_size != REPORT
+            or (not newer_minor and any(d[15:16] + d[28:40] + d[48:]))):
         raise ValueError("reserved")
     if not features & 0xF0:
         raise ValueError("no mode")
-    if not 0 < max_exchange <= REPORT - 8:
+    if not 0 < max_exchange <= REPORT - 11:
         raise ValueError("limits")
     if not 1 <= cs_count <= 8 or cs_high >> cs_count:
         raise ValueError("selects")
-    if not operation_ms or not clock_hz:
+    if not operation_ms:
         raise ValueError("timing")
-    if operation_ms * clock_hz < 8000 * max_exchange:
+    if not 0 < min_hz <= clock_hz <= max_hz:
+        raise ValueError("clock range")
+    if operation_ms * min_hz < 8000 * max_exchange:
         raise ValueError("execution budget")
     return {
         "features": features, "state": state, "max_exchange": max_exchange,
         "cs_count": cs_count, "cs_high": cs_high, "operation_ms": operation_ms,
-        "epoch": epoch, "clock_hz": clock_hz,
+        "epoch": epoch, "clock_hz": clock_hz, "min_hz": min_hz, "max_hz": max_hz,
+        "transactions": transactions, "faults": faults,
     }
 
 
-def classify_feature_write(report: bytes, report_id: int) -> str:
+def classify_feature_write(report: bytes, report_id: int,
+                           info: dict | None = None) -> str:
     """Device-side shape check of an SPI Feature SET_REPORT: clock or reset."""
     if len(report) != REPORT or report[0] != report_id:
         raise ValueError("Feature write length or ID")
     data = report[1:]
-    clock = int.from_bytes(data[12:16], "little")
+    clock = int.from_bytes(data[16:20], "little")
     reset = data[10]
-    if (any(data[:10]) or data[11] or any(data[16:]) or reset > 1
+    if (any(data[:10]) or any(data[11:16]) or any(data[20:]) or reset > 1
             or bool(clock) == bool(reset)):
         raise ValueError("malformed Feature write")  # Includes reset 2.
+    if clock and info and clock < info["min_hz"]:
+        raise ValueError("stall: ceiling below min_hz")
     return "reset" if reset else "clock"
 
 
@@ -101,8 +112,8 @@ def check_request(report: bytes, info: dict, last_id: int | None):
     """Device processing order for an SPI Output report: status, DISCARD or None."""
     if len(report) != REPORT:
         return DISCARD
-    seq, epoch, cmd, flags, cs, count = struct.unpack_from("<BBBBBH", report, 1)
-    data = report[8:]
+    seq, epoch, cmd, flags, cs, count = struct.unpack_from("<BIBBBH", report, 1)
+    data = report[11:]
     if seq == 0 or info["state"] == 2:
         return DISCARD
     if epoch != info["epoch"]:
@@ -129,18 +140,18 @@ def check_request(report: bytes, info: dict, last_id: int | None):
 
 def check_response(request: bytes, response: bytes) -> int:
     """Host-side structural checks of a response to a validated SPI request."""
-    if len(response) != REPORT or response[:3] != request[:3]:
+    if len(response) != REPORT or response[:6] != request[:6]:
         raise ValueError("report ID or transaction ID")
-    if response[4:6] != request[4:6]:
+    if response[7:9] != request[7:9]:
         raise ValueError("flags or cs not echoed")
-    status = response[3]
-    (count,) = struct.unpack_from("<H", response, 6)
-    (requested,) = struct.unpack_from("<H", request, 6)
-    data = response[8:]
+    status = response[6]
+    (count,) = struct.unpack_from("<H", response, 9)
+    (requested,) = struct.unpack_from("<H", request, 9)
+    data = response[11:]
     if status not in KNOWN:
         raise ValueError("impossible SPI status")
     if status == 0x00:
-        received = count if request[4] & RX else 0
+        received = count if request[7] & RX else 0
         if count != requested or received > len(data) or any(data[received:]):
             raise ValueError("OK count, body or padding")
         return status
@@ -158,7 +169,7 @@ def build(report_id: int, seq: int, payload: bytes, flags: int = TX | RX,
           cs: int = 0, *, epoch: int = 0, count: int | None = None) -> bytes:
     """``payload`` is the TX bytes, or the single fill byte when TX is clear."""
     count = len(payload) if count is None else count
-    report = struct.pack("<BBBBBBH", report_id, seq, epoch, 0x40, flags, cs, count)
+    report = struct.pack("<BBIBBBH", report_id, seq, epoch, 0x40, flags, cs, count)
     return (report + payload).ljust(REPORT, b"\0")
 
 
@@ -194,22 +205,23 @@ class FakeSpiChannel:
         status = check_request(report, self.parsed, self.last_id)
         if status == DISCARD:
             return
-        self.last_id = int.from_bytes(report[1:3], "little")
-        header = report[:3]
+        if status not in (0x02, 0x08):
+            self.last_id = int.from_bytes(report[1:6], "little")
+        header = report[:6]
         if status is None:
-            count = int.from_bytes(report[6:8], "little")
-            flags = report[4]
-            tx = report[8:8 + count] if flags & TX else report[8:9] * count
-            self.selected = report[5]
-            self.bus.append((report[5], flags, tx))
+            count = int.from_bytes(report[9:11], "little")
+            flags = report[7]
+            tx = report[11:11 + count] if flags & TX else report[11:12] * count
+            self.selected = report[8]
+            self.bus.append((report[8], flags, tx))
             if hold:
                 self.executing = header
                 return
             self.selected = None
             received = bytes(range(0xA0, 0xA0 + count)) if flags & RX else b""
-            response = header + b"\x00" + report[4:8] + received
+            response = header + b"\x00" + report[7:11] + received
         else:
-            response = header + bytes([status]) + report[4:6]
+            response = header + bytes([status]) + report[7:9]
         self.in_queue.append(response.ljust(REPORT, b"\0"))
 
     def deliver(self) -> bytes | None:
@@ -218,17 +230,15 @@ class FakeSpiChannel:
     def write_clock(self, ceiling_hz: int) -> None:
         report = bytearray(REPORT)
         report[0] = self.report_id
-        report[13:17] = ceiling_hz.to_bytes(4, "little")
-        classify_feature_write(bytes(report), self.report_id)
+        report[17:21] = ceiling_hz.to_bytes(4, "little")
         info = self.parsed
+        classify_feature_write(bytes(report), self.report_id, info)
         if not self.idle() or info["state"] != 0:
             raise ValueError("stall: channel not Idle and operational")
         committable = [hz for hz in PRODUCIBLE_HZ[self.report_id]
-                       if info["operation_ms"] * hz >= 8000 * info["max_exchange"]]
+                       if info["min_hz"] <= hz <= info["max_hz"]]
         rates = [hz for hz in committable if hz <= ceiling_hz]
-        if not rates:
-            raise ValueError("stall: ceiling below min_hz")
-        self.report[13:17] = max(rates).to_bytes(4, "little")
+        self.report[17:21] = max(rates).to_bytes(4, "little")
 
     def write_reset(self, value: int = 1) -> None:
         report = bytearray(REPORT)
@@ -247,7 +257,10 @@ class FakeSpiChannel:
         self.in_queue.clear()
         self.last_id = None
         self.report[2] = 0 if self.cleanup_ok else 1
-        self.report[12] = (self.report[12] + 1) % 256
+        epoch = int.from_bytes(self.report[12:16], "little") + 1
+        if epoch > 0xFFFFFFFF:
+            raise AssertionError("epoch exhausted")
+        self.report[12:16] = epoch.to_bytes(4, "little")
         self.resetting = False
         return True
 
@@ -283,20 +296,24 @@ class SpiVectors(unittest.TestCase):
 
     def test_info_wire_example(self):
         info = validate_spi_info(SPI_FEATURES["spi1-info"], 0x42)
-        self.assertEqual((info["features"], info["cs_high"], info["clock_hz"]),
-                         (0xF1, 0x02, 2_000_000))
+        self.assertEqual(
+            (info["features"], info["cs_high"], info["clock_hz"], info["min_hz"],
+             info["max_hz"]), (0xF1, 0x02, 2_000_000, 500_000, 8_000_000))
 
     def test_feature_writes(self):
         for name, case in FEATURE_WRITES.items():
             with self.subTest(name=name):
                 report_id = FIXTURES[case["fixture"]][1]
                 report = bytes.fromhex(case["report"])
+                info = validate_spi_info(
+                    SPI_FEATURES[case.get("info", FIXTURES[case["fixture"]][0])], report_id)
                 if case["expected"] == "accept":
                     expected = "reset" if report[11] else "clock"
-                    self.assertEqual(classify_feature_write(report, report_id), expected)
+                    self.assertEqual(classify_feature_write(report, report_id, info),
+                                     expected)
                 else:
                     with self.assertRaises(ValueError):
-                        classify_feature_write(report, report_id)
+                        classify_feature_write(report, report_id, info)
 
     def test_exchange_vectors(self):
         for name, case in SPI_CASES.items():
@@ -326,15 +343,15 @@ class SpiVectors(unittest.TestCase):
             return good[:index] + bytes([value]) + good[index + 1:]
 
         for label, response in (
-            ("flags", patched(4, 0x0B)),
-            ("cs", patched(5, 0x00)),
-            ("short count", patched(6, 0x01)),
-            ("BUS_BUSY", patched(3, 0x07)),
-            ("DATA_NACK", patched(3, 0x11)),
-            ("retired VERSION", patched(3, 0x02)),
-            ("retired FRAGMENT_TIMEOUT", patched(3, 0x09)),
-            ("progress beyond request", patched(3, 0x13)[:6] + b"\x03\x00"
-             + bytes(REPORT - 8)),
+            ("flags", patched(7, 0x0B)),
+            ("cs", patched(8, 0x00)),
+            ("short count", patched(9, 0x01)),
+            ("BUS_BUSY", patched(6, 0x07)),
+            ("DATA_NACK", patched(6, 0x11)),
+            ("retired VERSION", patched(6, 0x02)),
+            ("retired FRAGMENT_TIMEOUT", patched(6, 0x09)),
+            ("progress beyond request", patched(6, 0x13)[:9] + b"\x03\x00"
+             + bytes(REPORT - 11)),
             ("length", good[:-1]),
         ):
             with self.subTest(label=label), self.assertRaises(ValueError):
@@ -348,7 +365,7 @@ class SpiVectors(unittest.TestCase):
             ("spi-read-only", b"\x12\x34\x56", False),  # Beyond count.
         ):
             request = bytes.fromhex(SPI_CASES[name]["output"])
-            response = (request[:3] + b"\x00" + request[4:8] + body).ljust(REPORT, b"\0")
+            response = (request[:6] + b"\x00" + request[7:11] + body).ljust(REPORT, b"\0")
             with self.subTest(name=name, body=body.hex()):
                 if valid:
                     self.assertEqual(check_response(request, response), 0x00)
@@ -384,7 +401,7 @@ class SpiSequencing(unittest.TestCase):
         self.assertEqual(device.parsed["state"], 2)
         self.assertTrue(device.run_reset())
         info = device.parsed
-        self.assertEqual((info["state"], info["epoch"]), (0, (epoch + 1) % 256))
+        self.assertEqual((info["state"], info["epoch"]), (0, epoch + 1))
         return device
 
     def test_clock_ceiling_selects_highest_rate_not_above(self):
@@ -392,17 +409,17 @@ class SpiSequencing(unittest.TestCase):
         device.write_clock(1_500_000)
         self.assertEqual(bytes(device.report), SPI_FEATURES["spi1-info-after-set"])
         device.write_clock(0xFFFF_FFFF)  # No protocol ceiling: commits max_hz.
-        self.assertEqual(device.parsed["clock_hz"], 2_000_000)
+        self.assertEqual(device.parsed["clock_hz"], 8_000_000)
         with self.assertRaisesRegex(ValueError, "min_hz"):
-            device.write_clock(999_999)
-        self.assertEqual(device.parsed["clock_hz"], 2_000_000)  # Unchanged.
+            device.write_clock(499_999)
+        self.assertEqual(device.parsed["clock_hz"], 8_000_000)  # Unchanged.
 
     def test_clock_rejected_by_budget_or_state(self):
         device = self.ready("spi-info", 0x40)
-        device.report[7:9] = (1).to_bytes(2, "little")  # operation_ms 1
         with self.assertRaisesRegex(ValueError, "min_hz"):
-            device.write_clock(500_000)  # 1 ms at 250 kHz carries 31 bytes, not 32.
-        self.assertEqual(device.parsed["clock_hz"], 1_000_000)
+            device.write_clock(200_000)  # min_hz is 250 kHz.
+        device.write_clock(500_000)  # Between rates: commits 250 kHz.
+        self.assertEqual(device.parsed["clock_hz"], 250_000)
         device = self.ready("spi-info", 0x40)
         device.write_reset()
         with self.assertRaisesRegex(ValueError, "Idle"):
@@ -433,17 +450,17 @@ class SpiSequencing(unittest.TestCase):
         for expected in (0x00, 0x08):  # Immediate reuse is DUPLICATE.
             device.receive_output(old)
             device.dispatch()
-            self.assertEqual(device.deliver()[3], expected)
+            self.assertEqual(device.deliver()[6], expected)
         device.write_reset()
         device.run_reset()
         self.assertEqual(device.parsed["clock_hz"], 1_000_000)
         device.receive_output(old)
         device.dispatch()  # The old epoch is rejected before the ID history.
         self.assertEqual(device.deliver(), bytes.fromhex(
-            "43 09 01 02 3f 01").ljust(REPORT, b"\0"))
+            "43 09 01 00 00 00 02 3f 01 00 00").ljust(REPORT, b"\0"))
         device.receive_output(build(0x43, 1, b"\x9f", flags=0x3F, cs=1, epoch=2))
         device.dispatch()  # seq restarts at 1 in the new epoch.
-        self.assertEqual(device.deliver()[3], 0x00)
+        self.assertEqual(device.deliver()[6], 0x00)
         self.assertEqual(len(device.bus), 2)
 
     def test_directions_and_fill_byte(self):
@@ -460,7 +477,7 @@ class SpiSequencing(unittest.TestCase):
                 device.dispatch()
                 response = device.deliver()
                 self.assertEqual(check_response(request, response), 0x00)
-                self.assertEqual(response[8:8 + len(body) + 1], body + b"\0")
+                self.assertEqual(response[11:11 + len(body) + 1], body + b"\0")
                 self.assertEqual(device.bus[-1], (1, flags, tx))
 
     def test_failed_cleanup_leaves_channel_inhibited(self):
@@ -471,13 +488,13 @@ class SpiSequencing(unittest.TestCase):
         self.assertEqual(device.parsed["state"], 1)
         device.receive_output(build(0x43, 11, b"\x9f", flags=0x3F, cs=1, epoch=device.parsed["epoch"]))
         device.dispatch()
-        self.assertEqual((device.deliver()[3], device.selected), (0x0A, None))
+        self.assertEqual((device.deliver()[6], device.selected), (0x0A, None))
         with self.assertRaises(ValueError):
             device.write_clock(1_000_000)
 
     def test_largest_exchange_fits_baseline(self):
         info = validate_spi_info(SPI_FEATURES["spi-info-largest-exchange"], 0x40)
-        self.assertEqual(info["max_exchange"], REPORT - 8)
+        self.assertEqual(info["max_exchange"], REPORT - 11)
 
 
 if __name__ == "__main__":

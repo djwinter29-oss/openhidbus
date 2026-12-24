@@ -3,7 +3,7 @@ namespace OpenHidBus.Protocol;
 /// <summary>SPI data report <c>0x41 + 2i</c> codec for SPI_EXCHANGE.</summary>
 public static class SpiExchange
 {
-    private const int Header = 8;
+    private const int Header = 11;
     private const ushort Unknown = 0xffff;
 
     /// <summary><c>flags</c> bit 4: <c>data</c> carries the bytes to transmit.</summary>
@@ -19,7 +19,7 @@ public static class SpiExchange
     /// Applies the SPI request-processing table up to execution.
     /// <paramref name="lastId"/> is the channel's last completed whole ID, or 0 for none.
     /// </summary>
-    public static DeviceDecision Evaluate(SpiInfo info, ushort lastId, ReadOnlySpan<byte> output, int rOut = 64)
+    public static DeviceDecision Evaluate(SpiInfo info, ulong lastId, ReadOnlySpan<byte> output, int rOut = 64)
     {
         if (output.Length != rOut || output[0] != info.ReportId + 1)
             return DeviceDecision.Discard;
@@ -27,14 +27,14 @@ public static class SpiExchange
             return DeviceDecision.Discard;
         if (TransactionId.Epoch(output) != info.ResetEpoch)
             return DeviceDecision.Respond(OhbpStatus.StaleEpoch);
-        if (Wire.U16(output, 1) == lastId)
+        if (TransactionId.Read(output) == lastId)
             return DeviceDecision.Respond(OhbpStatus.Duplicate);
-        byte cmd = output[3];
+        byte cmd = output[6];
         if (cmd != Commands.SpiExchange)
             return DeviceDecision.Respond(OhbpStatus.UnknownCommand);
 
-        byte flags = output[4], cs = output[5];
-        int n = Wire.U16(output, 6);
+        byte flags = output[7], cs = output[8];
+        int n = Wire.U16(output, 9);
         var data = output[Header..];
         // The payload depends only on TX: n bytes, or one fill byte.
         bool tx = (flags & Transmit) != 0, rx = (flags & Receive) != 0;
@@ -59,10 +59,10 @@ public static class SpiExchange
     public static byte[] ErrorResponse(ReadOnlySpan<byte> request, OhbpStatus status, int rIn = 64)
     {
         var response = new byte[rIn];
-        request[..3].CopyTo(response);
-        response[3] = (byte)status;
-        response[4] = request[4];
-        response[5] = request[5];
+        request[..6].CopyTo(response);
+        response[6] = (byte)status;
+        response[7] = request[7];
+        response[8] = request[8];
         return response;
     }
 
@@ -74,19 +74,19 @@ public static class SpiExchange
     {
         Wire.Require(response.Length == rIn, "Input report length is not R_in");
         Wire.Require(response[0] == request[0], "Response report ID differs");
-        Wire.Require(response[1..3].SequenceEqual(request[1..3]), "Response ID differs");
-        Wire.Require(response[4] == request[4] && response[5] == request[5], "flags or cs not echoed");
-        Wire.Require(Commands.IsKnownStatus(response[3]), $"Unknown status 0x{response[3]:x2}");
-        var status = (OhbpStatus)response[3];
+        Wire.Require(response[1..6].SequenceEqual(request[1..6]), "Response ID differs");
+        Wire.Require(response[7] == request[7] && response[8] == request[8], "flags or cs not echoed");
+        Wire.Require(Commands.IsKnownStatus(response[6]), $"Unknown status 0x{response[6]:x2}");
+        var status = (OhbpStatus)response[6];
         Wire.Require(status is not (OhbpStatus.BusBusy or OhbpStatus.AddressNack
             or OhbpStatus.DataNack or OhbpStatus.ArbitrationLost), $"{status} is impossible on SPI");
 
-        int n = Wire.U16(request, 6), progress = Wire.U16(response, 6);
+        int n = Wire.U16(request, 9), progress = Wire.U16(response, 9);
         var body = response[Header..];
         if (status == OhbpStatus.Ok)
         {
             Wire.Require(progress == n, "OK count differs from the request");
-            int received = (request[4] & Receive) != 0 ? n : 0;
+            int received = (request[7] & Receive) != 0 ? n : 0;
             Wire.Require(received <= body.Length && Wire.AllZero(body[received..]),
                 received == 0 ? "OK without RX carries data" : "Nonzero padding after received data");
             return status;

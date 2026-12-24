@@ -4,10 +4,15 @@
   "title": "OHBP conformance vector corpus",
   "description": "Structure of the test interchange format only. The OHBP specification defines the wire format and takes precedence.",
   "type": "object",
-  "required": ["profile", "feature_cases", "feature_writes", "i2c_cases", "spi_cases"],
+  "required": ["profile", "wire_version", "feature_cases", "feature_writes", "i2c_cases", "spi_cases"],
   "additionalProperties": false,
   "properties": {
     "profile": {"type": "string", "minLength": 1},
+    "wire_version": {
+      "description": "The protocol major/minor represented by this corpus.",
+      "type": "string",
+      "pattern": "^([0-9]+)\\.([0-9]+)$"
+    },
     "feature_cases": {"type": "array", "items": {"$ref": "#/$defs/featureCase"}},
     "feature_writes": {"type": "array", "items": {"$ref": "#/$defs/featureWrite"}},
     "i2c_cases": {"type": "array", "items": {"$ref": "#/$defs/i2cCase"}},

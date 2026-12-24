@@ -106,7 +106,7 @@ public class ConformanceVectorTests
         var c = Case(section, name);
         var info = InfoReport(c);
         var output = Hex(Str(c, "output")!);
-        ushort lastId = c.TryGetProperty("last_id", out var l) ? l.GetUInt16() : (ushort)0;
+        ulong lastId = c.TryGetProperty("last_id", out var l) ? l.GetUInt64() : 0;
         var decision = isI2c
             ? I2cTransfer.Evaluate(I2cInfo.Parse(info, info[0]), lastId, output)
             : SpiExchange.Evaluate(SpiInfo.Parse(info, info[0]), lastId, output);

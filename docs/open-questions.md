@@ -11,18 +11,22 @@ interface identification scheme is decided in
 **Must be verified before freezing 0.1.** A failure here changes the
 wire, so it cannot wait for a later minor.
 
-* The [report descriptor](../spec/openhidbus-protocol.md#report-descriptor)
-  declares every report under one top-level Application collection. The
-  encoding is correct, but it is unverified that Windows HID
-  (`HidD_GetFeature`, `ReadFile`/`WriteFile`), Linux hidraw and macOS
-  IOHIDManager each expose all of its Feature, Output and Input reports
-  through one handle, by report ID, with Report Counts above 63. Test
-  the template with one I²C and one SPI channel, and with several
-  channels per family, on all three before freezing. If a platform
-  fails, the fallback, such as one collection per channel, is a wire
-  change.
+| Gate | Required evidence before freeze |
+| --- | --- |
+| HID descriptor binding | Windows HID (`HidD_GetFeature`, `ReadFile`/`WriteFile`), Linux hidraw and macOS IOHIDManager expose all Feature, Output and Input reports through one handle by report ID with Report Counts above 63 |
+| Multi-channel descriptor | The one-I²C/one-SPI template and a template with several channels per family behave as designed on all three OS families |
+| Independent review | A second implementation authored without copying the first codec's expectations passes the same wire vectors and negative cases |
+| USB and controller behavior | Firmware, USB captures, logic-analyser traces or another instrumented implementation confirm interrupt delivery, reset fencing and bus cleanup |
+| Windows mixed-size HIDClass | Pass the [Windows HIDClass gate](../spec/openhidbus-conformance.md#windows-hidclass-gate) with 63-, 271- and 1023-byte channels |
 
-The remaining questions fall into two groups and do not block 0.1.
+The [report descriptor](../spec/openhidbus-protocol.md#report-descriptor)
+declares every report under one top-level Application collection. The
+encoding is specified, but the platform evidence above is not yet
+available. If a platform fails, the fallback, such as one collection per
+channel, is a wire change and requires new vectors and version review.
+
+The remaining questions fall into two groups. Their status as freeze
+blockers is determined by the normative freeze gates in the protocol.
 
 **Needs evidence from real backends and controllers.** Answers may add
 normative host or device rules, or a fallback path.
@@ -30,7 +34,7 @@ normative host or device rules, or a fallback path.
 * Which host backends other than Linux hidraw deliver every Input report
   to multiple handles, and should a portable broker protocol share one
   adapter between processes?
-* Which report sizes up to 1024, including reports larger than the
+* Which report sizes up to 1023, including reports larger than the
   endpoint packet, and interrupt OUT paths work across actual host
   backends (hidraw, hidapi's libusb backend, Windows and macOS)? Which
   backends pass short or long Output writes to the device unchanged
@@ -45,8 +49,8 @@ normative host or device rules, or a fallback path.
 
 **Candidates for a later minor.** Each fits the
 [layout extension policy](../spec/openhidbus-protocol.md#layout-extension-policy) through feature bits,
-reserved `flags` bits or the reserved INFO bytes (I²C 16..23 and 36..62,
-SPI 36..62), so none blocks 0.1.
+reserved `flags` bits or the reserved INFO bytes (I²C 24..39 and 48..62,
+SPI 28..39 and 48..62, plus offset 15 in each), so none blocks 0.1.
 
 * Deferred from 0.1 to keep the profile small, in proposed priority
   order for 0.2:
@@ -68,8 +72,8 @@ SPI 36..62), so none blocks 0.1.
   history and a harder channel reset. Independent channels already run
   concurrently. Is there measured demand?
 
-* A transaction must fit one report (54 I²C write and read bytes at the
-  64-byte baseline, at most 1014 at `R` = 1024). Do adapters need a
+* A transaction must fit one report (51 I²C write and read bytes at the
+  64-byte baseline, at most 1010 at `R_i` = 1023). Do adapters need a
   multi-report I²C mode?
 * `std_clocks` guarantees only standard rates; other rates are learned by
   writing them. Is a maximum clock field needed for user interfaces?

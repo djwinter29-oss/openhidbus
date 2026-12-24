@@ -38,7 +38,7 @@ without a command, such as some ADCs, and spare the host from building
 dummy bytes. A command followed by a reply needs full duplex, because
 both must share one select interval. The bits save device buffering and
 host copying, not USB bandwidth: every request and response is still one
-report of `R` bytes.
+report of per-channel `R_i` bytes.
 
 ## Diagnostic counter width
 
@@ -49,14 +49,14 @@ can arrive, so periodic reading suffices. Byte, rejection and discard
 counters were left out to keep firmware small.
 Both counters are best-effort, so that no fault handler,
 reset or race between contexts ever has to do extra work, or take a
-lock, only to keep a statistic exact. A separate reset counter was
-dropped: `reset_epoch` already counts completed resets modulo 256, and a
-second, wider copy only added a consistency rule to check.
+lock, only to keep a statistic exact. A separate diagnostic reset counter
+was dropped: the 32-bit `reset_epoch` already counts completed resets for
+the current USB session and is part of transaction correlation.
 
 ## One clock field
 
 Both families carry the clock as `clock_hz`, a `u32` in Hz at INFO
-offset 12, and write it at the same offset. I²C commits it exactly and
+offset 16, and write it at the same offset. I²C commits it exactly and
 SPI treats it as a ceiling, but one unit, width and offset leave hosts
 and firmware one encoding and one 64-bit budget formula. Earlier drafts
 used a 16-bit kHz field for I²C, which could not express rates such as
@@ -81,19 +81,21 @@ reset by another client was invisible until something timed out.
 
 Every path that can leave a response in flight already ends in a channel
 reset, and every reset changes `reset_epoch`. Binding the epoch into the
-`id` (`seq` at offset 0, `epoch` at offset 1) turns that into a
+`id` (`seq` at offset 0, little-endian 32-bit `epoch` at offsets 1..4)
+turns that into a
 deterministic rule: a pre-reset report can never match a post-reset
 request, and a request carrying an epoch the device no longer holds is
 rejected with STALE_EPOCH before any bus effect, which exposes a foreign
-reset at once. The two bytes keep their positions, so the report layout
-is unchanged.
+reset at once.
 
 The cost is an 8-bit `seq` within an epoch. That is enough: a channel
 has one outstanding request, so `seq` only has to differ from its
-predecessor, which DUPLICATE checks. Residual exposures are a report
-surviving 256 resets, reports buffered across a USB reset (where the
-epoch restarts at 0 and backend evidence is still required) and two
-clients in one epoch, which single ownership already forbids.
+predecessor, which DUPLICATE checks. The epoch has 2^32 distinct values
+and does not wrap: at `0xffffffff`, reset requires a new USB session or
+adapter power cycle. Residual exposures are reports buffered across a
+USB reset (where the epoch restarts at 0 and backend evidence is still
+required) and two clients in one epoch, which single ownership already
+forbids.
 
 ## Discarding busy-time requests
 
@@ -129,18 +131,41 @@ fragmentation, reassembly and asymmetric limits: one OHBP request is one
 complete bus transaction. Packetization stays below OHBP. A report
 larger than the endpoint packet is one USB transfer that the USB stack
 splits and the device receives whole before acting. For example, a
-260-byte SPI exchange is a 268-byte Output report (ID, 7 fixed bytes,
+260-byte SPI exchange is a 271-byte Output report (ID, 10 fixed bytes,
 260 data bytes), which full speed carries in five packets of up to 64
 bytes. The 64-byte baseline stays one packet for the widest host
 support. A transaction never spans
-reports: at most 54 bytes in each I²C direction and 56 SPI bytes at the
-baseline, and 1014 and 1016 at `R` = 1024; see [I²C payload
+reports: at most 51 bytes in each I²C direction and 53 SPI bytes at the
+baseline, and 1010 and 1012 at `R_i` = 1023; see [I²C payload
 sizing](../spec/openhidbus-protocol.md#i²c-payload-sizing) and [SPI
 payload sizing](../spec/openhidbus-protocol.md#spi-payload-sizing).
 Neither devices nor host libraries split a transaction. An application
 may issue a larger target operation as several transactions only where
 the target accepts a STOP or a deselect between them, for example one
 flash page per exchange.
+
+## No multiples of 64 on mixed-size adapters
+
+A report whose length is a multiple of the packet size ends in a full
+packet, so the receiver cannot tell that it has ended unless the sender
+adds a zero-length packet. Stacks differ in whether they do. The Linux
+`usbhid` driver, for example, sizes its interrupt IN read for the longest
+Input report and does not ask for a zero-length packet after Output.
+Rather than depend on that, OHBP avoids the case: once any report needs
+more than one packet, every report must end in a short one.
+
+The cost is one byte: a 64-byte channel becomes 63 bytes beside a larger
+one, and the maximum becomes 1023. In return, the device always knows
+where the next report starts, can ignore zero bytes that a host API
+appends, and needs no timer or endpoint shutdown.
+
+An abandoned Output still needs both a reset and a flush. Take an adapter
+with 63-, 271- and 1023-byte channels. Suppose 256 bytes of a 271-byte
+EEPROM write arrive and the host then sends a small 63-byte request. Its
+first 15 bytes complete the old report, and its other bytes are zero,
+which is allowed after a report. The device would
+write a corrupted page. The reset prevents execution; the flush supplies
+the end, so that no real request is lost.
 
 ## I²C execution budget example
 

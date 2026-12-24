@@ -108,10 +108,13 @@ then apply these host rules:
   ownership. If the backend cannot do so or cannot deliver the required
   reports, fail locally rather than guessing sizes or silently changing
   transfer paths.
-* Support a data-report size other than 64 only on backends demonstrated
-  to pass reports unchanged in both directions, including reports
-  larger than the endpoint packet size. Otherwise fail locally for that
-  device rather than truncate, pad or change transfer path.
+* Use only backends shown to have the
+  [required properties](openhidbus-protocol.md#host-backends) for the
+  advertised sizes.
+* An API may require a buffer longer than the report. Set the unused
+  Output bytes to zero: they may reach the device, which ignores them only
+  if they are zero. For Input, use the report ID and the descriptor's
+  `R_i`, never the API's returned length, to find the end of the report.
 
 #### Addressing a bus
 
@@ -192,6 +195,14 @@ cannot be detected or fixed by the host; see
 Only one request is outstanding per channel, so the host knows the
 command from the matching `id`.
 
+**Input assembly.** The host backend MUST provide complete logical HID
+reports, whether the OS or backend assembles USB packets. The host uses
+the report ID and descriptor-derived `R_i` to route each complete report
+and MUST reject an unknown ID or incomplete logical report before channel
+correlation. It MUST NOT infer a channel from a USB packet or treat
+API-only buffer bytes as OHBP data. It MUST NOT fill in missing report
+bytes.
+
 **Stale reports.** Hosts MUST silently discard an Input report for the
 channel whose `id` is not that of the outstanding request, or that
 arrives when no request is outstanding. A report with an older `epoch`
@@ -228,7 +239,15 @@ reserved byte and bit, and every reserved value against the constraints
 of [I²C INFO](openhidbus-protocol.md#i²c-info-capabilities),
 [SPI INFO](openhidbus-protocol.md#spi-info-capabilities) and the
 [shared discovery rules](openhidbus-protocol.md#discovery-rules-for-both-families).
-Fail discovery on any violation or failed read. Newer minors follow the [layout extension policy](openhidbus-protocol.md#layout-extension-policy).
+Fail discovery on any violation or failed read. Compare INFO `report_size`
+numerically with the descriptor-derived `R_i`; missing or differing
+evidence is fatal for that channel. Because the Input endpoint is shared,
+reject the interface if the backend cannot receive and demultiplex every
+advertised Input size. Newer minors follow the
+[layout extension policy](openhidbus-protocol.md#layout-extension-policy).
+Complete this descriptor/INFO validation before the first clock write,
+channel reset or data request. A mismatched `report_size` is not deferred
+until a later transaction.
 
 Hosts SHOULD cache validated capabilities for the open channel session
 rather than reading them before every transfer; the clock, state,
@@ -291,19 +310,34 @@ response on that channel.
   [completion unknown](#unknown-completion-and-recovery).
 * If ownership cannot be established, fail locally. Concurrent
   uncoordinated use of one channel is unsupported.
+* All writers MUST coordinate the shared OUT endpoint. When any report on
+  the interface exceeds 64 bytes, the
+  [abandoned Output](openhidbus-protocol.md#abandoned-output) rules apply:
+  one Output submission in flight at a time, and
+  [shared OUT recovery](#shared-out-recovery) after acquiring the
+  interface and after any submission not confirmed as completely sent.
+* A discovery-only host or a baseline host that has no usable Output
+  channel sends no flush. It MUST execute the sequence before its first
+  Output. The interface owner, not a channel sub-client, performs the
+  interface-wide initial reset and flush in a brokered design.
 
 #### Choosing transaction IDs
 
 Build each `id` from the
 [transaction ID rules](openhidbus-protocol.md#transaction-ids):
 
-* Set `epoch` to the `reset_epoch` confirmed in step 5 of the
+* `seq` 0 is reserved for the
+  [flush](openhidbus-protocol.md#abandoned-output) and never identifies a
+  request.
+* Set `epoch` to the four-byte `reset_epoch` confirmed in step 5 of the
   [channel reset procedure](#channel-reset-procedure). Every session
   starts with that procedure, so a request never carries an epoch the
   host has not confirmed.
 * Set `seq` to 1 for the first request after each confirmed reset, then
   increment it for each new request, wrapping 255 to 1. `seq` is never
-  zero, and consecutive requests never share an `id`.
+  zero, and consecutive requests never share an `id`. Encode the
+  resulting five-byte `id` as one-byte `seq` followed by little-endian
+  32-bit `epoch`.
 
 A lost or uncertain response, and an ownership handoff, are followed by
 a reset that changes the epoch, so a new owner need not know earlier IDs.
@@ -338,6 +372,15 @@ an exclusive open alone does not establish Feature write ordering.
 If the backend cannot establish ordering within a finite deadline, the
 host MUST invalidate its cached configuration and keep the channel out
 of use. A read on its own is not proof of ordering.
+Host control requests to the same channel MUST be issued in an order that
+allows the backend to cancel or join a preceding request before a later
+request is submitted. A canceled or timed-out clock write MUST remain
+unknown until it is settled and a later ordered control request establishes
+its outcome.
+The host MUST NOT infer rejection merely because INFO still shows the old
+clock, and MUST NOT submit a dependent operation before that outcome or
+a channel reset is established after settling the earlier write. An interrupted Feature write MUST NOT be
+allowed by the host to commit asynchronously after a later request.
 
 #### Host clock configuration
 
@@ -386,7 +429,11 @@ was received.
 quarantine the affected channel. Closing a handle, waiting, changing ID or
 sending INFO is **not** a recovery barrier.
 
-* Use a [channel reset](openhidbus-protocol.md#channel-reset), within the bounds of the
+* If the Output submission itself was not confirmed as completely sent,
+  follow [shared OUT recovery](#shared-out-recovery), which includes the
+  channel reset.
+* Otherwise use a
+  [channel reset](openhidbus-protocol.md#channel-reset), within the bounds of the
   [recovery limits](#recovery-limits). When those are exhausted, report
   the condition and stop.
 * A USB device reset or reconnect is never automatic and is not a
@@ -395,6 +442,29 @@ sending INFO is **not** a recovery barrier.
   longer answers. It affects **all** channels: coordinate with their
   owners first, cancel and drain old host I/O, and treat unresolved
   operations on every affected channel as unknown.
+
+#### Shared OUT recovery
+
+This is how a host carries out the
+[abandoned Output](openhidbus-protocol.md#abandoned-output) sequence. It
+applies only when a report on the interface exceeds 64 bytes.
+
+1. Stop new Output submissions on every channel; sibling channels keep
+   executing and their Input is still read. Cancel and join outstanding
+   Output, so that no old submission can reach the device later.
+2. Run steps 1 to 5 of the
+   [channel reset procedure](#channel-reset-procedure) for the affected
+   channel, or for every channel after acquiring the interface.
+3. Submit one flush and wait, within a finite deadline, for the backend
+   to confirm that it was completely sent. No response follows.
+4. Resume Output. The reset channel continues with `seq` 1.
+
+The affected operation is completion unknown and is never retried
+implicitly. If the flush is not confirmed, the host MAY repeat the whole
+sequence once; the limit of 8 reset writes covers both attempts. If it
+still fails, or if old I/O cannot be joined, stop Output on the whole
+interface and report an interface-wide fault. Only a new USB session,
+started explicitly by the user as described above, clears it.
 
 #### After a USB reset or disconnect
 
@@ -439,9 +509,10 @@ A continuing session needs no reset between transfers.
 [Channel reset](openhidbus-protocol.md#channel-reset). Only the channel
 owner writes resets, and a host MUST make at most 8 reset writes per
 recovery, including retries. Each attempt starts from a settled baseline
-and expects exactly one epoch increment, including `255` to `0`. A USB
-reset invalidates the baseline: rediscover rather than comparing epochs
-across USB sessions.
+and expects exactly one epoch increment. At `0xffffffff`, reset is
+unavailable until a new USB session or adapter power cycle. A USB reset
+invalidates the baseline: rediscover rather than comparing epochs across
+USB sessions.
 
 1. Hold exclusive ownership of the channel. Stop submitting, then cancel
    and join every Output write for the channel so that none can reach the
@@ -460,7 +531,7 @@ across USB sessions.
    delivered; for this channel no request is outstanding, so every report
    is stale and discarded.
 5. After positive acceptance, poll INFO within `operation_ms` plus a
-   host margin. Require `reset_epoch == (E + 1) mod 256` and state 0
+   host margin. Require `reset_epoch == E + 1` and state 0
    before resuming. State 1 at that epoch proves reset
    completion but not readiness; the host MAY make one
    further recovery attempt, starting again at step 1. Otherwise report
@@ -477,7 +548,8 @@ Expected host decisions (`SET_REPORT` writes to the channel INFO report):
 | Prior owner's reset still pending, then INFO moves from state 2 at epoch 7 to state 0 at epoch 8 | Use epoch 8 as the baseline only after earlier writes are settled; still submit and confirm a new reset |
 | Baseline 8; `SET_REPORT` stalls or times out; INFO shows state 0 at epoch 9 | Do not resume from this observation; a permitted ordinary retry requires settling and a new baseline |
 | Two device-side reset writes join while state 2 at epoch 8 | Publish one completion at epoch 9; a host following the steps above does not deliberately overlap reset writes |
-| Baseline 255; accepted `SET_REPORT`; same USB session shows state 0 at epoch 0 | Resume with `epoch` 0 and `seq` 1; discard any late Input report with an older `epoch` |
+| Baseline 255; accepted `SET_REPORT`; same USB session shows state 0 at epoch 256 | Resume with `epoch` 256 and `seq` 1; discard any late Input report with the older epoch |
+| Baseline `0xffffffff`; reset write stalls | Do not retry a reset in this session; existing epoch operations may continue, otherwise require a new USB session or adapter power cycle |
 
 Epochs do not separate USB sessions, so each backend must demonstrate
 that a newly opened handle receives no Input report queued before it was
@@ -544,10 +616,11 @@ the device and HID backend; hardware runs are separate evidence.
 | `HOST-ID` | [Identifying an OHBP interface](#identifying-an-ohbp-interface), [validating the Device Identity report](#validating-the-device-identity-report) | Fingerprint match and each mismatch; every Device Identity rejection, including a count of 17 while 16 is accepted; incomplete evidence permits only a manual identity read, never channel INFO |
 | `HOST-INFO` | [Validating INFO](#validating-info), [caching controller state](#caching-controller-state) | One rejection per family field check; a late snapshot does not replace a newer verified state |
 | `HOST-DIAG` | [Reading diagnostics](#reading-diagnostics) | Deltas correct across a 32-bit wrap; a new baseline after a USB reset; counters never used for control decisions |
-| `HOST-REQ` | [Building requests](#building-requests), [trust](#trust) | Report ID sent exactly once under each backend buffer convention; each Feature write has one nonzero field; no probe during discovery or as a fallback; a size other than 64 on an undemonstrated backend fails locally |
+| `HOST-REQ` | [Building requests](#building-requests), [trust](#trust) | Report ID sent exactly once under each backend buffer convention; each Feature write has one nonzero field; no probe during discovery or as a fallback; an undemonstrated backend fails locally, including for a 64-byte channel |
 | `HOST-RESP` | [Validating a response](#validating-a-response) | One invalid-reply case per listed condition, each surfaced as completion unknown; a valid response of every status accepted |
-| `HOST-CTRL` | [Feature write ordering](#feature-write-ordering), [host clock configuration](#host-clock-configuration) | A delayed clock write cannot be bypassed by read-back after timeout; settled and unsettled outcomes; two targets needing different settings on one channel; sibling results unaffected |
-| `HOST-RST` | [Channel reset procedure](#channel-reset-procedure) | Every row of the expected host decisions table; epoch wrap; lost control completion; a late old Input report discarded as stale after the new epoch; first request with the confirmed epoch and `seq` 1; at most eight writes per recovery; INFO polls paced as in host waits |
+| `HOST-CTRL` | [Feature write ordering](#feature-write-ordering), [host clock configuration](#host-clock-configuration) | A delayed clock write cannot be bypassed by read-back or unfenced reset after timeout; settled and unsettled outcomes; two targets needing different settings on one channel; sibling results unaffected |
+| `HOST-OUT` | [Shared OUT recovery](#shared-out-recovery) | With a report above 64 bytes: one Output submission in flight per interface; the interface owner performs the initial all-channel reset and flush once, while a discovery-only host or a host with no usable Output channel performs no flush; after an unconfirmed write, sibling Output stops, the affected channel is reset and one flush sent before Output resumes, with no sibling reset; in a broker, a later channel handoff resets only that channel unless an uncertain write requires interface recovery; an unconfirmed flush repeats the sequence at most once, then an interface-wide fault; the uncertain operation never retried. With every report at most 64 bytes, no flush and an ordinary channel reset |
+| `HOST-RST` | [Channel reset procedure](#channel-reset-procedure) | Every row of the expected host decisions table; epoch increments without wrapping and exhaustion at `0xffffffff`; lost control completion; a late old Input report discarded as stale after the new epoch; first request with the confirmed epoch and `seq` 1; at most eight writes per recovery; INFO polls paced as in host waits |
 | `HOST-OWN` | [Ownership and transaction IDs](#ownership-and-transaction-ids) | Stale `id` discarded without being treated as an invalid reply and counted; a stale report with the current epoch reported as a fault; STALE_EPOCH reported as an ownership error, not resubmitted, and followed by a reset; `seq` wrapping 255 to 1; wrong echoed fields with a matching `id` treated as invalid; handle-queue overflow treated as completion unknown |
 | `HOST-REC` | [Recovery limits](#recovery-limits) | Each observable condition surfaced as a distinct error; bounded BUS_BUSY retry; no automatic USB reset |
 | `HOST-USB` | [After a USB reset or disconnect](#after-a-usb-reset-or-disconnect) | Unresolved work on every channel reported as completion unknown; a removal reported as a disconnect with target state unknown; fresh Identity and INFO before any transfer; per-adapter settings not reapplied to an arrival without confirmation |
