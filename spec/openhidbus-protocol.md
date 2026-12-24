@@ -11,14 +11,15 @@ Project maturity is tracked in [Project status](../docs/status.md).
 2. [Reading the contract](#reading-the-contract)
 3. [Report ID allocation](#report-id-allocation)
 4. [Device Identity report](#device-identity-report-0x01)
-5. [I²C channels](#i²c-channels)
-6. [SPI channels](#spi-channels)
-7. [Channel model](#channel-model)
-8. [Transactions and recovery](#transactions-and-recovery)
-9. [USB HID binding](#usb-hid-binding)
-10. [Security considerations](#security-considerations)
-11. [Conformance coverage](#conformance-coverage)
-12. [Extending OHBP](#extending-ohbp) and
+5. [Messages and frames](#messages-and-frames)
+6. [I²C channels](#i²c-channels)
+7. [SPI channels](#spi-channels)
+8. [Channel model](#channel-model)
+9. [Transactions and recovery](#transactions-and-recovery)
+10. [USB HID binding](#usb-hid-binding)
+11. [Security considerations](#security-considerations)
+12. [Conformance coverage](#conformance-coverage)
+13. [Extending OHBP](#extending-ohbp) and
     [specification ownership](#specification-and-ownership)
 
 Companion documents: the
@@ -32,25 +33,20 @@ Companion documents: the
   protocol version, identity and channel counts.
 * Each I²C or SPI controller is a **channel** with two report IDs: an
   even Feature ID for INFO, clock and reset, and an odd data ID carrying
-  requests as Output and responses as Input reports. The I²C target
-  address or SPI chip select travels inside the request.
+  fixed 64-byte frames as Output and Input reports. The I²C target
+  address or SPI chip select travels inside the reassembled request.
 * A request is one complete I²C transaction, with at most one write and
-  one read phase, or one SPI exchange framed by one chip select. It fits
-  one report and so does its response.
+  one read phase, or one SPI exchange framed by one chip select. It may
+  span multiple frames, but is validated and executed as one operation;
+  its response is reassembled from frames.
 * Each channel handles one request at a time; independent channels run
   concurrently.
 
-For example, to use I²C channel 1 the host reads its INFO as Feature
-`0x22`, writes requests as Output `0x23` and reads responses as Input
-`0x23`:
+This example shows a successful I²C channel 1 exchange, including the
+initial reset and epoch confirmation. The full reset procedure and error
+paths are defined below.
 
-```text
-Host                                   Device
- |-- GET_REPORT Feature 0x22 ---------->|   INFO (control endpoint)
- |<------------------ INFO 0x22 --------|
- |-- Output 0x23: I2C_TRANSFER -------->|   request (interrupt OUT)
- |<------------ Input 0x23: response ---|   response (interrupt IN)
-```
+![Successful I²C channel 1 sequence: read INFO, reset and confirm the epoch, send request frames, and receive response frames](../docs/diagrams/ohbp-overview-sequence.svg)
 
 All reports share one interrupt OUT endpoint, one interrupt IN endpoint
 and the control endpoint, but each channel keeps its own request state.
@@ -84,18 +80,29 @@ the informative [design rationale](../docs/design-rationale.md).
 
 **Terms.** *Host* is the USB host application or library. *Adapter* or
 *device* is the USB device implementing OHBP. *Target* is the I²C or SPI
-peripheral on the bus. `R_i` is the size of channel `i`'s data reports,
-Output and Input, including the report ID. Every I²C or SPI channel has
-its own `R_i`: the family and index together identify the channel, so
-I²C 0 and SPI 0 can have different sizes. See [report sizes](#report-sizes).
-`L` is the largest `R_i` on the interface. For report processing,
-*complete* means the transfer carrying the report has ended and holds all
-`R_i` bytes, as [report framing](#report-framing) defines; *accepted for
-correlation* means the complete report passed the shared acceptance
-checks; *executed* means
-family-specific validation reached the bus-operation step. These are
-distinct events: a complete report may be discarded, and an accepted
-report may receive a pre-execution result without bus activity.
+peripheral.
+
+| Term | Meaning |
+| --- | --- |
+| HID report | One 64-byte Feature, Output or Input report, including its report ID |
+| Frame | One Output or Input report: the report ID, a three-byte frame header and a fragment |
+| Fragment | The 1..60 meaningful message bytes carried by one frame |
+| Message | The family request or response reassembled from one or more frames |
+| Transaction | One physical I²C transaction or SPI exchange |
+
+A request is *accepted for correlation* once it passes the shared
+[acceptance checks](#request-acceptance), and *executed* once it reaches
+the bus-operation step. Acceptance does not imply bus activity.
+
+| Outcome | What is established |
+| --- | --- |
+| Not executed | The submitted operation did not start. |
+| Successful | The adapter completed the requested bus sequence, not necessarily the target's internal work. |
+| Execution failed | A bus or controller error ended execution with safe cleanup. [Progress](#progress-counts) may be known or unknown. |
+| Completion unknown | The host cannot establish the final outcome, for example after losing a response. This does not imply failure or permit automatic replay. |
+
+[Inhibition](#controller-state) concerns the controller's ability to start
+new work, not the outcome of earlier work.
 
 ## Report ID allocation
 
@@ -104,9 +111,9 @@ report may receive a pre-execution result without bus activity.
 | `0x00` | None | None | None | None | Unused; every OHBP report is numbered |
 | `0x01` | [Device Identity report](#device-identity-report-0x01) | Feature | Device to host, control endpoint; read-only | 64 bytes | Protocol version, adapter identity, firmware and channel counts |
 | `0x20 + 2i` | [I²C INFO](#i²c-info-capabilities) | Feature | Control endpoint; read, and write for the [clock setting](#i²c-channel-configuration) or a [channel reset](#channel-reset) | 64 bytes | Capabilities, limits, clock and controller state of I²C channel `i` |
-| `0x21 + 2i` | [I²C data](#i²c-data-report) | Output and Input | Output host to device, interrupt OUT; Input device to host, interrupt IN | `R_i` | One complete request (Output) or response (Input) for I²C channel `i`; one HID report |
+| `0x21 + 2i` | [I²C data](#i²c-data-report) | Output and Input | Output host to device, interrupt OUT; Input device to host, interrupt IN | 64 bytes | One frame of a request or response message for I²C channel `i` |
 | `0x40 + 2i` | [SPI INFO](#spi-info-capabilities) | Feature | Control endpoint; read, and write for the [clock ceiling](#spi-channel-configuration) or a [channel reset](#channel-reset) | 64 bytes | Capabilities, limits, clock and controller state of SPI channel `i` |
-| `0x41 + 2i` | [SPI data](#spi-data-report) | Output and Input | Output host to device, interrupt OUT; Input device to host, interrupt IN | `R_i` | One complete request (Output) or response (Input) for SPI channel `i`; one HID report |
+| `0x41 + 2i` | [SPI data](#spi-data-report) | Output and Input | Output host to device, interrupt OUT; Input device to host, interrupt IN | 64 bytes | One frame of a request or response message for SPI channel `i` |
 
 * `i` is the zero-based channel number within its family, `0..15`; OHBP
   supports at most 16 channels per family. Only channels advertised by the
@@ -123,8 +130,7 @@ report may receive a pre-execution result without bus activity.
   specification change, see [Extending OHBP](#extending-ohbp). The
   allocation is required for this profile but is not a globally unique
   USB assignment.
-* Feature reports have 63 data bytes after the ID; data-report sizes are
-  set in [Report sizes](#report-sizes).
+* Every report has 63 data bytes after the ID.
 * All usages are on HID Usage Page `0xFF4F`; see the
   [USB HID binding](#usb-hid-binding).
 
@@ -153,34 +159,25 @@ class requests with `wIndex` equal to the OHBP interface number and
   count from the first data byte; the ID is transport framing, not a
   field.
 * A Feature report carries no command, transaction ID or fragmentation.
-* **Request shape.** A device answers a `GET_REPORT(Feature)` with
-  `wLength` of 64 or more with exactly 64 bytes. Because 64 is a
-  multiple of every permitted `bMaxPacketSize0`, the last data packet is
-  full-size: with `wLength` 64 the data stage ends there, and with a
-  larger `wLength` the device MUST end it with a zero-length packet
-  (USB 2.0 §5.5.3). It stalls, without any other effect:
-  * a `GET_REPORT(Feature)` with `wLength` below 64;
-  * a `SET_REPORT(Feature)` with `wLength` other than 64;
-  * a Feature request whose report ID is neither Device Identity `0x01`
-    nor a Feature report in the [allocation](#report-id-allocation) for
-    an advertised channel, including a data report ID such as `0x21` or
-    `0x41`;
-  * a `SET_REPORT(Feature)` whose report byte 0, the report ID, differs
-    from the low byte of `wValue`.
-* **Reads.** A device MUST answer a read at any time, including while
-  channels execute. A read MUST NOT touch any bus, consume a pending
-  response, affect ID history, extend a deadline or wait for a
-  transaction. It is a snapshot, not a recovery barrier.
-* **Timing.** A device MUST answer or stall every Feature request
-  without waiting for a transaction, reset work or Input delivery on any
-  channel. It SHOULD meet the USB 2.0 §9.2.6.4 limits for standard
-  requests. Reset work continues after acceptance.
-* **Writes.** Only channel Feature reports accept writes; see
-  [channel Feature writes](#channel-feature-writes), subject to the
-  request shape above. Device Identity is read-only and every write to
-  `0x01` is stalled. The device rejects a write by stalling the control
-  request, which changes nothing and does not say why. There is no
-  response report.
+* **Request shape.** A `GET_REPORT(Feature)` with `wLength >= 64`
+  returns 64 bytes; if `wLength > 64`, end the data stage with a
+  zero-length packet (USB 2.0 §5.5.3). Stall, with no other effect:
+  * `GET_REPORT(Feature)` with `wLength < 64`;
+  * `SET_REPORT(Feature)` with `wLength != 64`;
+  * any Feature request whose report ID is neither `0x01` nor an
+    advertised channel's Feature ID (including data IDs like `0x21`);
+  * `SET_REPORT(Feature)` whose byte 0 differs from the low byte of
+    `wValue`.
+* **Reads.** Answer reads at any time, including during active transfers
+  or resets. A read is a snapshot: it MUST NOT touch any bus, consume a
+  response, alter ID history, extend a deadline or wait for work.
+* **Timing.** Answer or stall every Feature request promptly without
+  waiting for bus work, reset completion or Input delivery; devices
+  SHOULD meet USB 2.0 §9.2.6.4 standard-request limits.
+* **Writes.** Device Identity (`0x01`) is read-only; stall every write
+  to it. Channel Feature writes follow
+  [channel Feature writes](#channel-feature-writes). Rejecting a write
+  stalls the control request without state change or a response report.
 
 ## Device Identity report `0x01`
 
@@ -195,8 +192,8 @@ is read-only: a device stalls every write to it.
 | ---: | ---: | --- | --- |
 | 0 | 4 | `signature` | Fixed protocol signature `OHBP` |
 | 4 | 8 | `device_uid` | Adapter unit identifier |
-| 12 | 1 | `protocol_major` | Highest supported protocol major |
-| 13 | 1 | `protocol_minor` | Highest supported protocol minor |
+| 12 | 1 | `protocol_major` | Implemented protocol major |
+| 13 | 1 | `protocol_minor` | Implemented protocol minor |
 | 14 | 1 | `firmware_major` | Firmware major |
 | 15 | 1 | `firmware_minor` | Firmware minor |
 | 16 | 1 | `firmware_patch` | Firmware patch |
@@ -223,29 +220,31 @@ unit, for example a silicon unique ID. All zero means unavailable.
   MUST NOT group or select ambiguous adapters by `device_uid` alone.
 
 **`protocol_major`** and **`protocol_minor`** are separate octets
-representing the highest supported protocol version, for example
-`00 01` for OHBP 0.1; see [protocol versions](#protocol-versions). This
-report's layout is fixed for a protocol major version.
+representing the one protocol version the device implements, for example
+`00 02` for OHBP 0.2; see [protocol versions](#protocol-versions).
+Report ID `0x01`, its 64-byte size, `signature` at offsets 0..3, and these
+version fields at offsets 12..13 are permanent across every major version.
+The Device Identity reserved bytes at offsets 51..62 remain reserved in
+0.2.
+They let a host identify an unsupported version before interpreting any
+other Device Identity or INFO field. Assigned fields never move or change
+meaning within a major version.
 
 **`firmware_major`**, **`firmware_minor`** and **`firmware_patch`** are
 separate octets: `01 02 03` denotes 1.2.3, while `00 00 00` means
 unavailable. Together they are diagnostic only, never a compatibility or
 feature test.
 
-**`mcu_name`** and **`board_name`** are free text supplied by the
-firmware, for example `RP2040` and `Pico`.
+**`mcu_name`** and **`board_name`** are informational firmware text, for
+example `RP2040` and `Pico`.
 
-* Printable ASCII (`0x20..0x7E`), terminated by NUL (`0x00`) and
-  zero-padded to 16 bytes. A 16-character value has no terminator. All
-  zero means unavailable.
-* Every byte before the first `0x00` MUST be printable ASCII
-  (`0x20..0x7E`). Every byte after the first `0x00` MUST itself be
-  `0x00`: embedded NUL followed by a non-NUL byte is invalid. A host
-  MUST reject such an INFO-bearing Identity report and MUST NOT infer a
-  name from either value.
-* They are informational only. OHBP assigns no values, and hosts MUST NOT
-  use them to select features, behaviour or compatibility; capabilities
-  come only from channel INFO.
+* Printable ASCII (`0x20..0x7E`), NUL-padded (`0x00`) to 16 bytes; a
+  16-character name has no NUL, and all zero means unavailable.
+* Every byte before the first `0x00` MUST be `0x20..0x7E`, and every
+  byte after it MUST be `0x00`. Hosts MUST reject a malformed name field
+  without invalidating the rest of the Identity report.
+* Hosts MUST NOT select features, behaviour or compatibility from these
+  names; capabilities come only from channel INFO.
 
 **`i2c_count`** and **`spi_count`** are each 0..16; they determine the
 [report IDs](#report-id-allocation) in use.
@@ -259,6 +258,147 @@ firmware, for example `RP2040` and `Pico`.
 **Reserved bytes.** Devices MUST send them as zero. Later minors may
 assign them only as the [layout extension policy](#layout-extension-policy)
 allows.
+
+## Messages and frames
+
+How requests and responses are carried. The I²C and SPI chapters define
+the message contents.
+
+### Data reports
+
+Every request and response is one logical message, carried in one or more
+[frames](#frame-and-message-sizes). The report ID names the channel;
+Output carries requests and Input carries responses.
+
+* **Whole messages only.** A receiver MUST NOT execute a request or accept
+  a response until its END frame completes the message.
+* **Ordering.** Frames of one message MUST be sent in index order, with no
+  other message on that channel and direction between them. Frames of
+  different channels MAY interleave.
+* **Offsets.** The [I²C](#i²c-data-report) and [SPI](#spi-data-report)
+  layouts count from the first message byte, excluding the HID report ID
+  and frame header.
+
+**`id`** (offsets 0..4) is the [transaction ID](#transaction-ids).
+
+**`cmd`** (offset 5) is the family's command in a request and the
+[result status](#results) in a response.
+
+**Message length.** A message is its fixed header (12 bytes for I²C, 10
+for SPI) plus the payload set by its counts and directions. It has no
+padding.
+
+* A message shorter than its fixed header cannot be answered: discard it
+  without a response or ID record.
+* A request with a complete header but the wrong length returns MALFORMED
+  at the family's shape check. This includes a message cut short by an
+  early END, which the frame layer cannot detect.
+* A response with the wrong length is invalid.
+
+**Echoed fields.** Every response, including a rejection, echoes `id` and
+request offsets `6..7` (I²C `address`; SPI `flags` and `cs`) exactly as
+received. A pre-execution rejection has zero counts and no `data`.
+
+**Response correlation.** The host MUST validate the whole response, then
+match it by report ID and `id`. A channel has at most one outstanding
+request, so `id` also tells the host which layout to expect. The host MUST
+discard a response whose `epoch` differs from the one it last confirmed
+for that channel. A STALE_EPOCH response echoes the request's `epoch`, so
+it still matches. See
+[validating a response](openhidbus-host.md#validating-a-response).
+
+Frames carry no version or direction field. The version comes from
+[Device Identity](#device-identity-report-0x01) and the direction from the
+HID report type.
+
+### Frame and message sizes
+
+This section owns all frame and message-size rules.
+
+Every frame is one 64-byte data HID report. The report has one report-ID
+byte followed by the 63-byte frame body below. Table offsets exclude the
+report ID:
+
+| Offset | Size | Field | Meaning |
+| ---: | ---: | --- | --- |
+| 0 | 1 | `flags` | Bit 0 START, bit 1 END; bits 2..7 zero |
+| 1 | 1 | `fragment_index` | 0 on the first frame, then increments by one |
+| 2 | 1 | `valid_length` | Meaningful bytes in `fragment_data`, 1..60 |
+| 3 | 60 | `fragment_data` | Next message bytes, then zero padding |
+
+START marks the first frame and END the last; a one-frame message sets
+both. Every frame except the last carries 60 message bytes. A fixed size
+costs padding on short messages, but keeps report boundaries and
+reassembly simple.
+
+A frame is **invalid** if any of these holds:
+
+* a reserved flag bit is set;
+* `valid_length` is 0 or above 60, or is below 60 without END;
+* START is set with a nonzero index, or clear with index 0;
+* any byte after `valid_length` is nonzero.
+
+#### Reassembly
+
+A receiver keeps at most one partial message per channel and direction. A
+partial message has no bus effect.
+
+| Received | Action |
+| --- | --- |
+| Valid START frame within capacity | Drop any partial message and begin a new one; it is complete if END is set. Work already accepted is unaffected. |
+| Valid frame with the next expected index, within capacity | Append it; the message is complete if END is set. |
+| Continuation frame with no partial message | Discard the frame. |
+| Invalid frame, unexpected index, `total > max_message_size`, or `total == max_message_size` without END | Discard the frame and any partial message. |
+
+A frame is *within capacity* when the cumulative message length `total`
+satisfies `total <= max_message_size` with END set, or
+`total < max_message_size` without END (because every following frame
+adds at least one byte). A channel reset or USB session end also drops
+the partial message. There is no assembly timer: if END never arrives,
+the partial message stays in its buffer until one of these events or a
+valid START.
+
+`fragment_index` gives the order of frames, not which message they belong
+to. Before replacing a partial request, a host MUST follow
+[abandoning a message](#output-frames). Input needs no such rule: it
+arrives in order, so an old continuation cannot follow a new START.
+
+#### Message capacity
+
+`max_message_size` is a channel's largest reassembled message, excluding
+report IDs and frame headers. It applies to requests and responses.
+
+```text
+I²C: 13 <= max_message_size <= 1022
+     max_write    <= max_message_size - 12
+     max_read     <= max_message_size - 12
+SPI: 11 <= max_message_size <= 1022
+     max_exchange <= max_message_size - 10
+Frames per message = ceil(message_length / 60), at most 18
+```
+
+* The 1022-byte ceiling is a profile choice (preserving 1010-byte I²C
+  and 1012-byte SPI payloads), not a limit of `fragment_index`.
+* Each channel's value is independent and static for a USB configuration.
+  Firmware SHOULD choose the smallest value that fits its transactions.
+  When `max_message_size <= 60`, every accepted frame sets both START
+  and END, so no multi-frame reassembly state is needed.
+* **Oversized requests.** A request above `max_message_size` is discarded
+  during reassembly and gets no response. LIMIT is returned only when the
+  message fits `max_message_size` but a count exceeds its advertised
+  limit. Hosts MUST check limits before sending and MUST NOT rely on
+  LIMIT.
+* **Device memory.** Multi-frame channels need bounded storage for the
+  incomplete Output message and may need separate active request/response
+  storage while USB delivery is pending. Implementations may reuse one or
+  more buffers, provided each channel's response and transaction state
+  remain independent. As an upper-bound example, one 1022-byte Output
+  assembly buffer plus one 1022-byte active transaction buffer per channel
+  is about 64 KB across 32 channels. A separate response buffer, if used,
+  adds an implementation-dependent amount. These figures are examples,
+  not allocation requirements.
+* Implementations MUST use bounded buffers and check lengths before
+  copying.
 
 ## I²C channels
 
@@ -280,7 +420,7 @@ Read Feature `0x20 + 2i` as described in
 | 2 | 2 | `max_write` | Largest write length in bytes, positive |
 | 4 | 2 | `max_read` | Largest read length in bytes, positive |
 | 6 | 2 | `operation_ms` | Nonzero [execution deadline](#deadlines) of one transaction, in milliseconds |
-| 8 | 2 | `report_size` | Descriptor-derived `R_i`, including the report ID |
+| 8 | 2 | `max_message_size` | Maximum reassembled message length, excluding HID report ID and frame headers |
 | 10 | 1 | `reset` | Reads zero; write 1 to [reset the channel](#channel-reset) |
 | 11 | 4 | `reset_epoch` | Number of completed [channel resets](#channel-reset) in this USB session |
 | 15 | 1 | `reserved` | Zero |
@@ -289,12 +429,11 @@ Read Feature `0x20 + 2i` as described in
 | 21 | 1 | `topology` | 1: single master; other values reserved |
 | 22 | 2 | `stretch_ms` | Clock-stretch limit in milliseconds; 0 means none |
 | 24 | 16 | `reserved` | Zero |
-| 40 | 8 | diagnostics | [Channel diagnostics](#channel-diagnostics) counters |
-| 48 | 15 | `reserved` | Zero |
+| 40 | 12 | diagnostics | [Channel diagnostics](#channel-diagnostics) counters |
+| 52 | 11 | `reserved` | Zero |
 
-**`report_size`** is the exact `R_i` declared by the paired data reports
-in the HID descriptor, including the report ID. It is static discovery
-data and MUST match the descriptor; the descriptor remains authoritative.
+**`max_message_size`** is a positive static capability; see
+[message capacity](#message-capacity).
 
 **`features`**:
 
@@ -315,7 +454,12 @@ Fast-mode, SMBus block transfers and PEC, more than two segments,
 multi-master buses and bus clearing; see
 [open questions](../docs/open-questions.md).
 
-**`max_write`** and **`max_read`** fit one data report; see
+I²C INFO describes adapter/controller capability and state. Even with
+`controller_state` 0, physical bus acquisition can fail with `BUS_BUSY`;
+INFO cannot claim that a target is present, healthy or has released the
+bus.
+
+**`max_write`** and **`max_read`** fit one reassembled message; see
 [transaction limits](#i²c-transaction-limits). A combined transfer uses
 them independently; their sum is not a limit.
 
@@ -333,33 +477,25 @@ accepted; a host learns that only by writing them. The current
 | 3 | 1000000 Hz |
 | 4..7 | Reserved, zero |
 
-**`topology`** MUST be 1. It exists only to reserve 0 for a later
-multi-master profile: the adapter is configured as the only master,
-by the integrator of a fixed board or as the documented default of a
-general-purpose adapter whose user owns the wiring. The adapter cannot
-verify this; a wrong claim surfaces as ARBITRATION_LOST or BUS_BUSY.
-Value 0 is set aside for a shared or unknown bus, which this profile
-does not serve: a device MUST NOT expose such a bus as a channel.
+**`topology`** MUST be 1 (single master). Value 0 is reserved for a
+later multi-master profile; a device MUST NOT expose a shared or unknown
+bus as a channel. The adapter cannot verify wiring—a wrong claim
+surfaces as ARBITRATION_LOST or BUS_BUSY.
 
 **`stretch_ms`**, if nonzero, is the per-stretch timeout in
-milliseconds. Before the [abort cutoff](#deadlines), the device does not
-abort a target's continuous stretch of at most `stretch_ms`, and it
-aborts one longer than `stretch_ms` plus a tolerance of
-`1 + stretch_ms / 8` milliseconds (integer division) with BUS_TIMEOUT.
-The tolerance absorbs timer granularity; see the
-[design rationale](../docs/design-rationale.md#clock-stretch-tolerance).
-[Clock-stretch timing](openhidbus-device.md#clock-stretch-timing) defines when a stretch
-period starts and ends.
+milliseconds. Before the [abort cutoff](#deadlines), the device tolerates
+a continuous stretch up to `stretch_ms` and aborts one exceeding
+`stretch_ms + 1 + stretch_ms / 8` ms (integer division, evaluated in at
+least 32-bit arithmetic; max 73727 ms) with BUS_TIMEOUT. See the
+[design rationale](../docs/design-rationale.md#clock-stretch-tolerance)
+and [clock-stretch timing](openhidbus-device.md#clock-stretch-timing).
 
-* The abort cutoff always takes precedence: it can end a stretch shorter
-  than `stretch_ms` with BUS_TIMEOUT. `stretch_ms` is a timeout for one
-  stretch, not a promise that the transaction tolerates it.
-* `stretch_ms` MUST NOT exceed `operation_ms`. A device advertising a
-  nonzero value SHOULD size `operation_ms` so that one full stretch of
-  `stretch_ms`, the nominal maximum transfer and cleanup fit before the
-  cutoff.
-* Zero means the device does not time stretching; only the abort cutoff
-  bounds it.
+* The abort cutoff always takes precedence and may end a shorter stretch
+  with BUS_TIMEOUT.
+* `stretch_ms` MUST NOT exceed `operation_ms`. When nonzero, devices
+  SHOULD size `operation_ms` to fit one `stretch_ms` stretch, the
+  nominal maximum transfer and cleanup before the cutoff.
+* Zero disables per-stretch timing; only the abort cutoff bounds it.
 
 **Validity.** I²C INFO that violates any constraint in this section,
 its [transaction limits](#i²c-transaction-limits) and
@@ -388,6 +524,17 @@ profile), a clock the channel cannot produce and a clock that breaks the
   compatible with the complete active electrical bus, including
   unaddressed targets, pull-ups, capacitance and intervening multiplexers.
 
+**Physical bus recovery is not guaranteed.** A target may hold SDA low
+indefinitely. Neither a [channel reset](#channel-reset), a new USB
+session, nor power cycling the adapter necessarily frees that line:
+recovery may require resetting or removing power from the target or board.
+OHBP 0.2 defines no I²C bus-clear command and MUST NOT use hidden clock
+pulses during reset or discovery. Implementations report the bus as
+unavailable when safe resume cannot be established. See the
+[I²C bus-error and acquisition rules](openhidbus-device.md#bus-errors),
+[safe-resume rules](openhidbus-device.md#safe-resume), and the
+[I²C bus-clear design question](../docs/open-questions.md).
+
 ### I²C data report
 
 Requests (Output) and responses (Input) use this layout and the
@@ -401,7 +548,7 @@ Requests (Output) and responses (Input) use this layout and the
 | 6 | 2 | `address` | [Target address](#target-address); echoed in the response |
 | 8 | 2 | `write_count` | Request: payload bytes to write. Response: payload bytes written |
 | 10 | 2 | `read_count` | Request: bytes to read. Response: bytes read |
-| 12 | `R_i - 13` | `data` | Request: payload bytes to write. Response: bytes read. Then zero padding |
+| 12 | Variable | `data` | Request: exactly `write_count` payload bytes. Successful response: exactly `read_count` bytes; error response: empty |
 
 **`write_count`** and **`read_count`** in a request give the number of
 payload bytes in `data` and the length of the read phase; neither counts
@@ -410,7 +557,8 @@ the address. In a response they carry the [progress](#progress-counts).
 **`data`** in a request holds exactly `write_count` payload bytes, written
 on the bus in order after the address. In an OK response it holds exactly
 `read_count` bytes received in bus order; in an error response it is
-empty.
+empty. The logical message ends after these bytes; frame padding is
+separate and MUST be zero.
 
 ### I2C_TRANSFER `0x20`
 
@@ -495,7 +643,7 @@ defines each status.
 | ---: | --- | --- |
 | 1..4 | [Request acceptance](#request-acceptance) | Discard, STALE_EPOCH or DUPLICATE |
 | 5 | `cmd` is not `0x20` | UNKNOWN_COMMAND |
-| 6 | Nonzero reserved `address` bits 10..14, `write_count` larger than `data`, or nonzero padding | MALFORMED |
+| 6 | Nonzero reserved `address` bits 10..14, or logical message length not exactly 12 plus `write_count` | MALFORMED |
 | 7 | Seven-bit `address` outside `0x08..0x77`; see [target address](#target-address) | INVALID |
 | 8 | Ten-bit address without feature bit 0, write-read without bit 1, or probe without bit 2 (and bit 0 for ten-bit) | UNSUPPORTED |
 | 9 | `w > max_write` or `r > max_read` | LIMIT |
@@ -513,25 +661,25 @@ show a complete encoded request and response.
 
 #### I²C transaction limits
 
-A transaction travels in one Output report and its result in one Input
-report. `data` holds `R_i - 13` bytes, so `max_write` and `max_read` MUST
-NOT exceed `R_i - 13`. The I²C report size and both limits are selected
-for the channel independently of every sibling channel.
+`max_write` and `max_read` are each at most `max_message_size - 12`; see
+[message capacity](#message-capacity). Channels SHOULD advertise that
+value unless the controller supports less.
 
-Channels SHOULD advertise those values unless the controller is smaller.
+| `max_message_size` | Largest `max_write` or `max_read` | Example |
+| ---: | ---: | --- |
+| 60 | 48 | Every message fits one frame |
+| 1022 | 1010 | Write a 256-byte EEPROM page with a two-byte offset |
 
-| Report size | Largest `max_write` | Largest `max_read` | Example |
-| ---: | ---: | ---: | --- |
-| 63 | 50 | 50 | Small channel beside a larger one; see the [size rule](#channel-size-invariant) |
-| 64 (baseline) | 51 | 51 | Read a 32-byte EEPROM page with a two-byte offset |
-| 271 | 258 | 258 | Write a 256-byte EEPROM page with a two-byte offset |
+**Example.** That page write has `write_count` 258, so its request is
+270 bytes: 12 header bytes plus 258 payload bytes. It takes five Output
+frames, the last with 30 message bytes and 30 bytes of padding. The
+12-byte response takes one Input frame. Reading the page back with a
+write-read returns 268 bytes in five Input frames.
 
 * Register or memory offsets sent in `data` count toward `max_write`; the
-  `address` field and the other fixed fields do not. For example, a
-  combined read using a two-byte offset needs `w=2`, `r=32`.
-* These are controller capacities, not guarantees about a target chip.
-  Applications must respect the target's page boundaries and write-cycle
-  timing.
+  `address` field does not.
+* These are controller capacities, not target capabilities. Applications
+  must respect the target's page boundaries and write-cycle timing.
 
 #### Execution budget
 
@@ -543,28 +691,18 @@ supported maximum transfer MUST satisfy:
 operation_ms * clock_hz >= 1000 * (9 * (w + r + address_bytes) + conditions)
 ```
 
-* Use at least 64-bit arithmetic.
-* Check the write and read maxima separately, and both together if
-  write-read is advertised.
-* `address_bytes` is one per phase for seven-bit addressing. For ten-bit
-  addressing it is two for a write or probe, and three for a read or
-  write-read.
-* `conditions` counts a nominal budgeting allowance of one clock period
-  for each START, repeated START and STOP (2 for a write, read or probe,
-  plus 1 for each repeated START, so 3 for a write-read or a ten-bit
-  read). These allowances are budgeting conventions, not exact physical
-  timings.
-* A device and host MUST evaluate the ten-bit values whenever feature
-  bit 0 is advertised, because every advertised addressing mode MUST
-  fit within the same channel-wide `operation_ms`. Otherwise evaluate the
-  seven-bit values.
-* A device MUST reject a clock write that would break this inequality.
-* This nominal clocking minimum is necessary but not sufficient. It
-  excludes clock stretching, which `stretch_ms` and the cutoff govern.
-  Firmware MUST also allow for clock tolerance, bus timing, scheduling and
-  safe cleanup within the [execution deadline](#deadlines).
-* The formula is a consistency check on INFO; conformance is the
-  measured [deadline](#deadlines).
+* Use at least 64-bit arithmetic. Check `max_write` and `max_read`
+  separately, and together when write-read is advertised.
+* Evaluate ten-bit counts whenever feature bit 0 is advertised,
+  otherwise seven-bit:
+  * seven-bit: `address_bytes` is 1 per phase (`conditions` = 2 for
+    write, read or probe; 3 for write-read);
+  * ten-bit: `address_bytes` is 2 for write or probe (`conditions` = 2)
+    and 3 for read or write-read (`conditions` = 3).
+* A device MUST reject any clock write that breaks this inequality.
+* This nominal check excludes clock stretching, clock tolerance,
+  scheduling and cleanup, which MUST still fit within the measured
+  [execution deadline](#deadlines).
 
 **Worked examples.** A seven-bit write-read with `w=258`, `r=256`,
 one address byte per phase and three condition allowances requires
@@ -575,6 +713,13 @@ standalone read of 32 bytes, `address_bytes=3` and `conditions=3`,
 requiring 318 periods; 3 ms at 100 kHz fails and 4 ms passes. Passing
 does not guarantee completion under stretching or other runtime
 conditions.
+
+**Choosing limits.** One `operation_ms` covers every clock and also bounds
+[channel reset](#channel-reset), so a slow rate delays fault detection at
+every rate. For example, a 1010-byte write plus 1010-byte read with
+seven-bit addressing needs 18201 clock periods: about 46 ms at 400 kHz but
+1821 ms at 10 kHz. Devices SHOULD advertise 10 kHz only when they need it,
+and SHOULD then consider smaller `max_write` and `max_read` values.
 
 ## SPI channels
 
@@ -597,7 +742,7 @@ Read Feature `0x40 + 2i` as described in
 | 4 | 1 | `cs_count` | Number of chip selects, 1..8, as logical indices `0..cs_count-1` with a board-specific physical mapping |
 | 5 | 1 | `cs_high` | Bit `n` set: select `n` is active-high, otherwise active-low; fixed by the board; bits at and above `cs_count` zero |
 | 6 | 2 | `operation_ms` | Nonzero [execution deadline](#deadlines) of one exchange, in milliseconds |
-| 8 | 2 | `report_size` | Descriptor-derived `R_i`, including the report ID |
+| 8 | 2 | `max_message_size` | Maximum reassembled message length, excluding HID report ID and frame headers |
 | 10 | 1 | `reset` | Reads zero; write 1 to [reset the channel](#channel-reset) |
 | 11 | 4 | `reset_epoch` | Number of completed [channel resets](#channel-reset) in this USB session |
 | 15 | 1 | `reserved` | Zero |
@@ -605,13 +750,12 @@ Read Feature `0x40 + 2i` as described in
 | 20 | 4 | `min_hz` | Lowest committable nominal SCK rate in Hz, defined below |
 | 24 | 4 | `max_hz` | Highest committable nominal SCK rate in Hz, defined below |
 | 28 | 12 | `reserved` | Zero |
-| 40 | 8 | diagnostics | [Channel diagnostics](#channel-diagnostics) counters |
-| 48 | 15 | `reserved` | Zero |
+| 40 | 12 | diagnostics | [Channel diagnostics](#channel-diagnostics) counters |
+| 52 | 11 | `reserved` | Zero |
 
 `controller_state`, `operation_ms`, `reset`, `reset_epoch`, `clock_hz`
 and the diagnostics have the same offsets as in I²C INFO.
-`report_size` is the exact descriptor-derived `R_i`, including the report
-ID, and has the same consistency rule as in I²C INFO.
+For `max_message_size` see [message capacity](#message-capacity).
 
 **`features`**:
 
@@ -624,18 +768,13 @@ ID, and has the same consistency rule as in I²C INFO.
 At least one mode MUST be advertised. Mode 0 is not implied; MSB first is
 always supported.
 
-**Committable rates** are the nominal rates this channel can produce
-that also satisfy its [execution budget](#spi-payload-sizing).
-**`min_hz`** and **`max_hz`** are their inclusive bounds; rates between
-them need not all be committable. A channel MUST satisfy
-`0 < min_hz <= clock_hz <= max_hz`. OHBP imposes no additional upper
-bound on SCK beyond the representable `u32` range. `max_hz` is the
-adapter's hardware and wiring limit, not a target capability guarantee.
-`clock_hz` and a requested ceiling constrain nominal SCK,
-not every instantaneous physical frequency: oscillator tolerance and
-jitter may put measured SCK above the nominal value. Hosts and system
-integrators MUST account for the adapter's documented tolerance when
-checking a target's maximum rate.
+**Committable rates** are the nominal SCK rates the channel can produce
+that satisfy its [execution budget](#spi-payload-sizing). **`min_hz`**
+and **`max_hz`** are their inclusive bounds (`0 < min_hz <= clock_hz <=
+max_hz`, within `u32`); intermediate rates need not all be committable.
+`max_hz` reflects the adapter, not the target. Oscillator tolerance and
+jitter may place measured SCK above `clock_hz`, so hosts and integrators
+MUST account for documented tolerance against target limits.
 
 **Validity.** SPI INFO that violates any constraint in this section,
 its [payload sizing](#spi-payload-sizing), or the
@@ -653,7 +792,6 @@ committable rate, so no further check applies.
 
 See the [SPI speed example](../docs/wire-examples.md#selecting-an-spi-speed).
 
-
 ### SPI data report
 
 Requests (Output) and responses (Input) use this layout and the
@@ -667,7 +805,7 @@ Requests (Output) and responses (Input) use this layout and the
 | 6 | 1 | `flags` | Mode, bit order, expected select polarity and data directions; echoed |
 | 7 | 1 | `cs` | Chip-select index; echoed |
 | 8 | 2 | `count` | Request: bytes to clock. Response: bytes clocked |
-| 10 | `R_i - 11` | `data` | Request: the [payload](#spi-payload) set by TX. Response: received bytes. Then zero padding |
+| 10 | Variable | `data` | Request: the [payload](#spi-payload) set by TX. Successful response with RX: received bytes; otherwise empty |
 
 **`flags`**:
 
@@ -703,8 +841,8 @@ response it carries the [progress](#progress-counts).
 
 #### SPI payload
 
-The request payload, after which [padding](#data-reports) starts,
-depends only on TX (`flags` bit 4), never on RX or `count`'s validity:
+The request payload length depends only on TX (`flags` bit 4), never on
+RX or `count`'s validity:
 
 * **TX set:** exactly `count` bytes to transmit.
 * **TX clear:** exactly one fill byte of any value `0x00..0xff`, also
@@ -714,7 +852,8 @@ depends only on TX (`flags` bit 4), never on RX or `count`'s validity:
 The response `data` holds exactly `count` received bytes in bus order,
 one per clocked byte, in an OK response with RX set, whether read-only
 or full duplex. It is empty in an OK response without RX and in every
-error response, whatever the directions.
+error response, whatever the directions. The logical message ends after
+these bytes; frame padding is separate and MUST be zero.
 
 ### SPI_EXCHANGE `0x40`
 
@@ -724,6 +863,11 @@ while transmit byte `k`, or the fill byte, was shifted out. The host
 supplies any dummy bytes needed to clock out a target's response, so a
 command, its dummy cycles and its data belong in one exchange. See the
 [SPI wire example](../docs/wire-examples.md#exchange-two-bytes-on-spi-1-cs-1).
+
+OK requires all `8*n` clock cycles, sampling of the requested receive
+data and successful select deassertion without unresolved controller
+error. SPI provides no target acknowledgement: OK does not establish
+target presence, acceptance or command success.
 
 #### SPI request processing
 
@@ -735,7 +879,7 @@ defines each status.
 | ---: | --- | --- |
 | 1..4 | [Request acceptance](#request-acceptance) | Discard, STALE_EPOCH or DUPLICATE |
 | 5 | `cmd` is not `0x40` | UNKNOWN_COMMAND |
-| 6 | TX set and `count` larger than `data`, reserved `flags` bits set, or a nonzero byte after the [payload](#spi-payload) | MALFORMED |
+| 6 | Logical message length inconsistent with the TX-dependent payload, or reserved `flags` bits set | MALFORMED |
 | 7 | `count` zero, TX and RX both clear, or `cs` not below `cs_count` | INVALID |
 | 8 | Mode not advertised, LSB first without feature bit 0, or `flags` bit 3 differs from the `cs_high` bit of `cs` | UNSUPPORTED |
 | 9 | `count > max_exchange` | LIMIT |
@@ -746,16 +890,14 @@ Steps 1 to 10 do not touch any pin.
 
 ### SPI payload sizing
 
-An exchange travels in one Output report and its result in one Input
-report, so `max_exchange` MUST NOT exceed `R_i - 11`. The SPI report size
-and exchange limit are selected for the channel independently of every
-sibling channel.
-Channels SHOULD advertise that value unless the controller is smaller.
+`max_exchange` is at most `max_message_size - 10`; see
+[message capacity](#message-capacity). Channels SHOULD advertise that
+value unless the controller supports less.
 
-| Report size | Largest `max_exchange` | Example |
+| `max_message_size` | Largest `max_exchange` | Example |
 | ---: | ---: | --- |
-| 64 (baseline) | 53 | Read 49 bytes after a four-byte flash read command and address |
-| 511 | 500 | Exchange 500 bytes in one chip-select interval |
+| 60 | 50 | Every message fits one frame |
+| 1022 | 1012 | Exchange 500 bytes in one chip-select interval |
 
 These are controller capacities, not guarantees about a target chip.
 
@@ -823,52 +965,56 @@ command of another family, is unassigned for that channel and returns
 UNKNOWN_COMMAND. Code ranges are allocated in
 [Extending OHBP](#extending-ohbp).
 
+Future commands in a family MUST keep at least its minimum request
+length (12 bytes for I²C, 10 for SPI) and
+[pre-execution response layout](#data-reports), so an older minor
+returns UNKNOWN_COMMAND rather than discarding a short header. Execution
+errors retain [progress counts](#progress-counts).
+
 ### Protocol versions
 
-This document defines **OHBP 0.1**,
-encoded as `protocol_major` `00` followed by `protocol_minor` `01`.
+This document defines **OHBP 0.2**, encoded as `protocol_major` `00` and
+`protocol_minor` `02`. It is wire-incompatible with 0.1, which used
+variable-size data reports and an interface-wide flush.
 
-* **Major 0 is the draft series.** Each `0.minor` is a separate profile
-  that may be incompatible with every other `0.minor`. A host MUST accept
-  only the exact `0.minor` values it implements; the compatible-minor
-  rules below do not apply to major 0.
-* A frozen `0.minor` never changes. Any wire change after the freeze is a
-  new minor, or major 1 once released. `0.0` is not assigned; hosts
-  reject it.
-* A major-0 device implements exactly the one profile it advertises.
+**Major 0 is the draft series.** Each `0.minor` is a separate profile.
+
+* A device implements exactly the profile it advertises, and a host MUST
+  accept only the exact `0.minor` values it implements.
+* A frozen `0.minor` never changes; any later wire change needs a new
+  version. `0.0` is not assigned, and hosts reject it.
 * No major-0 implementation may claim released compatibility.
 
-**Major 1 and later.** There is no negotiation. The Device Identity
-report gives the device's highest supported version, and the device
-always behaves as that minor.
+**Major 1 and later.** There is no version negotiation. The device reports
+and implements exactly one version.
 
-* A new minor only adds compatible functionality: a device MUST keep
-  every earlier minor's layouts, limits and error meanings.
-* The host uses its highest implemented minor no greater than the
-  advertised one of the same major, and fails before opening a channel
-  if there is none. Incompatible changes require a new major.
-* A major-1 or later channel epoch mechanism MUST preserve at least the
-  32-bit, non-wrapping, per-USB-session generation space defined here.
-  Any later mechanism MUST state its collision behavior, including
-  exhaustion and USB-session transition rules, numerically.
+* A new minor only adds compatible functionality. A device MUST keep every
+  earlier minor's layouts, limits and error meanings. Incompatible changes
+  require a new major.
+* The host uses its highest implemented minor that is no greater than the
+  advertised one in the same major. It fails before opening a channel if
+  there is none. The choice is local and is not sent to the device.
+* Later majors MUST keep at least the 32-bit, non-wrapping, per-session
+  epoch space defined here and MUST specify exhaustion and session
+  transitions.
 
-Data reports carry no version; the host's chosen minor governs every
-report on the interface. Device Identity and INFO layouts change within a
-major only as the [layout extension policy](#layout-extension-policy)
-allows.
+Identity and INFO layouts change within a major only as the
+[layout extension policy](#layout-extension-policy) allows.
+
+When a minimal interface match permits it, a host MUST read the permanent
+Device Identity fields and reject an unsupported major before validating
+all OHBP-specific report IDs or interpreting version-dependent fields.
+This turns a future major into an explicit “unsupported version” result,
+rather than an unexplained descriptor failure.
 
 ### Discovery rules for both families
 
-* Capabilities, including `report_size`, MUST remain constant until the
-  USB session ends: USB reset, reconfiguration, detach, reconnect or
-  loss of power. A channel reset and a non-stalled `SET_INTERFACE` do
-  not change them. The clock,
-  `controller_state`, `reset_epoch` and the
-  [diagnostics](#channel-diagnostics) are live state, not capabilities.
+* Capabilities, including `max_message_size`, are static for the configuration.
+  The clock, `controller_state`, `reset_epoch` and
+  [diagnostics](#channel-diagnostics) are live state. See
+  [session transitions](#usb-reset-and-disconnect).
 * All advertised combinations MUST work within the stated limits, subject
   to runtime errors. Never substitute another setting.
-* Actual clock tolerance is implementation-specific; product
-  documentation SHOULD state it.
 * INFO that violates a constraint on a shared field, such as a reserved
   `controller_state`, a nonzero `reset` or a zero `operation_ms`, is
   invalid. Hosts
@@ -877,32 +1023,34 @@ allows.
 
 ### Channel diagnostics
 
-Every I²C and SPI INFO report carries two read-only counters for its
-channel, at the same offsets in both families. They are diagnostic only:
-no protocol decision depends on them, and they never replace a result,
-`controller_state` or `reset_epoch`.
+Every I²C and SPI INFO report carries three read-only counters for its
+channel. **They are always best effort.** They help a person investigate a
+problem; no protocol decision or conformance result may depend on an event
+having been counted, and they never replace a result, `controller_state`
+or `reset_epoch`.
 
 | Offset | Size | Field | Counts |
 | ---: | ---: | --- | --- |
-| 40 | 4 | `transactions` | Requests that entered execution, the final step of [I²C](#i²c-request-processing) or [SPI](#spi-request-processing) request processing, whatever the outcome |
-| 44 | 4 | `faults` | Requests that entered execution and were answered `0x12..0x15`; NACKs, which probes and acknowledge polling produce in normal use, are excluded |
+| 40 | 4 | `transactions` | Requests that reached the final, executing step of [I²C](#i²c-request-processing) or [SPI](#spi-request-processing) request processing, whatever the outcome |
+| 44 | 4 | `faults` | Executed requests answered `0x12..0x15`; NACKs are excluded because probes and polling produce them normally |
+| 48 | 4 | `discards` | Wrong-length Output reports for this channel, Output frames discarded during [reassembly](#reassembly), and complete messages discarded for a short header, `seq` 0 or a busy channel ([request acceptance](#request-acceptance) step 2) |
 
-* Each counter is a `u32` that wraps modulo 2^32. All are zero after
-  device initialization, including USB reset and reconnect, are never
-  persisted and cannot be cleared; only the events above change them.
-* Channel resets are counted by `reset_epoch`, not here.
-* Both counters are best-effort: a device SHOULD count
-  each event, MAY skip an update rather than take a lock, wait or extend
-  cleanup, and MUST NOT count an event twice or count one that did not
-  happen. Values are modulo-2^32 observations, not exact lifetime totals.
-  Because updates may be skipped and either counter may wrap, a difference
-  between snapshots does not necessarily equal the number of events in
-  that interval. Updates to `transactions` and `faults` are independent;
-  hosts MUST NOT infer an exact relationship between them.
-* Counting MUST NOT delay, alter or fail any transaction, response,
-  reset or Feature request. Counters are part of the
-  [consistent snapshot](#controller-state) and include every client's
-  traffic.
+* `discards` can help diagnose framing or ordering faults, but cannot
+  identify the cause of a particular timeout. It excludes frames with an
+  unadvertised report ID, partial messages replaced by a valid START, and
+  work dropped by a channel reset (including
+  [request acceptance](#request-acceptance) step 1's reset cases) or
+  session end.
+* Each counter is a `u32` that wraps. All start at zero after device
+  initialization, including USB reset and reconnect, and are never
+  persisted or cleared. `reset_epoch` counts resets.
+* A device SHOULD count each event but MAY miss any of them, under any
+  conditions. It MUST NOT count an event twice or count one that did not
+  happen, so a counter is a lower bound until it wraps. Hosts MUST NOT
+  assume exact totals or an exact relationship between counters.
+* Counting MUST NOT delay, alter or fail any other operation. Counters
+  belong to the [consistent snapshot](#controller-state) and include every
+  client's traffic.
 
 ### Layout extension policy
 
@@ -912,47 +1060,34 @@ minor is a separate profile that hosts accept only exactly, so the last
 column first binds hosts in major 1; until then the table constrains how
 drafts evolve.
 
-| Field | In 0.1 | A later minor MAY assign | Host seeing a newer compatible minor |
+| Field | In 0.2 | A later minor MAY assign | Host seeing a newer compatible minor |
 | --- | --- | --- | --- |
 | I²C `features` bits 3..7; SPI `features` bits 1..3 | Zero | Optional capabilities that only make additional requests or field values valid | Ignore unknown bits; never use them |
 | SPI `flags` bits 6..7 in requests | Zero; MALFORMED if set | Request options gated by a new SPI feature bit | Send only when advertised |
 | I²C `std_clocks` bits 4..7 | Zero | Further guaranteed rates | Ignore unknown bits |
-| Reserved bytes: offset 15 and offsets 24..39 and 48..62 in I²C INFO; offset 15 and offsets 28..39 and 48..62 in SPI INFO | Zero | Optional information | Ignore |
-| Device Identity offsets 51..62 | Zero | Optional information that does not change shared framing or channel safety; a new bus-family count requires the compatibility scope below | Ignore |
+| I²C and SPI INFO offsets 8..9, `max_message_size` | Maximum reassembled message length in bytes, excluding report ID and frame headers | Keep the 0.2 family bounds (`13..1022` / `11..1022`) and units | Validate against those bounds |
+| Reserved bytes: offset 15 and offsets 24..39 and 52..62 in I²C INFO; offset 15 and offsets 28..39 and 52..62 in SPI INFO | Zero | Optional read-only information, such as controller timing bounds (for example SPI select setup/hold and inter-byte gap bounds in offsets 28..39) | Ignore |
+| Device Identity offsets 51..62 | Zero | Optional information that does not change shared framing or channel safety; never a new bus-family count | Ignore |
 | `controller_state`, `reset`, I²C `topology`, SPI `cs_count` and unused `cs_high` bits | Defined values only | Never extended | Reject unknown values: they govern safe use |
 
-* A device sends zero in unassigned bits and bytes. Hosts reject nonzero
-  unassigned bits and bytes for a version they implement.
-* Interpret assignments by the version advertised in the
-  [Device Identity report](#device-identity-report-0x01).
-* No extension may change the meaning, limits or safe use of the base
-  fields. Clock and reset writes never assign these bytes.
-
-**Compatible minor scope.** A major-1 or later minor may assign only
-optional capabilities or optional information that does not change the
-base report layouts, channel bounds, transaction boundaries or status
-meanings of an earlier implemented minor. A host that sees an unknown
-capability bit MUST ignore it unless the extension table assigns it to
-the implemented minor. Each family or command requires a separate
-wire-level assignment and conformance definition; a new bus family is not
-merely an ignored count in the reserved Device Identity bytes.
-Compatibility rules that are needed because a new family changes
-descriptor-wide framing, shared endpoint recovery or interface
-selection MUST require a major or a profile explicitly incompatible with
-the base major rather than being treated as transparent minor additions.
+* Devices MUST send zero in all bits and bytes unassigned in their
+  advertised version.
+* When `protocol_minor` equals a version the host implements, the host
+  MUST reject any nonzero unassigned bit or byte. When `protocol_minor`
+  is higher (in major 1 or later), the host MUST apply the last column
+  of the table above.
+* Extensions MUST NOT alter the meaning, limits or safe use of base
+  fields, and clock or reset writes never touch reserved bytes. Changing
+  the set of report IDs per channel, fixed-frame layout, shared endpoint
+  recovery or interface selection, or adding a bus family, requires a new
+  major version (or a new major-0 profile). Each added family or command
+  needs its own wire assignment and conformance vectors.
 
 ### Channel Feature writes
 
-A host writes a channel's Feature report to set its clock or to reset it.
-A write sets exactly one field, the clock or `reset`, and every other
-data byte MUST be zero.
-
-| Field | Offset | Purpose |
-| --- | --- | --- |
-| `clock_hz` | 16, 4 bytes | I²C: set the [exact clock](#i²c-channel-configuration). SPI: set a [clock ceiling](#spi-channel-configuration) |
-| `reset` | 10, 1 byte | [Reset the channel](#channel-reset) |
-
-The exact request shapes are:
+A host writes a channel's Feature report to set its clock (`clock_hz`,
+offset 16, 4 bytes) or reset it (`reset`, offset 10, 1 byte). Every
+other data byte MUST be zero:
 
 | `clock_hz` | `reset` | Every other data byte | Result |
 | ---: | ---: | --- | --- |
@@ -960,217 +1095,168 @@ The exact request shapes are:
 | 0 | 1 | Zero | Accept a channel reset |
 | Any other combination | Any | Any | Stall; no state change |
 
-A reset is accepted in every channel state unless the 32-bit epoch has
-reached its exhaustion value. A clock write is also rejected while the
-channel is inhibited, resetting or not Idle in the
-[state machine](#per-channel-state-machine), and for family-specific
-reasons. A reset is never encoded by a value other than 1, and a clock
-write never carries a reset value.
+* **Reset** is accepted in every state except [epoch exhaustion](#transaction-ids).
+* **Clock writes** are rejected while the channel is inhibited,
+  resetting or not Idle in the [state machine](#per-channel-state-machine)
+  (after processing any recorded IN completion for the channel), and for
+  family-specific reasons.
 
 **Commit.** An accepted clock write commits atomically before the control
-request completes. It configures this channel only and generates no bus
-traffic, select edges or flash writes. Each transfer uses the committed
-clock throughout, through STOP or abort. INFO reads started after the
-write completes reflect it until another clock write or a USB reset; a
-channel reset never changes the clock. A clock write is not persisted
-across any USB session end: USB reset, reconfiguration, a non-stalled
-`SET_INTERFACE`, detach or power loss. A read begun after the session
-end must rediscover it rather than use a cached clock.
+request completes, affects only this channel, and generates no bus
+traffic, select edges or flash writes. Each transfer uses that clock
+through STOP or abort. A request uses the clock committed when its END
+frame is accepted. Subsequent INFO reads reflect the committed value until
+another clock write or [session end](#usb-reset-and-disconnect); a
+channel reset preserves it.
 
-**Initial clock.** Firmware MUST select a supported clock on
-initialization and after USB reset or reconnect. There is **no protocol
-default**; the host discovers the clock from INFO. Controller
-re-initialization within a channel reset MUST restore the last committed
-clock and verify that the controller produces it before the channel
-becomes operational; otherwise the channel stays
-[inhibited](#controller-state).
-
-The committed clock is nominal. A device MUST NOT represent a controller
-or oscillator frequency as exact. Product documentation SHOULD state the
-actual physical tolerance or jitter that affects target compatibility. A host uses
-`clock_hz` and the device's documented tolerance to evaluate bus limits;
-it MUST NOT infer measured frequency from the protocol value.
-
-Hosts follow [host clock configuration](openhidbus-host.md#host-clock-configuration).
+**Initial and nominal clock.** Firmware MUST select a supported clock at
+startup and after USB reset or reconnect; there is **no protocol
+default**. A channel reset MUST restore and verify the committed clock
+before publishing state 0, or leave the channel
+[inhibited](#controller-state). `clock_hz` is nominal: devices MUST NOT
+claim exact frequency, product docs SHOULD state physical tolerance, and
+hosts follow [host clock configuration](openhidbus-host.md#host-clock-configuration).
 
 ## Transactions and recovery
 
-How a request travels, is correlated and completes, and how a channel
-recovers from faults, resets and disconnection.
+**At a glance (informative).**
 
-### Data reports
+![Request outcomes and recovery: a request can be discarded, rejected before execution, or executed; the host resets before reuse if completion is uncertain](../docs/diagrams/ohbp-request-recovery.svg)
 
-Each data report carries one complete request (Output) or response
-(Input) as one HID report. OHBP has no fragmentation sequence numbers or
-reassembly; USB may carry a report in several packets, below OHBP, as
-[report framing](#report-framing) describes. The
-per-request `seq` field described below correlates a complete transaction
-and does not enumerate fragments. Requests and responses of a family
-share one layout, defined in the [I²C](#i²c-data-report) and
-[SPI](#spi-data-report) sections. The layout always starts with `seq` at
-offset 0, `epoch` at offsets 1..4 and `cmd` at offset 5. Offsets exclude
-the report ID.
-
-**`id`** is the [transaction ID](#transaction-ids).
-
-**`cmd`** in a request is the family's command. In the response the same
-byte holds the [result status](#results).
-
-**Echoed fields.** Every response echoes `id` and the family's fixed
-fields exactly as received (I²C `address`; SPI `flags` and `cs`), even
-when the request was rejected before execution, including
-UNKNOWN_COMMAND, MALFORMED and DUPLICATE.
-
-**Padding.** All bytes after a report's data MUST be zero. Nonzero padding
-in a request returns MALFORMED; in a response it is an invalid reply.
-
-**Report length.** A logical report contains exactly `R_i` bytes including
-the report ID. [Report framing](#report-framing) defines how a device
-finds its end and which other transfers it discards.
-
-**Response correlation.** A response is matched to its request by the
-data report ID, which names the channel, and `id`. Because each channel
-has at most one outstanding request, the host knows the command, and so
-the expected response layout, from the matching `id`. A device sends
-at most one Input report for each accepted request, its primary
-response, and no other Input report on that channel; only a reset or
-disconnect, as in the [state machine](#per-channel-state-machine), can
-leave a request without one. A response armed before a
-[channel reset](#channel-reset) may still arrive after it; its
-[`epoch`](#transaction-ids) marks it stale. Hosts validate
-every response as described in
-[validating a response](openhidbus-host.md#validating-a-response).
-
-There is no magic, protocol version, direction or length field. The
-version comes from the [Device Identity report](#device-identity-report-0x01),
-the direction from the HID report type and the lengths from the counts.
+The diagram summarizes the wire flow. The rules below define the meaning
+of accepted, executed, delivered and uncertain. The host never replays an
+operation with uncertain completion.
 
 ### Transaction IDs
 
-`id` is five bytes: nonzero **`seq`** at offset 0 followed by the
-four-byte little-endian **`epoch`** at offsets 1..4. `epoch` is the
-channel's `reset_epoch` as the host confirmed it. Numerically, `id` is
-`epoch * 256 + seq`. The value is treated as a 40-bit correlation token;
-hosts do not perform arithmetic that depends on a machine integer type.
-The device checks it in [request acceptance](#request-acceptance):
+`id` is five bytes: a nonzero **`seq`** at offset 0 and the little-endian
+**`epoch`** at offsets 1..4. The device checks it during
+[request acceptance](#request-acceptance).
 
-* **Epoch.** An `epoch` other than the current `reset_epoch` returns
-  STALE_EPOCH: the channel was reset since the host confirmed its epoch,
-  or the host never confirmed one. Hosts confirm the epoch with the
+* **Epoch.** `epoch` is the channel's `reset_epoch` as confirmed by the
+  host; any other value returns STALE_EPOCH. Hosts confirm it with the
   [channel reset procedure](openhidbus-host.md#channel-reset-procedure)
-  before their first request. Opening a channel therefore costs one
-  reset, deliberately: a report from a previous owner can still carry
-  the current epoch, and only a reset makes it stale.
-* **Duplicate.** A request's `id` becomes the channel's last completed ID
-  when its primary response is armed for the current epoch, whatever its
-  family-specific or execution status, and stays so
-  until replaced, a channel reset or device initialization. Immediate
-  reuse of the whole `id` returns DUPLICATE regardless of payload. The
-  device never replays cached data, and the earlier request's result
-  stands. A STALE_EPOCH response and a DUPLICATE response MUST NOT
-  replace the last completed ID, so an intervening rejected request
-  cannot erase the protection for an earlier current-epoch request.
-  This is not general deduplication.
+  before their first request. Opening a channel deliberately costs one
+  reset: only a reset makes a previous owner's reports stale.
+* **Sequence.** The first request after a confirmed reset uses `seq` 1.
+  A host retains that sequence while assembling or replacing an
+  incomplete message; the `id` appears in the message's first frame.
+  The host advances to the next sequence only after the complete request
+  and its response have both been confirmed; 255 is followed by 1.
+  A complete message with `seq` 0 is discarded.
+* **Duplicate.** When the device arms the primary response to a request,
+  that `id` becomes the channel's last completed ID, whatever the status.
+  Reusing it for the next request returns DUPLICATE regardless of payload;
+  the earlier result stands and is never replayed. STALE_EPOCH and
+  DUPLICATE responses MUST NOT replace the last completed ID. A channel
+  reset or device initialization clears it.
 
-* **Sequence progression.** After a confirmed reset, the first new
-  request uses `seq = 1`. Subsequent new requests increment the sequence
-  by one. When the current `seq` is `255`, the next `seq` is `1`;
-  `seq = 0` never
-  identifies a request: the device always discards it, which a
-  [flush](#abandoned-output) relies on. The device computes duplicate protection only
-  over the complete `id` whose primary response it most recently armed for
-  the current epoch,
-  not across every older sequence. The host MUST avoid that exact last
-  completed `id` and MUST NOT use an older ID as general retransmission
-  protection. Sequence zero and epoch mismatch are host errors caught
-  before any bus effect, not retry aids: fail explicitly and never
-  retransmit an uncertain transfer.
+These checks catch host errors before any bus effect. They are not a
+retry mechanism or general deduplication: only the last completed ID is
+remembered. Hosts MUST NOT retransmit an uncertain request.
 
-  The 8-bit sequence is deliberately bounded for the 0.1 stop-and-wait
-  channel model. It wraps from `255` to `1` within an epoch. Wrap remains
-  safe because OHBP permits only one request per channel at a time and
-  requires a channel reset before an uncertain or superseded request is
-  followed by another request. The host therefore avoids immediate reuse
-  of a completed ID and prevents wrap while an older result is uncertain.
-  Duplicate detection applies only to the most recently completed full
-  `id`. A future profile that
-  changes the sequence width, permits pipelining or removes stop-and-wait
-  correlation MUST define the changed collision and wrap behavior and
-  require an incompatible-profile or major-version change.
+The host advances or recovers from an `id` as follows:
 
-**Limits.** Under the host
-[recovery rules](openhidbus-host.md#unknown-completion-and-recovery), an
-uncertain or superseded request requires a channel reset before another
-request is submitted. The device cannot enforce this; when the host
-follows it, a late report carries an old `epoch` and matches no new
-request. Epochs do not cover:
+| Observed event | Host action |
+| --- | --- |
+| Valid response other than STALE_EPOCH or DUPLICATE | Record it, then advance `seq` for the next request |
+| BUS_BUSY response | No bus activity occurred; after recording the response, advance `seq` if retrying |
+| STALE_EPOCH | Stop; confirm ownership and a new epoch through reset before reuse |
+| DUPLICATE | If the host retained a validated result for that earlier `id`, reuse that result and advance `seq` for a genuinely new request. If it did not retain a result, keep completion unknown and reset the channel before reuse. Never infer the earlier result, change its payload and retry automatically, or reuse that ID |
+| Complete request discarded with no response | Completion is unknown; time out and reset before reuse |
+| Output or response loss, timeout, or cancellation that leaves completion uncertain | Never advance for retransmission; reset before reuse |
 
-* a report from an earlier USB session. Every session restarts at
-  `reset_epoch` 0, so its first request normally has epoch 1 and `seq` 1,
-  as in the session before. Hosts MUST use a
-  [backend](#host-backends) that never delivers an Input report from an
-  earlier session;
-* concurrent clients sharing a channel without coordination, which
-  violates [single ownership](openhidbus-host.md#ownership-and-concurrency).
+**Limits.** An uncertain or superseded request requires a channel reset
+before the next request; see
+[unknown completion and recovery](openhidbus-host.md#unknown-completion-and-recovery).
+The device cannot enforce this. When hosts follow it, a late report
+carries an old `epoch` and matches nothing, and `seq` can wrap safely.
+Epochs do not protect against:
 
-**Cross-session isolation.** Because `reset_epoch` starts at zero after
-every USB session, it is a per-session generation, not a globally unique
-identifier. OHBP 0.1 provides no session identifier in a report and does
-not itself prevent an identical `id` from occurring in a later USB
-session. A host backend MUST therefore guarantee that it never exposes
-Input reports from an earlier USB session and, when this guarantee is
-not available, it MUST reject the OHBP interface. A host MUST use the
-channel-reset procedure after reconnection before submitting a request.
+* a report from an earlier USB session, because every session restarts at
+  epoch 0. Hosts MUST use a [backend](#host-backends) that never delivers
+  one;
+* clients sharing a channel without coordination, which violates
+  [single ownership](openhidbus-host.md#ownership-and-concurrency).
+
+A future profile that widens `seq` or permits pipelining MUST define its
+own wrap and collision rules and is an incompatible change.
+At wrap, a host MUST have no outstanding request or unknown completion on
+the channel before it reuses a sequence number. If it cannot establish
+that invariant, it MUST reset the channel first.
 
 **Epoch exhaustion.** `reset_epoch` never wraps. At `0xffffffff` the
-device stalls further reset writes without any state change, and accepts
-requests with that epoch until a new USB session restarts it at 0.
+device stalls further reset writes without any state change, but still
+accepts requests with that epoch. Any handoff or recovery then requires a
+new USB session, which restarts the epoch at 0.
 
 ### Request acceptance
 
-Only a complete report for an advertised channel reaches this section;
-[report framing](#output-transfers) discards every other transfer. Every
-family starts with these steps, then continues with its own table
-([I²C](#i²c-request-processing), [SPI](#spi-request-processing)),
-stopping at the first row that applies.
-
-**When it is evaluated.** The device evaluates these steps once per
-report against the channel state at transfer end. It MUST first observe
-an IN completion already recorded by the USB controller for the channel.
-A host that receives a complete response and sends the next request is
-never discarded when that IN completion is established before request
-validation. If the response delivery acknowledgement is lost, the host
-cannot prove delivery; it MUST follow [unknown-completion and recovery](openhidbus-host.md#unknown-completion-and-recovery)
-rather than assume the request was accepted. The channel's state when
-the transfer began does not matter, except for a reset (step 1).
-
-The family steps check the command, shape and reserved bits, values,
-capabilities, limits and inhibition, and execute last; only execution can
-produce bus progress.
+The device applies these steps once to each complete message, using the
+channel state when its END frame is accepted. It stops at the first row
+that applies; otherwise it continues with the family's table
+([I²C](#i²c-request-processing), [SPI](#spi-request-processing)).
 
 | Step | Condition | Result |
 | ---: | --- | --- |
-| 1 | `seq` is zero, the channel is resetting, or the channel was resetting at any time during the transfer | Discard: no response, no ID record |
-| 2 | Another request active (validating, executing or awaiting delivery of its response) | Discard: no response, no ID record |
-| 3 | [`epoch`](#transaction-ids) differs from the channel's `reset_epoch` | STALE_EPOCH; preserve last completed ID |
-| 4 | `id` equals the [last completed ID](#transaction-ids) | DUPLICATE; preserve last completed ID |
+| 1 | `seq` is zero, the channel is resetting, or reset invalidated this message | Discard: no response, no ID record |
+| 2 | Another request is validating, executing or awaiting delivery of its response | Discard: no response, no ID record |
+| 3 | [`epoch`](#transaction-ids) differs from the channel's `reset_epoch` | STALE_EPOCH; keep last completed ID |
+| 4 | `id` equals the [last completed ID](#transaction-ids) | DUPLICATE; keep last completed ID |
 
-A complete report that passes step 2 is **accepted for correlation**. It receives
-exactly one primary response, including when step 3 or 4 rejects it;
-see the [state machine](#per-channel-state-machine).
+A message that passes step 2 is **accepted for correlation**, even if step
+3 or 4 rejects it, and gets one
+[primary response](#per-channel-state-machine).
+Correlation acceptance establishes that a response is required; it does
+not establish controller availability. Command validation, inhibition
+checking and bus acquisition remain pre-execution checks performed
+afterward.
+
+Response ownership is assigned once at END-frame acceptance:
+
+* the channel owns exactly one primary response slot;
+* STALE_EPOCH and DUPLICATE still own that slot until delivery or reset;
+* pre-execution statuses also own the slot even though no bus operation ran;
+* execution statuses and OK own the slot until final Input delivery;
+* no later request may replace or queue a response for the same channel.
+
+A host-read cancellation or reader handoff does not release this slot.
+The device may continue holding a complete response; a host that loses
+ownership of that response MUST reset the channel before submitting
+another request. A stale response that later reaches a host is diagnostic
+of the old session/epoch and does not change the current response slot.
+
+An accepted STALE_EPOCH or DUPLICATE response occupies the channel's
+one response slot until delivery or reset. A host MUST apply the
+[ID action table](#transaction-ids) to that response: STALE_EPOCH always
+requires reset before reuse; DUPLICATE permits sequence advance only when
+the earlier result was already validated, otherwise it retains unknown
+completion and requires reset.
+Cancellation of a host read, an IN halt or a lost read does not release
+this response slot. A channel reset or a new USB session supersedes it;
+transport loss alone leaves it uncertain and MUST NOT be treated as a
+new result or permit a retry.
+
+**Back-to-back requests.** Processing recorded IN completions first (see
+the [state machine](#per-channel-state-machine)) prevents discarding a
+next request sent right after a complete response. One rare exception
+remains: if the host's `ACK` of the final response packet is lost on the
+wire, the next request can arrive before the USB retry finishes; step 2
+then discards it, and the host recovers by timeout and
+[channel reset](#channel-reset).
 
 ### Results
 
 | Status | Meaning |
 | --- | --- |
 | `0x00 OK` | Entire operation completed; exact success body required |
-| `0x01 MALFORMED` | Invalid length field, reserved bits or padding |
+| `0x01 MALFORMED` | A complete message has reserved bits set or the wrong length |
 | `0x02 STALE_EPOCH` | `epoch` of `id` is not the channel's current `reset_epoch` |
 | `0x03 UNKNOWN_COMMAND` | Command not assigned for this channel's family |
 | `0x04 UNSUPPORTED` | Capability, mode or address type not advertised, or `flags` select polarity differing from `cs_high` |
 | `0x05 INVALID` | Invalid address or select, zero SPI count or no SPI direction |
-| `0x06 LIMIT` | Exceeds an advertised limit |
-| `0x07 BUS_BUSY` | I²C bus currently unavailable before START; later retry may proceed without device reset |
+| `0x06 LIMIT` | A count exceeds its advertised limit; see [oversized requests](#message-capacity) |
+| `0x07 BUS_BUSY` | I²C bus unavailable before START; a retry may use a new request ID without resetting the device |
 | `0x08 DUPLICATE` | Last completed request ID reused |
 | `0x0a CONTROLLER_INHIBITED` | Valid command not started because safe controller operation has not been established |
 | `0x10 ADDRESS_NACK` | I²C address phase rejected |
@@ -1178,7 +1264,7 @@ see the [state machine](#per-channel-state-machine).
 | `0x12 ARBITRATION_LOST` | Lost I²C bus ownership |
 | `0x13 BUS_TIMEOUT` | Clock-stretch limit or abort cutoff reached, or aborted for [USB suspend](#usb-reset-and-disconnect) |
 | `0x14 BUS_ERROR` | Other controller failure during execution |
-| `0x15 INTERNAL` | Safe controller state lost while processing this operation; completion unknown and the channel is inhibited |
+| `0x15 INTERNAL` | Safe controller state was lost during execution or abort/cleanup; completion unknown and the channel is inhibited |
 
 **Unassigned values.** Every status not in this table is a protocol
 error, never success. The gaps `0x09` and `0x0b..0x0f` are kept
@@ -1189,6 +1275,10 @@ implementation-specific use.
 DATA_NACK or ARBITRATION_LOST; hosts treat them on SPI as protocol
 errors.
 
+Frames and messages discarded during [reassembly](#reassembly) or
+[request acceptance](#request-acceptance) produce no status.
+[`discards`](#channel-diagnostics) lists which of them may be counted.
+
 **What each result means for execution.** A status describes only the
 submitted request:
 
@@ -1196,7 +1286,7 @@ submitted request:
 | --- | --- | --- |
 | `0x01..0x08`, `0x0a` | Rejected before execution; it generated no bus activity | Zero counts, empty body |
 | `0x10..0x14` | Entered execution and stopped with a bus or controller error; cleanup was safe | [Progress counts](#progress-counts), empty body |
-| `0x15 INTERNAL` | Completion unknown: execution, or a device fault before it, left the controller in an unsafe state | Zero counts, empty body |
+| `0x15 INTERNAL` | Execution or its abort/cleanup left the controller unsafe and completion unknown | Zero counts, empty body |
 | `0x00 OK` | Completed entirely | Exact success body |
 
 * **CONTROLLER_INHIBITED** says nothing about earlier operations or the
@@ -1204,96 +1294,95 @@ submitted request:
   or diagnostic value. Normal request-correlation state, including the
   last completed ID, is still maintained as described in
   [request acceptance](#request-acceptance).
+* **BUS_BUSY retry.** BUS_BUSY is returned before START and therefore
+  establishes that this request generated no bus activity. After receiving
+  its response, a host MAY retry the same operation without resetting the
+  channel, but MUST use the next `seq` value for the confirmed epoch. It
+  MUST NOT retransmit the completed request ID. This permission does not
+  apply to execution errors, whose bus effects may be partial.
 * **INTERNAL** is sent only after inhibition is published, as in
   [controller state](#controller-state), and means completion unknown
-  wherever it arose. Deterministic pre-execution checks never return it.
+  after the operation reached execution. Deterministic pre-execution
+  checks never return it. An implementation fault before execution that
+  prevents a protocol result is an internal device failure, not an OHBP
+  execution status; the device MUST inhibit the channel and prevent
+  further use until initialization or reset can re-establish safe state.
 * Even zero progress counts do not prove the absence of side effects.
 
 #### Progress counts
 
-Errors `0x10..0x14` carry progress, and `data` is empty. On I²C progress
-is the response's `write_count` and `read_count`; on SPI it is the
-response's `count`, the number of complete clocked bytes whatever the
-direction bits. Counts
-are zero for every other error.
+Errors `0x10..0x14` carry progress with empty `data`: `write_count` and
+`read_count` on I²C, and `count` (complete clocked bytes regardless of
+direction bits) on SPI. Every other error reports zero counts.
 
-* Counts are confirmed complete bytes: only ACKed writes on I²C, and
-  complete clocked bytes on SPI. An incomplete current octet is not counted.
-* **Response-count invariants.** Every known progress count MUST be
-  within the corresponding request count: I²C `write_count <= w`,
-  `read_count <= r`, and SPI `count <= n`. An unused I²C direction
-  MUST report its count as zero: `w == 0` implies `write_count == 0`,
-  and `r == 0` implies `read_count == 0`.
-* On an I²C combined write-read (`w > 0`, `r > 0`), `read_count` MUST
-  be zero until the complete write phase is confirmed. It MUST therefore
-  be zero whenever `write_count != w`, including when
-  `write_count == 0xffff`.
-  When a confirmed read phase begins or a confirmed read count is
-  reported, it establishes that the complete write phase has completed
-  successfully; the response MUST report `write_count == w`, not an
-  unknown or partial write count.
-* `ADDRESS_NACK` MUST report `read_count == 0`. It reports
-  `write_count == 0` if the first address phase NACKed, or
-  `write_count == w` if the read address after repeated START NACKed.
-* `DATA_NACK` requires `w > 0`, `read_count == 0`, and
-  `write_count < w` unless `write_count == 0xffff`. No partial read data
-  is present.
-* `0xffff` is a sentinel unknown count, not a maximum progress value.
-  It MUST be used only for a count that the operation uses and whose value
-  cannot be established. It MUST NOT be used for a status other than
-  `0x10..0x14`, and it MUST NOT replace a count that remains known.
-  A response MUST NOT combine `0xffff` with partial read data.
-* The I²C write count covers only payload bytes in `data`; address
-  phases are never counted. An ADDRESS_NACK on the first address phase
-  therefore reports counts 0 and 0. An ADDRESS_NACK on the address-read
-  after Sr reports the full `write_count` already written and
-  `read_count` zero. For example, a write-read with `write_count` 1 whose
-  read address is NACKed returns ADDRESS_NACK with counts 1 and 0. The
-  counts alone do not show whether a write-only transfer failed at the
-  address or at its first payload byte; the status does.
-* No partial read data is returned.
-* ARBITRATION_LOST uses the same rules. Arbitration loss never generates
-  STOP; releasing the controller drive is the required cleanup action.
+For an OK response, the counts MUST be:
+
+| Successful operation | Required counts |
+| --- | --- |
+| I²C transfer | `write_count = w`, `read_count = r` |
+| I²C address probe | Both counts zero |
+| SPI exchange | `count = n` |
+
+* Count only ACKed I²C payload writes, complete received I²C payload
+  bytes (including a final NACKed byte), and complete clocked SPI bytes.
+  A STOP failure with safe cleanup keeps confirmed counts with empty
+  `data`.
+* **Bounds.** Known counts MUST satisfy `write_count <= w`,
+  `read_count <= r` and `count <= n`. Unused I²C directions MUST be
+  zero (`w == 0` implies `write_count == 0`; `r == 0` implies
+  `read_count == 0`).
+* **Combined I²C (`w > 0, r > 0`).** `read_count` MUST be zero whenever
+  `write_count != w` (including `0xffff`). Entry into the read phase or
+  a nonzero `read_count` establishes `write_count == w`.
+* **`DATA_NACK`** requires `w > 0`, `read_count == 0`, and
+  `write_count < w` unless `write_count == 0xffff`.
+* **`0xffff` (unknown).** Used only in `0x10..0x14` for an active
+  direction whose count cannot be established; never replace a known
+  count or pair `0xffff` with read data.
+* **`ADDRESS_NACK` and `ARBITRATION_LOST`.** Address phases are not
+  counted in `write_count`. Every `ADDRESS_NACK` reports
+  `read_count == 0`, with `write_count == 0` on the first address phase
+  and `write_count == w` on the read address after Sr.
+  `ARBITRATION_LOST` follows the same count rules and releases the bus
+  without generating STOP.
 
 ### Per-channel state machine
 
-Each channel runs this state machine independently. It applies to channel
-commands; Feature reports do not change it, except a channel reset.
+Each channel runs this state machine independently. Feature reports do
+not change it, except a channel reset.
 
-Each accepted request MUST produce exactly one primary response unless a
-channel reset, USB reset or disconnect supersedes it before delivery,
-or an endpoint halt interrupts its multi-packet delivery as described
-below. A discarded request produces no response, and the device sends no
-other Input report on the channel.
+**Primary response rule.** Unless superseded by a channel reset or
+session end, each request [accepted for correlation](#request-acceptance)
+gets one result and at most one primary response; discarded requests get
+none. Transport failure MUST NOT cause re-execution or response replay
+(USB hardware packet retries are not replay).
+
+Once any response frame becomes eligible for transmission, the status,
+counts and body of that logical response MUST remain immutable until the
+response is delivered or superseded by a channel reset or session end.
 
 | State | Event | Required action and next state |
 | --- | --- | --- |
-| Any | Output report discarded by [request acceptance](#request-acceptance) | No response, ID record or state change |
-| Idle | Output report accepted | Validate |
+| Any | Complete request message discarded by [request acceptance](#request-acceptance) | No response, ID record or state change |
+| Idle | Complete request message accepted for correlation | Validate |
 | Validate | Request | Apply the family's request-processing table; Respond on error; otherwise Execute |
 | Execute | Completion, failure or abort cutoff | Finish or abort, clean up within the execution deadline, then Respond once |
-| Respond | Primary operation response delivered to the USB host | Release primary response state and return to Idle |
-| Respond | Complete logical Input report interrupted before delivery | Withdraw the uncompleted transfer; hold channel in Respond and require a channel reset before new work |
-| Any | [Channel reset](#channel-reset) accepted | Publish state 2, discard queued Output reports; enter Resetting |
+| Respond | Device USB controller reports successful completion of the final response frame (host ACK) | Release primary response state and return to Idle |
+| Respond | [IN endpoint cleared](#endpoint-halt) | Follow the [IN clear rules](#endpoint-halt) |
+| Any | [Channel reset](#channel-reset) accepted | Publish state 2, discard queued Output frames and partial messages; enter Resetting |
 | Resetting | Reset procedure finished | Publish the new `reset_epoch` and state 0 or 1; Idle with no response |
 | Any | USB reset, configuration change, non-stalled `SET_INTERFACE`, or detach with VBUS loss sensed | Abort, invalidate pending work and reports, and initialize; see [USB reset and disconnect](#usb-reset-and-disconnect) |
 | Any | Power loss | All state lost; initialize at power-up |
 
-* Because the OUT endpoint is shared, the device MUST NOT withhold or
-  stall it because one channel is busy. It MUST NOT replace the current
-  result, queue another command or dispatch it in parallel on that
-  channel.
-* Hold a pending response until delivered or reset; do not abandon it on
-  an execution timeout.
-* **Delivery before the next request.** The device recognises delivery of
-  a response before it evaluates a later request, as
-  [request acceptance](#request-acceptance) requires.
-* **Interrupted delivery.** A partial interrupt-IN transfer is not a
-  delivered response. The channel remains in Respond and MUST NOT release
-  the primary response or execute later work. The host treats the operation
-  as unknown and requires a channel reset before resubmitting. The reset
-  clears the response state and starts a new epoch.
-* Other channels MUST remain serviceable.
+* Before testing whether a channel is still in Respond (for
+  [request acceptance](#request-acceptance) step 2 or a
+  [clock write](#channel-feature-writes)), the device MUST process any
+  IN completion the USB controller has already recorded for that channel.
+* Never withhold or stall the shared OUT endpoint because one channel is
+  busy, and never queue, replace or run parallel commands on one channel.
+* Hold a pending response until its final frame completes on USB or a
+  reset supersedes it; do not drop it on an execution timeout.
+* Sibling channels MUST remain serviceable.
 
 ### Controller state
 
@@ -1302,6 +1391,13 @@ other Input report on the channel.
 resetting; other values are reserved. It is local to one channel and
 reports neither bus idle nor target health. Inhibition and recovery on
 one channel MUST NOT change a sibling's state.
+
+An operational I²C controller (`controller_state` 0) does not mean the
+physical bus is available. A target or other master may hold the bus,
+causing `BUS_BUSY` during acquisition without inhibiting the controller.
+Conversely, `controller_state` 1 means safe controller operation has not
+been established, so the request is rejected as `CONTROLLER_INHIBITED`
+before bus acquisition.
 
 **Inhibition.** Each family defines when its controller is safe to
 resume; see [safe resume](openhidbus-device.md#safe-resume). If those
@@ -1350,291 +1446,202 @@ availability separately; clearance does not undo prior effects.
 
 ### Channel reset
 
-A channel reset returns one I²C or SPI channel to Idle with no work, no
-pending response and no ID history. It is the single recovery tool for a
-channel; hosts follow the
+A channel reset returns one channel to Idle with no work, no pending
+response and no ID history. It is the only recovery tool for a channel;
+hosts follow the
 [channel reset procedure](openhidbus-host.md#channel-reset-procedure).
 
-Reset is intentionally broad in 0.1: a host cannot distinguish a logical
-transaction cancellation from physical recovery, and using one observable
-operation avoids ambiguous combinations of `epoch`, controller state,
-ID history and response state. It is not a promise that the physical bus
-is idle or that an aborted target operation had no effect. Implementations
-may perform only controller work required to satisfy the postconditions,
-but they MUST expose all postconditions atomically to the host.
-
-`reset_epoch` in INFO is 0 after device initialization, including USB
-reset or reconnect, and increments by one, without wrapping, each time a
-channel reset completes. It is only compared for equality with the
-generation carried by a request.
+It recovers the adapter, not the bus. It does not reset a target, free a
+target-held SDA line, prove that the bus is idle, or undo or reveal the
+effects of an aborted transfer. An aborted transfer has unknown
+completion; never replay it automatically.
 
 **Request.** Write `reset` 1 as a
 [channel Feature write](#channel-feature-writes); see the
 [reset example](../docs/wire-examples.md#read-register-0x10-on-i²c-0-address-0x50).
+The device accepts it in every channel state except on
+[epoch exhaustion](#transaction-ids). It MUST complete the control request
+promptly, without waiting for the work below. Completion means only that
+the reset was accepted.
 
-**Device.** Accept a reset in every channel state, including busy,
-inhibited and resetting, except on
-[epoch exhaustion](#transaction-ids). Complete the control request promptly, without
-waiting for the steps below or blocking in a USB callback; completion
-means only that the reset was accepted. At acceptance:
+**On acceptance**, the device:
 
-1. Publish `controller_state` 2 (resetting).
-2. Discard every Output report for this channel received before the reset
-   was accepted, whether executing, queued or buffered. A transfer still
-   in progress for this channel is received to its end and then discarded
-   by [request acceptance](#request-acceptance), even if the reset has
-   completed by then.
+1. publishes `controller_state` 2 (resetting);
+2. invalidates all pending work, partial messages and buffered Output for
+   this channel.
 
-Then, asynchronously:
+**Then, asynchronously**, it:
 
-3. Abort any executing request as at the [abort cutoff](#deadlines). On
-   I²C attempt STOP if still in control, never after arbitration loss; on
-   SPI apply the [SPI abort sequence](openhidbus-device.md#spi-abort-sequence).
-4. Discard any undelivered response and arm no new Input report for work
-   accepted before the reset. Withdraw any Input report for this channel
-   that has not begun transmission where the USB stack allows it. A
-   report whose transmission has begun MUST finish without interleaving
-   another report. An old report that cannot be withdrawn may be delivered
-   as [stale](#transaction-ids) and never delays steps 5 to 7. A late
-   completion of an old report MUST NOT release or change the state of a
-   response belonging to a later generation.
-5. Clear the channel's transaction-ID history.
-6. Reinitialize the controller, with
-   every SPI select inactive, and restore and verify the committed clock.
-   A reset never changes the clock.
-7. When steps 3 to 6 are complete, increment `reset_epoch` and publish
-   `controller_state` 0 if the family's safe-resume conditions hold,
-   otherwise 1, in one atomic update. The channel is then Idle.
+3. aborts any executing request as at the [abort cutoff](#deadlines). On
+   I²C, attempt STOP if still in control, never after arbitration loss; on
+   SPI, apply the [SPI abort sequence](openhidbus-device.md#spi-abort-sequence);
+4. discards any undelivered response. A started frame completes or is
+   withdrawn, and no later frame of that response is sent. A late
+   completion MUST NOT affect a newer response;
+5. clears the transaction-ID history;
+6. reinitializes the controller with every SPI select inactive, and
+   restores and verifies the committed clock;
+7. in one atomic update, increments `reset_epoch` and publishes
+   `controller_state` 0 if the safe-resume conditions hold, otherwise 1.
+   The channel is then Idle.
 
-**OUT FIFO reset fence.** Before Step 7 publishes the Idle state, the
-device MUST inspect every complete Output transfer and unfinished Output
-assembly that its USB controller has already received and that overlaps
-the reset. It MUST mark each such assembly as reset-overlapping and
-discard it before publishing the new epoch. Software MUST NOT publish
-the new `reset_epoch` and operational state while an overlapping assembly
-can still reach the channel state machine later. The implementation may
-use FIFO accounting, a USB-stack drain barrier or an equivalent
-mechanism. Callback order alone is not sufficient. A packet that arrives
-after the reset is complete is handled normally unless it belongs to a
-transfer that began during the reset; [request acceptance](#request-acceptance)
-then discards it because the channel was resetting during the transfer.
+**Output fence.** The device MUST NOT process any Output frame for this
+channel that it received before step 7, including one that software has
+not yet seen. Callback order alone does not guarantee this. Without the
+fence, an old request could occupy the channel with a STALE_EPOCH
+response. Any bounded mechanism is allowed, such as tagging frames by
+generation or draining the endpoint. A START frame received after step 7
+is processed normally.
 
-**Timing.** Steps 3 to 7, including atomic epoch and state publication,
-finish within `operation_ms` of the accepted reset write that started
-the reset, regardless of USB delivery; a joining reset never extends it.
-Meanwhile the channel stays in state 2 and
-sibling channels are unaffected; see
+**Timing.** Step 7 completes within `operation_ms` of the accepted reset
+write, regardless of USB delivery; a device MUST size `operation_ms`
+accordingly. A reset whose cleanup fails still completes, leaving the
+channel inhibited. Time in [suspend](#usb-reset-and-disconnect) is
+excluded. See
 [channel reset execution](openhidbus-device.md#channel-reset-execution).
-A device MUST size `operation_ms` so that this holds. A reset whose
-cleanup fails still completes, leaving the channel inhibited. USB suspend
-may exclude suspended time from this elapsed-time bound as stated in
-[USB reset and disconnect](#usb-reset-and-disconnect); active reset, abort and cleanup work before or after
-suspend must still preserve the published reset postconditions.
 
-**Overlapping resets.** A reset accepted while the channel is resetting
-joins the reset in progress and changes nothing: the abort, discards and
-cleanup already under way cover it, and `reset_epoch` still increments
-once.
+**Overlapping resets.** A reset accepted during a reset joins it: the
+deadline is not extended and `reset_epoch` increments once.
 
-**Limits.** A reset MUST NOT generate bus traffic other than the step-3
-I²C STOP or SPI abort sequence, and MUST NOT change another channel's
-bus or controller state. It
-does not undo or reveal the bus effects of an aborted or lost transfer,
-prove that the physical bus is idle or free a target holding SDA low,
-which 0.1 leaves to a power cycle. An aborted
-transfer has unknown completion; never replay it automatically.
+**Isolation.** A reset MUST NOT generate bus traffic beyond step 3 or
+change another channel's bus or controller state.
 
-**Generation fence.** A completed reset is a generation fence for
-device-side accepted channel work: no request accepted before the reset
-remains outstanding, no response for that work remains usable, and no
-old `id` remains in the transaction-ID history. The device MUST publish
-the new epoch and state as one transition. A channel reset does not
-end a USB transfer, cancel host-side queued I/O or drain host Input
-queues; hosts handle those separately, as in
-[abandoned Output](#abandoned-output). A host's cached clock is not part of this fence;
-a reset does not change the committed clock.
+**Host side.** A reset does not cancel Output queued in the host or drain
+its Input. Before reusing the channel, the host MUST ensure that earlier
+Output can no longer be sent and drop any partial response. It rejects
+complete old responses by their stale `epoch`.
+
+`reset_epoch` is 0 after device initialization, including USB reset or
+reconnect. It is only compared for equality.
 
 ### Independent channels
 
-* Channels MUST maintain separate request, response and controller state,
-  transaction-ID history and deadlines.
-* A device MUST permit simultaneous bus execution on independent
-  controllers; it MUST NOT serialize their bus-active intervals solely
-  because of OHBP. Complete reports from different channels may
-  alternate, but USB packets belonging to different logical reports MUST
-  NOT be interleaved on the same endpoint.
-* **Delivery is shared.** Independence covers execution, not delivery:
-  every channel's Input reports leave through the one interrupt IN
-  endpoint. The device MUST use a bounded round-robin or equivalent
-  fair schedule. A response becomes ready when its complete contents are
-  final and the report is eligible for scheduling, independent of when
-  endpoint space or host polling becomes available. Once a channel is
-  ready, no other channel MAY be selected more than once before that
-  channel is selected. A channel with no ready report does not delay
-  service. A transfer that has already started completes before another
-  channel can be selected. If the host stops reading, delivery stalls for
-  all channels; hosts keep reading, as
-  [ownership and concurrency](openhidbus-host.md#ownership-and-concurrency)
-  requires.
-  Fair scheduling is measured in complete logical reports, not bytes or
-  endpoint packets. A channel with `R_i > 64` MUST consume only the
-  endpoint packet capacity needed for its report; it MUST NOT serialize
-  sibling bus execution, pause a reset or extend that sibling's deadline.
-  The device MUST NOT arm a partial Input report. An incomplete response
-  MUST remain unsent; a complete report MUST be delivered whole and
-  MUST NOT be combined with a response from another channel.
-  Large reports MUST NOT receive priority solely because they require
-  more USB packets.
-* Expose one channel per independent physical bus, not aliases for the
-  same wires. For mutually exclusive pin mappings, expose only the active
-  configuration until re-enumeration.
-* No synchronized starts, cross-channel ordering or atomicity are
-  promised.
-* Multiple I²C target addresses or SPI chip selects on one controller use
-  that same channel and are serialized; OHBP does not promise concurrent
-  transactions on one controller.
+* Channels MUST keep separate request, response and controller state, ID
+  history and deadlines.
+* A device MUST allow independent controllers to execute at the same time.
+  Sending or receiving frames MUST NOT serialize bus execution, pause a
+  reset or extend a sibling's deadline.
+* Expose one channel per physical bus, never aliases for the same wires.
+  For mutually exclusive pin mappings, expose only the active one until
+  re-enumeration.
+* Targets or chip selects on one controller share its channel and are
+  serialized.
+* OHBP promises no synchronized starts, cross-channel ordering or
+  atomicity.
 
-**Informative delivery estimate.** For planning only, estimate packet
-opportunities ahead of a ready report as:
+**Shared delivery.** All responses leave through one interrupt IN
+endpoint. A response frame is **eligible** when the response contents are
+final, its preceding frame has completed, and no reset, suspend or
+endpoint recovery blocks it. The device MUST schedule eligible frames
+fairly, for example round-robin: while a channel has an eligible frame,
+no other single channel may send more than one frame before it. Long
+messages get no priority, and a blocked channel MUST NOT delay others. If
+the host stops reading, delivery stalls for every channel, so hosts
+[keep reading](openhidbus-host.md#ownership-and-concurrency).
 
-```text
-remaining packet opportunities in the already-started report
-+ sum(packet opportunities for each competing ready report selected first)
-```
+**Throughput (informative).** An interrupt endpoint carries at most one
+64-byte frame per polling interval, which sets these ceilings in each
+direction:
 
-Once a channel is ready, fairness permits each other ready channel at
-most one selection before it. With 64-byte endpoint packets, a report
-`j` uses at least `ceil(R_j / 64)` packet opportunities; include any
-transfer-termination packet required by the USB/HID stack in use. This
-is not a latency guarantee: host polling, USB retries, scheduling,
-suspend and the currently in-flight report add delay. The protocol
-provides report-selection fairness, not a finite end-to-end delivery
-deadline.
+| Polling interval | Nominal 64-byte frame opportunities per second | Nominal polling budget for a 1012-byte full-duplex SPI exchange |
+| --- | ---: | ---: |
+| 1 ms (full speed) | 1,000 | 36 ms (18 request + 18 response frames) |
+| 125 µs (high speed) | 8,000 | 4.5 ms |
 
-Large reports consume the corresponding number of interrupt-IN packet
-opportunities and may delay sibling reports according to the fairness
-rule. The protocol provides no aggregate throughput guarantee, and an
-adapter MUST NOT advertise a payload size merely to imply throughput.
-
-**Delivery observability.** `ready` means that a complete final response
-exists and is eligible for endpoint scheduling. `delivered` means that
-the endpoint transfer is observed complete by the device. The protocol
-does not name a polling interval or callback implementation. A host or
-USB stack that cannot observe a partial interrupt-IN transfer as a
-withdrawable logical response MUST NOT claim OHBP Input transport
-support for that report size.
+All channels share these ceilings. These budgets exclude SPI execution,
+host scheduling, competing channels, polling alignment, USB retries and
+suspend, and OHBP guarantees no delivery time. To reduce latency, hosts
+keep a read pending at all times and submit work to idle channels without
+waiting for other channels' responses.
 
 ### Deadlines
 
-**Execution.** `operation_ms` bounds execution from the end of the Output
-transfer to result ready, including validation, worst-case I²C
-acquisition, abort and cleanup. USB delivery and host latency lie
-outside it.
+`operation_ms` bounds execution from acceptance of the request's END frame
+until the result is ready, including validation, I²C acquisition, abort
+and cleanup. USB delivery and host latency are excluded.
 
-* The device MUST determine an abort cutoff early enough to reserve
-  worst-case abort, cleanup and result preparation within that budget.
-* Host cancellation or a transport timeout does not cancel, delay or
-  roll back the submitted operation. Feature writes are serialized at the
-  control endpoint. The device MUST process each Feature SET/GET operation
-  in control-request order and MUST NOT defer an accepted clock write into
-  a later asynchronous action. Device control-request order does not prove
-  that an earlier host-side write is no longer queued. Before relying on
-  a later Feature request, including a reset, the host MUST establish that
-  each earlier write completed or can no longer reach the device or commit,
-  as in [Feature write ordering](openhidbus-host.md#feature-write-ordering).
-  A successful INFO read may then confirm the resulting clock; a control
-  timeout does not prove rejection. If the host cannot establish this
-  ordering, it MUST keep the channel out of use; an unfenced reset is not
-  a remedy. A reset
-  control request that completes means only that reset work was accepted;
-  the reset procedure establishes completion through published state and
-  epoch. No dependent operation is allowed until the resulting state is
-  known.
-* A transport timeout does not by itself give permission to reuse or
-  retransmit an operation `id`.
-* If an executing transfer remains incomplete at the cutoff, abort it; do
-  not wait until the result-ready deadline to begin cleanup. Return
-  BUS_TIMEOUT if cleanup is safe, or INTERNAL if it is not.
-* For I²C acquisition before START, return BUS_BUSY instead when
-  qualification cannot complete before the cutoff. Preserve an earlier bus
-  failure as specified by the [bus rules](openhidbus-device.md#bus-errors).
-* The cutoff is internal and may depend on the operation; only a
-  definitive result within `operation_ms` is observable.
+* **Abort cutoff.** The device MUST choose a cutoff early enough to abort,
+  clean up and prepare a result within `operation_ms`. A transfer still
+  running at the cutoff is aborted: return BUS_TIMEOUT if cleanup is safe,
+  otherwise INTERNAL. The cutoff is internal and may vary by operation.
+* **Acquisition.** If I²C acquisition cannot complete before the cutoff,
+  return BUS_BUSY. Preserve an earlier bus failure as the
+  [bus rules](openhidbus-device.md#bus-errors) specify.
+* **One bound per channel.** `operation_ms` does not change with the clock
+  or the request, and also bounds [channel reset](#channel-reset). It must
+  therefore fit the slowest advertised rate; see
+  [choosing limits](#execution-budget). It does not promise tolerance of
+  any particular clock stretch.
+* **Host timeouts.** A host timeout or cancellation does not stop or roll
+  back an operation, and never permits reuse of its `id`; see
+  [host waits](openhidbus-host.md#host-waits).
 
-`operation_ms` is a channel-wide bound on the complete result. It is not
-a per-target guarantee of tolerated clock stretching, nor an instant at
-which abort must begin. There is no per-request device timeout; a host's
-local timeout or cancellation does not abort the bus operation, see
-[host waits](openhidbus-host.md#host-waits).
+**Feature write ordering.** The device MUST process Feature requests in
+control-request order and MUST NOT defer an accepted clock write. That
+does not show that an earlier host write has left the host's queue. Before
+relying on a later Feature request, including a reset, the host MUST
+establish that each earlier write completed or can no longer take effect;
+see [Feature write ordering](openhidbus-host.md#feature-write-ordering).
+If it cannot, it MUST keep the channel out of use; a reset is not a
+remedy. A control timeout does not prove rejection. A later INFO read
+confirms the clock, and `controller_state` with `reset_epoch` confirms a
+reset.
 
 ### USB reset and disconnect
 
-Each of these events ends the USB session of every channel at once.
-They differ in whether the device stays powered and can still act:
+Session end affects all OHBP channels. Reinitialization resets epochs
+and diagnostics to zero, selects supported clocks and rechecks controller
+safety. Hosts MUST rediscover live state and establish channel ownership
+before reuse. Preserving counters means not clearing them; normal updates
+can still occur.
 
-| Event | Device powered | What the device observes |
-| --- | --- | --- |
-| **USB reset**: reset signalling on an attached port, for example a host port reset or re-enumeration | Yes | A bus reset |
-| **Configuration change**: `SET_CONFIGURATION`, including to 0 or to the current value | Yes | The control request |
-| **Disconnect with power loss**: a bus-powered adapter unplugged, or its supply removed | No | Nothing until power-up |
-| **Detach while powered**: the cable of a self-powered adapter removed | Yes | VBUS loss if it senses VBUS; otherwise only an idle bus, as in suspend |
+| Event | Session and live state | Pending work | Static capabilities |
+| --- | --- | --- | --- |
+| [Channel reset](#channel-reset) | Same session; affected epoch advances once, clock and counters preserved | Invalidate on that channel | Preserve |
+| USB reset or accepted `SET_CONFIGURATION` (including 0 or current value) | End; reinitialize | Abort and invalidate | Rediscover when configured |
+| Accepted `SET_INTERFACE` | End; reinitialize OHBP only | Abort and invalidate | Preserve |
+| Confirmed `SET_INTERFACE` stall | No change | Unaffected | Preserve |
+| Suspend/resume | Same session; no reinitialization | Finish or abort as below | Preserve |
+| Detach or power loss | End; reinitialize on detection or reconnection as below | Unconfirmed outcomes unknown | Rediscover |
 
-**USB reset or configuration change.** The device:
+**USB reset or configuration change.** Immediately upon observing the
+event (without waiting for enumeration), the device aborts active work
+safely as in a [channel reset](#channel-reset), releases bus lines and
+deasserts selects, invalidates all pending requests, responses, ID
+history and late driver completions, and reinitializes every channel as
+at power-up (publishing `controller_state` 1 if cleanup cannot establish
+safe resume). `max_message_size` is static configuration data; hosts
+MUST still rediscover and validate every channel after re-enumeration.
 
-* aborts active work safely as soon as it observes the event, as a
-  [channel reset](#channel-reset) does, without waiting for enumeration,
-  and releases bus resources and restores inactive selects before
-  accepting new transfers;
-* invalidates all pending requests, ID history, queued and held responses
-  and late driver completions, and never resumes an interrupted transfer;
-* initializes every channel as at power-up: `reset_epoch` 0, diagnostic
-  counters 0, a supported clock selected, and safe resume re-checked as
-  for any [inhibition re-evaluation](#controller-state). A channel whose
-  cleanup cannot establish it enumerates with `controller_state` 1.
-* `R_i` is descriptor configuration, not session state. A USB reset or
-  reconnect MUST NOT change `R_i` unless the re-enumerated descriptor
-  deliberately changes configuration. After re-enumeration, the host MUST
-  rediscover and validate every `R_i`; a cached size MUST NOT be used.
+**Interface change.** The OHBP interface uses only alternate setting 0.
+The device MUST either stall `SET_INTERFACE` or handle it as an
+OHBP-scoped configuration change. On an uncertain outcome (including a
+timeout), the host MUST stop using the interface, treat unresolved work
+as unknown, and establish a new USB session before reuse.
 
-**Interface change.** The OHBP interface has only alternate setting 0. The
-device MUST either stall `SET_INTERFACE` for it or handle the request as a
-configuration change limited to OHBP. A host that issues it MUST treat the
-USB session as ended.
+**Power loss and detach.** While unpowered, an active transfer stops
+immediately without STOP or controlled select deassertion; product docs
+SHOULD state unpowered and power-up pin behaviour. A powered device that
+senses VBUS loss MUST treat it as a USB reset; otherwise it follows the
+suspend rules below, and the USB reset at reconnection clears held
+state.
 
-**Disconnect with power loss.** No device obligation can be met while
-unpowered. An executing transfer stops wherever power fails, possibly
-within a byte, without STOP or a controlled select deassertion. At the
-next power-up the device initializes as above. Product documentation
-SHOULD state its bus pin behaviour while unpowered and during power-up,
-for example floating or pulled lines and any back-powering from target
-supplies.
+**Suspend.** Suspend does not break report framing:
 
-**Detach while powered.** A device that senses VBUS MUST act on its loss
-as on a USB reset; one that cannot follows the suspend rules below. The
-USB reset that begins every reconnection discards any held response.
-
-**Suspend.** USB suspend and resume change no OHBP state and end no
-transfer.
-
-* A device whose suspend power budget allows it finishes executing work
-  within `operation_ms`. Any other device MUST abort that work before it
-  reduces power, exactly as at the [abort cutoff](#deadlines), so that the
-  bus is left safe and the result is BUS_TIMEOUT, or BUS_BUSY or INTERNAL
-  where the cutoff rules give those. A bus-powered device normally needs
-  this: USB 2.0 §7.1.7.6 allows it only 10 ms of bus inactivity before it
-  draws suspend current.
-* A reset in progress completes before power is reduced or continues
-  after resume. If bus abort work is still running, it MUST finish the
-  abort and safe cleanup, including I²C STOP or SPI CS deassertion,
-  before power is reduced. Reinitialization may continue after resume,
-  but it may not publish state 0 or 1 or increment `reset_epoch` until
-  the reset cleanup is complete. Its `operation_ms` bound excludes the
-  suspended time.
-* The response is held and sent after resume, or discarded if a USB reset
-  ends the suspend.
-* A device that loses OHBP state while suspended MUST make the host see a
-  new USB session, for example by disconnecting and reconnecting, before
-  it accepts another OHBP request.
+* Finish active work within `operation_ms` if the suspend power budget
+  allows; otherwise abort it before reducing power as at the
+  [abort cutoff](#deadlines) (returning BUS_TIMEOUT, BUS_BUSY or
+  INTERNAL; bus-powered devices typically need this within USB 2.0
+  §7.1.7.6's 10 ms limit).
+* An active reset MUST finish its bus abort and safe cleanup before
+  power is reduced; controller reinitialization may finish after resume
+  before publishing state 0/1 and advancing `reset_epoch`. Suspended
+  time is excluded from `operation_ms`.
+* Hold any ready response until resume (or discard it on USB reset).
+  Remote wakeup is outside 0.2; implementations MUST NOT claim a bounded
+  end-to-end latency across suspend.
+* A device that loses OHBP state during suspend MUST make the host observe
+  a USB reset or disconnect before accepting requests.
 
 ## USB HID binding
 
@@ -1659,218 +1666,107 @@ transfer.
 
 ### Report framing
 
-Each data report is one HID report of exactly `R_i` bytes, including its
-report ID, sent as one interrupt transfer. Neither the length of a host
-API buffer nor a single USB packet defines a report.
+Both endpoints have `wMaxPacketSize` 64, so each 64-byte data report fits
+one interrupt packet. No zero-length packet is used. A report of any other
+length is invalid and MUST be discarded. A report boundary ends one frame,
+not one message; [START and END](#frame-and-message-sizes) delimit
+messages.
 
-#### Transfer end
+#### Output frames
 
-The end of a transfer is visible to the receiver because of the
-[size rule](#channel-size-invariant):
+The device checks the report ID and length, then applies the
+[reassembly](#reassembly) rules. Discarded frames cause no response or bus
+activity.
 
-| Interface | Permitted sizes | A transfer ends with |
-| --- | --- | --- |
-| `L` at most 64 | Any within the bounds | Every nonempty packet |
-| `L` above 64 | No `R_i` is a multiple of 64 | The first packet shorter than 64 bytes, including an empty one |
+The host MUST preserve frame order within each channel. It MAY have frames
+for different channels outstanding at once only if the backend guarantees
+that order and whole 64-byte reports; otherwise it MUST serialize Output
+on the interface.
 
-No report needs a zero-length packet in either direction. A device sends
-none on the interrupt endpoints and ignores an empty packet received when
-no transfer is in progress.
+**Uncertain Output.** If the backend does not confirm that a frame was
+sent, the device may already have the whole request. The host MUST:
 
-The size rule exists because a host may post one read sized for the
-longest Input report. A 64-byte response on an adapter with a 271-byte
-channel would leave that read unfinished, and the next response could be
-appended to it. The same response at 63 bytes ends in a short packet and
-completes the read.
+1. treat that request's completion as unknown;
+2. stop sending on that channel and ensure that earlier writes can no
+   longer reach the device;
+3. complete a [channel reset](#channel-reset) before reuse.
 
-#### Output transfers
+Other channels stay usable. If the affected channel cannot be identified,
+stop all Output and recover every channel whose completion is uncertain.
 
-The device examines an Output transfer only when it ends, and stops at
-the first row that applies:
-
-| Step | Condition | Action |
-| ---: | --- | --- |
-| 1 | The first byte is not the data report ID of an advertised channel | Discard |
-| 2 | `L <= 64` and the length is not `R_i`; or `L > 64` and the length is neither `R_i` nor `L` | Discard |
-| 3 | Any byte after the first `R_i` is nonzero | Discard |
-| 4 | Otherwise | The first `R_i` bytes are the complete report; continue with [request acceptance](#request-acceptance) |
-
-* **Evaluate at transfer end.** The device MUST NOT finish or re-frame
-  an assembly merely because a full 64-byte packet arrived, a report
-  would exceed `L`, or a byte after `R_i` was nonzero. When `L > 64`,
-  it consumes full packets until the terminating packet shorter than 64
-  bytes arrives. It applies the table once, after that termination.
-  When `L <= 64`, every nonempty packet is already a separate transfer;
-  no end rule merges a later packet into a report.
-* Discarding causes no response, bus activity, ID record or state change,
-  and does not halt the endpoint. The next packet starts a new transfer.
-* Step 3 accepts zero bytes after the report because some host APIs
-  require a buffer as long as the longest report and may send all of it.
-  Those bytes are not part of the report. A device needs to store only
-  `R_i` bytes and can check the rest as they arrive.
-* A device MUST NOT end a transfer because time has passed: a slow
-  transfer and an abandoned one look the same.
+**Abandoning a message.** A host may replace a partly sent request by
+sending a new START with the same `seq`, but only if END was not sent,
+every frame sent was confirmed and no other frame of it is queued.
+Otherwise it MUST reset the channel before reuse.
 
 #### Input transfers
 
-* A device sends exactly `R_i` bytes, without padding, and arms a report
-  only when it is complete.
-* All packets of one report are sent before the first packet of another.
-  A channel reset does not cut short a report that has started.
-* **Abandoned Input.** A host that receives a partial, orphaned or
-  incomplete logical report MUST discard it. The host MUST NOT infer an
-  I²C/SPI status, response counts or an operation result from the bytes
-  received. If the partial report was for a channel with accepted work,
-  the host MUST treat the operation as uncertain and follow channel-reset
-  recovery before submitting another request on that channel. A host that
-  cannot return complete logical reports separately MUST reject the
-  interface for every advertised size.
+**Device delivery.** The device sends a response's frames in order, each
+after the previous transfer completes. The response is **delivered** when
+the device's USB controller reports successful completion of the END frame,
+meaning it saw the host's ACK. This does not show that the host application
+received or validated it.
 
-#### Abandoned Output
+“Exactly once” means one complete logical response through the selected
+device USB controller and host backend path. It does not promise delivery
+to multiple application readers or preserve a response across a
+process/reader ownership handoff.
 
-This applies only when `L` is above 64. Otherwise every report is one
-packet, which either arrives or does not.
+**Host recovery.** If an Input failure, invalid frame, invalid response,
+cancelled read, lost report or local timeout leaves a request's result
+uncertain, the host MUST:
 
-The interface owner is responsible for this sequence. A discovery-only
-host that performs no Output need not execute it. A host that intends to
-submit any Output through an interface for which `L > 64` MUST execute
-the sequence before its first Output, regardless of whether the host can
-use every channel or only a subset of channels. Channel-size support does
-not remove shared-OUT assembly on the interface.
+1. treat its completion as unknown and never replay it;
+2. drop any partial response;
+3. complete a [channel reset](#channel-reset) before reusing the channel.
 
-In a brokered single-process design, the process that opens the USB
-interface owns the sequence and performs it once before any client Output.
-Later channel handoff resets that channel normally; it does not reset
-sibling channels or send a second flush unless an unconfirmed Output
-write on that channel left the interface uncertain.
+If the affected channel cannot be identified, recover every channel with
+an outstanding request.
 
-A cancelled or failed host write, or a host process that ends during one,
-can leave the device holding full packets of an unfinished transfer. The
-next Output would be appended to it. The host MUST therefore have at most
-one Output submission in flight on the interface, and submit the next only
-after the backend confirms that the previous one was completely sent.
-Channels still execute concurrently.
-
-The host MUST also perform this sequence before any other Output on the
-interface:
-
-* after acquiring the interface, for every channel;
-* after an Output submission that the backend did not confirm as
-  completely sent, for the channel it addressed.
-
-1. Stop all Output submissions on the interface, and ensure that no
-   earlier one can still reach the device.
-2. [Reset](#channel-reset) the channel, or every channel, and wait for
-   completion.
-3. Submit one **flush**: a data report for any channel the host can send
-   to, with every byte after the report ID zero. Wait until the backend confirms
-   that it was completely sent.
-
-The reset makes the device discard the unfinished transfer, and the flush
-supplies its end. If nothing was unfinished, the flush is discarded on its
-own because its `seq` is zero. It never causes a response.
-
-Both steps are required. Without the reset, the unfinished bytes and the
-next report could together form a valid report with a corrupted payload.
-Without the flush, the next request would be lost. If the sequence cannot
-be completed, the host MUST NOT submit further Output in this USB session.
-[Shared OUT recovery](openhidbus-host.md#shared-out-recovery) covers how
-hosts bound and report this.
+**Changing readers.** Cancelling a host read does not tell the device
+anything, and the OS may keep polling. After cancellation, reader loss or
+an ownership change, the host MUST resume at a known 64-byte report
+boundary before it submits work or accepts results, and ignore
+continuation frames until a START. If the backend cannot provide that
+boundary, a confirmed new USB session is required. A complete stale
+response is discarded and does not invalidate a current request.
 
 #### Endpoint halt
 
-* A device MUST NOT halt an interrupt endpoint because of report content,
-  length or a framing violation. A halt is for an unrecoverable endpoint,
-  DMA or packet-loss fault reported by the USB controller, never to
-  signal a malformed OHBP report.
-* OUT: `CLEAR_FEATURE(ENDPOINT_HALT)` changes no channel or epoch state.
-  The device drops every unfinished Output assembly. The next packet
-  starts a new transfer. A host that issued an Output write concurrently
-  MUST treat it as not completely sent and use abandoned-Output recovery.
-* IN: `CLEAR_FEATURE(ENDPOINT_HALT)` changes no channel or epoch state.
-  It does not re-arm a pre-reset or otherwise superseded report.
-  An endpoint halt does not replay or restart a response: if an interrupt
-  IN transfer containing part of a multi-packet report is interrupted,
-  the device MUST withdraw the partial logical response and MUST NOT
-  re-arm it in parts, from a second packet offset or as a copy of the
-  already started bytes. The affected operation remains subject to
-  [unknown-completion and recovery](openhidbus-host.md#unknown-completion-and-recovery);
-  a host MUST NOT infer its bus result from transport interruption.
-  A host MUST cancel every in-flight IN read before clearing a halt,
-  reset the affected channel or establish that the channel has never
-  accepted work whose result is needed, and only then issue a fresh read
-  for any current response. If the endpoint was not halted and an IN read
-  is already pending, `CLEAR_FEATURE` has no re-transmission effect;
-  hosts MUST NOT assume a second copy or a report restart.
+A device MUST NOT halt an interrupt endpoint because of report content,
+length or framing. A halt is for an unrecoverable endpoint, DMA or
+packet-loss fault, not an I²C or SPI status.
 
-  **Halt recovery decision table.**
+`CLEAR_FEATURE(ENDPOINT_HALT)` is transport recovery only. It changes no
+channel epoch or controller state and creates no bus activity.
 
-  | Situation | Device state | Required host action |
-  | --- | --- | --- |
-  | No accepted work for the channel | Idle | Cancel stale reads, clear halt, and issue a fresh read |
-  | Complete response delivered before halt | Idle | No bus recovery; the response may be correlated normally |
-  | Complete response interrupted before delivery | Respond | Channel reset; do not submit a new request until reset completion |
-  | Partial Output assembly interrupted | Shared OUT assembly must be recovered | Follow [abandoned Output](#abandoned-output) before new Output |
-  | USB session reset or reconnection observed | Session reinitialization | Rediscover, validate INFO and channel sizes, then reset epochs before use |
+* A successful OUT clear drops incomplete Output frames and incomplete
+  logical messages on all channels.
+* A successful IN clear discards incomplete or partial responses on all
+  channels.
+* The host stops Output and Input work for channels with unresolved
+  requests or responses, completes a [channel reset](#channel-reset) for
+  each affected channel, and never replays an uncertain operation.
+* If the clear is uncertain or cannot be confirmed, the host MUST stop
+  using the interface and establish a confirmed USB session before reuse.
 
-OHBP 0.1 has no separate interrupt-transport or endpoint-halt status.
-Transport interruption is recovered outside the I²C/SPI result table.
-The host MUST treat an affected operation as unknown unless it has
-independent evidence that no bus execution occurred. A device MUST NOT
-map a partial Input transfer to `INTERNAL`, `BUS_ERROR`, `BUS_TIMEOUT`,
-or another I²C/SPI status.
-
-**Partial IN observability.** A response is *delivered* only when the
-endpoint reports completion of the complete logical report of exactly
-`R_i` bytes. For `R_i > 64`, this is a complete interrupt transfer that
-has ended through the [report-framing](#report-framing) rule, not merely
-the successful delivery of every available packet. For `R_i <= 64`, it
-is a completed `R_i`-byte interrupt transfer. Cancellation, a host
-read cancellation, endpoint halt, a short or missing completion, or
-loss of the logical transfer end means that the report was not delivered.
-If transfer delivery is interrupted, the channel remains in Respond.
-The host treats the operation as unknown and resets the channel before
-reuse. Transfer-cancellation evidence must be derived from the USB
-controller or stack, not inferred from elapsed time or an empty or partial
-host buffer.
 
 #### Host backends
 
-A host MUST use a backend shown to:
+A host MUST use a backend shown to meet these requirements, and MUST
+reject the interface if it cannot preserve whole 64-byte reports or
+per-channel frame order. Buffer capacity or successful submission alone
+proves neither, and evidence for one operating system or backend version
+does not cover another.
 
-* when `L <= 64`, send exactly `R_i` bytes as one transfer;
-* when `L > 64`, send exactly `R_i` bytes or exactly `L` bytes, with
-  bytes after `R_i` zero, as one transfer; no intermediate length is
-  valid. This is the complete host-to-device transfer-length rule,
-  overriding the capacity of an API buffer or an intermediate USB packet
-  count. The `R_i` length and the `L` length are two transfer shapes;
-  there is no permitted third shape. If `L > 64`, the device MUST receive
-  an actual transfer end at a packet shorter than 64 bytes. Padding to an
-  intermediate multiple of 64 bytes, for example 320 bytes, does not end
-  the transfer and is not supported. The backend MUST expose or guarantee
-  transfer termination, not merely report a write as complete.
-* report a submission that was not completely sent as failed;
-* return each Input report whole and separately, so that its ID and first
-  `R_i` bytes can be read. Any further bytes in the API buffer are
-  ignored;
-* never deliver an Input report from an earlier USB session.
-
-**Backend conformance matrix.** The following evidence is required for
-an implementation to claim a transport shape:
-
-| Shape | Required backend evidence |
+| Event | Required backend behaviour |
 | --- | --- |
-| `L <= 64` Output | Submission confirms exactly `R_i` bytes sent, or the submission is reported failed |
-| `L > 64` Output | Submission confirms exactly `R_i` or exactly `L` bytes sent and establishes the terminating short packet |
-| Interrupt IN | Return each complete logical `R_i`-byte report separately and exactly once |
-| Cancelled Output | Explicit failed/incomplete submission state, never successful completion |
-| Cancelled or halted IN | Channel remains in Respond; the host returns no bus result and resets before reuse |
-| Earlier USB session | No Input report from the previous session is exposed |
-
-Evidence for one operating system, backend version, endpoint descriptor
-or set of report sizes does not establish support for another. A backend
-that cannot provide the required evidence MUST reject the affected
-channel or interface instead of claiming successful transfer delivery.
+| Output | Send exactly one 64-byte report per frame, in order within each channel |
+| Failed or cancelled Output | Report failure unless the frame is confirmed sent |
+| Input | Return each 64-byte report whole, separately and once |
+| Cancelled read or new reader | Preserve or re-establish the [report boundary](#input-transfers) |
+| IN halt | Report the failure, or let the host detect it by timeout |
+| New USB session | Never expose Input from an earlier session |
 
 ### Report descriptor
 
@@ -1878,27 +1774,22 @@ The descriptor MUST declare Feature report `0x01` and, for each advertised
 channel, exactly the reports in the
 [allocation](#report-id-allocation).
 
-* The descriptor's Report Count counts **data bytes excluding the ID** for
-  Report Size 8.
-* Output data reports travel only through interrupt OUT and Input data
-  reports only through interrupt IN. The device MUST stall every
-  `GET_REPORT` or `SET_REPORT` control request whose report type in
-  `wValue` is not Feature (`0x03`), including Input, Output, reserved
-  report types and `SET_REPORT(Input)`. Such a transfer MUST NOT enter
-  the data-report state machine. Stalling `GET_REPORT(Input)` deliberately departs from
-  HID 1.11 §7.2.1, which expects every device to answer it: a control read
-  could otherwise consume or duplicate a response. Compliance tests may
-  report this.
-  This stall behavior is an explicit 0.1 profile requirement, not a
-  recommendation or OS-specific workaround. An OHBP host MUST treat it
-  as the required class-control behavior for an OHBP interface.
+* Every report uses Report Size 8 and Report Count 63 (`0x3f`), which
+  excludes the report ID.
+* Output data reports use interrupt OUT and Input data reports use
+  interrupt IN. The device MUST stall every `GET_REPORT` or `SET_REPORT`
+  whose report type is not Feature (`0x03`).
+* Stalling `GET_REPORT(Input)` deliberately departs from HID 1.11 §7.2.1,
+  which expects an answer. A second read path could consume or duplicate a
+  response. The rule is mandatory in 0.2 and is covered by the
+  [freeze gate](#transport-qualification).
 * Other HID class requests, such as `SET_IDLE`, `GET_IDLE` and
   `SET_PROTOCOL`, MAY be stalled and MUST NOT change any OHBP state.
   Hosts MUST NOT depend on them.
 
 A report ID is a HID global item, so it applies to every following main
 item until changed. This template declares an adapter with one I²C and
-one SPI channel and 63 data bytes in each direction (hex):
+one SPI channel (hex):
 
 ```text
 06 4f ff 0a 42 48 a1 01     Usage Page 0xFF4F, usage 0x4842, Application
@@ -1914,28 +1805,10 @@ c0                          end collection
 ```
 
 The Input item reuses the preceding report ID, so each data ID is declared
-once per direction. Add the same lines for each additional channel.
-
-Channel-specific sizes require changing the Report Count for only that
-channel pair. The following complete report-item fragment includes Device
-Identity, two I²C channels of 271 and 63 bytes and one 1023-byte SPI
-channel; no size is a multiple of 64. The surrounding
-collection and global items are as shown above. Global Logical Minimum
-and Maximum remain 0 and 255, and the Report Size remains 8 bits. Each
-Feature report explicitly resets Report Count to 63.
-
-```text
-85 01 09 04 95 3f b1 02       Device Identity, 63 data bytes
-85 20 09 05 95 3f b1 02       I²C 0 INFO, 63 data bytes
-85 21 09 02 96 0e 01 91 02   I²C 0 request, 270 data bytes, R_i 271
-      09 03 96 0e 01 81 02   I²C 0 response, 270 data bytes, R_i 271
-85 22 09 05 95 3f b1 02       I²C 1 INFO, 63 data bytes
-85 23 09 02 95 3e 91 02      I²C 1 request, 62 data bytes, R_i 63
-      09 03 95 3e 81 02      I²C 1 response, 62 data bytes, R_i 63
-85 40 09 06 95 3f b1 02       SPI 0 INFO, 63 data bytes
-85 41 09 02 96 fe 03 91 02   SPI 0 request, 1022 data bytes, R_i 1023
-      09 03 96 fe 03 81 02   SPI 0 response, 1022 data bytes, R_i 1023
-```
+once per direction. For each further channel, repeat its family's three
+report items with the next [report IDs](#report-id-allocation); I²C 1, for
+example, uses `85 22` and `85 23`. `max_message_size` appears only in INFO
+and never changes the descriptor.
 
 | Usage | Meaning |
 | --- | --- |
@@ -1948,99 +1821,22 @@ Feature report explicitly resets Report Count to 63.
 
 The report ID, not the usage, identifies the channel.
 
-### Report sizes
+### Discovery checks
 
-Every data-report pair has a firmware-selected size `R_i`, including the
-one-byte report ID, read from the [report descriptor](#report-descriptor).
-The same `R_i` is used for the paired Output and Input reports. It is
-local to I²C or SPI channel `i`; sibling channels MAY use different sizes.
+Before its first clock write, channel reset or data frame, the host MUST
+validate the descriptor and each channel's INFO. When enough of the
+interface is identifiable to permit a Feature read, version checks come
+first as [protocol versions](#protocol-versions) requires; an unsupported
+major is not reported as a descriptor conflict.
 
-**Transport profiles.** The following profiles are descriptive transport
-classes, not additional USB interface types or different protocol
-versions:
+| Problem | Examples | Effect |
+| --- | --- | --- |
+| Unsupported version | Permanent Device Identity fields advertise a major the host does not implement | Reject without interpreting version-dependent fields |
+| Descriptor conflict | Missing or ambiguous evidence; Report Count other than 63; Report Size other than 8; mismatched or unpaired data reports; wrong usage; constant padding fields | Reject the whole interface |
+| INFO conflict | A value outside the [message capacity](#message-capacity) bounds, or any other invalid INFO | Reject that channel |
+| Host limit | The host cannot handle the channel's `max_message_size` | Reject that channel locally; never truncate messages |
 
-* **Baseline transport:** every data-report `R_i` is at most 64 bytes.
-  This profile has no multi-packet data-report assembly. Each report fits
-  in one interrupt transfer, so an adapter using 63-byte or 64-byte reports
-  has no abandoned-Output flush.
-* **Advanced transport:** at least one data-report `R_i` exceeds 64.
-  It MUST follow the [channel-size invariant](#channel-size-invariant),
-  including the no-multiple-of-64 rule, and MUST implement the shared
-  OUT assembly and recovery rules in this document.
-
-The transport profile is fixed for the descriptor being used; it is not
-negotiated or selected in a data report. Firmware MUST advertise the
-actual report sizes. A host MUST qualify a backend using the actual
-descriptor and all advertised sizes, not only the profile name.
-
-* **Host support tiers.** Every host MUST be able to receive and
-  demultiplex every permitted Input size, because all channels share one
-  IN endpoint. For Output:
-  * a **baseline host** MUST support every permitted `R_i` up to 64 and
-    MAY reject larger channels locally;
-  * a **full-size host** MUST support every permitted `R_i`.
-
-  A host that cannot use a size reports it locally, under the
-  [backend rules](#host-backends). It MUST NOT truncate the report or
-  substitute another size.
-* **Interoperability baseline.** An adapter whose channels all use
-  `R_i = 64` has the widest host support: every report is one packet.
-  Every conforming host SHOULD be tested with it.
-* **Firmware choice.** A device chooses each `R_i` for its buffers and
-  controllers, within the [invariant](#channel-size-invariant). `R_i`
-  MUST NOT change across a channel reset or suspend. It changes only when
-  the device enumerates with a different descriptor.
-* **Discovery.** Before the first clock write, channel reset or data
-  report, hosts MUST derive every `R_i` from the paired descriptor
-  reports and check the invariant and INFO `report_size`. They MUST NOT
-  infer `R_i` from the endpoint packet size, the baseline, another channel
-  or the INFO payload limits.
-* A **descriptor conflict** is fatal for the entire interface:
-  * missing, ambiguous or incomplete descriptor evidence;
-  * different Output and Input Report Counts for one channel;
-  * an `R_i` that violates the bounds or the size rule;
-  * a wrong usage, or a report ID not paired as this profile defines;
-  * a Report Size other than 8, or constant padding fields in a report.
-* An **INFO conflict** is fatal for that channel:
-  * `report_size` differing from the descriptor-derived `R_i`;
-  * a payload limit above the invariant;
-  * any other INFO that is invalid under the family or shared discovery
-    rules.
-
-**Discovery and recovery eligibility are separate.**
-Descriptor validity and the ability to receive an Input size determine
-interface eligibility. INFO validity determines whether an individual
-channel is eligible for use. A host MUST NOT infer that all channels are
-eligible because discovery succeeded for only some of them.
-
-For `L > 64`, successful interface discovery and abandoned-Output
-recovery require one owner to establish the full shared OUT state. If
-mandatory recovery cannot complete because a channel's state or INFO
-cannot be used safely, the host MUST reject Output for the entire
-interface for the USB session. The host may still perform
-descriptor-only operations or a discovery-only read where supported,
-but it MUST NOT submit an Output report while this interface-wide
-recovery condition is unresolved.
-
-### Channel-size invariant
-
-This invariant is the authority for report-size arithmetic. Hosts check it
-during discovery; other sections only summarize it.
-
-```text
-R_i = 1 report ID + descriptor Report Count
-Output Report Count = Input Report Count
-INFO report_size = R_i
-I²C: 14 <= R_i <= 1023, max_write <= R_i - 13, max_read <= R_i - 13
-SPI: 12 <= R_i <= 1023, max_exchange <= R_i - 11
-```
-
-The lower bounds hold the fixed header and one payload byte.
-
-**Size rule.** If any `R_i` on the interface exceeds 64, no `R_i` on the
-interface, including those of 64 bytes, may be a multiple of 64. A channel
-that would use 64 bytes uses 63 on such an adapter. The rule makes the
-[transfer end](#transfer-end) visible and is why the upper bound is 1023.
+One valid channel does not imply that the others are usable.
 
 ## Security considerations
 
@@ -2071,16 +1867,16 @@ USB itself.
   identifiers that can track a user across hosts. Products for which that
   matters MAY report `device_uid` as all zero. Hosts SHOULD NOT log or
   transmit identifiers or bus payloads by default. The
-  [diagnostic counters](#channel-diagnostics) reveal the amount and
-  outcome of every client's traffic on a channel, though never payload;
-  applications needing isolation must own the adapter exclusively.
+  [diagnostic counters](#channel-diagnostics) provide best-effort
+  aggregate traffic and outcome information, not exact usage, and never
+  reveal payload. Applications needing isolation must own the adapter
+  exclusively.
 * **Denial of service.** One owner can hold a channel indefinitely; a
   host that stops reading Input reports stalls delivery on every channel
   ([delivery is shared](#independent-channels)); tight Feature polling
   can crowd the control endpoint ([host waits](openhidbus-host.md#host-waits)).
-  A process that ends during a multi-packet Output can cost the next
-  writer a request unless that writer follows
-  [abandoned Output](#abandoned-output); it cannot disable the endpoint.
+  A process that ends partway through a message leaves only one bounded
+  [partial message](#reassembly), with no bus effect.
   Bus execution and channel resets still meet their deadlines, and the
   effect is confined to that adapter.
 
@@ -2092,11 +1888,73 @@ in [OHBP conformance coverage](openhidbus-conformance.md); host and
 device groups are in their references. Vectors run against fakes;
 hardware runs are separate evidence and never substitute for them.
 
+### Transport qualification
+
+These scenarios define the evidence required for a compatibility claim;
+they do not assert that any platform has passed. Test Windows HIDClass,
+Linux hidraw and macOS IOHIDManager separately for each backend claiming
+support.
+
+| Result | Meaning |
+| --- | --- |
+| Pass | A concrete fixture and trace demonstrate that the applicable scenario and all required observations match |
+| Fail | A concrete applicable scenario was attempted and did not match |
+| Unverified | The scenario applies, but required evidence was not captured or was ambiguous |
+| Not Applicable | The product and that scenario have no observable behavior in common; the exclusion requires a reason |
+
+Neither Unverified nor Not Applicable proves the behavior of an applicable
+scenario. A fixture-only test covers a product only when the fixture
+preserves the required USB, channel and bus behavior for that claim.
+
+
+**Record.** A claim MUST be backed by a retained record of the test date,
+OS, backend, firmware and USB-stack versions, descriptor, USB speed,
+polling interval, per-scenario results and the trace used to tell USB
+delivery from bus execution.
+
+Inspection of the [best-effort diagnostic counters](#channel-diagnostics)
+is optional supporting evidence. Counter values MUST NOT determine Pass
+or Fail for framing, execution, delivery or recovery.
+
+| Priority | Scenario | Applies to | Expected observation |
+| --- | --- | --- | --- |
+| High | Frame boundaries | All | Back-to-back frames, in both directions, arrive whole, once and unchanged. With several channels, mix their report IDs. |
+| High | Message sizes | All | The shortest and largest messages the channel supports reassemble correctly, as does an exactly 60-byte message where supported. Each request executes once. |
+| High | Interleaving | Multi-channel, multi-frame | Frames of two channels interleave in both directions. Each channel reassembles independently and delivery stays fair. |
+| High | Invalid frames | All | Bad flags, `valid_length`, index or padding, an oversized message, a non-END frame reaching `max_message_size`, and a missing END cause no bus activity and no response. |
+| High | Wrong message length | All | An early END returns MALFORMED if the fixed header is complete, otherwise nothing. Neither causes bus activity. |
+| High | Uncertain Output | All | Interrupt a write at each frame and lose confirmation of the last. The host resets only that channel and never replays. |
+| High | Control-read stall | All | `GET_REPORT(Input)` stalls when idle and with a response pending. Enumeration succeeds and the response still arrives once over interrupt IN. |
+| Medium | START replaces partial message | Multi-frame | Send part of a request, then a complete multi-frame replacement with the same `seq`. Only the replacement executes, once. Repeat with an unexpected index inside the replacement: neither executes. |
+| Medium | Reset fencing | All | Reset with a request executing, with a response pending and, where multi-frame, with each partly transferred. Nothing old survives, any sibling is unaffected and the next START is accepted. |
+| Medium | IN clear | All | Clear IN while idle and while a response is pending or partly delivered. Verify partial responses are discarded, no later frame is replayed and every affected channel is reset before reuse. |
+| Medium | OUT clear | All | Clear OUT with partial and complete-but-unconfirmed requests. Verify partial messages are discarded, no affected request is replayed and every affected channel is reset before reuse. |
+| Medium | Lost host completion | All | Cancel a read, change readers, and drop the host completion after an ACKed END. The device releases the response once; the host treats the result as unknown and resets. |
+| Low | Polling cost | All | Measure frame opportunities and sibling wait time for short, typical and maximum messages. |
+
+**Applies to.** *Multi-frame* means a channel whose largest request or
+response exceeds 60 bytes; *multi-channel* means an adapter with at least
+two channels. A scenario outside a product's scope is Not Applicable to
+that product, but MUST still pass on a qualification fixture for the
+claimed OS and backend. Run each scenario at the smallest and largest
+`max_message_size` the product advertises.
+
+
+
+
+
+**Performance.** OHBP sets no throughput or latency threshold. A product
+performance claim MUST state its workload, configuration and measured
+result. Compare configurations only with the same clocks, payloads, USB
+speed and polling interval.
+
 **Freeze gate.** A minor MUST NOT be frozen until it passes the
-[freeze gate](openhidbus-conformance.md#freeze-gate), which includes the
+[freeze gate](openhidbus-conformance.md#freeze-gate), including the
 [Windows HIDClass gate](openhidbus-conformance.md#windows-hidclass-gate)
-for 0.1. An unsupported or ambiguous result must be resolved; it is never
-recorded as compatibility.
+for 0.2. Every applicable High and Medium scenario MUST pass for each OS and
+backend named in a compatibility claim; a failure prohibits that claim.
+Low scenarios MUST be measured and explained. An ambiguous result is
+Unverified, never Pass or Not Applicable.
 
 ## Extending OHBP
 
@@ -2114,21 +1972,20 @@ recorded as compatibility.
 Every unassigned command returns UNKNOWN_COMMAND; a range is not
 permission for private reuse.
 
-**Adding a bus family** requires an approved specification change
-before any binding ships. It assigns a 32-ID report block aligned to
-`0x20` from `0x60..0xFF`, command codes from the same range below `0xf0`,
-a channel count in the Device Identity reserved bytes, its own family
-chapter with a bounded INFO layout with controller state and [channel reset](#channel-reset), and
-explicit transaction, error and safety semantics with conformance
-vectors. If the family changes descriptor-wide framing, shared endpoint
-recovery or interface selection, the change requires a major or an
-explicitly incompatible profile, as stated in
-[compatible minor scope](#layout-extension-policy). It never repurposes existing report IDs, feature bits or
-command codes. The [extension guide](../docs/extending.md) describes the
-process. Open design questions and mandatory freeze gates are tracked
-separately in [open questions](../docs/open-questions.md) and
-[Conformance coverage](#conformance-coverage). Every mandatory freeze
-gate MUST pass before 0.1 is frozen.
+**Adding a bus family** requires an approved specification change before
+any binding ships: a `0x20`-aligned 32-ID report block in `0x60..0xFF`,
+matching command codes below `0xf0` (`0xE0..0xEF` for block
+`0xE0..0xFF`), a channel count in Device Identity reserved bytes, a
+family chapter with a bounded INFO layout (`controller_state` and
+[channel reset](#channel-reset)), explicit transaction/error/safety
+rules, and conformance vectors. Existing report IDs, feature bits and
+command codes are never repurposed. A new family always needs a new major
+version (or a new major-0 profile), because older hosts reject a
+descriptor with report IDs they do not know; see the
+[layout extension policy](#layout-extension-policy) and the
+[extension guide](../docs/extending.md). Open questions and
+freeze gates are tracked in [open questions](../docs/open-questions.md)
+and [Conformance coverage](#conformance-coverage).
 
 ## Specification and ownership
 
@@ -2138,7 +1995,7 @@ role and cannot change or relax it:
 
 | Document | Owns |
 | --- | --- |
-| This document | Report ID allocation, Device Identity, the [I²C](#i²c-channels) and [SPI](#spi-channels) channel definitions, shared channel rules (commands, versions, diagnostics, data reports, results, state, reset, timing), HID binding and security considerations |
+| This document | Report ID allocation, Device Identity, [message framing](#messages-and-frames), the [I²C](#i²c-channels) and [SPI](#spi-channels) channel definitions, shared channel rules (commands, versions, diagnostics, transactions, results, state, reset, timing), HID binding and security considerations |
 | [Host implementation reference](openhidbus-host.md) | Interface identification and trust, request building, INFO and response validation, ownership and ID choice, clock writes, waits and unknown completion, the host reset procedure, recovery limits and host conformance |
 | [Device implementation reference](openhidbus-device.md) | I²C acquisition, stretch timing, bus errors, safe resume, SPI exchange and abort sequence, reset execution, channel scheduling including delivery detection, and device conformance |
 | [Conformance coverage](openhidbus-conformance.md) | Vector naming and report-visible vector groups |
