@@ -4,17 +4,52 @@ OpenHIDBus Protocol (OHBP) is a proposed open, vendor-neutral USB HID
 protocol for I²C and SPI master operations. It is not an officially
 recognised USB standard. Project maturity is tracked in [Project status](../docs/status.md).
 
-An adapter provides a common management page and separate I²C or SPI
-channel pages. Each logical page maps to a HID interface; it is not itself
-a USB HID Usage Page, report ID, or peripheral address. Bus requests and
-responses use the selected channel interface. The management page is read
-as a HID Feature report.
+An adapter exposes **one OHBP HID interface**. The HID report ID says
+what a report addresses: report `0x01` describes the adapter, and each I²C
+or SPI controller (a *channel*) owns one report ID. A channel's request,
+response and, for I²C, INFO reports all use that ID; the HID report type
+distinguishes them. The I²C target address or SPI chip select travels in
+the command body, never in the report ID.
 
 ## Contents
 
-[Common page](#common-page-0x00) · [I²C pages](#i²c-channel-pages) ·
-[SPI pages](#spi-channel-pages) · [Examples](#wire-examples) ·
+[Report IDs](#report-id-allocation) ·
+[Device Identity](#device-identity-report-0x01) · [I²C channels](#i²c-channels) ·
+[SPI channels](#spi-channels) · [Examples](#wire-examples) ·
 [Shared transport](#hid-interface-reference)
+
+## Report ID allocation
+
+| Report ID | Name | Type | Direction / access | Size including ID | Purpose |
+| --- | --- | --- | --- | --- | --- |
+| `0x00` | None | None | None | None | Unused; every OHBP report is numbered |
+| `0x01` | [Device Identity](#device-identity-report-0x01) | Feature | Host reads with `GET_REPORT` | 64 bytes | Protocol version, adapter identity, firmware and channel counts |
+| `0x02..0x0F` | Reserved | None | None | None | Future adapter-wide reports |
+| `0x10 + i` | [I²C request](#fragment-layout) | Output | Host to device, interrupt OUT | `R_out` | Command request fragment for I²C channel `i` |
+| | [I²C response](#fragment-layout) | Input | Device to host, interrupt IN | `R_in` | Command response fragment for I²C channel `i` |
+| | [I²C INFO](#i²c-info-capabilities) | Feature | Host reads with `GET_REPORT` | 64 bytes | Capabilities, limits, clock and controller state of I²C channel `i` |
+| `0x20..0x2F` | Reserved | None | None | None | Future channel family |
+| `0x30 + i` | [SPI request](#fragment-layout) | Output | Host to device, interrupt OUT | `R_out` | Command request fragment for SPI channel `i`, including [SPI INFO](#command-0x01-info) |
+| | [SPI response](#fragment-layout) | Input | Device to host, interrupt IN | `R_in` | Command response fragment for SPI channel `i` |
+| `0x40..0xFF` | Reserved | None | None | None | Future revisions |
+
+`i` is the zero-based channel number within its family, `0..15`. Only
+channels advertised by [Device Identity](#device-identity-report-0x01) exist:
+I²C `0x10..0x10 + i2c_count - 1` and SPI `0x30..0x30 + spi_count - 1`.
+A device MUST NOT declare other report IDs, and hosts MUST NOT use them.
+
+For example, an adapter with two I²C controllers and one SPI controller
+declares reports `0x01`, `0x10`, `0x11` and `0x30`. To use I²C 1, read
+Feature `0x11` for its INFO, write its requests as Output `0x11` and read
+its responses as Input `0x11`.
+
+All reports share one interrupt OUT endpoint, one interrupt IN endpoint
+and the control endpoint. Each channel nevertheless has its own request
+state, so independent controllers can run concurrently. Every Output report
+has one size `R_out` and every Input report one size `R_in`, read from the
+[report descriptor](#usb-hid-binding); the recommended baseline is 64 bytes
+including the ID in each direction. Both Feature reports have 63 data bytes
+after the ID. All usages are on HID Usage Page `0xFF00`.
 
 ## Reading the contract
 
@@ -32,21 +67,15 @@ are numbered from zero at the least significant bit. Unassigned fields and
 bits are reserved: send zero and reject nonzero in the current design profile
 unless noted.
 
-## Common page `0x00`
+## Device Identity report `0x01`
 
-Open the management HID interface and read its **Feature report `0x01`**
-using HID `GET_REPORT`. It contains the firmware version, adapter identity,
-channel counts and page-to-interface map. There is no OHBP command,
-transaction ID or fragmentation on this page. Reading it MUST NOT access
+Open the OHBP HID interface and read **Feature report `0x01`** using HID
+`GET_REPORT`. It contains the protocol version, adapter identity, firmware
+version and the number of channels of each family. There is no OHBP
+command, transaction ID or fragmentation. Reading it MUST NOT access
 peripheral buses.
 
-| Application usage | Report usage | Report type | Report ID | Size including ID |
-| --- | --- | --- | --- | --- |
-| `0x0001` | `0x0004` | Feature, read-only | `0x01` | 64 bytes |
-
-These usages use the [vendor-defined HID Usage Page](#hid-interface-reference).
-
-### Common Feature report layout
+### Device Identity layout
 
 Offsets include the report ID. Multibyte numbers are little-endian. The
 layout is fixed at 64 bytes, including zero padding. It is not a core message.
@@ -58,31 +87,21 @@ layout is fixed at 64 bytes, including zero padding. It is not a core message.
 | 5 | u8, u8 | Highest supported protocol major and minor |
 | 7 | bytes[16] | `device`: stable opaque adapter identifier, all zero if unavailable |
 | 23 | u8, u8, u8 | `fw_major, fw_minor, fw_patch`: firmware version |
-| 26 | u8 | `i2c_count`: 0..14 |
-| 27 | u8 | `spi_count`: 0..14 |
-| 28 | bytes[2 * (i2c_count + spi_count)] | Page mapping entries |
-| After entries | remaining bytes | Zero padding to 64 bytes |
+| 26 | u8 | `i2c_count`: 0..16; I²C channel `i` uses report ID `0x10 + i` |
+| 27 | u8 | `spi_count`: 0..16; SPI channel `i` uses report ID `0x30 + i` |
+| 28 | bytes[36] | Reserved zero |
 
-Each two-byte entry is `logical_page:u8, interface_number:u8`.
-`interface_number` is USB `bInterfaceNumber` in the active configuration,
-not an endpoint, HID usage or OS path. There MUST be exactly one entry for
-each advertised channel, ordered by ascending page: `0x10` through
-`0x10 + i2c_count - 1`, then `0x30` through `0x30 + spi_count - 1`.
-Omit a family entirely when its count is zero. Each entry MUST refer to a
-distinct OHBP HID interface on the same USB device, never the management
-interface. Channel IDs MUST be consecutive starting at zero within each
-family. An adapter MAY have zero channels of either family, but MUST have
-at least one channel in total. Numbers and wiring MUST stay stable across
-reconnects while the adapter configuration is unchanged.
+Channel numbers are dense from zero within each family. An adapter MAY
+have zero channels of either family, but MUST have at least one channel in
+total. Counts and the physical bus behind each channel number MUST stay
+stable across reconnects while the adapter configuration is unchanged.
 
-Hosts MUST reject a wrong report ID, magic or length, counts whose sum is
-outside 1..14, nonzero padding,
-missing, duplicate, reserved or out-of-order pages, repeated interface
-numbers, or an entry for management itself. They MUST
-verify the selected entry against the HID descriptor and channel INFO
-before accessing its bus. The mapping, version, counts and identity MUST
-remain stable while the active configuration is unchanged; after reset,
-disconnect or reconfiguration, rediscover rather than using a cached map.
+Hosts MUST reject a wrong report ID, magic or length, a count above 16,
+both counts zero, or nonzero reserved bytes. Where the backend exposes the
+report descriptor, hosts MUST verify that it declares exactly the reports
+implied by the counts, with the sizes defined below. Hosts MUST validate
+channel INFO before accessing its bus. After reset, disconnect or
+reconfiguration, rediscover rather than using cached counts.
 USB VID/PID, manufacturer, product and serial strings provide additional
 transport-level hardware identification when available, not authenticated
 identity or a required board-specific numbering scheme.
@@ -92,34 +111,49 @@ neither authenticated nor guaranteed globally unique. Hosts MUST NOT group
 or select ambiguous adapters by ID alone.
 
 For USB, use class `GET_REPORT` with `bmRequestType=0xA1`, `bRequest=0x01`,
-`wValue=0x0301` (Feature, report ID 1), `wIndex` equal to the management
+`wValue=0x0301` (Feature, report ID 1), `wIndex` equal to the OHBP
 interface number and `wLength=64`. The host API may handle the report ID
 prefix separately; normalize it exactly once. A failed, short or malformed
 read MUST fail discovery, not return default information. The host MUST bound
-the read with a finite implementation-specific deadline. Management MUST
+the read with a finite implementation-specific deadline. The device MUST
 reject `SET_REPORT` for this read-only report. Reads MAY occur while bus
 channels are active and MUST NOT disrupt their operation.
 
-## I²C channel pages
+## I²C channels
 
-I²C channel `i` uses **one page `0x10 + i`, one HID interface**.
-Resolve it through the [common page](#common-feature-report-layout) and
-verify Application usage `0x0010` on the [vendor Usage Page](#hid-interface-reference).
+I²C channel `i` uses **report ID `0x10 + i`** for its Output requests,
+Input responses and Feature INFO. This section writes that ID as `RID`.
 
-1. **Discover:** acquire ownership and read capabilities and the current
-   clock and controller state in one INFO Feature report.
-2. **Prepare:** [synchronize](#i2c_sync-0x14) if the prior handoff is
-   uncertain. Change the clock only if needed.
-3. **Transfer:** send one complete operation and wait for its result.
+### Using an I²C channel
 
-Feature report IDs and command codes are separate namespaces. In this
-section `FEATURE:0xNN` denotes a Feature report ID and `COMMAND:0xNN`
-denotes a core command. Only commands use
-[Output and Input reports](#report-id-allocation) and transaction IDs.
+An I²C channel represents one controller and one physical bus. The host
+serializes operations on that channel; separate channels are independent.
+The ordinary flow is:
+
+1. Read [Device Identity](#device-identity-report-0x01) and check that
+   `i < i2c_count`.
+2. Read Feature `RID` (I²C INFO). Check capabilities, limits, clock and
+   `controller_state`.
+3. If controller state is inhibited, do not issue commands. If ownership
+   is uncertain and the controller is operational, complete
+   [I2C_SYNC](#i2c_sync-0x14), then read INFO again.
+4. If needed, use SET_CONFIG to select an advertised clock.
+5. Submit one I2C_TRANSFER and wait for its complete response before the
+   next command on this channel.
+
+INFO is a read-only snapshot, not an ordering barrier. SYNC orders
+communication but does not check whether the physical bus is idle. A
+transfer that times out or loses its response may have reached the target;
+never replay it automatically. These distinctions govern the detailed
+rules below.
+
+Report IDs and command codes are separate namespaces. Commands travel in
+Output and Input reports `RID` and use transaction IDs; INFO is a Feature
+report and uses neither.
 
 | Access | Request body | Success data |
 | --- | --- | --- |
-| FEATURE:0x03 INFO | HID GET_REPORT | [Capabilities, clock and controller state](#i²c-info-capabilities) |
+| Feature `RID` INFO | HID GET_REPORT | [Capabilities, clock and controller state](#i²c-info-capabilities) |
 | COMMAND:0x03 SET_CONFIG | `clock_khz:u16` | Applied `clock_khz:u16` |
 | COMMAND:0x15 I2C_TRANSFER | `target:u16, w:u16, r:u16, tx:bytes[w]` | `rx:bytes[r]` |
 | COMMAND:0x14 I2C_SYNC | `token:bytes[8]` | Echo token; [recovery only](#i2c_sync-0x14) |
@@ -129,17 +163,18 @@ Command `0x01` is SPI-only (UNSUPPORTED on I²C). Former commands
 
 ### I²C INFO capabilities
 
-Read exactly 64 bytes including report ID using HID `GET_REPORT` on the
-selected I²C interface (`bmRequestType=0xA1`, `bRequest=0x01`,
-`wValue=0x0303`, `wIndex=bInterfaceNumber`, `wLength=64`). No core header,
+Read exactly 64 bytes including report ID using HID `GET_REPORT` for
+Feature `RID` (`bmRequestType=0xA1`, `bRequest=0x01`,
+`wValue=0x03RID`, for example `0x0310` for I²C 0, `wIndex` equal to the
+OHBP interface number, `wLength=64`). No core header,
 fragmentation or transaction ID. Reject `SET_REPORT`. Reads MUST NOT touch
 the bus, consume a pending response, affect ID history, extend deadlines
 or wait for a transaction to complete. A read is not a recovery barrier.
 
 | Offset including ID | Type | Meaning |
 | ---: | --- | --- |
-| 0 | u8 | Report ID `0x03` |
-| 1 | u8 | Logical page, exactly `0x10 + i` |
+| 0 | u8 | Report ID `RID` (`0x10 + i`) |
+| 1 | u8 | `RID` repeated; detects a missing or doubled host-API report-ID prefix |
 | 2 | u8 | `features`: bit 0 ten-bit addressing, 1 write-read, 2 address probe, 3 monitored multi-master acquisition; others zero |
 | 3 | u8 | `speed_count`: 1..16 |
 | 4 | u16 | `buffer_bytes`: read-only payload capacity, at least `max(max_write, max_read)` |
@@ -154,7 +189,7 @@ or wait for a transaction to complete. A read is not a recovery barrier.
 | 49 | bytes[15] | Reserved zero |
 
 Use a finite host deadline. Before any channel command validate the
-descriptor, length, ID, page, all fields and padding. Fail discovery on
+descriptor, length, both ID bytes, all fields and padding. Fail discovery on
 any mismatch or failed read. Seven-bit addressing, write and read are
 mandatory. Combined transfers use independent directional limits; neither
 their sum nor the storage capacity replaces those limits. `buffer_bytes`
@@ -163,13 +198,19 @@ size or a requirement for contiguous RAM. For separate buffers report the
 largest usable single-phase capacity. Hosts validate transfers against
 `max_write` and `max_read` even if `buffer_bytes` is larger.
 
-`controller_state` is local to this HID interface. It reports neither bus
+`controller_state` is local to this channel. It reports neither bus
 idle nor target health. At startup and after reset or reconnect, publish 0
 only once initialization and the [safe-resume conditions](#i²c-bus-rules)
 succeed. A channel that fails initialization MAY still enumerate with state
-1 if it can provide valid INFO (including a committed nominal clock) and
-enforce inhibition. Do not expose a channel with fabricated discovery data.
-Inhibition and recovery on one channel MUST NOT change sibling state.
+1 if it can provide valid INFO, including its committed nominal clock, and
+enforce inhibition. Do not expose fabricated discovery data. Inhibition
+and recovery on one channel MUST NOT change sibling state.
+
+A local controller reset is not a clock change. Before publishing state 0,
+restore the last committed clock and verify it is advertised; if restoration
+or verification fails, remain inhibited. A USB reset or reconnect starts a
+new device initialization and MUST select the firmware-initialized
+advertised rate. The host discovers that rate from INFO.
 
 Each GET_REPORT MUST sample the clock and state together at one instant
 during the read. A read overlapping a transition may reflect either side,
@@ -192,8 +233,8 @@ when bits 0 and 1 are advertised.
 **Extension policy:** In `(0,0)` accept only defined value zero or one at
 byte 48 and reject nonzero bytes 49..63. In a released major, a later minor
 MAY assign bytes 49..63 to optional
-information only. Interpret assignments by the version advertised on
-the common page. A device sends zero in unassigned bytes. Hosts reject
+information only. Interpret assignments by the version advertised in
+Device Identity. A device sends zero in unassigned bytes. Hosts reject
 nonzero unassigned bytes for known versions and ignore the entire area
 for a newer compatible minor. No extension may change the meaning, limits
 or safe use of the base fields. The rate table never extends into this area.
@@ -217,15 +258,16 @@ little-endian bytes at body offset zero. Reject wrong lengths with MALFORMED.
   compatible with the complete active electrical bus, including unaddressed
   targets, pull-ups, capacitance and intervening multiplexers.
 * Firmware MUST select an advertised rate on initialization and after USB
-  reset or reconnect. There is **no protocol default**. Hosts MUST verify
-  the INFO clock against the rate list and each successful SET_CONFIG echo
-  against the request.
+  reset or reconnect. There is **no protocol default**. A local controller
+  reset MUST restore the last committed rate before the channel becomes
+  operational. Hosts MUST verify the INFO clock against the rate list and
+  each successful SET_CONFIG echo against the request.
 * Serialize configuration with transfers under the same exclusive owner.
   SET_CONFIG commits atomically before OK; rejected settings leave the
   previous value unchanged. It generates no bus traffic or flash writes.
   Each transfer uses the committed clock through STOP or abort. Hold the
   channel lock from checking the shared clock through validation of
-  the dependent transfer result. All target handles on one interface
+  the dependent transfer result. All target handles on one channel
   MUST share one verified clock cache; skip SET_CONFIG when it matches.
 * [INFO reads](#i²c-info-capabilities) started after OK MUST reflect
   the committed change until another change or reset.
@@ -300,8 +342,8 @@ the request fields and progress counters separate from the payload.
 
 ### I²C master
 
-Send these commands and receive their results on the selected I²C channel
-page. Offsets below are relative to the **request body**: they do not
+Send these commands as Output reports `RID` and receive their results as
+Input reports `RID`. Offsets below are relative to the **request body**: they do not
 include the [core header](#core-messages) or [HID framing](#fragment-layout).
 Counts are unsigned 16-bit little-endian data-byte counts.
 
@@ -367,44 +409,51 @@ Require `w <= max_write` and `r <= max_read`.
 Apply the committed clock before START. Honour target clock stretching
 until the [abort cutoff](#ownership-timing-and-recovery).
 
-**Acquisition policy.** Feature bit 3 advertises reliable third-party
-START/STOP tracking and arbitration, not the wiring or number of masters.
-The system integrator establishes topology outside OHBP. The timed-only
-path requires a documented single-master guarantee enforced by the board
-configuration. A capable controller may use that path in such a deployment.
-Otherwise use monitored acquisition, including when topology is unknown.
-Without bit 3 in that case the host MUST refuse bus access locally and
-the adapter MUST reject any attempted acquisition with BUS_BUSY. Neither
-an exclusive HID open nor SET_CONFIG establishes physical exclusivity.
+**Choose the acquisition path.** Feature bit 3 means the adapter can
+reliably track third-party START/STOP and arbitration; it does not describe
+the wiring. The system integrator establishes whether the physical bus is
+single-master or shared. Use timed acquisition only when the board
+configuration guarantees a single master. Otherwise, including unknown
+topology, use monitored acquisition. If monitoring is required but bit 3
+is absent, the host MUST refuse access locally and the adapter MUST reject
+an injected request with BUS_BUSY. An exclusive HID open and SET_CONFIG
+do not establish physical bus ownership.
 
-**Unknown history.** At startup or after loss of reliable tracking (including
-sleep or peripheral disable), discard cached idle. In monitored mode,
-require an observed STOP or a documented system reset observed by the
-adapter that quiesces **all** bus masters with tracking active before
-any can restart. USB reconnect, local controller reset or a long high data
-bit alone is not evidence. Until such an event return BUS_BUSY immediately;
-a quiet shared bus may require coordinated initialization. In single-master
-mode both lines high suffice to begin qualification without a prior STOP.
+**Establish idle history.** Tracking can be trusted only while continuously
+active. At startup or after tracking is lost (for example during sleep or
+peripheral disable), discard cached idle. In monitored mode, do not treat
+high lines alone as evidence of idle: wait for an observed STOP, or for a
+documented system reset that the adapter observes while tracking and that
+quiesces every bus master before any can restart. USB reconnect, local
+controller reset and a long high data bit are not such evidence. Until
+there is evidence, return BUS_BUSY without START; a shared bus may require
+coordinated initialization. In the single-master path, both lines high
+begin qualification without a prior STOP.
 
-**Qualification.** For unknown history, require both lines continuously high
-for the applicable I²C bus-free time followed by an additional guard of
-`max(50, ceil(1000 / min_rate_khz))` microseconds (integer ceiling, slowest
-advertised rate). With continuously known history, an ordinary STOP requires
-only the bus-free time. Do not reapply these intervals to a repeated START.
-A peer START marks the bus busy until STOP. A new STOP during qualification
-restarts the full required interval, including at its boundary. Process line
-events before timer expiry and recheck immediately before driving START.
-Never wait for a peer to finish within a request. Budget the full applicable
-intervals before the abort cutoff inside `operation_ms`; if qualification
-cannot finish before the cutoff, return BUS_BUSY without START. The adapter
-MUST reserve time for worst-case qualification as well as the nominal
-maximum transfer when advertising its execution budget.
+**Qualify and start.** After unknown history, require both lines
+continuously high for the applicable I²C bus-free interval and then a guard
+of `max(50, ceil(1000 / min_rate_khz))` microseconds, using integer
+ceiling and the slowest advertised rate. Every STOP during this initial
+qualification restarts the full interval. A peer START cancels the current
+acquisition attempt: return BUS_BUSY without START, keep tracking, and
+require a later request to qualify after the next STOP. Once qualification
+completes and tracking remains continuous, each later ordinary STOP requires
+only the bus-free interval. A repeated START does not insert or restart a
+bus-free interval.
+
+If a known STOP's bus-free interval is still running, wait only for its
+remaining time. Never wait for another master to finish: if it owns the
+bus, the required monitoring or idle evidence is missing, a line is low,
+or qualification cannot finish before the abort cutoff, return BUS_BUSY
+without START. Process line events before timer expiry and recheck
+immediately before driving START. Include worst-case initial qualification,
+the maximum transfer and cleanup in the advertised `operation_ms` budget.
 
 | Condition | Result |
 | --- | --- |
-| Another master owns the bus, acquisition guard is interrupted, or SDA or SCL is low when acquiring it | BUS_BUSY; no START |
-| Required monitoring or evidence of idle is absent | BUS_BUSY; no START |
-| Known STOP, but its bus-free interval has not elapsed | Wait for the remaining interval before START; respect the abort cutoff |
+| Another master owns the bus, required monitoring or idle evidence is absent, or SDA or SCL is low | BUS_BUSY; no START |
+| Acquisition qualification is interrupted or cannot finish before the abort cutoff | BUS_BUSY; no START |
+| Known STOP, but its bus-free interval has not elapsed | Wait for the remaining interval; if it cannot finish before the abort cutoff, return BUS_BUSY without START |
 | Clock stretching stalls progress until the abort cutoff | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
 | Arbitration is lost after START | ARBITRATION_LOST; release lines without STOP |
 | STOP stalls until the abort/cleanup cutoff | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
@@ -462,7 +511,7 @@ and target-safety requirements.
 
 #### I2C_SYNC `0x14`
 
-SYNC is a mandatory **per-interface ordering barrier**. Use it after an
+SYNC is a mandatory **per-channel ordering barrier**. Use it after an
 uncertain exchange or unclean handoff on this I²C channel only. It never
 accesses the peripheral, resets the adapter or changes another channel's
 state, deadlines or ability to execute. It cannot establish whether a lost
@@ -479,102 +528,90 @@ or TRANSFER. A continuing clean session needs no per-transfer handshake.
 | Request | 0 | 8 | Fresh opaque token, never reused while an old reply could survive |
 | OK response | 0 | 8 | Exact token echoed in the same byte order |
 
-1. **Host:** Quarantine this interface and establish exclusive ownership.
-   Stop normal submissions. Cancel and join old host I/O, ensuring no old
-   OUT can arrive after SYNC and no prior reader can consume its reply.
-   Verify the route, version, report sizes and static capabilities. If ordering or ownership
-   cannot be guaranteed, remain quarantined.
-2. **Host:** Start draining queued Input reports in order **before** sending
-   SYNC. Keep reading concurrently while submitting SYNC with a new ID and
-   token, even if OUT is blocked. Use ordinary framing and a finite overall
-   deadline covering prior execution, draining and the entire handshake.
-   Use a fresh token even across process restarts, not a counter reset on open.
-   The host MUST use a cryptographically strong random source or an
-   equivalent broker or durable counter scoped to the physical adapter and
-   channel. It MUST not reuse a token retained in its current owner state.
-   A random source does not need a durable broker or persistent device
-   identifier.
-   If a pending response cannot be drained, old host I/O cannot be fenced,
-   or the OUT path never accepts SYNC before the finite deadline, recovery
-   fails locally and the interface remains quarantined. Do not declare the
-   channel synchronized or reset the adapter implicitly.
-3. **Device:** Finish or safely abort active work within its existing
-   budget. Deliver all pending response fragments before accepting SYNC;
-   normal OUT backpressure still applies. In Receive only, a valid first
-   SYNC fragment (offset zero, valid request header, version, ID, length
-   eight and padding) replaces an unfinished assembly on this interface
-   without dispatching or replying to that assembly. Apply normal assembly
-   and validation to SYNC, including duplicate-ID checks.
+1. **Host:** Quarantine this channel and establish exclusive ownership of
+   it. Stop normal submissions. Cancel and join old host I/O for this
+   channel, ensuring no old Output report can arrive after SYNC and no
+   prior reader can consume its reply. Verify the adapter, version, report
+   sizes and static capabilities. If ordering or ownership cannot be
+   guaranteed, remain quarantined.
+2. **Host:** Keep reading the interface's Input reports throughout the
+   procedure and discard every report for this channel that is not the
+   expected echo. Send SYNC with a new ID and fresh token using ordinary
+   framing. Apply one finite overall deadline covering prior execution,
+   draining and the entire handshake.
+3. **Device:** While the channel is in Validate, Execute or Respond, its
+   Output reports are discarded (see the
+   [state machine](#per-channel-state-machine)), so a SYNC sent before
+   earlier work finishes produces no reply. Finish or safely abort that
+   work within its existing budget and deliver its response first. In
+   Receive only, a valid first SYNC fragment (offset zero, valid request
+   header, version, ID, length eight and padding) replaces an unfinished
+   assembly on this channel without dispatching or replying to that
+   assembly. Apply normal assembly and validation to SYNC, including
+   duplicate-ID checks.
 4. **Device:** Return OK only after all earlier work is quiescent and no
    old callback or report can follow the echo. If cleanup cannot guarantee
    this, return INTERNAL and inhibit transfers until safe. An already
    inhibited channel rejects SYNC during validation, before the barrier.
    Even a successful barrier does not establish physical bus idle.
 5. **Host:** Discard stale reports until a complete, valid OK response
-   matches this interface, version, command, ID **and token**. Discard
-   stale fragmented echoes as complete messages, never mixing fragments
-   across message boundaries. A matching DUPLICATE is not success: stay
-   isolated and use a new ID and token for any new attempt. Only after OK
-   start a fresh INFO Feature read and require a valid state-0 snapshot before
+   matches this channel's report ID, version, command, transaction ID
+   **and token**. Discard stale fragmented echoes as complete messages,
+   never mixing fragments across message boundaries. If no echo arrives
+   within `operation_ms` plus delivery margin, the attempt may have been
+   discarded: send a new attempt with a fresh ID and token, within the
+   overall deadline. A matching DUPLICATE is not success: stay isolated
+   and use a new ID and token for any new attempt. Only after OK start a
+   fresh INFO Feature read and require a valid state-0 snapshot before
    resuming transfers. SYNC preserves the committed clock. A read started
    before the echo cannot resolve a lost SET_CONFIG reply. On error,
-   missing echo, failed readback (including state 1) or deadline expiry,
-   fail locally and keep the channel isolated. A new SYNC attempt uses a
-   fresh ID and token; never replay the old transfer automatically.
+   failed readback (including state 1) or overall deadline expiry, fail
+   locally and keep the channel isolated. Do not declare synchronization,
+   reset the adapter implicitly or replay the old transfer.
 
 Apply the [normal ID rules](#ownership-timing-and-recovery) to SYNC,
 including rejection for inhibition. An error has no token and cannot
 establish a barrier.
 
-**Token allocation:** Treat the eight-byte token as a nonce, scoped by the
-physical adapter and channel. Use either a cryptographically strong random
-source or an equivalent broker or durable counter; a host that cannot
-guarantee token freshness by either method MUST fail closed and keep the
-channel quarantined. A random collision is possible in the mathematical
-sense but is negligible for 64 random bits compared with the finite number
-of stale reports that one channel can retain. The transaction
-ID, command and protocol version are also part of response correlation.
-Hosts MUST reject a token already retained in the current synchronization
-attempt. A broker or durable counter MAY replace randomness where it can
-reliably establish a device- and channel-specific namespace, but is not
-required. A device ID alone is not such a namespace because IDs can be
-absent or duplicated, and an exclusive open alone does not establish token
-history.
+**Token allocation:** Treat the eight-byte token as a nonce scoped to the
+physical adapter and channel. Generate it with a cryptographically strong
+random source, or use a broker or durable counter that guarantees a
+device-and-channel-specific namespace. A device ID alone is insufficient:
+it can be absent or duplicated. An exclusive open does not establish token
+history. A random collision is possible but negligible for 64 random bits
+relative to the finite number of stale reports one channel can retain. The
+transaction ID, command and protocol version also participate in response
+correlation. Never reuse a token that may still identify a stale reply.
+If freshness or required I/O fencing cannot be guaranteed, remain
+quarantined.
 
-If the host cannot establish token freshness or cannot establish the required
-I/O fencing, it MUST keep the channel quarantined. A coordinated, confirmed
-reset or disconnect and fresh enumeration is the existing last resort;
-it affects sibling channels and does not resolve prior bus effects.
-After such a barrier with no intervening owner, the fresh-reset rule above
-applies. Implementations MUST NOT assume that reopening, process exit or
-an unverified reset removed old replies.
+A coordinated, confirmed reset or disconnect and fresh enumeration is the
+last resort; it affects sibling channels and does not resolve prior bus
+effects. After a confirmed reset with no intervening owner, the fresh-reset
+rule above applies. Reopening, process exit or an unverified reset does not
+prove that old replies were removed.
 
 **Portability limitation (non-normative):** For each OS, backend and adapter,
-exclusive ownership, cancellation and joining of old I/O, Input draining
-concurrent with blocked Output, and fragmented echo delivery must be
-demonstrated. A backend that cannot provide these operations cannot claim
+per-channel ownership, cancellation and joining of old I/O, continuous
+Input reading while Output is submitted, and fragmented echo delivery must
+be demonstrated. A backend that cannot provide these operations cannot claim
 to synchronize an unclean I²C handoff; it MUST remain quarantined. This is
 a transport limitation, not permission to weaken token or I/O correlation.
 
-For example, after losing the response to ID 5 on I²C 0, drain that
-interface and send SYNC ID 6 with body `01 02 03 04 05 06 07 08`.
-An old ID 5 result is not the barrier. After the matching echo, read
-Feature `0x03` without consuming ID 7. I²C 1 and SPI continue without rediscovery.
+For example, after losing the response to ID 5 on I²C 0, keep draining
+Input reports `0x10` and send SYNC ID 6 with body
+`01 02 03 04 05 06 07 08`. An old ID 5 result is not the barrier. After
+the matching echo, read Feature `0x10` without consuming ID 7. I²C 1 and SPI continue without rediscovery.
 
-## SPI channel pages
+## SPI channels
 
-SPI channel `i` uses logical page `0x30 + i`. Open the HID interface
-mapped to that page by the common Feature report. Send channel `INFO` (`0x01`) on
-that interface to discover supported modes, bit order, speeds, transfer
-limit and per-select polarity. The [SPI INFO layout](#command-0x01-info)
-defines the exact fields; the SPI-specific values are defined below. Send SPI transactions and read
-all replies on the same interface.
-
-| Application usage | Commands |
-| --- | --- |
-| `0x0020` | `0x01` INFO; `0x20` exchange |
-
-The application usage uses the [vendor-defined HID Usage Page](#hid-interface-reference).
+SPI channel `i` uses **report ID `0x30 + i`** for its Output requests and
+Input responses; it has no Feature report. Check `i < spi_count` in
+[Device Identity](#device-identity-report-0x01), then send the `INFO` command
+(`0x01`) to discover supported modes, bit order, speeds, transfer limit and
+per-select polarity. The [SPI INFO layout](#command-0x01-info) defines the
+exact fields; the SPI-specific values are defined below. SPI commands are
+`0x01` INFO and `0x20` exchange.
 
 ### SPI INFO capabilities
 
@@ -589,8 +626,8 @@ select `i`, 0 for active-low. Unused high bits MUST be zero.
 
 ### SPI master
 
-Send the exchange request and receive its result on the selected SPI
-channel page. Offsets are relative to the request body, excluding the core
+Send the exchange request and receive its result using the channel's
+report ID. Offsets are relative to the request body, excluding the core
 header and HID framing.
 
 #### SPI_EXCHANGE `0x20`
@@ -646,16 +683,15 @@ by splitting it across commands.
 ### One transaction
 
 To read two bytes from register `0x10` of an I²C target at address `0x50`
-on channel 0, the host does the following:
+on I²C channel 0 (report ID `0x10`), the host does the following:
 
-1. Open management page `0x00` and read Feature report `0x01`. Its map
-   identifies the USB interface for I²C page `0x10`.
-2. Assuming verified clean ownership, read Feature `0x03` on that interface.
-   Confirm write-read support and
-   check the current clock. If needed, select an advertised rate with SET_CONFIG.
-3. Send `I2C_TRANSFER` (`0x15`) on page `0x10`, specifying address
-   `0x50`, one write byte `0x10` and a read length of two bytes.
-4. Receive the result on **the same page `0x10`**. On success it contains
+1. Read Feature report `0x01` (Device Identity) and check `i2c_count ≥ 1`.
+2. Assuming verified clean ownership, read Feature report `0x10` (I²C 0
+   INFO). Confirm write-read support and check the current clock. If
+   needed, select an advertised rate with SET_CONFIG.
+3. Send `I2C_TRANSFER` (`0x15`) as Output report `0x10`, specifying
+   address `0x50`, one write byte `0x10` and a read length of two bytes.
+4. Receive the result as **Input report `0x10`**. On success it contains
    exactly two bytes. On error, inspect the status instead.
 
 The adapter performs one complete bus transaction:
@@ -665,44 +701,33 @@ START → address 0x50 + write → 0x10 → repeated START
       → address 0x50 + read  → two bytes → STOP
 ```
 
-The channel is selected by the interface; `0x50` selects the peripheral on
-that bus. The host sends an Output report and receives an Input report on
-the same interface. See the [complete encoded exchange](#read-register-0x10-on-i²c-0-address-0x50).
+The report ID selects the channel; `0x50` selects the peripheral on that
+bus. See the [complete encoded exchange](#read-register-0x10-on-i²c-0-address-0x50).
 
+These examples use an adapter with two I²C and two SPI channels and
+64-byte reports. `+ N zeros` means append exactly N zero bytes. The first
+byte of every report is its report ID.
 
-These examples use the routing table below and 64-byte reports.
-`+ N zeros` means append exactly N zero bytes. The interface number
-selects the handle and is **not** a byte in a channel report.
+| Channel | Report ID | Discovery |
+| --- | --- | --- |
+| I²C 0 | `0x10` | Feature `0x10` |
+| I²C 1 | `0x11` | Feature `0x11` |
+| SPI 0 | `0x30` | Command `0x01` in Output `0x30` |
+| SPI 1 | `0x31` | Command `0x01` in Output `0x31` |
 
-### Example routing table
+To access `0x50` on I²C 1 instead of I²C 0, use report ID `0x11` instead
+of `0x10`. The address bytes stay `50 00`. To change from CS 0 to CS 1 on
+SPI 1, keep report ID `0x31` and change `cs` and, if needed, the expected
+polarity flag.
 
-Interface numbers are illustrative, not OHBP assignments. All rows use
-Usage Page `0xFF00`.
+### Discover the adapter
 
-| Logical page | USB interface | Application usage | Discovery | Purpose |
-| --- | --- | --- | --- | --- |
-| `0x00` | 0 | `0x0001` | Feature `0x01` | Adapter management |
-| `0x10` | 2 | `0x0010` | Feature `0x03` | I²C 0 |
-| `0x11` | 4 | `0x0010` | Feature `0x03` | I²C 1 |
-| `0x30` | 3 | `0x0020` | Command `0x01` | SPI 0 |
-| `0x31` | 5 | `0x0020` | Command `0x01` | SPI 1 |
-
-To access `0x50` on I²C 1 instead of I²C 0, send the request to interface
-4 instead of 2. The address bytes stay `50 00`. To change from CS 0 to
-CS 1 on SPI 1, keep interface 5 and change `cs` and, if needed, the
-expected polarity flag.
-
-### Discover the adapter and its pages
-
-On the example adapter's management interface 0 (Usage Page `0xFF00`,
-Application usage `0x0001`), read Feature report 1. The report describes
-firmware 1.2.3, two I²C channels and two SPI
-channels. Its table maps pages `10`, `11`, `30`, `31` to interface numbers
-`02`, `04`, `03`, `05`, respectively. These are hexadecimal byte values.
+Read Feature report `0x01`. The report describes firmware 1.2.3, two I²C
+channels and two SPI channels:
 
 ```text
 GET_REPORT Feature 01:
-01 4f 48 42 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 02 03 02 02 10 02 11 04 30 03 31 05 + 28 zeros
+01 4f 48 42 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 02 03 02 02 + 36 zeros
 ```
 
 For the channel examples below, vertical bars separate HID framing, the
@@ -710,39 +735,38 @@ core header and the body.
 
 ### Discover SPI 1
 
-After resolving logical page `0x31` to interface 5, use that interface
-(Usage Page `0xFF00`, Application `0x0020`) to send INFO with
-transaction ID 1. The device returns the `spi-mixed-selects-discovery`
-fixture. No peripheral clocks are generated.
+Send INFO with transaction ID 1 as Output report `0x31`. The device
+returns the `spi-mixed-selects-discovery` fixture as Input report `0x31`.
+No peripheral clocks are generated.
 
 ```text
-OUT 01 01 00 00 00 | 4f 48 42 50 00 00 00 01 01 00 00 00 00 00 | + 45 zeros
-IN  02 01 00 00 00 | 4f 48 42 50 00 00 01 01 01 00 19 00 00 00 | 02 01 f4 01 e8 03 f1 00 00 00 00 00 20 00 02 02 40 42 0f 00 80 84 1e 00 02 + 20 zeros
+OUT 31 01 00 00 00 | 4f 48 42 50 00 00 00 01 01 00 00 00 00 00 | + 45 zeros
+IN  31 01 00 00 00 | 4f 48 42 50 00 00 01 01 01 00 19 00 00 00 | 02 01 f4 01 e8 03 f1 00 00 00 00 00 20 00 02 02 40 42 0f 00 80 84 1e 00 02 + 20 zeros
 ```
 
-Input bytes 19 and 20 are `02 01`: SPI, channel 1. Body offsets 14 and
-15 advertise two speeds and two selects. Speed indices 0 and 1 mean
-1 MHz and 2 MHz. The final body byte `02` means CS 0 is active-low and
-CS 1 is active-high. Firmware is reported on management page `0x00`.
+Input bytes 19 and 20 are `02 01`: SPI, channel 1, matching report ID
+`0x31`. Body offsets 14 and 15 advertise two speeds and two selects. Speed
+indices 0 and 1 mean 1 MHz and 2 MHz. The final body byte `02` means CS 0
+is active-low and CS 1 is active-high. Firmware is reported in Device Identity.
 
 ### Exchange two bytes on SPI 1, CS 1
 
-Keep interface 5. Use transaction ID 2, speed index 1, mode 3, flags
+Keep report ID `0x31`. Use transaction ID 2, speed index 1, mode 3, flags
 `03` (LSB first, active-high), CS 1 and two data bytes. The response
 contains `00 ef` in receive order.
 
 ```text
-OUT 01 02 00 00 00 | 4f 48 42 50 00 00 00 20 02 00 08 00 00 00 | 01 03 03 01 02 00 9f 00 + 37 zeros
-IN  02 02 00 00 00 | 4f 48 42 50 00 00 01 20 02 00 02 00 00 00 | 00 ef + 43 zeros
+OUT 31 02 00 00 00 | 4f 48 42 50 00 00 00 20 02 00 08 00 00 00 | 01 03 03 01 02 00 9f 00 + 37 zeros
+IN  31 02 00 00 00 | 4f 48 42 50 00 00 01 20 02 00 02 00 00 00 | 00 ef + 43 zeros
 ```
 
 ### Read register 0x10 on I²C 0, address 0x50
 
-On interface 2 read the I²C INFO Feature report:
+Read I²C 0 INFO, Feature report `0x10`:
 
 ```text
-GET_REPORT Feature 03:
-03 10 02 01 20 00 20 00 20 00 f4 01 e8 03 64 00 64 00 + 46 zeros
+GET_REPORT Feature 10:
+10 10 02 01 20 00 20 00 20 00 f4 01 e8 03 64 00 64 00 + 46 zeros
 ```
 
 This single-master installation uses an operational channel (byte 48 is
@@ -753,8 +777,8 @@ Transaction `0x1234` writes one register byte, issues a
 repeated START and reads two bytes without releasing the bus.
 
 ```text
-OUT 01 34 12 00 00 | 4f 48 42 50 00 00 00 15 34 12 07 00 00 00 | 50 00 01 00 02 00 10 + 38 zeros
-IN  02 34 12 00 00 | 4f 48 42 50 00 00 01 15 34 12 02 00 00 00 | ab cd + 43 zeros
+OUT 10 34 12 00 00 | 4f 48 42 50 00 00 00 15 34 12 07 00 00 00 | 50 00 01 00 02 00 10 + 38 zeros
+IN  10 34 12 00 00 | 4f 48 42 50 00 00 01 15 34 12 02 00 00 00 | ab cd + 43 zeros
 ```
 
 The controller generates address bytes `a0` and `a1` on the physical
@@ -777,82 +801,47 @@ example is shown in [Discover SPI 1](#discover-spi-1).
 
 ## HID interface reference
 
-**Discover the adapter on logical page `0x00`, then open the HID interface
-mapped to the desired bus page. Select the peripheral in the command
-body.** No transfer contains a bus number. An OHBP logical page is not a
-USB HID Usage Page, USB interface number, or HID report ID.
+**Open the adapter's OHBP HID interface, read Device Identity, then use the
+desired channel's report ID. Select the peripheral in the command body.**
+No transfer body contains a channel number. The [report ID
+allocation](#report-id-allocation) is required for this OHBP profile; it is
+not a globally unique USB assignment. Report IDs outside it are reserved
+for future revisions, and hosts MUST NOT infer functionality from them.
+See [Extending OHBP](#extending-ohbp).
 
-The [common](#common-page-0x00), [I²C](#i²c-channel-pages) and
-[SPI](#spi-channel-pages) sections define their respective application
-usages and access methods.
-These assignments are required for this OHBP profile, not globally unique
-USB assignments. Every adapter MUST expose exactly one management interface
-and one interface for each bus channel. Each has one top-level Application
-collection. Management is not a bus channel and MUST NOT access peripherals.
-Other logical pages are reserved for future specification revisions; hosts
-MUST NOT infer functionality from them. See [Extending OHBP](#extending-ohbp).
-
-### Report ID allocation
-
-| Interface | Report ID | Report usage | Type | Direction | Size including ID | Contents |
-| --- | --- | --- | --- | --- | --- | --- |
-| Each channel | `0x01` | `0x0002` | Output | Host to device, interrupt OUT | `R_out` | Request fragment |
-| Each channel | `0x02` | `0x0003` | Input | Device to host, interrupt IN | `R_in` | Response fragment |
-| I²C only | `0x03` | `0x0005` | Feature | Device to host, control GET_REPORT | 64 | I²C capabilities, clock and controller state |
-
-The [common page](#common-page-0x00) defines its Feature report.
-All application and report usages are on HID Usage Page `0xFF00`; report ID `0x00` is
-unused. Report IDs are scoped by interface and report type. The recommended
-channel baseline is 64 bytes including the ID in each direction. Read the
-actual sizes from the [report descriptor](#usb-hid-binding).
-
-Every channel command and its response MUST use the same logical page and its mapped
-HID interface: the host sends Output report `0x01` there and receives Input
-report `0x02` there. All fragments remain on that interface. For example,
-I²C read commands and their results for page `0x10` all use page
-`0x10`; the host does not switch to management page `0x00` to read results.
-The common Feature report is read directly from the management interface.
+Every adapter MUST expose exactly one OHBP HID interface with one
+top-level Application collection, Usage Page `0xFF00`, usage `0x0001`.
+Device Identity is not a bus channel and MUST NOT access peripherals.
+Every channel command and its response MUST use the same report ID: the
+host sends Output report `0x10 + i` and receives Input report `0x10 + i`
+for I²C channel `i`, and likewise `0x30 + i` for SPI channel `i`.
 
 ### Addressing a bus
 
-The host route is **(physical adapter, logical page)**. The page sections
-define the page numbers; the [common page](#common-feature-report-layout)
-defines their mapping. The current USB binding permits at most **14 bus
-channels total**: the management HID interface
-requires an interrupt IN endpoint, and each channel requires an interrupt
-IN and OUT endpoint. USB allows at most 15 nonzero endpoints per direction.
-Management does not require an interrupt OUT endpoint. Hardware may support
-fewer channels.
+The host route is **(physical adapter, report ID)**. Each family permits at
+most 16 channels; hardware may support fewer.
 
-1. Enumerate candidate management HID interfaces using the [common page's
-   usage](#common-page-0x00). Acquire the selected interface and determine
-   its Feature report size. These values are shared with other products,
-   including PicoUart, so validate the common report rather than assuming identity.
-2. Read the [common Feature report](#common-feature-report-layout), validate
-   the complete report and protocol version, and read its channel counts
-   and page-to-USB interface table. The table, not a page number, identifies
-   the USB interface.
-3. Use a verified common USB parent to match the selected table entry to
-   exactly one enumerated HID interface of the required usage and interface
-   number. If parent or interface identity is unavailable or ambiguous,
-   fail locally. An adapter ID alone is neither guaranteed unique nor
-   sufficient to establish USB parentage.
-4. Open that interface and establish ownership and report sizes. Read
-   [I²C Feature INFO](#i²c-info-capabilities) or send the
-   [SPI INFO command](#command-0x01-info). Match the reported page or
-   bus type and channel ID to the mapping before bus access.
-5. Use the matching handle for every fragment of the transfer and its
-   reply. Verify the [I²C clock](#i²c-channel-configuration) or select
-   an SPI speed index. Put the I²C target at request body offset 0 or the SPI chip-select
-   index at offset 3. Neither is a controller number.
+1. Enumerate candidate HID interfaces with Usage Page `0xFF00` and usage
+   `0x0001`. These values are shared with other products, including
+   PicoUart, so validate Device Identity rather than assuming identity.
+2. Read and validate [Device Identity](#device-identity-report-0x01), its
+   protocol version and channel counts, and the report sizes declared by
+   the [report descriptor](#usb-hid-binding).
+3. Establish ownership of the channel and read [I²C Feature
+   INFO](#i²c-info-capabilities) or send the [SPI INFO
+   command](#command-0x01-info). Check the I²C INFO report ID or the SPI
+   bus type and channel ID against the selected report ID before bus access.
+4. Use that report ID for every fragment of the transfer and its reply.
+   Verify the [I²C clock](#i²c-channel-configuration) or select an SPI speed
+   index. Put the I²C target at request body offset 0 or the SPI
+   chip-select index at offset 3. Neither is a channel number.
 
-See the [wire examples](#wire-examples) for a concrete
-mapping and bus operations.
+See the [wire examples](#wire-examples) for concrete bus operations.
 
 ## Core messages
 
 An OHBP **channel** is one independently addressable controller with its
-own discovery data, request state and deadlines. The transport selects the
+own discovery data, request state and deadlines. The report ID selects the
 channel; a target address or chip select does not create another channel.
 These core messages, transaction IDs and state machine apply only to bus
 channel commands. Feature reports do not use them.
@@ -882,7 +871,7 @@ recognisable request return the applicable error below. A rejected request
 MUST NOT change bus state.
 
 An ordinary response MUST echo the request's major/minor version, command
-and transaction ID. The interface and ID together identify a transaction
+and transaction ID. The report ID and transaction ID together identify a transaction
 within the current exchange. A VERSION response MUST
 use the device's supported major/minor version while echoing the command and
 ID. Hosts MUST accept a response with a different version only when its
@@ -895,7 +884,7 @@ Draft peers MUST pin the same specification source revision when testing
 interoperability; matching `(0,0)` alone is not a compatibility claim
 between draft implementations. No draft implementation may claim released
 compatibility.
-The host reads the common Feature report first. Its version identifies the
+The host reads Device Identity first. Its version identifies the
 device's highest supported protocol version. For `(0,0)`, the host MUST
 support exactly that profile. A channel request with an unsupported version
 gets VERSION in the device's supported envelope, echoing command and ID.
@@ -907,7 +896,7 @@ layouts, limits on feature bits and error meanings. For a released version,
 the host MUST select its highest supported minor no greater than the
 advertised minor of the same major, or fail before opening a channel if no
 such profile exists. Use that selected version in every core request.
-Never negotiate on a bus operation. The common and I²C Feature
+Never negotiate on a bus operation. The Device Identity and I²C INFO Feature
 report layouts and reserved-zero rules remain unchanged within a major
 version except for the [I²C extension area](#i²c-info-capabilities).
 Incompatible changes require a new major; protocol release patch
@@ -917,11 +906,11 @@ numbers do not affect wire behaviour.
 
 SPI INFO is defined below; other command layouts and success responses
 are owned by the [I²C](#i²c-master) and [SPI](#spi-master)
-pages. See [Results](#results) for errors.
+sections. See [Results](#results) for errors.
 
 ### Command 0x01 INFO
 
-This command is mandatory on SPI pages only and returns the channel type, index,
+This command is mandatory on SPI channels only and returns the channel type, index,
 capabilities and all speeds in one exchange. Its request body is empty.
 No peripheral access or separate configuration request is needed.
 Offsets below are relative to the response body:
@@ -943,9 +932,9 @@ Offsets below are relative to the response body:
 
 Require exactly `16 + 4*speed_count + ceil(cs_count/8)` body bytes
 (maximum 1068). A device MAY generate this table incrementally. Channel
-IDs MUST be dense per family as specified by the [common page](#common-feature-report-layout);
-they do not equal USB interface numbers by implication. Adapter-wide ID
-and firmware version are reported only by the common Feature report.
+IDs MUST equal the channel number `i` of the report ID `0x30 + i` that
+carried the request. Adapter-wide ID and firmware version are reported only
+by [Device Identity](#device-identity-report-0x01).
 
 Rates MUST be positive and strictly increasing. SPI transfers select a
 zero-based index below `speed_count`.
@@ -962,7 +951,7 @@ All advertised combinations MUST work within the stated limits, subject to
 runtime errors.
 
 The [I²C](#i²c-info-capabilities) and
-[SPI](#spi-info-capabilities) pages define family-specific feature
+[SPI](#spi-info-capabilities) sections define family-specific feature
 bits and valid limit fields. Limits exclude command fields. Each maximum
 MUST fit the binding in both directions, including the longest enabled
 prefix. Hosts MUST reject inconsistent discovery data and MUST NOT split
@@ -995,7 +984,7 @@ errors. They are reserved for later pre-execution conditions, not for
 implementation-specific reuse.
 
 CONTROLLER_INHIBITED is an I²C result only. A SPI command or any command on
-a non-I²C interface carrying that status is an impossible response and MUST
+a non-I²C channel carrying that status is an impossible response and MUST
 fail locally as a protocol error. The I²C validation table below defines
 which commands may return it.
 
@@ -1019,8 +1008,8 @@ After the binding's discard, framing and immediate size rules, validate in
 this order, stopping at the first failure:
 
 1. Envelope (request status and reserved byte zero), then protocol version.
-2. Immediate duplicate ID, then command assignment, then interface type.
-   A known command for a different interface or family returns UNSUPPORTED.
+2. Immediate duplicate ID, then command assignment, then channel family.
+   A known command for a different family returns UNSUPPORTED.
 3. Exact body shape including embedded lengths, then reserved bits
    (MALFORMED). An unknown command has no assumed body layout.
 4. Enum ranges, address, select, nonzero SET_CONFIG clock and positive
@@ -1053,60 +1042,46 @@ compatible with an implementation that emits CONTROLLER_INHIBITED.
 
 ## USB HID binding
 
-The descriptor MUST use the [HID interface assignments](#hid-interface-reference)
-and [report IDs and usages](#report-id-allocation) above, with exactly
-one top-level Application collection per interface.
-Hosts MUST verify that descriptor usage, page mapping and channel INFO agree; descriptor
-values do not authenticate a device. Hosts SHOULD require user selection or
-trusted configuration before bus access and MUST not identify OHBP devices
-by VID/PID alone. Implementers must use USB identifiers they are entitled to
-use.
+The descriptor MUST use the [report IDs and usages](#report-id-allocation)
+and the [HID interface assignments](#hid-interface-reference), with exactly
+one top-level Application collection. It MUST declare Feature report `0x01`,
+and for each advertised channel exactly the reports in the allocation table:
+Output, Input and Feature for I²C, Output and Input for SPI. Hosts MUST
+verify that the descriptor, Device Identity counts and channel INFO agree;
+descriptor values do not authenticate a device. Hosts SHOULD require user
+selection or trusted configuration before bus access and MUST NOT identify
+OHBP devices by VID/PID alone. Implementers must use USB identifiers they
+are entitled to use.
 
-Management and each channel map to separate HID interfaces with distinct
-interface numbers, even for controllers of the same family. Management
-MUST have a distinct interrupt IN endpoint as required for a HID interface,
-but has no Input or Output reports and requires no interrupt OUT endpoint.
-It returns the Feature report over the default control endpoint, not over
-interrupt IN; if the host polls its interrupt IN endpoint, it MUST NAK.
-Each channel MUST have its own interrupt OUT and IN endpoints. Endpoint
-addresses MUST be unique in the active configuration; OUT and IN may use
-the same endpoint number. USB interface numbers, paths, VID/PID and strings
-are transport metadata, not channel IDs.
-Each channel interface has numbered interrupt Output reports (host to device,
-ID 1) and interrupt Input reports (device to host, ID 2). Each direction has
-one fixed size from that interface's descriptor; the two sizes MAY differ.
-I²C additionally requires the fixed INFO Feature report. It does not
-replace either interrupt report. SPI requires no Feature report.
-Let `R_out` and `R_in` be the respective report sizes, each including the
-one-byte ID.
-Normalize host API prefixes exactly once. The descriptor's Report Count
-counts **data bytes excluding the ID** for Report Size 8.
+The OHBP interface has one interrupt IN and one interrupt OUT endpoint,
+shared by all channels. Feature reports use the default control endpoint.
+USB interface numbers, paths, VID/PID and strings are transport metadata,
+not channel numbers. Every Output report has one size `R_out` and every
+Input report one size `R_in`, each including the one-byte ID; the two sizes
+MAY differ, but all channels share them. Feature reports `0x01` and
+`0x10 + i` each have 63 data bytes. Normalize host API prefixes exactly
+once. The descriptor's Report Count counts **data bytes excluding the ID**
+for Report Size 8.
 
-An I²C interface uses this descriptor template (hex, 63 data bytes in each
-direction):
+A report ID is a HID global item, so it applies to every following main
+item until changed. This template declares an adapter with one I²C and one
+SPI channel and 63 data bytes in each direction (hex):
 
 ```text
-06 00 ff 09 10 a1 01
-15 00 26 ff 00 75 08
-85 01 09 02 95 3f 91 02
-85 02 09 03 95 3f 81 02
-85 03 09 05 95 3f b1 02
-c0
+06 00 ff 09 01 a1 01        Usage Page 0xFF00, usage 0x0001, Application
+15 00 26 ff 00 75 08        bytes 0..255, 8-bit fields
+85 01 09 04 95 3f b1 02     report 0x01: Device Identity Feature
+85 10 09 02 95 3f 91 02     report 0x10: I²C 0 request Output
+      09 03 95 3f 81 02     report 0x10: I²C 0 response Input
+      09 05 95 3f b1 02     report 0x10: I²C 0 INFO Feature
+85 30 09 02 95 3f 91 02     report 0x30: SPI 0 request Output
+      09 03 95 3f 81 02     report 0x30: SPI 0 response Input
+c0                          end collection
 ```
 
-For SPI, replace Application usage `09 10` with `09 20` and omit the
-entire Feature item line starting `85 03`. The management report descriptor is:
-
-```text
-06 00 ff 09 01 a1 01
-15 00 26 ff 00 75 08
-85 01 09 04 95 3f b1 02
-c0
-```
-
-It declares Feature report ID 1, usage `0x04`, with 63 data bytes. The
-separate USB interface descriptor declares the management interrupt IN
-endpoint; the Feature report itself uses control `GET_REPORT`.
+Add one `85 RID` group per additional channel. Usages are `0x02` request,
+`0x03` response, `0x04` Device Identity and `0x05` I²C INFO; the report ID,
+not the usage, identifies the channel.
 
 Baseline recommendation: `R_out=R_in=64`, one report per 64-byte
 full-speed interrupt packet with suitable endpoints. This is **not**
@@ -1116,11 +1091,11 @@ subject to USB speed, stack and host limits. Larger reports may require
 multiple packets; verify them separately. Never derive report size from
 packet size.
 
-Hosts MUST establish the management usage and Feature report size before
-reading it. Before channel discovery, establish the channel usage,
-all required report sizes, correct interface routing and ownership. If the backend
-cannot do so or cannot deliver the required reports, fail locally rather
-than guessing sizes or silently changing transfer paths.
+Hosts MUST establish the usage and the Feature report size before reading
+Device Identity. Before channel discovery, establish all required report
+sizes and ownership. If the backend cannot do so or cannot deliver the
+required reports, fail locally rather than guessing sizes or silently
+changing transfer paths.
 
 ### First report byte map
 
@@ -1129,7 +1104,7 @@ report in either direction. All multibyte numbers are little-endian.
 
 | Report offset | Size | Field | Value |
 | ---: | ---: | --- | --- |
-| 0 | 1 | Report ID | `01` request, `02` response |
+| 0 | 1 | Report ID | Channel report ID, `0x10 + i` or `0x30 + i`, in both directions |
 | 1 | 2 | Fragment transaction ID | Same as at offset 13 |
 | 3 | 2 | Fragment offset | `00 00` for the first report |
 | 5 | 4 | Magic | `4f 48 42 50` |
@@ -1181,10 +1156,12 @@ and other descriptor sizes. Also measure buffer clearing and repeated-START
 timing on controllers that share storage. These are measurement targets,
 not performance claims or reasons to change the current wire format.
 
-Require the exact report size for this interface and direction, correct
-report direction, matching nonzero outer and inner IDs, contiguous offsets
-strictly below T and unchanged ID throughout.
-Discard wrong-size and wrong-report-ID reports before inspecting offsets.
+Route each Output or Input report by its report ID to that channel's
+assembly; fragments of different channels never mix. Require the exact
+report size for the direction, the core `kind` expected for the direction,
+matching nonzero outer and inner IDs, contiguous offsets strictly below T
+and unchanged ID throughout. Discard wrong-size reports and reports whose
+ID is not an advertised channel before inspecting offsets.
 When idle, discard nonzero offsets and first reports without a valid magic,
 expected direction and matching nonzero inner and outer IDs. During assembly,
 except for the [I²C SYNC restart](#i2c_sync-0x14), a conflicting offset or ID
@@ -1202,9 +1179,10 @@ too large to store, consume and validate the remaining slices without
 buffering their data, then return the applicable command or size error.
 No allocation proportional to an unchecked length is required.
 
-### Per-interface state machine
+### Per-channel state machine
 
-This state machine applies to channel commands, not Feature reports.
+Each channel runs this state machine independently. It applies to channel
+commands, not Feature reports.
 
 | State | Event | Required action and next state |
 | --- | --- | --- |
@@ -1214,43 +1192,49 @@ This state machine applies to channel commands, not Feature reports.
 | Receive | Conflict, bad padding or gap expiry | Clear assembly; Respond with the framing error for the original identifiable request, otherwise return to Idle |
 | Validate | Otherwise valid I²C SYNC while inhibited | Record ID on entry to Respond; return CONTROLLER_INHIBITED without entering the barrier |
 | Validate | Other complete message | Apply validation order; Respond on error, INFO, completed I²C configuration or SYNC barrier; enter Execute for transfers |
+| Validate, Execute, Respond | Output report for this channel | Discard it without a response, ID record or state change |
 | Execute | Completion, failure or abort cutoff | Finish or abort, clean up within the execution deadline, then Respond once |
 | Respond | Final Input delivered to the USB host | Release response state and return to Idle |
 | Any | USB reset or disconnect | Invalidate pending work and reports; apply reset rules below |
 
 Discard rules above leave the state unchanged unless an abort is specified.
 An identifiable bad first slice requiring an error enters Respond directly.
-During Validate, Execute and Respond the device MUST backpressure further
-OUT traffic on that channel (for example, leave OUT unarmed) and MUST NOT
-replace the current result, queue another command or dispatch it in parallel.
-An already buffered unsolicited extra report in these states MUST be
-discarded. Hold a pending response until delivered or reset; do not abandon
-it on an execution timeout. Other interfaces MUST remain serviceable.
+Because the OUT endpoint is shared, the device MUST NOT withhold or stall
+it because one channel is busy, and MUST NOT replace the current result,
+queue another command or dispatch it in parallel on that channel. Hold a
+pending response until delivered or reset; do not abandon it on an
+execution timeout. Other channels MUST remain serviceable, and Input
+reports of different channels MAY interleave.
 
 ### Ownership, timing and recovery
 
 * One host owner and one outstanding normal request per bus channel. Hosts
   MUST serialize requests through the last response fragment on that
-  interface, except for [I²C recovery](#i2c_sync-0x14).
-  Use exclusive open or a shared lock/broker; if ownership cannot be
-  established, fail locally. HID alone does not isolate processes.
-  Concurrent uncoordinated use of one interface is unsupported.
-* Controller interfaces MUST maintain separate request
+  channel, except for [I²C recovery](#i2c_sync-0x14). Because all
+  channels share one HID interface, an exclusive OS open claims the whole
+  adapter and cannot isolate one channel. Typically one process or broker
+  owns the adapter handle, demultiplexes Input reports by report ID and
+  assigns each channel to one client. Several handles MAY share the adapter
+  only if the backend delivers every Input report to every handle and the
+  holders coordinate channel ownership; this is not portable. If ownership
+  cannot be established, fail locally. Concurrent uncoordinated use of one
+  channel is unsupported.
+* Channels MUST maintain separate request
   assembly, response state, transaction-ID history and deadlines. A device
   MUST permit simultaneous bus execution on independent controllers; it
   MUST NOT serialize their bus-active intervals solely because of OHBP.
-  USB packets and response fragments may be interleaved across interfaces.
+  USB packets and response fragments may be interleaved across channels.
   Expose one channel per independent physical bus, not aliases for the
   same wires. Sharing CPU, memory or DMA is permitted if scheduling meets
   all advertised deadlines under concurrent load. For mutually exclusive
   pin mappings expose only the active configuration until re-enumeration.
   No synchronized starts, cross-channel ordering or atomicity are promised.
   Multiple I²C target addresses or SPI chip selects on one controller use
-  that same interface and are serialized; OHBP does not promise concurrent
+  that same channel and are serialized; OHBP does not promise concurrent
   transactions on one controller.
-* Choose a nonzero initial ID per interface, then increment for each new
-  request on that interface, wrapping `65535` to 1. A device retains the
-  most recent completed core request ID per interface, including command
+* Choose a nonzero initial ID per channel, then increment for each new
+  request on that channel, wrapping `65535` to 1. A device retains the
+  most recent completed core request ID per channel, including command
   errors, until replaced or reset. Record it on entry to Respond after
   envelope and version checks pass, not for framing failures or VERSION.
   Reject immediate reuse with DUPLICATE
@@ -1267,7 +1251,7 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   This does not authorize replay of an earlier uncertain operation. An
   invalid, stale, missing or timed-out reply provides no such assurance:
   quarantine and use the recovery procedure instead. On an initial SPI
-  discovery-command collision use a fresh ID on that interface.
+  discovery-command collision use a fresh ID on that channel.
 * `fragment_ms` is the maximum gap between consecutive fragments of one
   message, measured by the receiver from each accepted non-final report.
   At or beyond expiry discard partial state before processing more input;
@@ -1293,7 +1277,7 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   MUST bound waits. Initial SPI INFO uses a finite implementation-specific
   host deadline covering the entire response, including all fragments,
   because the limits are not yet known. Apply advertised limits only after
-  validating that interface's discovery response. For subsequent exchanges budget request delivery,
+  validating that channel's discovery response. For subsequent exchanges budget request delivery,
   `operation_ms` and response delivery separately; never use the fragment
   gap as the deadline for the first result.
 * Timeout, disconnect, reset or invalid reply after submission means
@@ -1302,13 +1286,13 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   a reported bus timeout. A valid final error completes the exchange; it
   does not necessarily establish the peripheral's state.
 * After uncertain completion or an unclean ownership handoff, quarantine
-  the affected interface. Closing a handle, waiting, changing ID or sending
+  the affected channel. Closing a handle, waiting, changing ID or sending
   INFO is **not** a synchronization barrier. For I²C use
   [I2C_SYNC](#i2c_sync-0x14); a failed handshake MUST NOT trigger an
   automatic adapter reset. For SPI, or as a last resort for I²C, stop
   submissions, cancel and drain old host I/O, discard queued reports and
   require a confirmed USB device reset or physical disconnect and fresh
-  enumeration before reuse. A reset affects **all** interfaces: coordinate
+  enumeration before reuse. A reset affects **all** channels: coordinate
   with their owners first; fail locally if a safe reset cannot be established.
   Treat unresolved operations on every affected channel as unknown.
 * On USB reset or disconnect, the adapter MUST invalidate all assemblies,
@@ -1318,8 +1302,8 @@ it on an execution timeout. Other interfaces MUST remain serviceable.
   transfer. If I²C cleanup cannot establish the
   [safe-resume conditions](#i²c-bus-rules), keep that channel's transfers
   inhibited even after reset or reconnect.
-  The host MUST reacquire ownership, verify identity, read a fresh common
-  Feature report and channel INFO, and
+  The host MUST reacquire ownership, verify identity, read a fresh Adapter
+  INFO and channel INFO, and
   invalidate all old configuration before further transfers. This barrier
   does not undo peripheral effects or authorize replay.
 
@@ -1333,14 +1317,13 @@ returns UNKNOWN_COMMAND; a range is not permission for private reuse.
 
 For a new family, propose a specification change before shipping a binding:
 
-1. Assign a bus type, logical page range or an explicit extended-page
-   scheme, Application usage and commands. `0x10..0x1F` and `0x30..0x3F`
-   each reserve 16 logical positions. Exceeding either range or the current
-   14-channel USB endpoint limit requires an explicit future revision,
-   not overflow into a reserved page. Extend the common Feature report and
-   its version rules before advertising any additional page. Retain the shared
-   Usage Page, envelope, channel ownership, correlation and framing. Do not
-   identify a family by interface number or repurpose existing feature bits.
+1. Assign a bus type, a report ID range (for example the reserved
+   `0x20..0x2F`) and commands. `0x10..0x1F` and `0x30..0x3F` each hold 16
+   channels; more channels require an explicit future revision, not
+   overflow into a reserved range. Assign a count in the Device Identity report's reserved
+   bytes and its version rules before declaring any new report ID. Retain the
+   shared interface, envelope, channel ownership, correlation and framing.
+   Do not repurpose existing report IDs or feature bits.
 2. Define the smallest complete operation with observable start and end
    conditions. For example, a proposed 1-Wire operation could encompass
    reset, presence detection and data slots, not one USB request per edge.
@@ -1348,7 +1331,7 @@ For a new family, propose a specification change before shipping a binding:
 3. Specify a bounded INFO layout, mandatory baseline, optional features,
    units, limits and invalid combinations. Do not invent chip selects or
    clock indices for a family that has neither. Define how older profiles
-   see the channel; unknown usages MUST NOT be opened as I²C or SPI.
+   see the channel; unknown report IDs MUST NOT be used as I²C or SPI.
 4. Specify electrical idle levels, ownership, timeouts, abort, partial
    effects, reset and any explicit user authorization. If a family requires
    persistent state, unsolicited events or streaming, define that lifecycle
@@ -1370,12 +1353,12 @@ Non-normative; changes need review and new vectors before adoption.
 
 * How should independent vendors avoid usage collisions and identify
   adapters without exposing persistent tracking IDs?
-* Which platform-specific parent identifiers reliably group interfaces
-  when adapter IDs are unavailable or duplicated?
+* Which host backends deliver every Input report to multiple handles, and
+  should a portable broker protocol share one adapter between processes?
 * Which report sizes and interrupt OUT paths work across actual host
   backends? Is a SET_REPORT fallback needed?
 * Which host backends can guarantee ordered draining and cancellation for
-  I²C SYNC across an unclean ownership handoff?
+  I²C SYNC across an unclean ownership handoff on a shared interface?
 * Which additional timing guarantees merit portable discovery fields?
 * Which controllers can establish the specified multi-master bus state and
   implement the optional shared-buffer approach without disrupting timing?
@@ -1392,9 +1375,10 @@ owning section; summaries and examples do not override normative text.
 
 | Section | Owns |
 | --- | --- |
-| [Common page](#common-page-0x00) | Management Feature report, identity and page-to-interface mapping |
-| [I²C pages](#i²c-channel-pages) | I²C Feature INFO, command layouts, capabilities and bus semantics |
-| [SPI pages](#spi-channel-pages) | SPI command layouts, capability bits and bus semantics |
+| [Report ID allocation](#report-id-allocation) | Report IDs, report types and channel numbering |
+| [Device Identity](#device-identity-report-0x01) | Device Identity Feature report: identity, versions and channel counts |
+| [I²C channels](#i²c-channels) | I²C Feature INFO, command layouts, capabilities and bus semantics |
+| [SPI channels](#spi-channels) | SPI command layouts, capability bits and bus semantics |
 | [Transport](#hid-interface-reference) | SPI INFO command layout, common discovery rules, envelope, HID binding, status, timing and recovery |
 | [Reading the contract](#reading-the-contract) and [Extending OHBP](#extending-ohbp) | Normative terminology and extension principles |
 

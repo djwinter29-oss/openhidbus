@@ -15,18 +15,20 @@ There are no working host packages, firmware releases or verified platforms yet.
 
 ## How it would work
 
-1. Find a candidate management HID interface. Read adapter identity,
-   firmware, channel counts and logical page mappings from its Feature report.
-2. Select logical page `0x10 + index` for I²C or `0x30 + index` for SPI.
-   Resolve its USB interface. For I²C, read the [Feature report](spec/openhidbus-protocol.md#i²c-info-capabilities)
+1. Find a candidate OHBP HID interface. Read adapter identity, firmware and
+   channel counts from its [Device Identity](spec/openhidbus-protocol.md#device-identity-report-0x01) Feature report `0x01`.
+2. Select report ID `0x10 + index` for I²C or `0x30 + index` for SPI; the
+   [report ID table](spec/openhidbus-protocol.md#report-id-allocation) lists them. For I²C, read that channel's
+   [Feature report](spec/openhidbus-protocol.md#i²c-info-capabilities)
    for capabilities and the current clock. For SPI, send INFO.
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.
 4. Check the correlated result. A missing reply does not mean it is safe to retry.
 
 USB report boundaries never define bus transaction boundaries. Each
-independent controller has its own HID interface, so separate controllers can
-execute bus operations concurrently. An adapter can use a small fixed buffer
+independent controller has its own report ID and request state on the
+adapter's single HID interface, so separate controllers can execute bus
+operations concurrently. An adapter can use a small fixed buffer
 and advertise its own limits. No particular MCU, operating system, USB stack
 or programming language defines OHBP.
 

@@ -13,17 +13,17 @@ CASES = {c["name"]: c for c in CORPUS["cases"]}
 FEATURES = {
     c["name"]: bytes.fromhex(c["report"])
     for c in CORPUS["feature_cases"]
-    if c["interface"].startswith("i2c")
+    if c["fixture"].startswith("i2c")
 }
 
 
-def validate_info(report: bytes, page: int) -> int:
+def validate_info(report: bytes, report_id: int) -> int:
     if len(report) != 64:
         raise ValueError("Feature length")
-    rid, route, flags, count, capacity, w, r, gap, budget, clock = (
+    rid, rid_copy, flags, count, capacity, w, r, gap, budget, clock = (
         struct.unpack_from("<4B6H", report)
     )
-    if rid != 3 or route != page or flags & ~15 or not 1 <= count <= 16:
+    if rid != report_id or rid_copy != report_id or flags & ~15 or not 1 <= count <= 16:
         raise ValueError("Feature header")
     if not (0 < w <= 65515 and 0 < r <= 65521 and capacity >= max(w, r) and gap):
         raise ValueError("limits")
@@ -122,8 +122,8 @@ def acquisition_trace(info: bytes, single_master: bool,
 class FakeSession:
     """Deterministic host model: schedule read starts and completions separately."""
 
-    def __init__(self, page: int, *, clean: bool = False):
-        self.page = page
+    def __init__(self, report_id: int, *, clean: bool = False):
+        self.report_id = report_id
         self.clock = None
         self.generation = 0
         self.state = "readback" if clean else "quarantine"
@@ -145,7 +145,9 @@ class FakeSession:
         # The SYNC fixture uses 19-byte Input reports, hence two fragments.
         if self.state != "quarantine" or len(fragment) != 19:
             raise ValueError("unexpected recovery input")
-        if not self.expected or fragment[:3] != b"\x02" + self.expected[8:10]:
+        if fragment[0] != self.report_id:
+            return  # Another channel's report; routed to its own assembly.
+        if not self.expected or fragment[1:3] != self.expected[8:10]:
             self.pending = b""
             return
         offset = int.from_bytes(fragment[3:5], "little")
@@ -174,7 +176,7 @@ class FakeSession:
         if generation != self.generation or self.state == "quarantine":
             return
         try:
-            self.clock = validate_info(report, self.page)
+            self.clock = validate_info(report, self.report_id)
         except ValueError:
             self.invalidate()
             raise
@@ -365,12 +367,12 @@ class I2CChecks(unittest.TestCase):
             if name not in FEATURES:
                 continue
             with self.subTest(name=name):
-                page = 0x11 if case["interface"] == "i2c1" else 0x10
+                report_id = 0x11 if case["fixture"] == "i2c1" else 0x10
                 if case["expected"] == "accept":
-                    validate_info(FEATURES[name], page)
+                    validate_info(FEATURES[name], report_id)
                 else:
                     with self.assertRaises(ValueError):
-                        validate_info(FEATURES[name], page)
+                        validate_info(FEATURES[name], report_id)
 
     def test_slowest_rate_and_address_phases(self):
         report = bytearray(FEATURES["i2c-info-impossible-budget"])
@@ -421,6 +423,8 @@ class I2CChecks(unittest.TestCase):
         self.assertEqual(session.state, "quarantine")
         before_echo = session.generation
         session.receive(first)
+        session.receive(b"\x11" + last[1:])  # Interleaved I²C 1 Input.
+        self.assertEqual(session.state, "quarantine")
         session.receive(last)
         session.finish_read(before_echo, info)
         with self.assertRaises(RuntimeError):
@@ -433,24 +437,25 @@ class I2CChecks(unittest.TestCase):
         case = CASES["i2c-sync"]
         request = bytes.fromhex(case["request"])
         session.sync(request)
-        duplicate = bytes.fromhex("02060000004f48425000000114060000000800")
+        duplicate = bytes.fromhex("10060000004f48425000000114060000000800")
         with self.assertRaisesRegex(ValueError, "SYNC error"):
             session.receive(duplicate)
         session.sync(request[:8] + b"\x07\x00" + request[10:14] + b"newtoken")
         for fragment in case["input"]:
             session.receive(bytes.fromhex(fragment))
         session.invalidate()  # Deadline expired without the new echo.
-        session.receive(bytes.fromhex("02070000004f48425000000114070008000000"))
-        session.receive(bytes.fromhex("0207000e00") + b"newtoken" + bytes(6))
+        session.receive(bytes.fromhex("10070000004f48425000000114070008000000"))
+        session.receive(bytes.fromhex("1007000e00") + b"newtoken" + bytes(6))
         session.finish_read(session.generation, FEATURES["i2c-info"])
         with self.assertRaises(RuntimeError):
             session.transfer(100)
 
     def test_fragmented_exchanges(self):
         for case in CASES.values():
-            if not case["interface"].startswith("i2c") or "report_sizes" not in case:
+            if not case["fixture"].startswith("i2c") or "report_sizes" not in case:
                 continue
-            for rid, direction, field in ((1, "output", "request"), (2, "input", "response")):
+            rid = 0x11 if case["fixture"] == "i2c1" else 0x10
+            for direction, field in (("output", "request"), ("input", "response")):
                 with self.subTest(case=case["name"], direction=direction):
                     message = bytes.fromhex(case[field])
                     size = case["report_sizes"][direction]

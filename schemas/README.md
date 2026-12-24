@@ -6,15 +6,17 @@ protocol definition. The [specification](../spec/openhidbus-protocol.md) takes p
 resolve discrepancies before accepting new fixtures.
 
 * `profile`: profile identifier. All `name` values are unique within the file.
-  Interface labels are fixture selectors, not wire values.
+  `fixture` labels are test selectors, not wire values.
 * `feature_cases`: independent `GET_REPORT` results. Each has
-  `interface` (`management`, `management_spi_only`, `management_max`, `i2c` or `i2c1`),
+  `fixture` (`adapter`, `adapter_spi_only`, `adapter_max`, `i2c` or `i2c1`),
   `report` (hexadecimal, including ID) and `expected` (`accept` or `reject`).
-  The fixture declares 64-byte Feature reports: ID 1 on management
-  interfaces and ID 3 on I²C interfaces. Negative reports
-  are malformed host inputs; do not generate them as valid device reports.
-* `cases`: independent channel exchanges on `i2c`, `spi`, `i2c1` or `spi1`,
-  each starting idle with no previous ID on that interface.
+  The fixture declares 64-byte Feature reports: ID `0x01` for Device Identity
+  and the channel report ID (`0x10` for `i2c`, `0x11` for `i2c1`) for
+  I²C INFO. Negative reports are malformed host inputs; do not generate
+  them as valid device reports.
+* `cases`: independent channel exchanges on `i2c`, `spi`, `i2c1` or `spi1`
+  (report IDs `0x10`, `0x30`, `0x11` and `0x31`), each starting idle with
+  no previous ID on that channel.
 * `request` and `response`: exact core messages as contiguous hexadecimal
   strings, two digits per octet in wire order. Never parse them as integers.
 * `bus`: ordered expected controller calls as descriptive strings; empty

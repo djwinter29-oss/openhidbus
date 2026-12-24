@@ -10,26 +10,28 @@ libraries, then a Python-first reference CLI that calls the Python library.
 The [CLI proposal](../docs/cli.md) defines the separate command-line
 contract; CLI code MUST NOT duplicate protocol or transport logic.
 
-Each library enumerates one controller interface per `DeviceInfo`/selector;
-multiple entries may refer to the same physical adapter. A session permits
-one outstanding request per interface. Sessions for independent controller
-interfaces MUST be usable concurrently.
+Each library enumerates one channel per `DeviceInfo`/selector; multiple
+entries refer to the same adapter HID interface. One adapter handle carries
+every channel: the library demultiplexes Input reports by report ID to the
+owning channel session. A session permits one outstanding request per
+channel. Sessions for independent channels MUST be usable concurrently, so
+the transport MUST keep reading Input reports while any channel waits.
 
-Expose the adapter identifier, logical page, bus type, channel ID, firmware
-version (or unavailable) and negotiated protocol version separately. Query
-the management interface first and resolve its page mapping on the same
-verified USB parent; never use enumeration order or equate a page with a USB
-interface number. Reject ambiguous matches. Cache the validated common Feature report and
+Expose the adapter identifier, report ID, bus type, channel ID, firmware
+version (or unavailable) and negotiated protocol version separately. Read
+Device Identity first and derive report IDs from its channel counts; never use
+enumeration order or equate a report ID with a USB interface number. Reject
+ambiguous adapter matches. Cache the validated Device Identity and
 validated channel capabilities per open session (I²C Feature read or SPI command);
 do not query capabilities or set configuration before every transfer.
-Keep live I²C clock and readiness per interface, following the
+Keep live I²C clock and readiness per channel, following the
 [snapshot ordering rules](openhidbus-protocol.md#i²c-info-capabilities).
 Require monitored acquisition for shared or unknown topology; never infer
 single-master wiring from a feature bit or an exclusive open.
 After uncertain completion, invalidate the affected session. Treat unknown
 prior I²C ownership as unclean, even after a successful exclusive open. Use
 [I²C SYNC](openhidbus-protocol.md#i2c_sync-0x14) followed by a fresh INFO Feature read on that
-interface without disturbing sibling sessions. For SPI follow the
+channel without disturbing sibling sessions. For SPI follow the
 [reset rules](openhidbus-protocol.md#ownership-timing-and-recovery).
 An actual adapter reset invalidates sibling sessions too.
 After a verified clean handoff, handle a confirmed duplicate ID on the

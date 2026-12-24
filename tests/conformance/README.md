@@ -8,12 +8,11 @@ backend or real firmware. All language implementations
 must pass the same golden corpus for the roles they implement. Independently
 review expected bytes; do not regenerate expectations from the codec under test.
 
-Fixture adapter: management HID interface 0 and independent OHBP controller
-interfaces. Management reports a zero device identifier and firmware 1.2.3.
-Management page `0x00` maps `0x10` to USB interface 2 (`i2c`), `0x11`
-to 4 (`i2c1`), `0x30` to 3 (`spi`), and `0x31` to 5 (`spi1`). The
-nonconsecutive mapping is intentional. Management provides a read-only
-64-byte Feature report, without a channel transaction or fragment deadlines.
+Fixture adapter: one OHBP HID interface. Device Identity (Feature `0x01`)
+reports a zero device identifier, firmware 1.2.3, two I²C and two SPI
+channels: report IDs `0x10` (`i2c`), `0x11` (`i2c1`), `0x30` (`spi`) and
+`0x31` (`spi1`). Device Identity is a read-only 64-byte Feature report,
+without a channel transaction or fragment deadlines.
 `i2c` and `spi` have channel ID 0
 within their respective families. The I²C
 interface supports seven-bit addressing, combined write-read and 100000 Hz
@@ -31,10 +30,10 @@ single-master policy unless a scenario specifies otherwise. The
 `i2c-inhibited-request` and `i2c-inhibited-sync` exchanges start with
 `i2c-info-inhibited` (failed initialization), not the operational default.
 
-Two cases use separate synthetic adapters, not additional interfaces on the
-fixture above: `management_spi_only` maps SPI page `0x30` to interface 9;
-`management_max` maps fourteen I²C pages `0x10..0x1D` to interfaces 2..15.
-Both use management interface 0, the same zero device identifier and
+Two cases use separate synthetic adapters, not additional channels on the
+fixture above: `adapter_spi_only` has one SPI channel and no I²C channels;
+`adapter_max` has sixteen I²C (`0x10..0x1F`) and sixteen SPI
+(`0x30..0x3F`) channels. Both use the same zero device identifier and
 firmware as the main fixture.
 
 ## Full hardware-free suite (planned)
@@ -46,19 +45,19 @@ requests are decoder inputs, not requests a normal host should generate.
 
 | Area | Required cases |
 | --- | --- |
-| Discovery and evolution | Feature report ID, magic, version, 64-byte length and zero padding, page counts and mappings, INFO lengths, rates, polarity padding, unsupported versions and commands |
+| Discovery and evolution | Feature report ID, magic, version, 64-byte length and zero padding, channel counts, I²C INFO report-ID copy, INFO lengths, rates, polarity padding, unsupported versions and commands |
 | Encoding | Every command, endian-sensitive values, minimum, maximum and one past maximum |
 | Invalid input | Short headers, inconsistent counts, trailing bytes, reserved bits, overflow, invalid statuses and no dispatch |
 | Correlation | Zero, wrap, duplicate and mismatched IDs, stale replies, reset and contention |
 | Framing | Exact fit, one byte over, short final slice, padding, asymmetric sizes, gaps, reordering and repeated fragments |
-| Multi-interface concurrency | Interleaved reports, same ID on separate interfaces, independent deadlines and overlapping I²C/SPI bus-active intervals |
+| Multi-channel concurrency | Interleaved reports of different report IDs, same transaction ID on separate channels, independent deadlines and overlapping I²C/SPI bus-active intervals |
 | I²C | Address modes, repeated START without STOP, final NACK, address/data NACK, arbitration loss and stuck bus |
 | SPI | All modes, orders and polarities, byte pairing, single select interval and cleanup on abort |
 | Recovery | Partial counts, unknown progress, deadline edges, disconnect after execution, no implicit retry |
 
 Include invalid responses and verify that hosts never expose partial data
 as success. Add deterministic state-machine tests before relying on random
-input generation. The fake device must keep one state machine per interface
+input generation. The fake device must keep one state machine per channel
 and prove independent controllers can execute concurrently. Record the
 repository revision and vector names in failures.
 
@@ -79,9 +78,9 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Repeat with a 500 ms gap | FRAGMENT_TIMEOUT for `0x1234`; late continuation discarded; no bus call |
 | Repeat the first Output instead of the continuation | MALFORMED for the original request; no bus call |
 | Submit `i2c-write` twice with ID 5, consuming the first result | One write; second result DUPLICATE, empty body |
-| Hold that write in Execute, then hold its response unread at the USB endpoint | No new OUT accepted in either state; original reply preserved; another channel can progress |
+| Hold that write in Execute, then hold its response unread at the USB endpoint; meanwhile send another I²C 0 request and an SPI 0 request | The extra I²C 0 Output is discarded without reply or ID record; original reply preserved; the shared OUT endpoint keeps accepting reports and SPI 0 progresses |
 | Start `combined-register-read` and `spi-two-bytes` using ID `0x1234` on both; hold I²C in stretch while SPI completes | Separate replies; no duplicate; SPI clocks before I²C resumes |
-| Lose the `i2c-write` reply; reopen with ordered exclusive access, verify `i2c-info`, use `i2c-sync` then reread Feature 3 | Original outcome unknown; no replay; only I²C 0 quarantined until matching echo and validated fresh snapshot; next command uses ID 7 |
+| Lose the `i2c-write` reply; reopen with ordered exclusive access, verify `i2c-info`, use `i2c-sync` then reread Feature `0x10` | Original outcome unknown; no replay; only I²C 0 quarantined until matching echo and validated fresh snapshot; next command uses ID 7 |
 | Read `i2c1-info`, run `i2c1-set-clock`, then read `i2c1-info-after-set` | Only bytes 14–15 change from `90 01` to `64 00`; next transfer uses 100 kHz; sibling channels unchanged |
 | Overlap the Feature read with that SET and deliver the older read late | Snapshot is entirely old or new, never `90 00` or `64 01`; late completion cannot overwrite the verified new clock |
 | Start fresh and submit `i2c-capacity-write` | MALFORMED, clock remains 400 kHz and capacity 258; no bus activity |
@@ -105,24 +104,24 @@ independent runs. Start each row with fresh state and a virtual clock.
 | STOP fails for an unclassified controller error, or fails after an earlier NACK | With safe cleanup report BUS_ERROR for the STOP failure or retain the earlier NACK; unsafe cleanup takes precedence as INTERNAL |
 | Hold SDA or SCL low at acquisition, then release it; hold the bus-free interval incomplete | Return BUS_BUSY without START while a line is low; after release observe the full bus-free interval before START |
 | Run `i2c-ten-bit-probe` and `i2c-ten-bit-combined` on `i2c1` | Both advertised combinations work; a device unable to support a combination must not advertise it |
-| Read I²C Feature 3 during assembly, execution and pending Input; attempt SET_REPORT | Static bytes stay identical; bytes 14–15 and 48 reflect one instant, before or after any concurrent transition. Do not wait for the bus or disturb deadlines, ID history or pending result; reject the write |
-| Verify I²C descriptor with 19-byte Output and 20-byte Input, then remove Feature 3 | `config-asymmetric-report-sizes` works with fixed 64-byte INFO; missing Feature fails discovery without command fallback |
+| Read I²C Feature `0x10` during assembly, execution and pending Input; attempt SET_REPORT | Static bytes stay identical; bytes 14–15 and 48 reflect one instant, before or after any concurrent transition. Do not wait for the bus or disturb deadlines, ID history or pending result; reject the write |
+| Verify I²C descriptor with 19-byte Output and 20-byte Input, then remove Feature `0x10` | `config-asymmetric-report-sizes` works with fixed 64-byte INFO; missing Feature fails discovery without command fallback |
 | Explicit ten-bit probe of `0x2ab` on `i2c1` | `S F4 ACK AB ACK P`, no data; discovery never issues probes |
-| While the write executes, start draining Input and submitting SYNC; stall delivery of the write result | OUT remains backpressured until the prior result drains; echo follows it; I²C 1 and SPI continue with unchanged ID history and deadlines |
+| While the write executes, start draining Input and submit SYNC; stall delivery of the write result | That SYNC is discarded; after the write result drains, the host's fresh SYNC attempt with a new ID and token is echoed; I²C 1 and SPI continue with unchanged ID history and deadlines |
 | Send only the first Output of `combined-register-read`, then both `i2c-sync` Outputs before expiry at report size 19 | Discard the incomplete transfer without reply or bus access; echo only the complete token |
 | Queue an old fragmented SYNC reply with the same ID and a different token before the new echo | Ignore the stale result; require a Feature read started after the exact echo before resuming transfers |
 | Fail cleanup, lose the echo, fail clock verification or lack ordered host cancellation | Channel remains isolated; no automatic reset or transfer replay; siblings remain usable |
 | Attempt SYNC on SPI after uncertain completion | Host must not attempt this; SPI still requires coordinated reset or disconnect. `i2c-sync-on-spi` tests rejection on an idle SPI decoder |
 | Prevent old Input draining, block OUT until the SYNC deadline, or make old host I/O impossible to fence | Recovery fails locally and that channel stays quarantined; no silent success or automatic device reset; sibling channels remain usable |
 | Reset during execution, then deliver a late driver completion | No stale Input; selects inactive, old sessions invalidated, ID history empty |
-| Truncate the SPI INFO bitmap or set bit 7, or swap its Application usage | Host rejects discovery before transfer |
-| Set a count above 14, a combined count above 14 or both counts to zero; truncate the report; duplicate, skip, reorder or reserve a page; duplicate an interface or use management's interface | Host rejects the Feature report before opening any controller |
-| Advertise 14 I²C channels and no SPI channels | Pages end at `0x1D`; the full Feature report remains 64 bytes with eight trailing zero bytes |
-| Map a page to another USB parent, wrong usage, wrong I²C Feature page or wrong SPI INFO family or channel ID | Host rejects the route and performs no peripheral access |
-| Attempt a management Feature write or route a channel reply to another interface with the same transaction ID | Management rejects SET_REPORT; the host never associates a reply with another interface |
-| Read the common Feature report while a bus transaction is active | Complete the report read without disrupting the transaction |
-| Two adapters share a zero or duplicate device ID and channel numbers | Host uses verified USB parent, never combines their interface mappings |
-| Management usage matches PicoUart but the Feature report lacks valid OHBP magic and layout | Host rejects the candidate; no bus access |
+| Truncate the SPI INFO bitmap or set bit 7, or return a `channel_id` that differs from the report ID | Host rejects discovery before transfer |
+| Set a count above 16 or both counts to zero; truncate the report; set a reserved byte | Host rejects Device Identity before using any channel |
+| Advertise 16 I²C and 16 SPI channels | Report IDs `0x10..0x1F` and `0x30..0x3F`; Device Identity remains 64 bytes with 36 trailing zero bytes |
+| Descriptor omits a counted channel's report, declares an extra or reserved report ID, or I²C INFO repeats a different ID at byte 1 | Host rejects discovery and performs no peripheral access |
+| Attempt an Device Identity write, or deliver an Input report with another channel's ID and the same transaction ID | Device rejects SET_REPORT; the host routes the report to the other channel, never to the waiting one |
+| Read Device Identity while a bus transaction is active | Complete the report read without disrupting the transaction |
+| Two adapters share a zero or duplicate device ID and channel numbers | Host keeps their handles separate and never merges their channels |
+| Usage matches PicoUart but Feature report `0x01` lacks valid OHBP magic and layout | Host rejects the candidate; no bus access |
 | At 64 bytes, use a larger-capacity fixture and send 39 then 40 SPI bytes, or 39 then 40 I²C write bytes with and without a read | One then two Output reports, offset 59 on the second; exactly one bus transaction each |
 | Advertise `max_write=258`, `max_read=256` and combined support on a synthetic I²C channel with 64-byte reports | `w=258,r=256` uses five Output and five Input reports for one transaction. Otherwise valid requests with `w=259,r=0` or `w=0,r=257` return LIMIT without bus access |
 | Raise those advertised limits to 259 and 257 respectively and capacity to 259 | The same two previously oversized requests now succeed; hosts do not clamp to the recommendation |
@@ -141,9 +140,9 @@ USB captures with expected report bytes and logic-analyser traces with bus
 events. Test open contention, unplug/reset, timeouts and actual clock rates.
 Verify Feature report GET_REPORT support and report-ID normalization with
 hidapi and HidSharp on each OS, including SET_REPORT rejection. Verify
-routing by usage and interface, including two same-family channels,
+routing by report ID, including two same-family channels, interleaved Input,
 interrupt OUT delivery, asymmetric sizes, reset coordination and overlapping
-controller traces. Exercise blocked SYNC writes with concurrent Input draining
+controller traces. Exercise SYNC during busy channels with concurrent Input draining
 and stale replies on each backend; verify clock changes on a logic analyser.
 Record report counts, round-trip latency and sustained
 payload rate separately at each tested polling interval.

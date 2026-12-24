@@ -19,21 +19,28 @@ The host has two user-facing layers:
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
 
-Each adapter has a management HID interface for logical page `0x00` and a
-separate HID interface for each independently usable bus controller. The
-management Feature report maps logical I²C pages `0x10..0x1F` and SPI pages
-`0x30..0x3F` to USB interface numbers. Each interface has independent
-request state; sessions for independent controllers can execute bus
-operations concurrently. The diagram shows a controller data path; the
-separate management interface is not pictured.
-Requests and responses stay on the same logical page and HID interface.
-Adapter identity and firmware are on management. Each I²C channel exposes
-static capabilities and a coherent snapshot of its clock and controller
-state via a read-only Feature report on its existing
-interface. A second logical address would duplicate routing without adding
-isolation. Feature reads share the USB control endpoint; clock changes
-remain ordered with transfers on the interrupt endpoints. SPI uses INFO
-as a command.
+Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
+read-only Device Identity Feature report; I²C channel `i` uses report ID
+`0x10 + i` and SPI channel `i` uses `0x30 + i` (see the
+[allocation table](../spec/openhidbus-protocol.md#report-id-allocation)).
+Each channel has independent request state; sessions for independent
+controllers can execute bus operations concurrently. The diagram shows one
+channel's data path.
+Requests and responses use the same report ID. Adapter identity, firmware
+and channel counts are in Device Identity. Each I²C channel exposes static
+capabilities and a coherent snapshot of its clock and controller state via
+a read-only Feature report with its own report ID. Feature reads use the
+USB control endpoint; clock changes remain ordered with transfers on the
+shared interrupt endpoints. SPI uses INFO as a command.
+
+Trade-offs of the single interface: the report ID alone names a channel, so
+there is no interface-to-channel mapping to resolve, and an adapter needs
+only two interrupt endpoints for up to 16 channels per family. All channels
+share one Output size, one Input size and one endpoint pair, so the device
+must keep the OUT endpoint serviceable while any channel is busy and
+discards Output reports for a busy channel rather than backpressuring them.
+An exclusive OS open claims the whole adapter; per-channel ownership between
+processes needs one owner or broker that demultiplexes Input reports.
 
 The first reference CLI will be Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
@@ -64,9 +71,9 @@ reissue the command: even a read can consume a FIFO entry.
 | Choice | Trade-off |
 | --- | --- |
 | Channel configuration | One I²C session per controller avoids redundant clock changes; alternating target speeds may add one exchange per transfer. SPI keeps settings inline |
-| Management and controller interfaces | An additional HID interface and interrupt IN endpoint; adapter-wide Feature report discovery without scanning bus targets |
+| One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels share report sizes and endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
 | One capability table per channel | Fixed-size I²C discovery bounds storage and the number of rates; SPI INFO may fragment |
-| One request per interface | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
+| One request per channel | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |

@@ -5,7 +5,8 @@ No crates published here. Plan three boundaries around the [specification](../..
 * A `no_std` protocol crate: checked slice codecs and framing state using
   caller-owned storage, no required allocator, OS or USB dependency.
 * A `std` host crate: cross-platform HID backend behind a testable report
-  interface, exclusive sessions and typed errors retaining peer details.
+  interface, an adapter reader that demultiplexes Input reports by report
+  ID, exclusive per-channel sessions and typed errors retaining peer details.
   Its primary host API is OpenHIDBus-native and uses typed I²C/SPI settings,
   mutable device handles and `Result`; see the
   [API profile](../../spec/host-api.md).

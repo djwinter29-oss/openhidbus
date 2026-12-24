@@ -21,13 +21,16 @@ pull-ups and recovery policy per board. Validate repeated START, final
 NACK, SPI edges and disconnect cleanup with captured traces before making
 hardware claims. See the [architecture](../../docs/architecture.md).
 
-Budget one interrupt IN endpoint for management and one interrupt IN/OUT
-pair and independent transfer state per active channel. Generate the common
-and I²C Feature reports from board tables and build metadata. Snapshot
+Budget one HID interface with one interrupt IN/OUT pair for all channels
+and independent transfer state per active channel. Route Output reports by
+report ID to the channel dispatcher without stalling the shared OUT endpoint
+while a channel is busy, and interleave channel Input reports fairly.
+Generate the Device Identity and I²C Feature reports from board tables and
+build metadata. Snapshot
 the selected channel's committed clock and controller state atomically.
 Document the physical bus topology separately from monitoring capability.
 Publish a complete snapshot without blocking the USB callback on a bus
-lock. Route GET_REPORT by interface, type and ID, independently of the
+lock. Route GET_REPORT by type and report ID, independently of the
 command dispatcher. Use nonblocking controller work so waiting for SCL on
 one channel does not stall another. Reserve abort time within each deadline,
 and invalidate pending callbacks on reset before accepting new requests.

@@ -23,15 +23,15 @@ open.
 
 | Purpose | Example |
 | --- | --- |
-| List discovered OHBP controller interfaces (no peripheral bus probing) | `ohbp device list` |
-| Inspect one selected controller interface and its capabilities | `ohbp device info --device <selector>` |
+| List discovered OHBP channels (no peripheral bus probing) | `ohbp device list` |
+| Inspect one selected channel and its capabilities | `ohbp device info --device <selector>` |
 | Read a byte count from an explicit I²C target | `ohbp i2c read --device <selector> --address 0x50 --length 2` |
 | Write explicit bytes to an I²C target | `ohbp i2c write --device <selector> --address 0x50 --data 10ab` |
 | Perform one atomic I²C write-read | `ohbp i2c write-read --device <selector> --address 0x50 --write 10 --read-length 2` |
 | Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --speed 1000000 --tx 9f00` |
 
-Display the adapter selector, logical page, bus type and channel ID for each
-entry. Display the I²C and SPI channel counts from management discovery.
+Display the adapter selector, report ID, bus type and channel ID for each
+entry. Display the I²C and SPI channel counts from Device Identity.
 `device info` also shows firmware as major.minor.patch (or unavailable),
 the separate wire version, rates, limits and applicable select polarities.
 Do not reset a shared adapter implicitly to recover a failed command.
@@ -45,8 +45,8 @@ transport failures and unknown completion.
 
 ## Safe discovery
 
-`device list` and `device info` discover management and controller interfaces;
-multiple listed interfaces may share an adapter identifier. They MUST NOT
+`device list` and `device info` read Device Identity and channel discovery;
+multiple listed channels may share an adapter. They MUST NOT
 scan I²C addresses or issue speculative bus probes. In particular,
 do not reproduce `i2cdetect`-style address probing by default: some targets
 interpret probes as real commands or enter an unexpected state. Any future

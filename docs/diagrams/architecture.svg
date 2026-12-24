@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 508" width="900" height="508"
      role="img" aria-labelledby="title description">
   <title id="title">OpenHIDBus proposed architecture</title>
-  <desc id="description">The Python reference CLI calls its language library, which sends requests through its session, protocol codec and USB HID transport. Each interface serves one independent I²C or SPI controller, allowing separate controllers to execute concurrently. Results return through the same layers in reverse.</desc>
+  <desc id="description">The Python reference CLI calls its language library, which sends requests through its session, protocol codec and USB HID transport. One HID interface carries every channel; each report ID serves one independent I²C or SPI controller, allowing separate controllers to execute concurrently. Results return through the same layers in reverse.</desc>
   <style>
     text { font-family: system-ui, sans-serif; text-anchor: middle; fill: #132e45; }
     .heading { font-size: 16px; font-weight: bold; letter-spacing: 2px; }
@@ -58,15 +58,15 @@
       <text x="160" y="85">Independent bus controllers</text>
       <text x="160" y="171">Board driver</text>
       <text x="160" y="257">Per-controller bus abstraction</text>
-      <text x="160" y="343">OHBP dispatcher per interface</text>
-      <text x="160" y="429">Per-interface HID transport</text>
+      <text x="160" y="343">OHBP dispatcher per channel</text>
+      <text x="160" y="429">Shared HID transport</text>
     </g>
     <g class="detail">
-      <text x="160" y="109">One controller per interface</text>
+      <text x="160" y="109">One controller per channel</text>
       <text x="160" y="195">Pico SDK or other implementation</text>
       <text x="160" y="281">Complete controller transaction</text>
       <text x="160" y="367">Decode, validate and dispatch</text>
-      <text x="160" y="453">Independent state and framing</text>
+      <text x="160" y="453">Routes reports by ID</text>
     </g>
     <path class="link" d="M160 398v-9"/>
     <path class="link" d="M160 312v-9"/>
@@ -76,7 +76,7 @@
   <path d="M450 54V350" stroke="#b6c6d5" stroke-width="2" stroke-dasharray="5 7"/>
   <text class="heading" x="450" y="383">USB HID</text>
   <text class="detail" x="450" y="414">Output: request</text>
-  <text class="detail" x="450" y="440">One interface per controller</text>
+  <text class="detail" x="450" y="440">One report ID per controller</text>
   <path class="link" d="M344 426H553"/>
   <path class="link" d="M556 452H347"/>
   <text class="detail" x="450" y="474">Input: response</text>

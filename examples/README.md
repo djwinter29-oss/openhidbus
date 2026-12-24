@@ -6,9 +6,10 @@ not instructions to operate an unknown peripheral.
 Start with [bus addressing](../spec/openhidbus-protocol.md#addressing-a-bus)
 and the [64-byte HID exchanges](../spec/openhidbus-protocol.md#wire-examples).
 For readers familiar with the [PicoUart HID Report Reference](https://github.com/djwinter29-oss/PicoUart/blob/main/docs/design/usb/hid-report-reference.md),
-the distinction is important: PicoUart uses channel-specific monitoring
-report IDs. OHBP selects controllers by HID interface and reuses the
-same two report IDs. The protocols are not wire-compatible.
+both use channel-specific report IDs on one HID interface, but the
+assignments and payloads differ: OHBP I²C channel `i` uses report ID
+`0x10 + i` and SPI channel `i` uses `0x30 + i`. The protocols are not
+wire-compatible.
 
 ## Read two bytes from an I²C register
 

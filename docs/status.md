@@ -28,14 +28,21 @@ instead of the old SPI feature bit 1. Do not fall back on a length guess.
 Firmware versions such as 1.2.3 are independent of protocol and package
 releases.
 
-Logical page `0x00` uses a read-only 64-byte HID Feature report instead of
-the former ADAPTER_INFO command. I²C pages `0x10..0x1F` and SPI pages
-`0x30..0x3F` map to USB interface numbers in that report. Per-channel INFO
-remains required after resolving the mapping and does not repeat adapter
-identity or firmware version. Update both peers and fixtures together; the
-`(0,0)` marker does not distinguish these discovery changes.
+An adapter now exposes one OHBP HID interface instead of a management
+interface plus one interface per channel. Report ID `0x01` is the
+read-only 64-byte Device Identity Feature report (formerly the management
+report), which now carries only I²C and SPI counts; the page-to-interface
+table and Application usages `0x0010`/`0x0020` are retired. I²C channel `i`
+uses report ID `0x10 + i` and SPI channel `i` uses `0x30 + i` for Output,
+Input and, on I²C, the INFO Feature report, replacing report IDs
+`0x01`/`0x02`/`0x03`. I²C INFO byte 1 now repeats the report ID. All
+channels share `R_out`, `R_in` and one endpoint pair; a busy channel's
+Output reports are discarded instead of backpressured, so a SYNC sent
+during earlier work may need a fresh attempt. Per-channel INFO does not
+repeat adapter identity or firmware version. Update both peers and fixtures
+together; the `(0,0)` marker does not distinguish these discovery changes.
 
-I²C discovery now requires a read-only Feature report on each I²C interface
+I²C discovery now requires a read-only Feature report for each I²C channel
 instead of the SPI INFO command. Update descriptors and both peers together:
 the table carries at most 16 rates in kHz and includes
 buffer capacity and the current clock. Feature flags now occupy one byte,
