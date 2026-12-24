@@ -20,10 +20,20 @@ FEATURE_WRITES = {
 }
 
 FIXTURES = {"i2c": ("i2c-info", 0x20), "i2c1": ("i2c1-info", 0x22)}
-STD_CLOCKS = (10, 100, 400, 1000)
+STD_CLOCKS = (10_000, 100_000, 400_000, 1_000_000)
 REPORT = 64
 DISCARD = "discard"
 BUS_STATUSES = {0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15}
+
+
+def budget_needs(features: int, max_write: int, max_read: int) -> int:
+    """Largest ``1000 * (9 * (bytes + address_bytes) + conditions)`` term."""
+    ten_bit = features & 1
+    phases = [(max_write, 2 if ten_bit else 1, 2),
+              (max_read, 3 if ten_bit else 1, 3 if ten_bit else 2)]
+    if features & 2:
+        phases.append((max_write + max_read, 3 if ten_bit else 2, 3))
+    return max(1000 * (9 * (n + a) + c) for n, a, c in phases)
 
 
 def validate_info(report: bytes, report_id: int, *,
@@ -31,60 +41,64 @@ def validate_info(report: bytes, report_id: int, *,
     """Host-side validation of I²C INFO (Feature 0x20 + 2i).
 
     ``newer_minor`` models a released device advertising a newer compatible
-    minor: unassigned extensible bits are ignored, never used.
+    minor: unassigned extensible bits and reserved bytes are ignored.
     """
     if len(report) != REPORT or report[0] != report_id:
         raise ValueError("Feature length or ID")
     d = report[1:]
     features, state = d[0], d[1]
-    max_write, max_read, operation_ms, clock = struct.unpack_from("<4H", d, 2)
-    reset, epoch, std, topology = d[10:14]
-    (stretch,) = struct.unpack_from("<H", d, 14)
-    line = d[16]
+    max_write, max_read, operation_ms = struct.unpack_from("<3H", d, 2)
+    reset, epoch = d[10], d[11]
+    (clock,) = struct.unpack_from("<I", d, 12)
+    std, topology = d[16], d[17]
+    (stretch,) = struct.unpack_from("<H", d, 18)
+    transactions, faults = struct.unpack_from("<2I", d, 24)
     if newer_minor:
-        features, std, line = features & 0x1F, std & 0x0F, line & 0x83
-    if (features & 0xE0 or state > 2 or reset or std & 0xF0 or topology > 1
-            or line & 0x7C or (not line & 0x80 and line & 3)
-            or (not newer_minor and any(d[17:]))):
+        features, std = features & 0x07, std & 0x0F
+    reserved = d[8:10] + d[20:24] + d[32:]
+    if (features & 0xF8 or state > 2 or reset or std & 0xF0 or topology != 1
+            or (not newer_minor and any(reserved))):
         raise ValueError("reserved")
     if not (0 < max_write <= REPORT - 10 and 0 < max_read <= REPORT - 10):
         raise ValueError("limits")
     if not operation_ms or stretch > operation_ms:
         raise ValueError("timing")
-    if not 1 <= clock <= 1000:
+    if not 1 <= clock <= 1_000_000:
         raise ValueError("clock")
-    ten_bit = features & 1
-    longest = max(max_write + (2 if ten_bit else 1),
-                  max_read + (3 if ten_bit else 1))
-    if features & 2:
-        longest = max(longest, max_write + max_read + (3 if ten_bit else 2))
     listed = [rate for bit, rate in enumerate(STD_CLOCKS) if std >> bit & 1]
+    need = budget_needs(features, max_write, max_read)
     for rate in [clock] + listed:
-        if operation_ms * rate < 9 * longest:
+        if operation_ms * rate < need:
             raise ValueError("execution budget")
     return {
         "features": features, "state": state, "max_write": max_write,
         "max_read": max_read, "operation_ms": operation_ms, "clock": clock,
         "epoch": epoch, "std_clocks": listed, "topology": topology,
-        "stretch_ms": stretch, "line_state": line,
+        "stretch_ms": stretch, "transactions": transactions, "faults": faults,
     }
 
 
 def classify_feature_write(report: bytes, report_id: int,
                            info: dict | None = None) -> str:
-    """Device-side check of an I²C Feature SET_REPORT: clock, reset or bus clear."""
+    """Device-side check of an I²C Feature SET_REPORT: clock or reset."""
     if len(report) != REPORT or report[0] != report_id:
         raise ValueError("Feature write length or ID")
     data = report[1:]
-    clock = int.from_bytes(data[8:10], "little")
+    clock = int.from_bytes(data[12:16], "little")
     reset = data[10]
-    if any(data[:8]) or any(data[11:]) or reset > 2 or bool(clock) == bool(reset):
+    if (any(data[:10]) or data[11] or any(data[16:]) or reset > 1
+            or bool(clock) == bool(reset)):
         raise ValueError("malformed Feature write")
-    if reset == 2:
-        if not info or not info["features"] & 0x10 or info["topology"] != 1:
-            raise ValueError("bus clear not permitted")
-        return "bus-clear"
+    if clock > 1_000_000:
+        raise ValueError("clock above Fast-mode Plus")
+    if clock and info and operation_budget_fails(info, clock):
+        raise ValueError("execution budget")
     return "reset" if reset else "clock"
+
+
+def operation_budget_fails(info: dict, clock: int) -> bool:
+    return info["operation_ms"] * clock < budget_needs(
+        info["features"], info["max_write"], info["max_read"])
 
 
 def check_request(report: bytes, info: dict, last_id: int | None):
@@ -117,12 +131,7 @@ def check_request(report: bytes, info: dict, last_id: int | None):
         return 0x06
     if info["state"] == 1:
         return 0x0A
-    if info["topology"] == 0 and not features & 8:
-        return 0x07
-    line = info["line_state"]
-    if line & 0x80 and line & 3 != 3:
-        return 0x07  # Acquisition sees a low line: no START.
-    return None
+    return None  # Acquisition (step 11) needs live line levels: not modelled.
 
 
 def check_response(request: bytes, response: bytes) -> int:
@@ -174,8 +183,6 @@ class FakeChannel:
         self.cleanup_ok = True
         self.bus = []
         self.stops = 0
-        self.clear_requested = False
-        self.stuck_bits = 0  # SCL pulses a target needs before releasing SDA.
 
     def info(self) -> bytes:
         return bytes(self.report)
@@ -218,24 +225,23 @@ class FakeChannel:
         self.pinned = max(0, self.pinned - 1)
         return self.in_queue.pop(0)
 
-    def write_clock(self, khz: int) -> None:
+    def write_clock(self, hz: int) -> None:
         report = bytearray(REPORT)
         report[0] = self.report_id
-        report[9:11] = khz.to_bytes(2, "little")
-        classify_feature_write(bytes(report), self.report_id)
+        report[13:17] = hz.to_bytes(4, "little")
         info = self.parsed
+        classify_feature_write(bytes(report), self.report_id, info)
         if not self.idle() or info["state"] != 0:
             raise ValueError("stall: channel not Idle and operational")
-        if khz not in info["std_clocks"]:
+        if hz not in info["std_clocks"]:
             raise ValueError("stall: rate not supported by this fixture")
-        self.report[9:11] = khz.to_bytes(2, "little")
+        self.report[13:17] = hz.to_bytes(4, "little")
 
     def write_reset(self, value: int = 1) -> None:
         """SET_REPORT completes at once; the reset proceeds asynchronously."""
         report = bytearray(REPORT)
         report[0], report[11] = self.report_id, value
-        kind = classify_feature_write(bytes(report), self.report_id, self.parsed)
-        self.clear_requested |= kind == "bus-clear"
+        classify_feature_write(bytes(report), self.report_id, self.parsed)
         self.resetting = True
         self.report[2] = 2
         self.out_buffer.clear()
@@ -251,11 +257,6 @@ class FakeChannel:
         if self.in_queue:
             return False  # Never publish the epoch with old Input pending.
         self.last_id = None
-        if self.clear_requested and self.report[17] == 0x82:
-            if self.stuck_bits <= 9:  # At most nine pulses, then STOP.
-                self.report[17] = 0x83
-                self.stuck_bits = 0
-        self.clear_requested = False
         self.report[2] = 0 if self.cleanup_ok else 1
         self.report[12] = (self.report[12] + 1) % 256
         self.resetting = False
@@ -335,9 +336,7 @@ def acquisition_trace(info_report: bytes, events: list[tuple[int, str]],
                       bus_free: int = 5) -> list[str]:
     """Acquisition decisions in microseconds with a 5 us fixture bus-free time."""
     info = validate_info(info_report, 0x20)
-    guard = max(50, -(-1000 // info["clock"]))
-    monitored = info["topology"] == 0
-    refuse = monitored and not info["features"] & 8
+    guard = max(50, -(-1_000_000 // info["clock"]))
     high_since = None
     qualified = False
     trace = []
@@ -349,11 +348,11 @@ def acquisition_trace(info_report: bytes, events: list[tuple[int, str]],
         elif event in ("STOP", "own STOP", "quiescent reset"):
             high_since = now
         elif event == "high":
-            if not monitored and high_since is None:
+            if high_since is None:
                 high_since = now
         elif event == "acquire":
             needed = bus_free if qualified else bus_free + guard
-            if not refuse and high_since is not None and now - high_since >= needed:
+            if high_since is not None and now - high_since >= needed:
                 trace.append("START")
                 qualified = True
                 high_since = None
@@ -386,7 +385,7 @@ class I2CVectors(unittest.TestCase):
                 info = validate_info(FEATURES[case.get("info", default)], report_id)
                 report = bytes.fromhex(case["report"])
                 if case["expected"] == "accept":
-                    expected = {0: "clock", 1: "reset", 2: "bus-clear"}[report[11]]
+                    expected = "reset" if report[11] else "clock"
                     self.assertEqual(
                         classify_feature_write(report, report_id, info), expected)
                 else:
@@ -423,13 +422,13 @@ class I2CVectors(unittest.TestCase):
 
     def test_budget_covers_standard_clocks(self):
         tight = FEATURES["i2c-info-tight-budget"]
-        self.assertEqual(validate_info(tight, 0x20)["std_clocks"], [100])
+        self.assertEqual(validate_info(tight, 0x20)["std_clocks"], [100_000])
         report = bytearray(tight)
-        report[13] = 0x03  # Adding 10 kHz needs 594 clocks in 50 ms.
+        report[17] = 0x03  # Adding 10 kHz needs 597 clocks in 50 ms.
         with self.assertRaisesRegex(ValueError, "execution budget"):
             validate_info(bytes(report), 0x20)
-        report[13] = 0x02
-        report[1] = 0x03  # Ten-bit write-read needs 9 * 67 clocks.
+        report[17] = 0x02
+        report[1] = 0x03  # Ten-bit write-read needs 9 * 67 + 3 clocks.
         report[7:9] = (6).to_bytes(2, "little")
         with self.assertRaisesRegex(ValueError, "execution budget"):
             validate_info(bytes(report), 0x20)
@@ -583,15 +582,13 @@ class I2CSequencing(unittest.TestCase):
     def test_newer_minor_extensible_bits_ignored(self):
         report = bytearray(FEATURES["i2c-info"])
         report[1] |= 0x20  # Unknown feature bit.
-        report[13] |= 0x10  # Unknown standard rate.
-        report[17] |= 0x04  # Unknown line diagnostic.
-        report[30] = 1  # Extension area.
+        report[17] |= 0x10  # Unknown standard rate.
+        report[41] = 1  # Reserved byte.
         with self.assertRaises(ValueError):
             validate_info(bytes(report), 0x20)
         info = validate_info(bytes(report), 0x20, newer_minor=True)
-        self.assertEqual((info["features"], info["std_clocks"], info["line_state"]),
-                         (0x02, [100], 0x83))
-        for index, value in ((2, 3), (14, 2), (11, 1)):  # state, topology, reset
+        self.assertEqual((info["features"], info["std_clocks"]), (0x02, [100_000]))
+        for index, value in ((2, 3), (18, 2), (11, 1)):  # state, topology, reset
             bad = bytearray(FEATURES["i2c-info"])
             bad[index] = value
             with self.subTest(index=index), self.assertRaises(ValueError):
@@ -599,7 +596,7 @@ class I2CSequencing(unittest.TestCase):
 
     def test_reset_changes_epoch_and_keeps_clock(self):
         device, host = self.ready("i2c1-info", 0x22)
-        device.write_clock(100)
+        device.write_clock(100_000)
         self.assertEqual(host.send(b"\x10\xab"), 0x0101)
         device.dispatch()
         self.assertEqual(host.receive(device.deliver()), 0x00)
@@ -609,7 +606,7 @@ class I2CSequencing(unittest.TestCase):
         host.reset()
         device.run_reset()
         host.poll()
-        self.assertEqual(validate_info(device.info(), 0x22)["clock"], 100)
+        self.assertEqual(validate_info(device.info(), 0x22)["clock"], 100_000)
         device.receive_output(build(0x23, 1, b"\x10\xab", 0, epoch=1))
         device.dispatch()  # The old epoch is rejected before the ID history.
         self.assertEqual(device.deliver()[3], 0x02)
@@ -656,47 +653,6 @@ class I2CSequencing(unittest.TestCase):
         device.run_reset()
         self.assertEqual(host.poll(), "ready")
 
-    def test_bus_clear(self):
-        device, host = self.ready("i2c1-info", 0x22)
-        device.report[17], device.stuck_bits = 0x82, 5
-        host.send(b"\x10")
-        device.dispatch()
-        self.assertEqual((host.receive(device.deliver()), device.bus), (0x07, []))
-        host.reset()  # A plain reset never clocks the bus.
-        device.run_reset()
-        self.assertEqual((host.poll(), device.info()[17]), ("ready", 0x82))
-        host.reset()
-        device.write_reset(2)
-        device.run_reset()
-        self.assertEqual((host.poll(), device.info()[17]), ("ready", 0x83))
-        host.send(b"\x10")
-        device.dispatch()
-        self.assertEqual(host.receive(device.deliver()), 0x00)
-
-    def test_bus_clear_gives_up_after_nine_pulses(self):
-        device, host = self.ready("i2c1-info", 0x22)
-        device.report[17], device.stuck_bits = 0x82, 10
-        host.reset()
-        device.write_reset(2)
-        device.run_reset()
-        self.assertEqual(host.poll(), "ready")  # The reset itself completed.
-        vector = FEATURES["i2c1-info-bus-clear-sda-still-low"]
-        info = device.info()
-        self.assertEqual(info[:12] + info[13:], vector[:12] + vector[13:])
-        self.assertEqual(device.info()[17], 0x82)  # Report the stuck bus.
-        host.send(b"\x10")
-        device.dispatch()
-        self.assertEqual((host.receive(device.deliver()), device.bus), (0x07, []))
-
-    def test_bus_clear_rejected_without_capability_or_on_shared_bus(self):
-        for name, report_id in (("i2c-info", 0x20),
-                                ("i2c-info-shared-bus-clear", 0x20)):
-            with self.subTest(name=name):
-                device = FakeChannel(name, report_id)
-                with self.assertRaises(ValueError):
-                    device.write_reset(2)
-                self.assertFalse(device.resetting)
-
     def test_unfenced_host_cannot_reset(self):
         device, host = self.ready()
         host.send(b"\x10")
@@ -707,23 +663,22 @@ class I2CSequencing(unittest.TestCase):
 
     def test_clock_writes(self):
         device, _ = self.ready("i2c1-info", 0x22)
-        device.write_clock(100)  # Listed in std_clocks.
-        self.assertEqual(device.parsed["clock"], 100)
-        with self.assertRaises(ValueError):
-            device.write_clock(10)
+        device.write_clock(100_000)  # Listed in std_clocks.
+        self.assertEqual(device.parsed["clock"], 100_000)
+        for rate in (10_000, 1_000_001):  # Not producible; above Fast-mode Plus.
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                device.write_clock(rate)
         device.write_reset()
         with self.assertRaises(ValueError):
-            device.write_clock(400)  # Resetting.
+            device.write_clock(400_000)  # Resetting.
         device.run_reset()
-        device.write_clock(400)
-        self.assertEqual(device.parsed["clock"], 400)
+        device.write_clock(400_000)
+        self.assertEqual(device.parsed["clock"], 400_000)
 
     def test_acquisition(self):
         single = FEATURES["i2c-info"]
-        monitored = FEATURES["i2c-info-monitored"]
-        unmonitored = FEATURES["i2c-info-shared-unmonitored"]
-        slow = bytearray(monitored)
-        slow[9:11] = (1).to_bytes(2, "little")
+        slow = bytearray(single)
+        slow[13:17] = (1000).to_bytes(4, "little")  # 1 kHz: a 1000 us guard.
         busy = "BUS_BUSY"
         for name, info, events, expected in (
             ("timed", single, [(0, "high"), (54, "acquire"), (55, "acquire")],
@@ -735,19 +690,6 @@ class I2CSequencing(unittest.TestCase):
                                         (100, "own STOP"), (104, "acquire"),
                                         (105, "acquire")],
              ["START", busy, "START"]),
-            ("unmonitored shared", unmonitored,
-             [(0, "STOP"), (5000, "acquire")], [busy]),
-            ("high is not idle", monitored, [(0, "high"), (500, "acquire")],
-             [busy]),
-            ("STOP restarts", monitored, [(0, "STOP"), (55, "STOP"),
-                                          (55, "acquire"), (110, "acquire")],
-             [busy, "START"]),
-            ("peer START", monitored, [(0, "STOP"), (55, "peer START"),
-                                       (55, "acquire")], [busy]),
-            ("lost tracking", monitored, [(0, "STOP"), (60, "sleep"),
-                                          (61, "high"), (200, "acquire"),
-                                          (201, "quiescent reset"),
-                                          (256, "acquire")], [busy, "START"]),
             ("slow clock guard", bytes(slow), [(0, "quiescent reset"),
                                                (1004, "acquire"),
                                                (1005, "acquire")],
@@ -755,7 +697,6 @@ class I2CSequencing(unittest.TestCase):
         ):
             with self.subTest(name=name):
                 self.assertEqual(acquisition_trace(info, events), expected)
-
 
 if __name__ == "__main__":
     unittest.main()
