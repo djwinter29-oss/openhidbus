@@ -28,11 +28,10 @@ while a channel is busy, and interleave channel Input reports fairly.
 Generate the Device Identity and I²C Feature reports from board tables and
 build metadata. Snapshot
 the selected channel's committed clock, controller state and
-`reset_epoch` atomically, and sample `line_state` from the SDA and SCL pins.
+`reset_epoch` atomically.
 Set `topology` and `stretch_ms` from the board table; the general-purpose
 reference board documents `topology` 1 as its default. Advertise
 `stretch_ms` 0 unless SCL-low periods can be timed within the tolerance.
-Document the physical bus topology separately from monitoring capability.
 Publish a complete snapshot without blocking the USB callback on a bus
 lock. Route GET_REPORT by type and report ID, independently of the
 command dispatcher. Use nonblocking controller work so waiting for SCL on
@@ -43,8 +42,7 @@ and drop that channel's undispatched Output reports, then let the
 channel's dispatcher abort, fence late completions, and withdraw or finish
 sending any queued Input before publishing the new `reset_epoch`. Do not
 block in the USB callback, reset other controllers or issue bus clocks
-other than the abort STOP and a requested bus clear. Perform a bus clear
-with the controller released, pulsing SCL as an open-drain GPIO.
+other than the abort STOP.
 Map controller failures using the [I²C bus behaviour](../../spec/openhidbus-device.md#i²c-bus-behaviour).
 Preserve unknown progress when the driver cannot reliably report it.
 Use the [shared I²C payload buffer lifecycle](../../docs/device/implementation-guide.md#shared-i²c-payload-buffer)

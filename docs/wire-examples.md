@@ -55,24 +55,23 @@ poll INFO until the reset completes:
 
 ```text
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 64 00 00 00 02 01 00 00 83 + 46 zeros
+20 02 00 20 00 20 00 e8 03 64 00 00 00 02 01 + 49 zeros
 SET_REPORT Feature 20:
 20 00 00 00 00 00 00 00 00 00 00 01 + 52 zeros
 GET_REPORT Feature 20:
-20 02 02 20 00 20 00 e8 03 64 00 00 00 02 01 00 00 83 + 46 zeros
+20 02 02 20 00 20 00 e8 03 64 00 00 00 02 01 + 49 zeros
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 64 00 00 01 02 01 00 00 83 + 31 zeros + 01 + 14 zeros
+20 02 00 20 00 20 00 e8 03 64 00 00 01 02 01 + 18 zeros + 01 + 30 zeros
 ```
 
 After the report ID `20`, the data bytes describe a channel supporting
 write-read and 32 bytes in each direction, with a one-second
 `operation_ms` (`e8 03`). `clock_khz` at offsets 8–9 gives the current
 100 kHz setting (`64 00`). `std_clocks` `02` guarantees 100 kHz,
-`topology` `01` is a single-master configuration, `stretch_ms` is zero
-and `line_state` `83` shows both lines high. The
+`topology` `01` is a single-master configuration, and `stretch_ms` is zero. The
 second read shows the reset in progress (`controller_state` 2); the third
 shows state 0 and `reset_epoch` changed from 0 to 1, so the reset is
-complete; the [`resets` counter](../spec/openhidbus-protocol.md#channel-diagnostics) at offset 48 is
+complete; the [`resets` counter](../spec/openhidbus-protocol.md#channel-diagnostics) at offset 32 is
 also 1, and every other counter is still zero. No clock write is needed.
 
 Transaction IDs in these examples are illustrative; a host chooses them
@@ -90,6 +89,18 @@ The controller sends `a0 10` on the bus (address `0x50` with R/W 0, then
 the register); for the read phase it sends `a1`, the same address with
 R/W 1. The response echoes the ID and address, carries status `00` in the
 `cmd` byte, repeats both counts and returns the two read bytes.
+
+## Selecting an I²C clock
+
+To run I²C 0 at 400 kHz, write `clock_khz` and read INFO back. The
+device commits the exact rate or stalls the write; either way, read
+back to confirm:
+
+```text
+SET_REPORT Feature 20:
+20 00 00 00 00 00 00 00 00 90 01 + 53 zeros
+GET_REPORT Feature 20: clock_khz at offset 8 reads 90 01
+```
 
 ## Discover SPI 1
 
@@ -122,7 +133,7 @@ On a controller that can produce 1 MHz and 2 MHz the device commits
 SET_REPORT Feature 42:
 42 00 00 00 00 00 00 00 00 dc 05 + 53 zeros
 GET_REPORT Feature 42:
-42 f1 00 20 00 02 02 e8 03 dc 05 00 01 40 42 0f 00 20 a1 07 00 00 12 7a 00 + 24 zeros + 01 + 14 zeros
+42 f1 00 20 00 02 02 e8 03 dc 05 00 01 40 42 0f 00 20 a1 07 00 00 12 7a 00 + 8 zeros + 01 + 30 zeros
 ```
 
 The read-back shows `clock_khz` 1500 (`dc 05`) and `actual_hz` 1,000,000

@@ -134,6 +134,18 @@ it. The host no longer encodes R/W, so the former R/W-1 INVALID case is
 gone; a reserved address bit is MALFORMED. At 64 bytes, `max_read` falls
 from 56 to 54 and the minimum `R_in` rises from 9 to 11.
 
+The profile was then cut back, incompatibly at `(0,0)`, to keep 0.1
+small. The I²C bus clear (`reset` 2, feature bit 4), monitored
+multi-master acquisition (feature bit 3) and `line_state` are removed:
+`reset` accepts only 1, I²C feature bits 3..7 and INFO bytes 16..23 are
+reserved, and a `topology` 0 channel rejects every request with
+UNSUPPORTED. Diagnostics shrink to `transactions` (offset 24), `faults`
+(28) and `resets` (32); offsets 36..62 are reserved in both families.
+These features are listed as [open questions](open-questions.md). The
+C# codec (`I2cInfo`), the shared vectors and their Python checks still
+implement the earlier layout and must be updated before they count as
+evidence for this draft.
+
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor
 `(1,0)`. Patch-level release numbers are repository metadata and do not alter

@@ -21,7 +21,7 @@ checks the structure only; it cannot check wire semantics.
   Negative reports are malformed host inputs; do not generate them as valid
   device reports.
 * `feature_writes`: independent Feature `SET_REPORT` data for a channel
-  reset, I²C bus clear or clock write. Each has `fixture` (`i2c`, `i2c1`,
+  reset or clock write. Each has `fixture` (`i2c`, `i2c1`,
   `spi` or `spi1`), optional `info` naming the starting `feature_cases`
   entry, `report` (64 bytes, hexadecimal, including ID) and `expected`
   (`accept` or `reject`); a device stalls rejected writes and changes nothing.

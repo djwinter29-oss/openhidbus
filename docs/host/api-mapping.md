@@ -24,16 +24,13 @@ Every library implements the required host behaviour unchanged. In API terms it:
 
 * exposes the adapter identifier, report ID, bus type, channel ID,
   firmware version (or unavailable), selected protocol version, I²C
-  `topology` and `line_state` (as a live sample with its read time)
-  separately;
+  `topology` separately;
 * derives report IDs from the Device Identity counts, never from
   enumeration order or the USB interface number, and rejects ambiguous
   adapter matches;
 * caches validated identity and capabilities per open session and keeps
   live clock and readiness per channel, following
   [caching controller state](../../spec/openhidbus-host.md#caching-controller-state);
-* offers a [bus clear](../../spec/openhidbus-host.md#requesting-an-i²c-bus-clear) only as a separate,
-  explicit call, never as part of reset, retry or open;
 * invalidates a session after uncertain completion, treats unknown prior
   ownership as unclean and recovers with the
   [channel reset procedure](../../spec/openhidbus-host.md#channel-reset-procedure) without disturbing

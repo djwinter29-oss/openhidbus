@@ -3,8 +3,8 @@
 This document is the host-side companion to the
 [OpenHIDBus Protocol (OHBP) specification](openhidbus-protocol.md). It
 specifies what a host library or application MUST do to use an OHBP
-adapter safely: discovery, ownership, configuration, waits and recovery. The protocol specification remains
-the authority for every wire layout, numeric assignment, status meaning
+adapter safely: discovery, ownership, configuration, waits and recovery.
+The protocol specification remains the authority for every wire layout, numeric assignment, status meaning
 and device-observable state transition; if this document appears to
 conflict with it, the protocol specification wins and the conflict is a
 defect to report. Device obligations are in the
@@ -117,12 +117,14 @@ target address or SPI chip select then selects the peripheral on that bus.
 
 1. Enumerate candidate HID interfaces and keep only those matching the
    [fingerprint](#identifying-an-ohbp-interface).
-2. Read and validate the [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01),
+2. Read and validate the
+   [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01),
    its protocol version and channel counts, and the report sizes declared
    by the [report descriptor](openhidbus-protocol.md#report-descriptor).
 3. Establish ownership of the channel and read its
-   [I²C INFO](openhidbus-protocol.md#i²c-info-capabilities) or [SPI INFO](openhidbus-protocol.md#spi-info-capabilities)
-   Feature report, then follow the
+   [I²C INFO](openhidbus-protocol.md#i²c-info-capabilities) or
+   [SPI INFO](openhidbus-protocol.md#spi-info-capabilities) Feature
+   report, then follow the
    [channel reset procedure](#channel-reset-procedure).
 4. Use the paired data report ID for the request and its reply. Verify
    the [I²C clock](openhidbus-protocol.md#i²c-channel-configuration) or
@@ -141,6 +143,11 @@ Three distinctions govern every channel rule in this document:
   physical bus is idle or undo earlier bus effects.
 * A transfer or exchange that times out or loses its response may have
   reached the target. Never replay it automatically.
+
+Libraries and applications MUST reject an operation the channel cannot
+perform exactly as requested, with an explicit error, rather than change
+its bus effects, for example by splitting it, truncating it or emulating
+an unsupported mode.
 
 #### Ordinary flow
 
@@ -176,7 +183,10 @@ channel whose `id` is not that of the outstanding request, or that
 arrives when no request is outstanding. Such a report answers an earlier
 request superseded by a [channel reset](#channel-reset-procedure) or a
 previous owner; the device may still deliver it after the reset. It is
-not an invalid reply, and a host MAY count it for diagnostics.
+not an invalid reply. Hosts MUST count stale reports per channel and
+SHOULD surface them as a possible device or ownership fault when they
+recur while a request is outstanding: a device that corrupts `id`
+otherwise shows only as a timeout.
 
 Hosts MUST treat as an **invalid reply** an Input report with the
 outstanding `id`:
@@ -210,7 +220,7 @@ read. Newer minors follow the [INFO extension policy](openhidbus-protocol.md#inf
 
 Hosts SHOULD cache validated capabilities for the open channel session
 rather than reading them before every transfer; the clock, state,
-`reset_epoch`, `line_state` and the diagnostic counters are live. Hosts MUST show the I²C
+`reset_epoch` and the diagnostic counters are live. Hosts MUST show the I²C
 `topology` to users, for example in device information, and SHOULD show
 it before the first transfer on a general-purpose adapter.
 
@@ -219,43 +229,16 @@ it before the first transfer on a general-purpose adapter.
 The [channel diagnostics](openhidbus-protocol.md#channel-diagnostics)
 are for monitoring and troubleshooting, never for control decisions.
 
-* Report activity as the difference between two readings, computed
-  modulo 2^32. A delta is exact only if the counter advanced by strictly
-  fewer than 2^32 between the readings; the host establishes that from a
-  rate bound for each kind of counter, and treats the delta as unknown
-  when the gap exceeds the bound or no bound is available:
-  * **Byte counters** (`bytes_out`, `bytes_in`) advance by at most the
-    bytes clocked. Using the highest clock committed at any time in the
-    interval, 2^32 bytes take at least `2^35 / actual_hz` seconds on SPI
-    (under nine minutes at 65.535 MHz) and about
-    `9 * 2^32 / (1000 * clock_khz)` seconds on I²C.
-  * **Report counters** (`transactions`, `faults`, `rejected`,
-    `discarded`) advance at most once per Output report, independent of
-    the bus clock. Each report is one packet on the interrupt OUT
-    endpoint, so the endpoint descriptors bound their rate: the packets
-    per service interval given by `bInterval` and, at high speed, the
-    additional-transaction bits of `wMaxPacketSize`. With `bInterval` 1,
-    full speed allows at most 1000 reports per second (2^32 takes over
-    49 days) and high speed at most 24,000 (over 49 hours).
-  * **`resets`** advances at most once per accepted reset write, and no
-    portable bound limits how fast another client can issue control
-    requests. Treat a `resets` delta as unknown unless the host knows
-    every reset write in the interval, for example as the exclusive
-    owner; `reset_epoch` remains the only recovery signal.
-
-  A USB reset or reconnect restarts every counter at zero; take a new
-  baseline then, as part of
-  [after a USB reset or disconnect](#after-a-usb-reset-or-disconnect).
-* For exact accounting of your own requests, read INFO only while no
-  request of yours is outstanding on that channel. The counters still
-  include every other client's traffic.
-* A growing `discarded` count usually means wrong Output report lengths,
-  zero IDs, writes during a reset or a second client writing while a
-  request is active; a growing `rejected` count means host validation
-  errors, ID reuse or busy I²C buses.
-* `discarded`, and counts for INTERNAL or reset-aborted requests, are
-  [best-effort](openhidbus-protocol.md#channel-diagnostics): treat them
-  as lower bounds and never report a shortfall as a device failure.
+* Report activity as the difference between two readings, modulo 2^32.
+  `transactions` and `faults` advance at most once per Output report;
+  at the full-speed limit of 1000 reports per second they wrap in over
+  49 days. `resets` has no portable rate bound; trust its delta only
+  when the host knows every reset write in the interval, for example as
+  the exclusive owner.
+* `transactions` and `faults` are lower bounds that include every
+  client's traffic; never report a shortfall as a device failure.
+* Take a new baseline after a USB reset or reconnect, which restarts
+  every counter at zero.
 * Do not poll INFO just for counters more often than the
   [Feature poll pacing](#host-waits) allows.
 
@@ -319,7 +302,7 @@ The device silently discards an Output report that arrives while another
 request on the channel is active. A host whose request is discarded this
 way sees only a timeout, which is
 [completion unknown](#unknown-completion-and-recovery). Repeated timeouts
-together with a growing `discarded` count suggest that
+on a channel that the host believes it owns suggest that
 [single ownership](#ownership-and-concurrency) is violated; the host MUST
 NOT retry automatically and SHOULD report a possible ownership error.
 
@@ -355,9 +338,10 @@ rate. A stall does not identify the reason a write was rejected.
 
 * USB delivery and host scheduling are extra. Hosts SHOULD allow
   documented margin and MUST bound waits.
-* Feature reads and writes use a finite host deadline of at least the
-  device's 50 ms [Feature request bound](openhidbus-protocol.md#accessing-feature-reports)
-  plus documented host and backend margin; it does not depend on INFO.
+* Feature reads and writes use a finite, documented host deadline that
+  is independent of INFO and no shorter than the USB 2.0 §9.2.6.4 limits
+  the [device should meet](openhidbus-protocol.md#accessing-feature-reports),
+  plus backend margin.
 * For commands, budget request delivery, `operation_ms` and response
   delivery separately.
 * **Pacing Feature polls.** When polling INFO, for example while waiting
@@ -427,17 +411,16 @@ across USB sessions.
    `reset_epoch` as `E`. This is the settled baseline for one attempt.
 3. Submit one reset write and require positive acceptance (successful
    USB control completion). An epoch change alone cannot acknowledge
-   a stalled or timed-out write. A host MAY retry `reset` 1 after a stall
+   a stalled or timed-out write. A host MAY retry after a stall
    or timeout within the limit of 8 writes, but only by returning to
-   step 1 and taking a new baseline. Never resend a `reset` 2; see
-   [bus clear](#requesting-an-i²c-bus-clear).
+   step 1 and taking a new baseline.
 4. Keep reading Input reports throughout, so that sibling results are
    delivered; for this channel no request is outstanding, so every report
    is stale and discarded.
 5. After positive acceptance, poll INFO within `operation_ms` plus a
    host margin. Require `reset_epoch == (E + 1) mod 256` and state 0
    before resuming. State 1 at that epoch proves reset
-   completion but not readiness; after `reset` 1 the host MAY make one
+   completion but not readiness; the host MAY make one
    further recovery attempt, starting again at step 1. Otherwise report
    inhibition and stop. On timeout, unexpected epoch or USB session
    change, do not resume using this baseline.
@@ -453,7 +436,6 @@ Expected host decisions (`SET_REPORT` writes to the channel INFO report):
 | Baseline 8; `SET_REPORT` stalls or times out; INFO shows state 0 at epoch 9 | Do not resume from this observation; a permitted ordinary retry requires settling and a new baseline |
 | Two device-side reset writes join while state 2 at epoch 8 | Publish one completion at epoch 9; a host following the steps above does not deliberately overlap reset writes |
 | Baseline 255; accepted `SET_REPORT`; same USB session shows state 0 at epoch 0 | Resume with the next ID; discard any late Input report with an older `id` |
-| `SET_REPORT` carrying `reset` 2 loses its completion; INFO later shows both lines high | Report unknown clear outcome; do not resend or use the line sample as a recovery barrier |
 
 An old Input report can still arrive after the new epoch, from the
 device's IN endpoint or an OS buffer. It carries an `id` from before the
@@ -470,41 +452,6 @@ write completes successfully, keep discarding Input `0x21` while polling
 for epoch 4 and state 0. The next transfer uses ID 6; a late response
 with ID 5 is discarded as stale. I²C 1 and the SPI channels continue without rediscovery.
 
-### Requesting an I²C bus clear
-
-A [bus clear](openhidbus-device.md#bus-clearing) is an electrical recovery that can disturb
-targets. Request it (`reset` 2) only by explicit user action, never
-automatically, as a retry or on a shared bus, and only when the channel
-advertises feature bit 4 with `topology` 1. One explicit user
-authorization permits **at most one** `reset` 2 write. On uncertain
-delivery, keep the channel quarantined and report the clear outcome as
-unknown; INFO may be read for diagnostics, but never resend the clear.
-Treat interrupted target operations as having unknown effects. Board firmware MAY also provide recovery
-outside OHBP, but an OHBP transfer, clock write or `reset` 1 MUST NOT
-trigger it.
-
-**Reporting the outcome.** INFO cannot say whether a clear pulsed, sent
-STOP or freed the bus: the device may skip electrical recovery when it
-cannot prove the controller quiescent, and `line_state` is a live sample
-taken when INFO is read, not a record of the clear. Report these as
-separate facts:
-
-1. **Controller reset**: completed when the epoch reached
-   `(E + 1) mod 256`; then state 0 (operational) or 1 (inhibited).
-2. **Current line levels**: the `line_state` of a fresh snapshot, or
-   "not sampled" when bit 7 is clear. Both lines high at that instant
-   suggest, but do not prove, that the next transfer can acquire the
-   bus.
-3. **Clear outcome**: always "not confirmed" in this profile. Never
-   report that the clear succeeded, failed or ran, and never use a line
-   sample as a recovery barrier or as permission to retry.
-
-**Interpreting `line_state` generally.** A fresh sample helps diagnose
-the present condition but cannot explain an earlier BUS_BUSY with
-certainty: the lines may have changed between the failure and the read,
-and other masters or targets can move them at any time. Present it as
-"lines sampled now", together with the time of the read.
-
 ### Recovery limits
 
 OHBP does not promise that a host can recover every bus failure. It
@@ -512,9 +459,9 @@ promises that every failure is detected where the bus allows it and
 reported honestly: each request ends in a definitive result or
 *completion unknown*, and the channel's condition is visible in INFO.
 
-* Recovery is bounded to a [channel reset](openhidbus-protocol.md#channel-reset), one further
-  reset after an inhibited result and, on I²C, an explicitly requested
-  [bus clear](openhidbus-device.md#bus-clearing).
+* Recovery is bounded to a [channel reset](openhidbus-protocol.md#channel-reset) and one further
+  reset after an inhibited result. Board firmware MAY provide other
+  recovery outside OHBP, but an OHBP request MUST NOT trigger it.
 * A host MAY retry a BUS_BUSY result, which proves that no START was
   sent, only a bounded, configurable number of times within the caller's
   deadline; then it reports the bus as held.
@@ -530,12 +477,9 @@ reported honestly: each request ends in a definitive result or
 | --- | --- | --- |
 | Effects of an aborted or lost transfer | Completion unknown; a reset never reveals them | Reset; never replay automatically; report the operation as unknown |
 | Controller cleanup keeps failing | `controller_state` 1 after two resets | Report the channel inhibited and stop |
-| SDA held low by a target | BUS_BUSY; a fresh `line_state` sample may show `82` | Report; a bus clear only by user action, single master only |
-| SDA still low after a bus clear | A fresh `line_state` sample shows `82` after the reset completed | Report the reset completed, the lines sampled now and the clear outcome as not confirmed; stop |
-| SCL held low | BUS_BUSY; a fresh `line_state` sample may show `81` or `80`; a bus clear does not clock | Report the bus as stuck and stop |
-| Shared bus without monitoring | `topology` 0 without feature bit 3; UNSUPPORTED if a request is sent | Refuse access locally; never retry |
+| SDA or SCL held low | BUS_BUSY, persisting after a reset | Report the bus as held and stop; 0.1 has no bus clear |
+| Shared or unknown bus | `topology` 0; UNSUPPORTED if a request is sent | Refuse access locally; never retry |
 | Another master holds the bus | BUS_BUSY or ARBITRATION_LOST | Report; retry only BUS_BUSY, within the bound above; never retry ARBITRATION_LOST automatically |
-| Line levels not readable | `line_state` bit 7 clear | Report results without line diagnosis |
 
 **SPI.**
 
@@ -544,7 +488,7 @@ reported honestly: each request ends in a definitive result or
 | Effects of an aborted or lost exchange | Completion unknown; the reset ends the select but never reveals how far the target got | Reset; never replay automatically; report the operation as unknown. Target-specific resynchronization, such as a flash reset command, is an application decision |
 | Controller cleanup keeps failing | `controller_state` 1 after two resets | Report the channel inhibited and stop |
 | Target absent, not driving its output, wired for another mode, or clocked too fast for the wiring | OK with wrong or constant data; SPI has no acknowledgement | Not detectable by OHBP; the application validates data, for example by reading an identification register |
-| A select or clock line driven by other hardware | Nothing; SPI INFO has no line diagnostics | Not detectable; this profile assumes the adapter is the only SPI master |
+| A select or clock line driven by other hardware | Nothing | Not detectable; this profile assumes the adapter is the only SPI master |
 
 A host library MUST surface every **observable** failure condition above
 as a distinct error, not as a generic timeout. Conditions that the protocol cannot observe
@@ -555,19 +499,18 @@ plausibility belong to the application.
 ## Part 2: Host conformance
 
 Host vectors use the naming rule in
-[Conformance coverage](openhidbus-protocol.md#conformance-coverage) and run against fakes of
+[OHBP conformance](openhidbus-conformance.md) and run against fakes of
 the device and HID backend; hardware runs are separate evidence.
 
 | Prefix | Rule source | Minimum coverage |
 | --- | --- | --- |
 | `HOST-ID` | [Identifying an OHBP interface](#identifying-an-ohbp-interface), [validating the Device Identity report](#validating-the-device-identity-report) | Fingerprint match and each mismatch; every Device Identity rejection, including a count of 17 while 16 is accepted; incomplete evidence permits only a manual identity read, never channel INFO |
 | `HOST-INFO` | [Validating INFO](#validating-info), [caching controller state](#caching-controller-state) | One rejection per family field check; a late snapshot does not replace a newer verified state |
-| `HOST-DIAG` | [Reading diagnostics](#reading-diagnostics) | Deltas correct across a 32-bit wrap; a byte-counter gap beyond the clock bound and a report-counter gap beyond the endpoint rate bound each reported as unknown; a `resets` delta reported as unknown when other clients may reset; a new baseline after a USB reset; counters never used for control decisions |
+| `HOST-DIAG` | [Reading diagnostics](#reading-diagnostics) | Deltas correct across a 32-bit wrap; a `resets` delta reported as unknown when other clients may reset; a new baseline after a USB reset; counters never used for control decisions |
 | `HOST-RESP` | [Validating a response](#validating-a-response) | One invalid-reply case per listed condition, each surfaced as completion unknown; a valid response of every status accepted |
 | `HOST-CTRL` | [Feature write ordering](#feature-write-ordering), [host clock configuration](#host-clock-configuration) | A delayed clock write cannot be bypassed by read-back after timeout; settled and unsettled outcomes; two targets needing different settings on one channel; sibling results unaffected |
 | `HOST-RST` | [Channel reset procedure](#channel-reset-procedure) | Every row of the expected host decisions table; epoch wrap; lost control completion; a late old Input report discarded as stale after the new epoch; continued ID sequence; at most eight writes per recovery; INFO polls paced as in host waits |
-| `HOST-CLR` | [Requesting an I²C bus clear](#requesting-an-i²c-bus-clear) | One write per authorization; lost completion reported as unknown without resend; the three outcome facts reported separately |
-| `HOST-OWN` | [Ownership and transaction IDs](#ownership-and-transaction-ids) | Stale `id` discarded without being treated as an invalid reply; wrong echoed fields with a matching `id` treated as invalid; handle-queue overflow treated as completion unknown |
+| `HOST-OWN` | [Ownership and transaction IDs](#ownership-and-transaction-ids) | Stale `id` discarded without being treated as an invalid reply and counted; wrong echoed fields with a matching `id` treated as invalid; handle-queue overflow treated as completion unknown |
 | `HOST-REC` | [Recovery limits](#recovery-limits) | Each observable condition surfaced as a distinct error; bounded BUS_BUSY retry; no automatic USB reset |
 
 All bindings MUST implement the same wire semantics and pass shared golden

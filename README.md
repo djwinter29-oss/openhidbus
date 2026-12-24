@@ -39,13 +39,13 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [spec/](spec/openhidbus-protocol.md) | Normative contract: the [protocol and section ownership](spec/openhidbus-protocol.md#specification-and-ownership), the [host reference](spec/openhidbus-host.md) and the [device reference](spec/openhidbus-device.md) |
+| [spec/](spec/openhidbus-protocol.md) | Normative contract: the [protocol](spec/openhidbus-protocol.md) with its [I²C](spec/openhidbus-protocol.md#i²c-channels) and [SPI](spec/openhidbus-protocol.md#spi-channels) channels and [section ownership](spec/openhidbus-protocol.md#specification-and-ownership), the [host reference](spec/openhidbus-host.md), the [device reference](spec/openhidbus-device.md) and the [conformance vector rules](spec/openhidbus-conformance.md) |
 | [Wire examples](docs/wire-examples.md) | Informative byte-level discovery, I²C and SPI exchanges |
 | [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
 | [Project status](docs/status.md) | Implementation maturity and version/release policy |
 | [Host API mapping](docs/host/api-mapping.md) | Planned Python compatibility facades, .NET mapping and Rust-native API (informative) |
 | [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
-| [docs/](docs/architecture.md) | Layer boundaries, design trade-offs and [roadmap](docs/roadmap.md) |
+| [docs/](docs/architecture.md) | Layer boundaries, [design rationale](docs/design-rationale.md), trade-offs and [roadmap](docs/roadmap.md) |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Shared golden vectors and verification strategy |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Library plans targeting Windows, Linux and macOS; .NET has a hardware-free protocol codec |
@@ -55,8 +55,8 @@ or programming language defines OHBP.
 
 ## Participate
 
-Start with the [open questions](spec/openhidbus-protocol.md#open-design-questions)
-or the [principles for extending OHBP](spec/openhidbus-protocol.md#extending-ohbp).
+Start with the [open questions](docs/open-questions.md)
+or the [process for extending OHBP](docs/extending.md).
 Independent decoder reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).

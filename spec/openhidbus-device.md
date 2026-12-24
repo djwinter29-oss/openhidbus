@@ -38,18 +38,10 @@ until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until
 
 ### Acquiring the bus
 
-**Choose the acquisition path** from `topology` in INFO.
-
-* `topology` 1 (single master): use timed acquisition below.
-* `topology` 0 (shared or unknown): use
-  [monitored acquisition](#monitored-multi-master-acquisition-optional),
-  which requires feature bit 3. If bit 3 is absent, the host MUST refuse
-  access locally and the adapter MUST reject an injected request with
-  UNSUPPORTED without START.
-* An exclusive HID open and a clock write do not establish physical bus
-  ownership.
-
-**Timed acquisition.**
+0.1 defines acquisition only for `topology` 1 (single master). On a
+`topology` 0 channel the adapter rejects every request with UNSUPPORTED
+without START. An exclusive HID open and a clock write do not establish
+physical bus ownership.
 
 * At startup, after a channel reset or after the controller was disabled,
   require both lines continuously high for the applicable I²C bus-free
@@ -61,9 +53,6 @@ until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until
 * After the adapter's own STOP, wait only for the remainder of the
   bus-free interval. A repeated START does not insert or restart a
   bus-free interval.
-
-**Rules for both paths.**
-
 * Never wait for another master to finish. If a line is low, the
   required idle evidence is missing, or qualification cannot finish
   before the abort cutoff, return BUS_BUSY without START.
@@ -71,29 +60,6 @@ until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until
   driving START.
 * Include worst-case qualification, the maximum transfer and cleanup in
   the advertised `operation_ms` budget.
-
-### Monitored multi-master acquisition (optional)
-
-Feature bit 3 means the adapter can reliably track third-party START,
-STOP and arbitration. It describes the adapter, not the wiring. A device
-advertising bit 3 MUST apply this section whenever `topology` is 0.
-
-* Tracking can be trusted only while continuously active. At startup or
-  after tracking is lost (for example during sleep or peripheral disable),
-  discard cached idle.
-* Do not treat high lines alone as evidence of idle. Wait for an observed
-  STOP, or for a documented system reset that the adapter observes while
-  tracking and that quiesces every bus master before any can restart. USB
-  reconnect, controller re-initialization and a long high data bit are not such
-  evidence. A shared bus may require coordinated initialization.
-* After that evidence, qualify as for timed acquisition: bus-free
-  interval plus guard. Every STOP during this initial qualification
-  restarts the full interval.
-* A peer START cancels the current attempt: return BUS_BUSY without
-  START, keep tracking, and require a later request to qualify after the
-  next STOP.
-* Once qualified and while tracking remains continuous, each later STOP,
-  from any master, requires only the bus-free interval.
 
 ### Clock-stretch timing
 
@@ -123,7 +89,7 @@ This section defines the stretch timer behind INFO `stretch_ms`.
 
 | Condition | Result |
 | --- | --- |
-| Another master owns the bus, required monitoring or idle evidence is absent, or SDA or SCL is low when sampled for acquisition | BUS_BUSY; no START |
+| Another master owns the bus, idle evidence is absent, or SDA or SCL is low when sampled for acquisition | BUS_BUSY; no START |
 | The [stretch timer](#clock-stretch-timing) expires | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
 | Acquisition qualification is interrupted or cannot finish before the abort cutoff | BUS_BUSY; no START |
 | Known STOP, but its bus-free interval has not elapsed | Wait for the remaining interval; if it cannot finish before the abort cutoff, return BUS_BUSY without START |
@@ -150,92 +116,9 @@ Apply this table to any timeout, failure or abort.
 * No intermediate STOP, other command or automatic retry is permitted.
 * On failure, attempt STOP if still in control and possible, never after
   arbitration loss.
-* Firmware owns controller cleanup. Clocking a stuck target free happens
-  only through an explicitly requested [bus clear](#bus-clearing).
-
-### Bus clearing
-
-A target left mid-byte by an abort can hold SDA low indefinitely; every
-later transfer then returns BUS_BUSY. A channel reset alone does not clear
-this. Clocking the target free is an electrical recovery, not command
-completion, and can disturb another master or a target's state. A device
-MUST NOT clear the bus automatically.
-
-**Bus clear (optional).** Feature bit 4 advertises the bus clear, which a
-host requests with a [channel reset](openhidbus-protocol.md#channel-reset) carrying `reset`
-2. Bit 4 also requires readable line levels, so a channel advertising it
-MUST send `line_state` bit 7 set. Electrical recovery runs in the bus
-clear step of the reset, after the abort and before the controller is
-reinitialized.
-
-**Quiescence gate.** Before any recovery edge, including the first
-pulse and STOP preparation, the device MUST have established all of:
-
-* the aborted operation, its controller and its DMA can no longer drive
-  SDA or SCL, and no late completion can re-enable them;
-* the device has exclusive control of both pins, for example by
-  disconnecting the controller from them;
-* every adapter drive on SDA and SCL is released.
-
-If any condition cannot be established, skip electrical recovery
-entirely: emit no pulse and no STOP, and continue with controller
-reinitialization. If reinitialization then cannot establish the
-[safe-resume conditions](#safe-resume), the reset
-completes with the channel inhibited.
-
-Once the gate holds:
-
-1. Sample SDA and SCL.
-   * If **SCL is low**, do **not** clock and do **not** attempt STOP; exit
-     electrical recovery immediately and proceed to controller
-     reinitialization.
-   * If **both SDA and SCL are high**, the bus is already free; emit no
-     recovery pulses and no STOP, and proceed to controller
-     reinitialization.
-2. Otherwise (**SCL is high and SDA is low**), drive up to nine SCL
-   recovery pulses at no more than the committed clock, leaving SDA
-   released (high-impedance/open-drain) throughout:
-   * Before each rising edge, release SCL and verify that SCL actually
-     rises to high within the remaining deadline. If SCL stays low, exit
-     electrical recovery immediately without attempting STOP.
-   * After each pulse completes, sample SDA. Stop pulsing as soon as SDA
-     is observed high. Note that releasing SDA does not guarantee a NACK;
-     it only avoids driving the line against a target.
-3. If SDA and SCL are both high after step 2, generate STOP using only
-   open-drain drive: pull SCL low and verify it is low before pulling SDA
-   low. After the required SCL low time, release SCL and verify it rises.
-   Hold SDA low while SCL stays high for the applicable STOP setup time,
-   then release SDA and verify that it rises with SCL still high. The
-   adapter MUST NOT drive a falling SDA edge while SCL is high. If the
-   required levels or timing cannot be established within the deadline,
-   abandon STOP rather than attempting another pulse.
-4. Leave both drives released on every exit. Reserve time for the
-   applicable I²C timing, line release and controller reinitialization
-   within the reset deadline.
-
-Expected electrical traces of a `reset` 2:
-
-| Observed condition | Recovery edges | Reset outcome |
-| --- | --- | --- |
-| Abort cannot prove the quiescence gate | None: no pulse, no STOP | Epoch increments once; state 1 if reinitialization cannot establish safe resume, otherwise 0 |
-| Initially both lines high or SCL held low | No recovery pulse or STOP | Epoch increments once; state from reinitialization |
-| SCL fails to rise during a pulse | Release both drives; no STOP | As above |
-| SDA releases on pulse 1 or 9 | End pulsing after that pulse; drive SDA low only with SCL low, then release SCL before releasing SDA | As above |
-| SDA remains low after pulse 9 | No STOP; leave both drives released | As above |
-| SCL fails to rise during STOP preparation | Release both drives; no further clocking and no confirmed STOP | As above |
-
-In every row, sibling channels see no effect, and INFO reports no clear
-outcome; see [reporting the outcome](openhidbus-host.md#requesting-an-i²c-bus-clear).
-
-A completed controller reset is not a cleared bus. The `reset_epoch`
-increment with `controller_state` 0 shows only that the controller itself
-reset safely; `line_state` is sampled when INFO is read and is not a
-record of the clear. A skipped or failed clear can therefore leave
-`controller_state` 0 while the physical bus remains unavailable and
-transfers return BUS_BUSY. The reset deadline still holds: the device
-stops recovery early enough that reinitialization finishes within the
-[reset timing](openhidbus-protocol.md#channel-reset) bound, and a clear
-abandoned for lack of time is a normal outcome, not a reset failure.
+* Firmware owns controller cleanup. It MUST NOT clock a stuck target
+  free automatically: that can disturb target state, and 0.1 defines no
+  bus clear.
 
 ## SPI exchange behaviour
 
@@ -323,11 +206,11 @@ described in [controller state](openhidbus-protocol.md#controller-state).
 its epoch is published. This section explains how a device meets that
 contract.
 
-**Bus work only.** After acceptance, a reset aborts, performs any
-permitted bus clear and reinitializes the controller, bounded as in
+**Bus work only.** After acceptance, a reset aborts and reinitializes
+the controller, bounded as in
 [reset timing](openhidbus-protocol.md#channel-reset): `operation_ms` from
-the first accepted reset write, extended only by a joining `reset` 2 that
-adds a bus clear. It never waits for USB. Publish the new `reset_epoch`
+the accepted reset write that started it; a joining reset never
+extends it. It never waits for USB. Publish the new `reset_epoch`
 as soon as that work finishes, in one atomic update with the resulting
 `controller_state`.
 
@@ -338,14 +221,16 @@ be withdrawn is simply left to be delivered: the host discards it by its
 `id`. Never delay publication, or another channel, to wait for it.
 
 **Expected trace.** Channel A has an old response armed on the IN
-endpoint when the host stops polling; the host then resets A while
-sibling B executes a transfer:
+endpoint when the host stops reading Input reports; the host then resets
+A while sibling B executes a transfer. The host
+[reset procedure](openhidbus-host.md#channel-reset-procedure) forbids
+this pause; the trace shows that the device stays correct even so:
 
 | Time | Channel A | Channel B |
 | --- | --- | --- |
 | Reset accepted | State 2 published; Output reports discarded | Unaffected; continues executing |
 | Within `operation_ms` | Abort and reinitialization finish; epoch and state published atomically | Bus work finishes and the result is ready within its own `operation_ms` |
-| Host resumes polling | Old report delivered and discarded by the host as stale | Result delivered without starvation |
+| Host resumes reading Input reports | Old report delivered and discarded by the host as stale | Result delivered without starvation |
 
 ## Scheduling independent channels
 
@@ -354,7 +239,7 @@ states what the device guarantees; this section adds how to schedule it.
 
 * Run each channel's bus work, deadlines and cleanup independently of
   every other channel's USB delivery, reset or inhibition. A held Input
-  report, reset or bus clear on one channel MUST NOT delay another
+  report or reset on one channel MUST NOT delay another
   channel's bus execution or result-ready time.
 * The interrupt IN endpoint is shared, so delivery of a ready result
   depends on host polling. Arbitrate ready Input reports fairly, for
@@ -376,30 +261,24 @@ defines what each counter means; this section adds how to keep them.
   critical section or sequence lock that protects `controller_state` and
   `reset_epoch`, so that no counter is read half-updated and the counters, state and
   epoch come from one instant.
-* Count discards by the dispatcher in `discarded`, and those made by the
-  endpoint or driver on behalf of a channel reset where the firmware can
-  observe them.
-* On fault and reset paths, counting is
+* `transactions` and `faults` are
   [best-effort](openhidbus-protocol.md#channel-diagnostics): skip an
-  update rather than take a lock, wait or extend cleanup for it. The
-  normal path, from acceptance to a generated response, MUST count
-  exactly.
+  update rather than take a lock, wait or extend cleanup for it.
 
 ## Device conformance
 
 Device vectors use the naming rule in
-[Conformance coverage](openhidbus-protocol.md#conformance-coverage). Wire behaviour is tested
+[OHBP conformance](openhidbus-conformance.md). Wire behaviour is tested
 with fakes; electrical rules additionally need captured pin traces, which
 are separate evidence and never substitute for vectors.
 
 | Prefix | Rule source | Minimum coverage |
 | --- | --- | --- |
-| `DEV-I2C-ACQ` | [Acquiring the bus](#acquiring-the-bus), [monitored acquisition](#monitored-multi-master-acquisition-optional) | Guard interval, a low line, peer START and an interrupted qualification each return BUS_BUSY with no START |
+| `DEV-I2C-ACQ` | [Acquiring the bus](#acquiring-the-bus) | Guard interval, a low line and an interrupted qualification each return BUS_BUSY with no START; `topology` 0 returns UNSUPPORTED with no START |
 | `DEV-I2C-STR` | [Clock-stretch timing](#clock-stretch-timing) | Stretch of exactly `stretch_ms` completes; stretch beyond `stretch_ms + 1 + stretch_ms / 8` returns BUS_TIMEOUT; adapter-driven low time not counted; abort cutoff before expiry, including a stretch shorter than `stretch_ms` ended by the cutoff with BUS_TIMEOUT |
 | `DEV-I2C-ERR` | [Bus errors](#bus-errors) | Each row with its status, progress counts and STOP behaviour |
-| `DEV-I2C-CLR` | [Bus clearing](#bus-clearing) | Every expected trace row, with edges, epoch increment, resulting state and no sibling effect; no falling SDA edge while SCL is high |
 | `DEV-SPI-MODE` | [Exchange](#exchange) | Pin traces for consecutive exchanges switching CPOL 0→1 and 1→0: every select inactive while settings change, SCK at the new idle level before select assertion, and exactly `8*n` clock cycles |
 | `DEV-SPI-ABT` | [SPI abort sequence](#spi-abort-sequence) | Every trace row for CPOL 0 and 1, at the abort cutoff and in a reset |
-| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; joined resets; no clear restarted; repeated `reset` 1 writes do not delay bus work |
+| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; a joining reset neither restarting nor extending cleanup; repeated reset writes do not delay bus work |
 | `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes |
 | `DEV-DIAG` | [Diagnostic counters](#diagnostic-counters) | No torn or mutually inconsistent counters in INFO read concurrently with maximum-rate transfers on every channel; result-ready times unchanged with counting active; reset and fault cleanup times unchanged by counting |

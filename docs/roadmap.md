@@ -24,5 +24,5 @@ The current baseline is a written proposal, seed fixtures with a
    baseline and alternate report sizes on the target host matrix.
 6. **Review for a candidate revision.** Publish reproducible results,
    outstanding limitations and migration notes. Resolve or explicitly
-   defer the [open questions](../spec/openhidbus-protocol.md#open-design-questions)
+   defer the [open questions](open-questions.md)
    before declaring a stable release. No automatic release promotion.

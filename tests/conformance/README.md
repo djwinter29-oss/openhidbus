@@ -13,6 +13,11 @@ real firmware. All language implementations must pass the same golden
 corpus for the roles they implement. Independently review expected bytes;
 do not regenerate expectations from the codec under test.
 
+The vectors and checks still use the layout before the 0.1 cut-back
+(`line_state`, I²C feature bits 3..4, `reset` 2, monitored `topology` 0 acquisition and seven counters; see
+[status](../../docs/status.md)). This plan describes the current draft;
+update the corpus before treating it as evidence.
+
 Fixture adapter: one OHBP HID interface with 64-byte reports. The Device
 Identity report (Feature `0x01`) reports a zero device identifier,
 firmware 1.2.3, two I²C and two SPI channels.
@@ -20,10 +25,10 @@ firmware 1.2.3, two I²C and two SPI channels.
 | Fixture | Reports | Starting INFO |
 | --- | --- | --- |
 | `i2c` | Feature `0x20`, data `0x21` | `i2c-info`: write-read only, 32/32 bytes, 1000 ms, 100 kHz, `std_clocks` 100 kHz, single master, no stretch limit |
-| `i2c1` | Feature `0x22`, data `0x23` | `i2c1-info`: adds ten-bit and probe; starts at 400 kHz; `std_clocks` 100 and 400 kHz; `stretch_ms` 25; [bus clear](../../spec/openhidbus-device.md#bus-clearing) (feature bit 4) |
+| `i2c1` | Feature `0x22`, data `0x23` | `i2c1-info`: adds ten-bit and probe; starts at 400 kHz; `std_clocks` 100 and 400 kHz; `stretch_ms` 25 |
 
 Both I²C fixtures accept only their `std_clocks` rates and start with
-`reset_epoch` 0 and `line_state` `83` (both lines high). A case with `info` starts from that INFO instead, for
+`reset_epoch` 0. A case with `info` starts from that INFO instead, for
 example `i2c-inhibited-request` from `i2c-info-inhibited`.
 
 | Fixture | Reports | Starting INFO |
@@ -85,7 +90,7 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Receive DUPLICATE for a request the host did not knowingly repeat | Completion is uncertain; quarantine the channel and report it, never resend automatically |
 | On `spi1`, write `spi1-clock-ceiling-1500` | Accepted; INFO shows `spi1-info-after-set` (ceiling 1500, `actual_hz` 1000000) |
 | On `spi1`, write 999 kHz; on `spi` with `operation_ms` 1, write 500 kHz; write any clock while resetting or inhibited | Stall (no producible rate, execution budget, not Idle); clock and `actual_hz` unchanged |
-| Write `spi-reset-value-two` | Stall: bus clear is I²C only |
+| Write `reset` 2 on any channel | Stall: 0.1 defines only `reset` 1; no reset and no bus traffic |
 | Reset `spi1` while an exchange holds select 1 asserted | Clocking stops and the select is deasserted before the new epoch; no Input for the aborted exchange |
 | Run `spi1-partial-timeout`, `spi1-bus-error-unknown-progress` and `spi-unsafe-cleanup` | Progress 1 or `0xffff` with no data returned; INTERNAL with count 0 leaves INFO state 1 until a reset succeeds |
 | Deliver an SPI response with status `07`, `10`, `11` or `12`, changed `flags` or `cs`, or count other than requested on OK | Host treats it as a protocol error |
@@ -102,8 +107,7 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Controller reports a NACK without phase or write progress (`i2c-unclassified-nack`) | BUS_ERROR, `0xffff` sent and zero received on a write; no retry |
 | Run `i2c1-stretch-limit` with SCL held 30 ms | BUS_TIMEOUT before `operation_ms`: `stretch_ms` 25 plus the 4 ms tolerance is exceeded. A 25 ms low period must not abort |
 | Submit `i2c-short-report` and `i2c-long-report` | Both are discarded with no response and no ID record; the next 64-byte request with the same ID succeeds |
-| Hold SDA low on `i2c1` (`line_state` `82`), submit a write, reset, then write `i2c1-bus-clear` | BUS_BUSY without START; a `reset` 1 leaves `82`; the bus clear sends at most nine SCL pulses and a STOP, then INFO shows `83`. A target needing more pulses stays `82` |
-| Write `i2c-bus-clear-unadvertised` or `i2c-bus-clear-shared` | Stall with no reset and no bus traffic |
+| Hold SDA low on `i2c1`, submit a write, reset, then submit it again | BUS_BUSY without START both times; the reset issues no SCL pulses |
 | Leave the response to `i2c-write` unread in the OS buffer, reset, then send the next request | The host drains the queued report after the new epoch; even undrained, its ID cannot match because the host continued its sequence |
 | Run `i2c1-stretch-within-limit` | A 25 ms stretch (equal to `stretch_ms`) is not aborted and returns OK |
 | Reset twice with cleanup still failing | The host reports the channel inhibited after the second state 1 and sends no further reset without explicit user action |
@@ -111,11 +115,9 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Submit malformed or invalid data while the controller is inhibited | Return MALFORMED or the validation error before CONTROLLER_INHIBITED |
 | Reset while inhibited with cleanup still failing, then after cleanup succeeds | First reset completes with state 1 and no bus call; a later reset with state 0 resumes the channel; local cleanup alone does not |
 | Unplug/replug with failed then successful controller initialization | Valid INFO reports state 1 until safe initialization; only then 0. Reacquire ownership and rediscover after each reconnect |
-| Submit `i2c-shared-unmonitored` | BUS_BUSY without START; the host should have refused locally |
-| Power up `i2c-info-monitored`, or lose monitoring during a long high data bit | BUS_BUSY without START even after the guard; require STOP or documented all-master quiescence, not USB reset alone |
-| At 100 kHz with a 5 us fixture bus-free time on `i2c-info-monitored`, observe STOP at 0 and again at 55 us | Restart qualification; no START before 110 us. A competing START just before acquisition yields BUS_BUSY |
+| Submit `i2c-shared-unmonitored` (`topology` 0) | UNSUPPORTED without START; the host should have refused locally |
 | On `i2c-info`, lines high from 0 us | BUS_BUSY at 54 us, START at 55 us; after its own STOP, only the 5 us bus-free time |
-| Qualify a 1 kHz monitored channel after a witnessed all-master reset | Require the bus-free interval followed by a 1000 us guard |
+| Qualify a 1 kHz channel after a channel reset | Require the bus-free interval followed by a 1000 us guard |
 | Lose arbitration during addressing, after one ACKed write byte (`i2c-arbitration-lost`) or after one received byte | ARBITRATION_LOST with confirmed counts or `0xffff` for an unknown used direction; never issue STOP |
 | Run `i2c-stop-timeout` and `i2c-stop-unsafe-cleanup` | ACKed data is not success without STOP; safe cleanup yields BUS_TIMEOUT with three sent bytes; unsafe cleanup yields INTERNAL and inhibits transfers |
 | STOP fails for an unclassified controller error, or fails after an earlier NACK | With safe cleanup report BUS_ERROR for the STOP failure or retain the earlier NACK; unsafe cleanup takes precedence as INTERNAL |
@@ -163,8 +165,7 @@ Measure recovery with pending Input and sibling traffic, not only an idle reset.
 On TinyUSB, verify whether an armed IN transfer can be withdrawn on reset.
 On each backend, verify that an Input report sent before the new epoch is
 already queued, and drainable, when the epoch is read.
-Check SCL-low timing against the `stretch_ms` tolerance and bus clear with
-a target held mid-byte.
+Check SCL-low timing against the `stretch_ms` tolerance.
 
 ### Evidence so far
 
