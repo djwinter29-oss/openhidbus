@@ -20,7 +20,7 @@ firmware 1.2.3, two I²C and two SPI channels.
 | Fixture | Reports | Starting INFO |
 | --- | --- | --- |
 | `i2c` | Feature `0x20`, data `0x21` | `i2c-info`: write-read only, 32/32 bytes, 1000 ms, 100 kHz, `std_clocks` 100 kHz, single master, no stretch limit |
-| `i2c1` | Feature `0x22`, data `0x23` | `i2c1-info`: adds ten-bit and probe; starts at 400 kHz; `std_clocks` 100 and 400 kHz; `stretch_ms` 25; [bus clear](../../spec/openhidbus-protocol.md#bus-clearing) (feature bit 4) |
+| `i2c1` | Feature `0x22`, data `0x23` | `i2c1-info`: adds ten-bit and probe; starts at 400 kHz; `std_clocks` 100 and 400 kHz; `stretch_ms` 25; [bus clear](../../spec/openhidbus-device.md#bus-clearing) (feature bit 4) |
 
 Both I²C fixtures accept only their `std_clocks` rates and start with
 `reset_epoch` 0 and `line_state` `83` (both lines high). A case with `info` starts from that INFO instead, for

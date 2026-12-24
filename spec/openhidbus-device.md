@@ -24,8 +24,11 @@ operating system; no section depends on a particular controller.
 3. [Safe resume](#safe-resume)
 4. [Channel reset execution](#channel-reset-execution)
 5. [Scheduling independent channels](#scheduling-independent-channels)
-6. [Shared I²C payload buffer (non-normative)](#shared-i²c-payload-buffer-non-normative)
+6. [Diagnostic counters](#diagnostic-counters)
 7. [Device conformance](#device-conformance)
+
+Informative implementation techniques, such as a shared I²C payload
+buffer, are in the [device implementation guide](../docs/device/implementation-guide.md).
 
 ## I²C bus behaviour
 
@@ -42,7 +45,7 @@ until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until
   [monitored acquisition](#monitored-multi-master-acquisition-optional),
   which requires feature bit 3. If bit 3 is absent, the host MUST refuse
   access locally and the adapter MUST reject an injected request with
-  BUS_BUSY without START.
+  UNSUPPORTED without START.
 * An exclusive HID open and a clock write do not establish physical bus
   ownership.
 
@@ -81,7 +84,7 @@ advertising bit 3 MUST apply this section whenever `topology` is 0.
 * Do not treat high lines alone as evidence of idle. Wait for an observed
   STOP, or for a documented system reset that the adapter observes while
   tracking and that quiesces every bus master before any can restart. USB
-  reconnect, local controller reset and a long high data bit are not such
+  reconnect, controller re-initialization and a long high data bit are not such
   evidence. A shared bus may require coordinated initialization.
 * After that evidence, qualify as for timed acquisition: bus-free
   interval plus guard. Every STOP during this initial qualification
@@ -229,9 +232,10 @@ increment with `controller_state` 0 shows only that the controller itself
 reset safely; `line_state` is sampled when INFO is read and is not a
 record of the clear. A skipped or failed clear can therefore leave
 `controller_state` 0 while the physical bus remains unavailable and
-transfers return BUS_BUSY. The transfer
-[execution budget](openhidbus-protocol.md#execution-budget) alone does not guarantee that
-electrical recovery can finish before the reset deadline.
+transfers return BUS_BUSY. The reset deadline still holds: the device
+stops recovery early enough that reinitialization finishes within the
+[reset timing](openhidbus-protocol.md#channel-reset) bound, and a clear
+abandoned for lack of time is a normal outcome, not a reset failure.
 
 ## SPI exchange behaviour
 
@@ -239,10 +243,14 @@ electrical recovery can finish before the reset deadline.
 
 * Establish inactive select levels before enabling outputs at startup and
   after reset. Keep all selects inactive while configuring mode, order and
-  clock.
+  clock, and move SCK to the new CPOL idle level before asserting a
+  select, as required by [SPI wire settings](openhidbus-protocol.md#spi-wire-settings).
 * Assert only the requested select once, clock exactly `8*n` cycles full
-  duplex in byte order on success, then deassert. Return one byte per
-  transmitted byte.
+  duplex in byte order on success, then deassert. With TX clear,
+  transmit the request's fill byte for every clocked byte; with RX clear,
+  discard received bytes without storing them. Return one received byte
+  per clocked byte only when RX is set; see
+  [directions](openhidbus-protocol.md#spi-data-report).
 * Gaps between bytes are allowed. There is no guaranteed cadence and no
   select hold across requests.
 * On failure or abort, apply the [abort sequence](#spi-abort-sequence)
@@ -315,35 +323,29 @@ described in [controller state](openhidbus-protocol.md#controller-state).
 its epoch is published. This section explains how a device meets that
 contract.
 
-**Two independent tracks.** After acceptance, a reset makes progress on
-two tracks:
+**Bus work only.** After acceptance, a reset aborts, performs any
+permitted bus clear and reinitializes the controller, bounded as in
+[reset timing](openhidbus-protocol.md#channel-reset): `operation_ms` from
+the first accepted reset write, extended only by a joining `reset` 2 that
+adds a bus clear. It never waits for USB. Publish the new `reset_epoch`
+as soon as that work finishes, in one atomic update with the resulting
+`controller_state`.
 
-* the **bus track**: abort, any permitted bus clear and controller
-  reinitialization. It is bounded by `operation_ms` from the latest
-  accepted reset write and never waits for USB;
-* the **report track**: withdrawal of old Input reports and, where an
-  old report is already irrevocably armed on the IN endpoint, waiting for
-  the host to collect it. Its duration depends on host polling.
+**Old Input reports.** Withdraw this channel's queued Input reports
+where the USB stack allows it, and arm no new one for work accepted
+before the reset. A report already armed on the IN endpoint that cannot
+be withdrawn is simply left to be delivered: the host discards it by its
+`id`. Never delay publication, or another channel, to wait for it.
 
-Run the bus track immediately, even while an old Input report is held.
-Publish the new `reset_epoch` only when both tracks have finished, in one
-atomic update with the resulting `controller_state`.
-
-**Avoiding irrevocable reports.** Prefer USB stacks and buffering that
-let an armed Input report be withdrawn. Where withdrawal is impossible,
-keep at most one Input report armed on the IN endpoint at a time, so a
-reset waits for at most one old report.
-
-**Expected trace.** Channel A has an old response irrevocably armed when
-the host stops polling IN; the host then resets A while sibling B
-executes a transfer:
+**Expected trace.** Channel A has an old response armed on the IN
+endpoint when the host stops polling; the host then resets A while
+sibling B executes a transfer:
 
 | Time | Channel A | Channel B |
 | --- | --- | --- |
 | Reset accepted | State 2 published; Output reports discarded | Unaffected; continues executing |
-| Within `operation_ms` | Abort and reinitialization finish; epoch not yet published | Bus work finishes and the result is ready within its own `operation_ms` |
-| Host still not polling | Old report still held; state 2, old epoch | Result waits behind A's armed report |
-| Host resumes polling | Old report delivered and discarded by the host; then epoch and state published atomically | Result delivered without starvation |
+| Within `operation_ms` | Abort and reinitialization finish; epoch and state published atomically | Bus work finishes and the result is ready within its own `operation_ms` |
+| Host resumes polling | Old report delivered and discarded by the host as stale | Result delivered without starvation |
 
 ## Scheduling independent channels
 
@@ -359,30 +361,29 @@ states what the device guarantees; this section adds how to schedule it.
   example round-robin by channel, so that once polling resumes every
   ready report is transmitted after a bounded number of other reports.
 
-## Shared I²C payload buffer (non-normative)
+## Diagnostic counters
 
-Each independent channel can reuse one `max(max_write, max_read)` byte
-buffer for both phases (54 bytes at the baseline report size). Keep the
-request fields and progress counters separate from the payload.
+[Channel diagnostics](openhidbus-protocol.md#channel-diagnostics)
+defines what each counter means; this section adds how to keep them.
 
-1. Start each transfer with zero valid receive bytes. A write-only
-   transfer returns no data, not a buffer of zeros or an echo of the write
-   data.
-2. Before a read, clear the entire receive area (`max_read` bytes) to
-   zero. For write-read, wait until the write succeeds and the controller
-   and DMA have released the write data, then clear before reception
-   starts, without inserting a STOP. This requires a controller and driver
-   that permit the work between phases without violating bus timing or
-   stretching beyond an applicable limit. Use separate storage if they
-   cannot.
-3. Fill the buffer from offset zero with actual bus data. Only a
-   successful read of all `r` bytes makes them available as response data.
-   Never use initialization zeros to complete a short read. Retain the
-   result until the transport no longer needs it.
-
-Use one write-read for a register read rather than separate transfers.
-Measure buffer clearing and repeated-START timing on controllers that
-share storage; these are measurement targets, not performance claims.
+* Keep the counters in RAM per channel and never write them to flash.
+  Update them outside timing-critical bus paths, for example when the
+  dispatcher classifies a report and when it prepares a result; counting
+  MUST NOT delay bus execution or result-ready time.
+* Feature reads may run in a USB interrupt while a channel updates its
+  counters from another context or core. Make each INFO snapshot
+  untorn, for example by updating and copying under the same short
+  critical section or sequence lock that protects `controller_state` and
+  `reset_epoch`, so that no counter is read half-updated and the counters, state and
+  epoch come from one instant.
+* Count discards by the dispatcher in `discarded`, and those made by the
+  endpoint or driver on behalf of a channel reset where the firmware can
+  observe them.
+* On fault and reset paths, counting is
+  [best-effort](openhidbus-protocol.md#channel-diagnostics): skip an
+  update rather than take a lock, wait or extend cleanup for it. The
+  normal path, from acceptance to a generated response, MUST count
+  exactly.
 
 ## Device conformance
 
@@ -394,9 +395,11 @@ are separate evidence and never substitute for vectors.
 | Prefix | Rule source | Minimum coverage |
 | --- | --- | --- |
 | `DEV-I2C-ACQ` | [Acquiring the bus](#acquiring-the-bus), [monitored acquisition](#monitored-multi-master-acquisition-optional) | Guard interval, a low line, peer START and an interrupted qualification each return BUS_BUSY with no START |
-| `DEV-I2C-STR` | [Clock-stretch timing](#clock-stretch-timing) | Stretch of exactly `stretch_ms` completes; stretch beyond `stretch_ms + 1 + stretch_ms / 8` returns BUS_TIMEOUT; adapter-driven low time not counted; abort cutoff before expiry |
+| `DEV-I2C-STR` | [Clock-stretch timing](#clock-stretch-timing) | Stretch of exactly `stretch_ms` completes; stretch beyond `stretch_ms + 1 + stretch_ms / 8` returns BUS_TIMEOUT; adapter-driven low time not counted; abort cutoff before expiry, including a stretch shorter than `stretch_ms` ended by the cutoff with BUS_TIMEOUT |
 | `DEV-I2C-ERR` | [Bus errors](#bus-errors) | Each row with its status, progress counts and STOP behaviour |
 | `DEV-I2C-CLR` | [Bus clearing](#bus-clearing) | Every expected trace row, with edges, epoch increment, resulting state and no sibling effect; no falling SDA edge while SCL is high |
+| `DEV-SPI-MODE` | [Exchange](#exchange) | Pin traces for consecutive exchanges switching CPOL 0→1 and 1→0: every select inactive while settings change, SCK at the new idle level before select assertion, and exactly `8*n` clock cycles |
 | `DEV-SPI-ABT` | [SPI abort sequence](#spi-abort-sequence) | Every trace row for CPOL 0 and 1, at the abort cutoff and in a reset |
-| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus track within `operation_ms` while an old report is held; one epoch increment published after retirement; joined resets; no clear restarted |
+| `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; joined resets; no clear restarted; repeated `reset` 1 writes do not delay bus work |
 | `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes |
+| `DEV-DIAG` | [Diagnostic counters](#diagnostic-counters) | No torn or mutually inconsistent counters in INFO read concurrently with maximum-rate transfers on every channel; result-ready times unchanged with counting active; reset and fault cleanup times unchanged by counting |

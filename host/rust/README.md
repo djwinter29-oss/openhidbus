@@ -9,7 +9,7 @@ No crates published here. Plan three boundaries around the [specification](../..
   ID, exclusive per-channel sessions and typed errors retaining peer details.
   Its primary host API is OpenHIDBus-native and uses typed I²C/SPI settings,
   mutable device handles and `Result`; see the
-  [API profile](../../spec/host-api.md).
+  [API mapping](../../docs/host/api-mapping.md).
 * An embedded dispatcher using the same codec with abstract bus drivers,
   independent of the C reference board.
 

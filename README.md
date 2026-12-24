@@ -39,9 +39,11 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [spec/](spec/openhidbus-protocol.md) | [Protocol and section ownership](spec/openhidbus-protocol.md#specification-and-ownership), [bus addressing](spec/openhidbus-protocol.md#addressing-a-bus) and [wire examples](spec/openhidbus-protocol.md#wire-examples) |
+| [spec/](spec/openhidbus-protocol.md) | Normative contract: the [protocol and section ownership](spec/openhidbus-protocol.md#specification-and-ownership), the [host reference](spec/openhidbus-host.md) and the [device reference](spec/openhidbus-device.md) |
+| [Wire examples](docs/wire-examples.md) | Informative byte-level discovery, I²C and SPI exchanges |
+| [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
 | [Project status](docs/status.md) | Implementation maturity and version/release policy |
-| [Host API profile](spec/host-api.md) | Planned Python compatibility facades, .NET mapping and Rust-native API |
+| [Host API mapping](docs/host/api-mapping.md) | Planned Python compatibility facades, .NET mapping and Rust-native API (informative) |
 | [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
 | [docs/](docs/architecture.md) | Layer boundaries, design trade-offs and [roadmap](docs/roadmap.md) |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |

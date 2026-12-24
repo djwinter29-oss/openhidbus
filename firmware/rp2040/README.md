@@ -45,9 +45,9 @@ sending any queued Input before publishing the new `reset_epoch`. Do not
 block in the USB callback, reset other controllers or issue bus clocks
 other than the abort STOP and a requested bus clear. Perform a bus clear
 with the controller released, pulsing SCL as an open-drain GPIO.
-Map controller failures using the [I²C bus rules](../../spec/openhidbus-protocol.md#i²c-bus-rules).
+Map controller failures using the [I²C bus behaviour](../../spec/openhidbus-device.md#i²c-bus-behaviour).
 Preserve unknown progress when the driver cannot reliably report it.
-Use the [shared I²C payload buffer lifecycle](../../spec/openhidbus-protocol.md#shared-i²c-payload-buffer-non-normative)
+Use the [shared I²C payload buffer lifecycle](../../docs/device/implementation-guide.md#shared-i²c-payload-buffer)
 per channel where the controller permits it. Verify with nonzero write data
 and a simulated short read that neither stale bytes nor zero fill escape
 as a successful response.
