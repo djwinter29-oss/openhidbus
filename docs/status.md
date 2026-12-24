@@ -103,8 +103,8 @@ incompatibly at `(0,0)`. SPI channel `i` now has an INFO Feature report
 `0x20 + 2i` and a flat data report `0x21 + 2i` (formerly `0x30 + i`), with
 no fragmentation, fragment gap, speed index or SPI INFO command: the
 retired `0x01` returns UNKNOWN_COMMAND and `0x09` (FRAGMENT_TIMEOUT) is
-unassigned. The SPI clock is a per-channel ceiling in kHz with the
-produced `actual_hz` reported; the channel reset, `reset_epoch`,
+unassigned. The SPI clock is a per-channel ceiling with the
+committed rate reported; the channel reset, `reset_epoch`,
 `controller_state`, CONTROLLER_INHIBITED and the recovery limits now apply
 to both families, replacing the SPI handoff exception. Hosts start each
 session at an unpredictable nonzero transaction ID and reset and drain at
@@ -145,6 +145,67 @@ These features are listed as [open questions](open-questions.md). The
 C# codec (`I2cInfo`), the shared vectors and their Python checks still
 implement the earlier layout and must be updated before they count as
 evidence for this draft.
+
+A following review made `topology` 0 reserved: a 0.1 device never
+exposes a shared or unknown I²C bus as a channel, and hosts reject INFO
+with any `topology` other than 1. `faults` now counts only executed
+requests, so it never exceeds `transactions`, and the INFO extension
+policy, renamed the layout extension policy, also covers the Device
+Identity reserved bytes. These are `(0,0)` draft changes.
+
+The next review closed transport gaps at `(0,0)`: Output reports with an
+ID of no advertised data report are discarded, other HID class requests
+never change OHBP state, USB suspend preserves channel state, and low
+speed is excluded. A request's ID is recorded as last completed when its
+response is armed. Fixtures and code do not yet cover these rules.
+
+A further `(0,0)` change binds transaction IDs to the channel epoch:
+`id` byte 0 is a nonzero `seq` and byte 1 must equal `reset_epoch`,
+otherwise the device returns the new status `0x02` STALE_EPOCH. Hosts
+restart `seq` at 1 after each confirmed reset instead of continuing an
+unpredictable 16-bit sequence, so stale reports are rejected
+deterministically. The SPI request payload is now defined by TX alone:
+`count` bytes with TX set, otherwise exactly one fill byte, so padding
+is checked even for invalid directions. Request-processing steps shift by
+one. The wire examples, the shared data-report vectors, the Python
+models and the C# codec (`I2cTransfer`, `SpiExchange`, `TransactionId`)
+implement the new IDs, STALE_EPOCH, the commands `0x20`/`0x40` and the
+SPI directions and payload. Their INFO handling still lags as described
+above.
+
+USB lifecycle events are now separated at `(0,0)`. On a USB reset or
+`SET_CONFIGURATION`, the device aborts safely as soon as it sees the
+event. After power loss it has no obligations until power returns. A
+self-powered detach follows the reset rules if VBUS is sensed and the
+suspend rules otherwise. Hosts report a removal as a disconnect with
+target state unknown, and confirm an arriving adapter before reapplying
+its settings. No code or fixtures depend on this change.
+
+A data report larger than `wMaxPacketSize` is one USB transfer in
+several packets at `(0,0)`. Packetization is left to USB and the HID
+class; OHBP defines no packet rules, and the device acts only on a
+complete report. How firmware handles multi-packet transfers, including
+a zero-length packet when `R` is a multiple of the packet size, is
+implementation-defined. The baseline stays one 64-byte packet.
+Host-backend support for reports larger than a packet is unverified.
+
+The SPI clock no longer has a protocol ceiling at `(0,0)`. The 16-bit
+kHz `clock_khz` (SPI INFO bytes 8..9, now reserved) and `actual_hz` are
+replaced by one 32-bit `clock_hz` at bytes 12..15. It is written as a
+ceiling in Hz and read back as the committed rate. `min_hz` now includes
+the execution budget, so the only rejected ceilings are zero and those
+below `min_hz`. The SPI vectors, the Python model and the C# `SpiInfo`
+follow this change; their handling of `min_hz` and `max_hz` still lags.
+
+SPI INFO bytes 8..9 are now permanently unassigned, so the I²C
+`clock_khz` offset never takes a second meaning. Requests that return
+STALE_EPOCH or DUPLICATE also become the last completed ID, as the rule
+"whatever its status" already implied. Neither change alters an existing
+encoding.
+
+The single-collection report descriptor has not been tested on Windows
+HID, Linux hidraw or macOS IOHIDManager. Freezing 0.1 waits on that
+check; see [open questions](open-questions.md).
 
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor

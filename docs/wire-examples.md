@@ -55,34 +55,35 @@ poll INFO until the reset completes:
 
 ```text
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 64 00 00 00 02 01 + 49 zeros
+20 02 00 20 00 20 00 e8 03 00 00 00 00 a0 86 01 00 02 01 + 45 zeros
 SET_REPORT Feature 20:
 20 00 00 00 00 00 00 00 00 00 00 01 + 52 zeros
 GET_REPORT Feature 20:
-20 02 02 20 00 20 00 e8 03 64 00 00 00 02 01 + 49 zeros
+20 02 02 20 00 20 00 e8 03 00 00 00 00 a0 86 01 00 02 01 + 45 zeros
 GET_REPORT Feature 20:
-20 02 00 20 00 20 00 e8 03 64 00 00 01 02 01 + 18 zeros + 01 + 30 zeros
+20 02 00 20 00 20 00 e8 03 00 00 00 01 a0 86 01 00 02 01 + 45 zeros
 ```
 
 After the report ID `20`, the data bytes describe a channel supporting
 write-read and 32 bytes in each direction, with a one-second
-`operation_ms` (`e8 03`). `clock_khz` at offsets 8–9 gives the current
-100 kHz setting (`64 00`). `std_clocks` `02` guarantees 100 kHz,
+`operation_ms` (`e8 03`). Bytes 8–9 are reserved; `clock_hz` at offsets
+12–15 gives the current 100 kHz setting (`a0 86 01 00`, 100,000 Hz).
+`std_clocks` `02` guarantees 100 kHz,
 `topology` `01` is a single-master configuration, and `stretch_ms` is zero. The
 second read shows the reset in progress (`controller_state` 2); the third
 shows state 0 and `reset_epoch` changed from 0 to 1, so the reset is
-complete; the [`resets` counter](../spec/openhidbus-protocol.md#channel-diagnostics) at offset 32 is
-also 1, and every other counter is still zero. No clock write is needed.
+complete. The [diagnostic counters](../spec/openhidbus-protocol.md#channel-diagnostics)
+are still zero. No clock write is needed.
 
-Transaction IDs in these examples are illustrative; a host chooses them
-as described in
+Each transaction ID is `seq` then `epoch`, as described in
 [choosing transaction IDs](../spec/openhidbus-host.md#choosing-transaction-ids).
-Transaction `0x1234` writes one register byte, issues a repeated START
-and reads two bytes without releasing the bus:
+After the reset the confirmed epoch is 1, so the first transaction is
+`seq` 1, epoch 1 (`01 01`). It writes one register byte, issues a
+repeated START and reads two bytes without releasing the bus:
 
 ```text
-OUT 21 | 34 12 20 50 00 01 00 02 00 | 10 + 53 zeros
-IN  21 | 34 12 00 50 00 01 00 02 00 | ab cd + 52 zeros
+OUT 21 | 01 01 20 50 00 01 00 02 00 | 10 + 53 zeros
+IN  21 | 01 01 00 50 00 01 00 02 00 | ab cd + 52 zeros
 ```
 
 The controller sends `a0 10` on the bus (address `0x50` with R/W 0, then
@@ -92,14 +93,14 @@ R/W 1. The response echoes the ID and address, carries status `00` in the
 
 ## Selecting an I²C clock
 
-To run I²C 0 at 400 kHz, write `clock_khz` and read INFO back. The
+To run I²C 0 at 400 kHz, write `clock_hz` 400,000 and read INFO back. The
 device commits the exact rate or stalls the write; either way, read
 back to confirm:
 
 ```text
 SET_REPORT Feature 20:
-20 00 00 00 00 00 00 00 00 90 01 + 53 zeros
-GET_REPORT Feature 20: clock_khz at offset 8 reads 90 01
+20 00 00 00 00 00 00 00 00 00 00 00 00 80 1a 06 00 + 47 zeros
+GET_REPORT Feature 20: clock_hz at offset 12 reads 80 1a 06 00
 ```
 
 ## Discover SPI 1
@@ -109,15 +110,15 @@ generated.
 
 ```text
 GET_REPORT Feature 42:
-42 f1 00 20 00 02 02 e8 03 d0 07 00 00 80 84 1e 00 20 a1 07 00 00 12 7a 00 + 39 zeros
+42 f1 00 20 00 02 02 e8 03 00 00 00 00 80 84 1e 00 20 a1 07 00 00 12 7a 00 + 39 zeros
 ```
 
 * `features` `f1`: LSB first is available and modes 0 to 3 are
   advertised.
 * `controller_state` `00`, `max_exchange` 32 (`20 00`), two selects
   (`02`), and `cs_high` `02`: CS 0 is active-low and CS 1 active-high.
-* `operation_ms` 1000 (`e8 03`), `clock_khz` 2000 (`d0 07`),
-  `reset_epoch` 0, `actual_hz` 2,000,000 (`80 84 1e 00`), `min_hz`
+* `operation_ms` 1000 (`e8 03`), reserved bytes 8..9, `reset` and
+  `reset_epoch` 0, `clock_hz` 2,000,000 (`80 84 1e 00`), `min_hz`
   500,000 (`20 a1 07 00`) and `max_hz` 8,000,000 (`00 12 7a 00`).
 
 Reset the channel as for I²C, by writing Feature `42` with `reset` 1 and
@@ -131,37 +132,38 @@ On a controller that can produce 1 MHz and 2 MHz the device commits
 
 ```text
 SET_REPORT Feature 42:
-42 00 00 00 00 00 00 00 00 dc 05 + 53 zeros
+42 00 00 00 00 00 00 00 00 00 00 00 00 60 e3 16 00 + 47 zeros
 GET_REPORT Feature 42:
-42 f1 00 20 00 02 02 e8 03 dc 05 00 01 40 42 0f 00 20 a1 07 00 00 12 7a 00 + 8 zeros + 01 + 30 zeros
+42 f1 00 20 00 02 02 e8 03 00 00 00 01 40 42 0f 00 20 a1 07 00 00 12 7a 00 + 39 zeros
 ```
 
-The read-back shows `clock_khz` 1500 (`dc 05`) and `actual_hz` 1,000,000
-(`40 42 0f 00`). `reset_epoch` and `resets` are 1 because the channel was
+The write carries `clock_hz` 1,500,000 (`60 e3 16 00`); the read-back
+shows the committed `clock_hz` 1,000,000 (`40 42 0f 00`). `reset_epoch` is 1 because the channel was
 reset after discovery.
 
 ## Exchange two bytes on SPI 1, CS 1
 
-Use transaction ID 2, flags `3f` (mode 3, LSB first, active-high, TX and
+The reset confirmed epoch 1, so use `seq` 1, epoch 1 (`01 01`), flags `3f` (mode 3, LSB first, active-high, TX and
 RX), CS 1 and two data bytes. The response echoes `flags` and `cs` and
 contains `00 ef` in receive order.
 
 ```text
-OUT 43 | 02 00 40 3f 01 02 00 | 9f 00 + 54 zeros
-IN  43 | 02 00 00 3f 01 02 00 | 00 ef + 54 zeros
+OUT 43 | 01 01 40 3f 01 02 00 | 9f 00 + 54 zeros
+IN  43 | 01 01 00 3f 01 02 00 | 00 ef + 54 zeros
 ```
 
 To use CS 0 instead, keep report `0x43` and change `cs` and the expected
 polarity bit: CS 0 is active-low, so flags become `37`.
 
-A write-only exchange (flags `1f`, TX only) sends one byte `06`; the OK
-response repeats the count and carries no data. A read-only exchange
-(flags `2f`, RX only) clocks two bytes, transmitting the fill byte `ff`
-for each, and returns `12 34`:
+A write-only exchange (`seq` 2, flags `1f`, TX only) sends one byte
+`06`; the OK response repeats the count and carries no data. A read-only
+exchange (`seq` 3, flags `2f`, RX only) carries exactly one fill byte,
+`ff`, transmits it for each of the two clocked bytes, and returns
+`12 34`; every byte after the fill byte is zero padding:
 
 ```text
-OUT 43 | 03 00 40 1f 01 01 00 | 06 + 55 zeros
-IN  43 | 03 00 00 1f 01 01 00 | + 56 zeros
-OUT 43 | 04 00 40 2f 01 02 00 | ff + 55 zeros
-IN  43 | 04 00 00 2f 01 02 00 | 12 34 + 54 zeros
+OUT 43 | 02 01 40 1f 01 01 00 | 06 + 55 zeros
+IN  43 | 02 01 00 1f 01 01 00 | + 56 zeros
+OUT 43 | 03 01 40 2f 01 02 00 | ff + 55 zeros
+IN  43 | 03 01 00 2f 01 02 00 | 12 34 + 54 zeros
 ```

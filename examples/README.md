@@ -19,7 +19,7 @@ resetting the channel and checking the `i2c-info` Feature report, one
 64-byte Output report `0x21` carries the whole request:
 
 ```text
-21 | 34 12 | 15 | 50 00   | 01 00 | 02 00 | 10 + 53 zeros
+21 | 01 01 | 20 | 50 00   | 01 00 | 02 00 | 10 + 53 zeros
 ID | id    | cmd| address | write | read  | register
 ```
 
@@ -37,15 +37,16 @@ the `cmd` byte, repeats both counts and returns `ab cd`.
 
 In `spi_cases` `spi-two-bytes`, after resetting the channel and checking
 the `spi-info` Feature report `0x40`, one Output report `0x41` carries the
-exchange at the channel's current clock (`actual_hz` 1000000):
+exchange at the channel's current clock (`clock_hz` 1000000):
 
 ```text
-41 | 01 00 | 20 | 00    | 00 | 02 00 | 9f 00 + 55 zeros
+41 | 01 01 | 40 | 30    | 00 | 02 00 | 9f 00 + 54 zeros
 ID | id    | cmd| flags | cs | count | transmitted bytes
 ```
 
-`flags` `00` requests mode 0, MSB first and an active-low select, which
-must match what INFO advertises. `02 00` counts bytes, not bits. Select 0
+`flags` `30` requests mode 0, MSB first, an active-low select, which
+must match what INFO advertises, and both TX and RX. The `id` `01 01`
+is `seq` 1 in epoch 1, the epoch confirmed by the reset. `02 00` counts bytes, not bits. Select 0
 stays asserted for 16 clocks as the host sends `9f 00` and receives
 `00 ef`. Input report `0x41` echoes the ID, `flags` and `cs`, carries
 status `00` and count 2, and returns `00 ef`; both received bytes belong to

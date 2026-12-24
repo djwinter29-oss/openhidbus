@@ -37,6 +37,8 @@ Every library implements the required host behaviour unchanged. In API terms it:
   sibling sessions;
 * treats a DUPLICATE it did not knowingly cause as uncertain completion,
   never a cue to resend;
+* reports STALE_EPOCH as an ownership error and resets before the next
+  request, without resubmitting;
 * reports the [recovery limits](../../spec/openhidbus-host.md#recovery-limits) conditions as distinct
   errors and never resets the USB device automatically.
 
@@ -80,8 +82,8 @@ in the tested support matrix.
 
 All handles on a channel share one session, lock and verified clock
 cache, as [host clock configuration](../../spec/openhidbus-host.md#host-clock-configuration)
-requires. Convert Hz to whole kHz exactly; a frequency that is not a
-whole number of kHz fails locally. Write the clock only when the cached
+requires. Write the requested frequency in Hz exactly; a frequency above
+1 MHz fails locally. Write the clock only when the cached
 value differs. Reject
 empty reads, writes and empty phases of combined APIs locally rather than
 turning them into probes or different transactions. Only an explicit probe
@@ -218,8 +220,8 @@ The application selects a `DeviceInfo` from discovery through its own
 configuration or user choice; the library MUST NOT silently choose an
 arbitrary interface. A `DeviceInfo` identifies one channel of an adapter;
 multiple entries may share one adapter identifier and one HID interface.
-Independent channels may run bus operations concurrently. `speed_hz` MUST
-be a whole number of kHz and is written exactly as the I²C clock; a
+Independent channels may run bus operations concurrently. `speed_hz` is
+written exactly as the I²C clock; a
 stalled write or mismatched read-back is an error, never rounded.
 Address variants validate against the advertised address modes. `write_read`
 maps to one atomic OHBP combined transfer. Errors MUST distinguish local
@@ -252,9 +254,10 @@ eight-bit words, and advertised bit order and fixed chip-select polarity.
 `cshigh` must match the selected line's advertised polarity; it cannot
 reconfigure the line. `max_speed_hz` maps to the channel's
 [clock ceiling](../../spec/openhidbus-protocol.md#spi-channel-configuration): the
-facade writes `floor(max_speed_hz / 1000)` kHz, capped at 65535, so the
-clock never exceeds the request, and exposes the resulting `actual_hz`.
-Values below 1000 Hz, or a stalled write, MUST raise an error; the facade
+facade writes `max_speed_hz` as `clock_hz`, so the clock never exceeds
+the request, and exposes the committed `clock_hz`. A value above
+`2^32 - 1` is written as `2^32 - 1`. Zero, or a stalled write, MUST raise
+an error; the facade
 MUST NOT pick a faster rate. A nonzero per-transfer `speed_hz` is handled
 the same way before that exchange. `bits_per_word` other
 than 8 and settings such as `no_cs`, `threewire`, `loop`, `read0` and
@@ -314,7 +317,7 @@ Each call MUST preserve one select interval for the complete transfer.
 write-only exchange and `TransferFullDuplex` to a full-duplex one.
 Reject unequal read/write buffer lengths, unsupported widths and transfers over the adapter limit before bus
 activity. `ClockFrequency` is written as the channel's clock ceiling in
-whole kHz, rounded down; a rejected ceiling fails before bus activity, and
+Hz; a rejected ceiling fails before bus activity, and
 the produced rate is exposed through the OpenHIDBus-specific interface.
 
 Async APIs, discovery details and richer OHBP status/progress belong in
@@ -355,9 +358,8 @@ SpiDevice::read(&mut self, fill: u8, read: &mut [u8])
 `transfer` requires equal buffer lengths and maps to one `SPI_EXCHANGE`;
 `transfer_in_place` exchanges each byte in the same buffer. `write` and
 `read` map to write-only and read-only exchanges. Each keeps one
-select interval for that call. `speed_hz` is a ceiling written in whole
-kHz, rounded down, and the device's `actual_hz` is returned in device
-information. Modes, bit orders, polarity, and
+select interval for that call. `speed_hz` is a ceiling written in Hz,
+and the committed `clock_hz` is returned in device information. Modes, bit orders, polarity, and
 transfer lengths MUST be validated against discovered capabilities before
 submission. Unsupported delay or multi-operation sequences return an
 explicit error rather than being split or approximated.

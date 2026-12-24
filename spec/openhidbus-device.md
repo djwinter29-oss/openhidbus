@@ -25,6 +25,7 @@ operating system; no section depends on a particular controller.
 4. [Channel reset execution](#channel-reset-execution)
 5. [Scheduling independent channels](#scheduling-independent-channels)
 6. [Diagnostic counters](#diagnostic-counters)
+7. [Report transfers](#report-transfers)
 7. [Device conformance](#device-conformance)
 
 Informative implementation techniques, such as a shared I²C payload
@@ -38,15 +39,14 @@ until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until
 
 ### Acquiring the bus
 
-0.1 defines acquisition only for `topology` 1 (single master). On a
-`topology` 0 channel the adapter rejects every request with UNSUPPORTED
-without START. An exclusive HID open and a clock write do not establish
-physical bus ownership.
+Every 0.1 channel has `topology` 1 (single master); a shared or unknown
+bus is not exposed as a channel. An exclusive HID open and a clock write
+do not establish physical bus ownership.
 
 * At startup, after a channel reset or after the controller was disabled,
   require both lines continuously high for the applicable I²C bus-free
-  interval and then a guard of `max(50, ceil(1000 / clock_khz))`
-  microseconds, using integer ceiling and the committed `clock_khz`: at
+  interval and then a guard of `max(50, ceil(1000000 / clock_hz))`
+  microseconds, using integer ceiling and the committed `clock_hz`: at
   least 50 µs and one clock period. The guard keeps a line that was just
   released, or that rises slowly through the pull-up, from being taken as
   idle.
@@ -130,7 +130,7 @@ Apply this table to any timeout, failure or abort.
   select, as required by [SPI wire settings](openhidbus-protocol.md#spi-wire-settings).
 * Assert only the requested select once, clock exactly `8*n` cycles full
   duplex in byte order on success, then deassert. With TX clear,
-  transmit the request's fill byte for every clocked byte; with RX clear,
+  transmit the request's single fill byte for every clocked byte; with RX clear,
   discard received bytes without storing them. Return one received byte
   per clocked byte only when RX is set; see
   [directions](openhidbus-protocol.md#spi-data-report).
@@ -217,8 +217,8 @@ as soon as that work finishes, in one atomic update with the resulting
 **Old Input reports.** Withdraw this channel's queued Input reports
 where the USB stack allows it, and arm no new one for work accepted
 before the reset. A report already armed on the IN endpoint that cannot
-be withdrawn is simply left to be delivered: the host discards it by its
-`id`. Never delay publication, or another channel, to wait for it.
+be withdrawn is simply left to be delivered: the host discards it by the
+old `epoch` in its `id`. Never delay publication, or another channel, to wait for it.
 
 **Expected trace.** Channel A has an old response armed on the IN
 endpoint when the host stops reading Input reports; the host then resets
@@ -245,6 +245,18 @@ states what the device guarantees; this section adds how to schedule it.
   depends on host polling. Arbitrate ready Input reports fairly, for
   example round-robin by channel, so that once polling resumes every
   ready report is transmitted after a bounded number of other reports.
+* Sharing CPU, memory or DMA between channels is permitted if scheduling
+  meets every advertised deadline under concurrent load.
+* **Delivery before the next request.** Recognise delivery of a
+  channel's response before handling an Output report that the USB host
+  sent after receiving it. Where the USB stack can report a new OUT
+  transfer before the completion of an earlier IN transfer, first
+  process any pending IN completion for the channel, for example by
+  checking the IN endpoint status, and discard the report as arriving
+  during Respond only if the response is still undelivered.
+* The [abort cutoff](openhidbus-protocol.md#deadlines) is not a wire
+  field. Fixtures MUST exercise the `operation_ms` boundary rather than
+  assume a universal percentage or fixed reserve.
 
 ## Diagnostic counters
 
@@ -265,6 +277,15 @@ defines what each counter means; this section adds how to keep them.
   [best-effort](openhidbus-protocol.md#channel-diagnostics): skip an
   update rather than take a lock, wait or extend cleanup for it.
 
+## Report transfers
+
+A data report larger than `wMaxPacketSize` arrives in several packets,
+which the USB stack assembles; OHBP sees only the complete report.
+When choosing `R` above `wMaxPacketSize`, prefer a value that is not a
+multiple of it: the final short packet then ends each transfer, and the
+firmware needs no zero-length-packet handling. This is advice, not a
+wire rule.
+
 ## Device conformance
 
 Device vectors use the naming rule in
@@ -274,11 +295,11 @@ are separate evidence and never substitute for vectors.
 
 | Prefix | Rule source | Minimum coverage |
 | --- | --- | --- |
-| `DEV-I2C-ACQ` | [Acquiring the bus](#acquiring-the-bus) | Guard interval, a low line and an interrupted qualification each return BUS_BUSY with no START; `topology` 0 returns UNSUPPORTED with no START |
+| `DEV-I2C-ACQ` | [Acquiring the bus](#acquiring-the-bus) | Guard interval, a low line and an interrupted qualification each return BUS_BUSY with no START |
 | `DEV-I2C-STR` | [Clock-stretch timing](#clock-stretch-timing) | Stretch of exactly `stretch_ms` completes; stretch beyond `stretch_ms + 1 + stretch_ms / 8` returns BUS_TIMEOUT; adapter-driven low time not counted; abort cutoff before expiry, including a stretch shorter than `stretch_ms` ended by the cutoff with BUS_TIMEOUT |
 | `DEV-I2C-ERR` | [Bus errors](#bus-errors) | Each row with its status, progress counts and STOP behaviour |
 | `DEV-SPI-MODE` | [Exchange](#exchange) | Pin traces for consecutive exchanges switching CPOL 0→1 and 1→0: every select inactive while settings change, SCK at the new idle level before select assertion, and exactly `8*n` clock cycles |
 | `DEV-SPI-ABT` | [SPI abort sequence](#spi-abort-sequence) | Every trace row for CPOL 0 and 1, at the abort cutoff and in a reset |
 | `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; a joining reset neither restarting nor extending cleanup; repeated reset writes do not delay bus work |
-| `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes |
+| `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes; a request sent right after its predecessor's IN completion is never discarded, including when the OUT completion is reported first |
 | `DEV-DIAG` | [Diagnostic counters](#diagnostic-counters) | No torn or mutually inconsistent counters in INFO read concurrently with maximum-rate transfers on every channel; result-ready times unchanged with counting active; reset and fault cleanup times unchanged by counting |

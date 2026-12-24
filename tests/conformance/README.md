@@ -13,10 +13,14 @@ real firmware. All language implementations must pass the same golden
 corpus for the roles they implement. Independently review expected bytes;
 do not regenerate expectations from the codec under test.
 
-The vectors and checks still use the layout before the 0.1 cut-back
-(`line_state`, I²C feature bits 3..4, `reset` 2, monitored `topology` 0 acquisition and seven counters; see
+The data-report vectors and checks follow the current draft for
+transaction IDs (`seq` and `epoch`, STALE_EPOCH, `seq` wrap), the
+commands `0x20` and `0x40`, and SPI directions and payload. INFO,
+Feature writes and acquisition still use the layout before the 0.1
+cut-back (`line_state`, I²C feature bits 3..4, `reset` 2, monitored
+`topology` 0 acquisition and seven counters; see
 [status](../../docs/status.md)). This plan describes the current draft;
-update the corpus before treating it as evidence.
+update those parts of the corpus before treating them as evidence.
 
 Fixture adapter: one OHBP HID interface with 64-byte reports. The Device
 Identity report (Feature `0x01`) reports a zero device identifier,
@@ -33,8 +37,8 @@ example `i2c-inhibited-request` from `i2c-info-inhibited`.
 
 | Fixture | Reports | Starting INFO |
 | --- | --- | --- |
-| `spi` | Feature `0x40`, data `0x41` | `spi-info`: mode 0, MSB first, one active-low select, `max_exchange` 32, 1000 ms, ceiling 1000 kHz, `actual_hz` 1000000 |
-| `spi1` | Feature `0x42`, data `0x43` | `spi1-info`: all four modes, LSB first, two selects with select 1 active-high (`cs_high` `02`), `max_exchange` 32, 1000 ms, ceiling 2000 kHz, `actual_hz` 2000000 |
+| `spi` | Feature `0x40`, data `0x41` | `spi-info`: mode 0, MSB first, one active-low select, `max_exchange` 32, 1000 ms, `clock_hz` 1000000 |
+| `spi1` | Feature `0x42`, data `0x43` | `spi1-info`: all four modes, LSB first, two selects with select 1 active-high (`cs_high` `02`), `max_exchange` 32, 1000 ms, `clock_hz` 2000000 |
 
 Both SPI fixtures start with state 0 and `reset_epoch` 0. The test model
 lets `spi` produce 1000000 and 250000 Hz and `spi1` 2000000 and 1000000 Hz;
@@ -56,11 +60,11 @@ requests are decoder inputs, not requests a normal host should generate.
 | Discovery and evolution | Feature report ID, magic, version, 64-byte length and zero padding, channel counts, I²C INFO report-ID copy, INFO lengths, rates, polarity padding, unsupported versions and commands |
 | Encoding | Every command, endian-sensitive values, minimum, maximum and one past maximum |
 | Invalid input | Short headers, inconsistent counts, trailing bytes, reserved bits, overflow, invalid statuses and no dispatch |
-| Correlation | Zero, wrap, duplicate and mismatched IDs, unpredictable session-start IDs, stale replies, channel reset and contention |
+| Correlation | Zero `seq`, `seq` wrap, duplicate and mismatched IDs, stale and current epochs, stale replies, channel reset and contention |
 | Report length | Exact `R_out`, one byte short or long, padding, asymmetric sizes |
 | Multi-channel concurrency | Interleaved reports of different report IDs, same transaction ID on separate channels, independent deadlines and overlapping I²C/SPI bus-active intervals |
 | I²C | Address modes, repeated START without STOP, final NACK, address/data NACK, arbitration loss and stuck bus |
-| SPI | All modes, orders and polarities, byte pairing, single select interval, clock ceiling and `actual_hz`, deassertion on abort or reset, no I²C-only statuses |
+| SPI | All modes, orders and polarities, byte pairing, single select interval, clock ceiling and committed `clock_hz`, deassertion on abort or reset, no I²C-only statuses |
 | Recovery | Partial counts, unknown progress, deadline edges, disconnect after execution, no implicit retry |
 
 Include invalid responses and verify that hosts never expose partial data
@@ -83,20 +87,24 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Deliver a Feature read started before the reset, showing the old epoch and state 0 | Host keeps waiting; state 0 alone never ends recovery |
 | Leave `i2c-write` buffered in the OUT endpoint, then reset | The Output is discarded, never executed |
 | Send an Output report while the reset is in progress | Discarded without reply or ID record |
-| Arm the response to `i2c-write` on the IN endpoint so it cannot be withdrawn, then reset | Device withholds the new epoch until the host has read it; the host discards it; the next request continues the host's ID sequence and succeeds |
+| Arm the response to `i2c-write` on the IN endpoint so it cannot be withdrawn, then reset | Device withholds the new epoch until the host has read it; the host discards it by its old epoch; the next request uses the new epoch with `seq` 1 and succeeds |
 | Reset while `i2c-write` executes | Abort with STOP if still in control; no Input for that request; ID history empty; clock unchanged; sibling channels unaffected |
-| Complete `i2c-write` with ID 5, resubmit ID 5, then reset and submit ID 5 again | DUPLICATE with no bus call, then normal execution after the reset |
-| Hand a channel to a new owner (`i2c-duplicate-id`, `spi-duplicate-id` show the collision it prevents) | The new owner resets and drains before its first request, so the device holds no ID history; its first ID is unpredictable and nonzero |
+| Complete `i2c-write` with `seq` 5, resubmit the same `id`, reset, submit the old `id`, then `seq` 5 with the new epoch | DUPLICATE with no bus call; after the reset STALE_EPOCH with no bus call, then normal execution |
+| Hand a channel to a new owner (`i2c-duplicate-id`, `spi-duplicate-id` show the collision it prevents) | The new owner resets and drains before its first request, so the device holds no ID history; its first `id` carries the new epoch, so the previous owner's reports cannot match |
 | Receive DUPLICATE for a request the host did not knowingly repeat | Completion is uncertain; quarantine the channel and report it, never resend automatically |
-| On `spi1`, write `spi1-clock-ceiling-1500` | Accepted; INFO shows `spi1-info-after-set` (ceiling 1500, `actual_hz` 1000000) |
-| On `spi1`, write 999 kHz; on `spi` with `operation_ms` 1, write 500 kHz; write any clock while resetting or inhibited | Stall (no producible rate, execution budget, not Idle); clock and `actual_hz` unchanged |
+| On `spi1`, write `spi1-clock-ceiling-1500000`; on `spi`, write `spi-clock-ceiling-max` (`ff ff ff ff`) | Accepted; INFO shows `spi1-info-after-set` (`clock_hz` 1000000), and on `spi` its `max_hz` |
+| On `spi1`, write 999999 Hz; on `spi` with `operation_ms` 1, write 500000 Hz (below `min_hz`); write `spi-clock-in-khz-position`; write any clock while resetting or inhibited | Stall (below `min_hz`, reserved bytes, not Idle); `clock_hz` unchanged |
 | Write `reset` 2 on any channel | Stall: 0.1 defines only `reset` 1; no reset and no bus traffic |
 | Reset `spi1` while an exchange holds select 1 asserted | Clocking stops and the select is deasserted before the new epoch; no Input for the aborted exchange |
 | Run `spi1-partial-timeout`, `spi1-bus-error-unknown-progress` and `spi-unsafe-cleanup` | Progress 1 or `0xffff` with no data returned; INTERNAL with count 0 leaves INFO state 1 until a reset succeeds |
-| Deliver an SPI response with status `07`, `10`, `11` or `12`, changed `flags` or `cs`, or count other than requested on OK | Host treats it as a protocol error |
+| Deliver an SPI response with status `07`, `10`, `11` or `12`, changed `flags` or `cs`, or on OK a count other than requested, a body without RX, or bytes beyond `count` with RX | Host treats it as a protocol error |
+| Run `spi-write-only`, `spi-read-only`, `spi-read-only-zero-fill`, `spi-read-only-byte-after-fill`, `spi-read-only-count-above-data`, `spi-no-direction`, `spi-no-direction-padding-first` and `spi-read-only-zero-count` | The payload is `count` bytes with TX and one fill byte without it; padding is checked before directions and count; `count` without TX is bounded only by `max_exchange`; the OK body carries `count` bytes only with RX |
 | Send `i2c-zero-id` | No response and no bus call; the host sees a timeout |
+| Run `i2c-stale-epoch`, `i2c-stale-epoch-before-command`, `spi-stale-epoch`, `i2c-zero-seq-stale-epoch` and `spi-zero-seq-stale-epoch` | STALE_EPOCH before the command check with no bus call; `seq` zero is discarded whatever the epoch |
+| After a reset the host did not request, send the next request with the confirmed epoch | STALE_EPOCH; the host reports an ownership error, does not resubmit and resets before its next request, which uses the new epoch and `seq` 1 |
+| Deliver an Input report with the current epoch but another `seq` while a request is outstanding | Counted as stale and reported as a possible ownership or device fault; the outstanding request keeps waiting |
 | Hold `i2c-write` in Execute, then hold its response unread; meanwhile send another I²C 0 request and an SPI 0 request | The extra I²C 0 Output is discarded without reply or ID record; original reply preserved; the shared OUT endpoint keeps accepting reports and SPI 0 progresses |
-| Start `combined-register-read` and `spi-two-bytes` using ID `0x1234` on both; hold I²C in stretch while SPI completes | Separate replies; no duplicate; SPI clocks before I²C resumes |
+| Start `combined-register-read` and `spi-two-bytes` using `id` `0x0101` on both after one reset each; hold I²C in stretch while SPI completes | Separate replies; no duplicate; SPI clocks before I²C resumes |
 | On `i2c1`, write 100 kHz, then 10 kHz | 100 is accepted (listed in `std_clocks`); 10 stalls and the clock stays 100 |
 | Write a clock while the channel is resetting, inhibited or not Idle | Stall; clock unchanged |
 | Write `i2c-info-written-back` | Stall: a read INFO report is never a valid write |
@@ -108,14 +116,14 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Run `i2c1-stretch-limit` with SCL held 30 ms | BUS_TIMEOUT before `operation_ms`: `stretch_ms` 25 plus the 4 ms tolerance is exceeded. A 25 ms low period must not abort |
 | Submit `i2c-short-report` and `i2c-long-report` | Both are discarded with no response and no ID record; the next 64-byte request with the same ID succeeds |
 | Hold SDA low on `i2c1`, submit a write, reset, then submit it again | BUS_BUSY without START both times; the reset issues no SCL pulses |
-| Leave the response to `i2c-write` unread in the OS buffer, reset, then send the next request | The host drains the queued report after the new epoch; even undrained, its ID cannot match because the host continued its sequence |
+| Leave the response to `i2c-write` unread in the OS buffer, reset, then send the next request | The host drains the queued report after the new epoch; even undrained, its `id` cannot match because it carries the old epoch |
 | Run `i2c1-stretch-within-limit` | A 25 ms stretch (equal to `stretch_ms`) is not aborted and returns OK |
 | Reset twice with cleanup still failing | The host reports the channel inhibited after the second state 1 and sends no further reset without explicit user action |
 | After unsafe cleanup (`i2c-stop-unsafe-cleanup`), submit `i2c-inhibited-request` | INTERNAL, then CONTROLLER_INHIBITED with no bus call; INFO state 1 |
 | Submit malformed or invalid data while the controller is inhibited | Return MALFORMED or the validation error before CONTROLLER_INHIBITED |
 | Reset while inhibited with cleanup still failing, then after cleanup succeeds | First reset completes with state 1 and no bus call; a later reset with state 0 resumes the channel; local cleanup alone does not |
 | Unplug/replug with failed then successful controller initialization | Valid INFO reports state 1 until safe initialization; only then 0. Reacquire ownership and rediscover after each reconnect |
-| Submit `i2c-shared-unmonitored` (`topology` 0) | UNSUPPORTED without START; the host should have refused locally |
+| Read INFO with `topology` 0 | The host rejects the INFO and never uses the channel |
 | On `i2c-info`, lines high from 0 us | BUS_BUSY at 54 us, START at 55 us; after its own STOP, only the 5 us bus-free time |
 | Qualify a 1 kHz channel after a channel reset | Require the bus-free interval followed by a 1000 us guard |
 | Lose arbitration during addressing, after one ACKed write byte (`i2c-arbitration-lost`) or after one received byte | ARBITRATION_LOST with confirmed counts or `0xffff` for an unknown used direction; never issue STOP |
@@ -126,7 +134,7 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Explicit ten-bit probe of `0x2ab` on `i2c1` | `S F4 ACK AB ACK P`, no data; discovery never issues probes |
 | Send `retired-i2c-sync`, `i2c-unknown-command`, `retired-spi-info-command` and `spi-retired-info-command` | UNKNOWN_COMMAND with no bus call |
 | Prevent Input draining or make host Output impossible to cancel and join before the reset | Recovery fails locally and that channel stays out of use; no silent success or automatic USB reset; sibling channels remain usable |
-| Run the `spi-info-*` reject vectors: no mode, `max_exchange` 0 or above 56, selects 0 or 9, polarity above `cs_count`, `actual_hz` 0 or above the ceiling, impossible budget, reserved bits | Host rejects discovery before transfer |
+| Run the `spi-info-*` reject vectors: no mode, `max_exchange` 0 or above 56, selects 0 or 9, polarity above `cs_count`, `clock_hz` 0, nonzero bytes 8..9, impossible budget, reserved bits | Host rejects discovery before transfer |
 | Read `i2c-info-newer-minor` or `spi-info-newer-minor` as a host implementing an older minor revision | Accept; ignore defined-later bits and bytes. The `*-unknown-state` variants are still rejected |
 | Set a count above 8 or both counts to zero; truncate the report; set a reserved byte | Host rejects the Device Identity report before using any channel |
 | Descriptor omits a counted channel's report or declares an extra or reserved report ID | Host rejects discovery and performs no peripheral access |

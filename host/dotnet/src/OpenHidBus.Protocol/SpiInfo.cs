@@ -9,9 +9,11 @@ public sealed record SpiInfo(
     int CsCount,
     byte CsHigh,
     int OperationMs,
-    int ClockKhz,
     byte ResetEpoch,
-    uint ActualHz)
+    uint ClockHz,
+    uint MinHz,
+    uint MaxHz,
+    ChannelDiagnostics Diagnostics)
 {
     public const byte LsbFirst = 0x01;
     private const byte KnownFeatures = 0xf1;
@@ -34,7 +36,7 @@ public sealed record SpiInfo(
         else
         {
             Wire.Require((features & ~KnownFeatures) == 0, "Reserved features bit set");
-            Wire.Require(Wire.AllZero(d[16..]), "Nonzero reserved bytes");
+            Wire.Require(Wire.AllZero(d[8..10]) && Wire.AllZero(d[32..]), "Nonzero reserved bytes");
         }
         Wire.Require((features & 0xf0) != 0, "No SPI mode advertised");
         Wire.Require(d[1] <= 2, $"Unknown controller_state {d[1]}");
@@ -43,37 +45,28 @@ public sealed record SpiInfo(
             "max_exchange outside 1..min(R_out, R_in)-8");
         Wire.Require(csCount is >= 1 and <= 8, "cs_count outside 1..8");
         Wire.Require(d[5] >> csCount == 0, "cs_high bit at or above cs_count");
-        int operationMs = Wire.U16(d, 6), clock = Wire.U16(d, 8);
-        uint actual = Wire.U32(d, 12);
+        int operationMs = Wire.U16(d, 6);
+        uint clock = Wire.U32(d, 12), minHz = Wire.U32(d, 16), maxHz = Wire.U32(d, 20);
         Wire.Require(operationMs > 0, "operation_ms is zero");
-        Wire.Require(clock > 0, "clock_khz is zero");
         Wire.Require(d[10] == 0, "reset reads nonzero");
-        Wire.Require(actual > 0 && actual <= 1000L * clock, "actual_hz outside 1..1000*clock_khz");
-        Wire.Require((long)operationMs * actual >= 8000L * maxExchange,
-            "Execution budget impossible at actual_hz");
+        Wire.Require(minHz > 0 && minHz <= clock && clock <= maxHz,
+            "clock_hz, min_hz and max_hz violate 0 < min_hz <= clock_hz <= max_hz");
+        Wire.Require((long)operationMs * minHz >= 8000L * maxExchange,
+            "Execution budget impossible at min_hz");
         return new SpiInfo(reportId, features, (ControllerState)d[1], maxExchange, csCount,
-            d[5], operationMs, clock, d[11], actual);
+            d[5], operationMs, d[11], clock, minHz, maxHz, ChannelDiagnostics.Read(d));
     }
 
     /// <summary>
     /// Applies the device rules for a Feature write to this channel. Returns
-    /// false where the device must stall. The achievable rate, and so the
-    /// budget at the new ceiling, is device-specific and not modelled.
+    /// false where the device must stall.
     /// </summary>
     public bool AcceptsWrite(ReadOnlySpan<byte> report)
     {
-        if (report.Length != Wire.FeatureLength || report[0] != ReportId)
-            return false;
-        var d = report[1..];
-        int clock = Wire.U16(d, 8);
-        byte reset = d[10];
-        for (int k = 0; k < d.Length; k++)
-            if (k is not (8 or 9 or 10) && d[k] != 0)
-                return false;
-        if ((clock != 0) == (reset != 0))
+        if (!ChannelWrite.TryRead(report, ReportId, out uint clock, out byte reset))
             return false;
         if (reset != 0)
             return reset == 1;
-        return State == ControllerState.Operational;
+        return clock >= MinHz && State == ControllerState.Operational;
     }
 }

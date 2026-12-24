@@ -1,7 +1,6 @@
 """Hardware-free checks for the OHBP development profile, not a host driver."""
 
 import json
-import secrets
 import struct
 import unittest
 from pathlib import Path
@@ -92,17 +91,17 @@ def check_request(report: bytes, info: dict, last_id: int | None):
     """Device validation order for an Idle channel: status, DISCARD or None."""
     if len(report) != REPORT:
         return DISCARD
-    txid, cmd, address, write_count, read_count = struct.unpack_from(
-        "<HBHHH", report, 1)
+    seq, epoch, cmd, address, write_count, read_count = struct.unpack_from(
+        "<BBBHHH", report, 1)
     data = report[10:]
-    if txid == 0 or info["state"] == 2:
+    if seq == 0 or info["state"] == 2:
         return DISCARD
-    if txid == last_id:
+    if epoch != info["epoch"]:
+        return 0x02
+    if seq | epoch << 8 == last_id:
         return 0x08
-    if cmd == 0x20:
-        return 0x04  # SPI_EXCHANGE; the retired 0x01 is UNKNOWN_COMMAND.
-    if cmd != 0x15:
-        return 0x03
+    if cmd != 0x20:
+        return 0x03  # Including SPI_EXCHANGE 0x40 and retired codes.
     if address & 0x7C00 or write_count > len(data) or any(data[write_count:]):
         return 0x01
     ten_bit = bool(address & 0x8000)
@@ -153,10 +152,10 @@ def check_response(request: bytes, response: bytes) -> int:
     return status
 
 
-def build(report_id: int, txid: int, write: bytes, read_count: int,
-          cmd: int = 0x15, address: int = 0x50) -> bytes:
-    report = struct.pack("<BHBHHH", report_id, txid, cmd, address, len(write),
-                         read_count)
+def build(report_id: int, seq: int, write: bytes, read_count: int,
+          cmd: int = 0x20, address: int = 0x50, epoch: int = 0) -> bytes:
+    report = struct.pack("<BBBBHHH", report_id, seq, epoch, cmd, address,
+                         len(write), read_count)
     return (report + write).ljust(REPORT, b"\0")
 
 
@@ -266,16 +265,17 @@ class FakeChannel:
 class HostChannel:
     """Host model: channel reset with epoch polling, then one request at a time."""
 
-    def __init__(self, device: FakeChannel, first_id: int | None = None):
+    def __init__(self, device: FakeChannel):
         self.device = device
         self.state = "needs-reset"
         self.reset_from = None
         self.outstanding = None
-        # Unpredictable per session; continues across resets, never restarts.
-        first = first_id or secrets.randbelow(65535) + 1
-        self.last_id = (first - 2) % 65535 + 1
+        self.epoch = None  # Confirmed by the INFO read that ends a reset.
+        self.seq = 0
         self.inhibited_resets = 0
         self.os_queue = []  # Input already sent by the device, not yet read.
+        self.stale = 0  # Discarded Input reports, counted per channel.
+        self.faults = []  # Reported ownership or device faults.
 
     def reset(self, *, fenced: bool = True, explicit: bool = False) -> None:
         self.outstanding = None
@@ -295,6 +295,7 @@ class HostChannel:
                 and info["state"] != 2):
             if info["state"] == 0:
                 self.state, self.inhibited_resets = "ready", 0
+                self.epoch, self.seq = info["epoch"], 0
             else:
                 self.inhibited_resets += 1
                 self.state = ("inhibited" if self.inhibited_resets >= 2
@@ -305,17 +306,24 @@ class HostChannel:
     def send(self, write: bytes, read_count: int = 0) -> int:
         if self.state != "ready" or self.outstanding is not None:
             raise RuntimeError("channel isolated")
-        self.last_id = self.last_id % 65535 + 1
-        self.outstanding = self.last_id
+        self.seq = self.seq % 255 + 1
+        self.outstanding = self.seq | self.epoch << 8
         report_id = self.device.report_id + 1
-        self.device.receive_output(build(report_id, self.last_id, write, read_count))
-        return self.last_id
+        self.device.receive_output(build(report_id, self.seq, write, read_count,
+                                         epoch=self.epoch))
+        return self.outstanding
 
     def receive(self, response: bytes) -> int | None:
         txid = int.from_bytes(response[1:3], "little")
         if self.state != "ready" or txid != self.outstanding:
+            self.stale += 1
+            if self.state == "ready" and response[2] == self.epoch:
+                self.faults.append("ownership or device")  # Cannot be ours.
             return None
         self.outstanding = None
+        if response[3] == 0x02:  # STALE_EPOCH: another client reset it.
+            self.faults.append("ownership")
+            self.state = "needs-reset"  # Never resubmit; reset first.
         return response[3]
 
     def completion_unknown(self) -> None:
@@ -430,9 +438,9 @@ class I2CVectors(unittest.TestCase):
 
 
 class I2CSequencing(unittest.TestCase):
-    def ready(self, info_name="i2c-info", report_id=0x20, first_id=1):
+    def ready(self, info_name="i2c-info", report_id=0x20):
         device = FakeChannel(info_name, report_id)
-        host = HostChannel(device, first_id)
+        host = HostChannel(device)
         host.reset()
         self.assertTrue(device.run_reset())
         self.assertEqual(host.poll(), "ready")
@@ -440,7 +448,7 @@ class I2CSequencing(unittest.TestCase):
 
     def test_reset_is_asynchronous_and_publishes_epoch(self):
         device = FakeChannel()
-        host = HostChannel(device, first_id=1)
+        host = HostChannel(device)
         with self.assertRaises(RuntimeError):
             host.send(b"\x10")  # Exclusive open does not prove idle.
         host.reset()
@@ -450,18 +458,49 @@ class I2CSequencing(unittest.TestCase):
         info = validate_info(device.info(), 0x20)
         self.assertEqual((info["state"], info["epoch"]), (0, 1))
         self.assertEqual(host.poll(), "ready")
-        self.assertEqual(host.send(b"\x10", 2), 1)  # Chosen first ID.
+        self.assertEqual(host.send(b"\x10", 2), 0x0101)  # seq 1, epoch 1.
 
-    def test_session_ids_start_unpredictably_and_wrap(self):
-        starts = {HostChannel(FakeChannel()).last_id % 65535 + 1
-                  for _ in range(8)}
-        self.assertNotIn(0, starts)
-        self.assertGreater(len(starts), 1)
-        device, host = self.ready(first_id=65535)
-        self.assertEqual(host.send(b"\x10", 1), 65535)
+    def test_seq_wraps_and_restarts_after_each_reset(self):
+        device, host = self.ready()
+        for seq in list(range(1, 256)) + [1, 2]:
+            self.assertEqual(host.send(b"\x10"), seq | 1 << 8)
+            device.dispatch()
+            self.assertEqual(host.receive(device.deliver()), 0x00)
+        host.reset()
+        device.run_reset()
+        host.poll()
+        self.assertEqual(host.send(b"\x10"), 0x0201)  # seq 1, new epoch 2.
+
+    def test_stale_epoch_after_foreign_reset(self):
+        device, host = self.ready()
+        device.write_reset()  # Another client resets the channel.
+        device.run_reset()
+        txid = host.send(b"\x10\xab")
         device.dispatch()
-        host.receive(device.deliver())
-        self.assertEqual(host.send(b"\x10", 1), 1)
+        response = device.deliver()
+        self.assertEqual((txid, device.bus), (0x0101, []))
+        self.assertEqual(response, bytes.fromhex("21 01 01 02 5000").ljust(REPORT, b"\0"))
+        self.assertEqual(host.receive(response), 0x02)
+        self.assertEqual((host.state, host.faults), ("needs-reset", ["ownership"]))
+        with self.assertRaises(RuntimeError):
+            host.send(b"\x10\xab")  # Not resubmitted before a reset.
+        host.reset()
+        device.run_reset()
+        self.assertEqual(host.poll(), "ready")
+        self.assertEqual(host.send(b"\x10\xab"), 0x0301)
+        device.dispatch()
+        self.assertEqual(host.receive(device.deliver()), 0x00)
+
+    def test_stale_report_with_current_epoch_is_a_fault(self):
+        device, host = self.ready()
+        txid = host.send(b"\x10")
+        device.dispatch()
+        foreign = bytearray(device.in_queue[0])
+        foreign[1] = 9  # Same epoch, another seq: not this owner's request.
+        self.assertIsNone(host.receive(bytes(foreign)))
+        self.assertEqual((host.stale, host.faults), (1, ["ownership or device"]))
+        self.assertEqual(host.outstanding, txid)  # Keeps waiting.
+        self.assertEqual(host.receive(device.deliver()), 0x00)
 
     def test_epoch_wraps_and_late_snapshot_is_ignored(self):
         device = FakeChannel("i2c-info-epoch-255")
@@ -515,7 +554,8 @@ class I2CSequencing(unittest.TestCase):
         self.assertIsNone(host.receive(old))  # Discarded during the reset.
         self.assertTrue(device.run_reset())
         self.assertEqual(host.poll(), "ready")
-        self.assertEqual(host.send(b"\x10\xab"), txid + 1)
+        self.assertEqual(host.send(b"\x10\xab"), 0x0201)
+        self.assertEqual((txid, old[2], host.stale), (0x0101, 1, 1))
         device.dispatch()
         self.assertEqual(host.receive(device.deliver()), 0x00)
 
@@ -533,9 +573,10 @@ class I2CSequencing(unittest.TestCase):
                 self.assertTrue(device.run_reset())
                 self.assertEqual(host.poll(), "ready")
                 self.assertEqual(host.os_queue, [])
-                self.assertEqual(host.send(b"\x10", 1), txid + 1)
-                if not drain:  # Even undrained, the old ID cannot match.
+                self.assertEqual((txid, host.send(b"\x10", 1)), (0x0101, 0x0201))
+                if not drain:  # Even undrained, the old epoch cannot match.
                     self.assertIsNone(host.receive(stale))
+                    self.assertEqual((host.stale, host.faults), (1, []))
                 device.dispatch()
                 self.assertEqual(host.receive(device.deliver()), 0x00)
 
@@ -556,26 +597,26 @@ class I2CSequencing(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 validate_info(bytes(bad), 0x20, newer_minor=True)
 
-    def test_reset_clears_id_history_and_keeps_clock(self):
+    def test_reset_changes_epoch_and_keeps_clock(self):
         device, host = self.ready("i2c1-info", 0x22)
         device.write_clock(100)
-        host.send(b"\x10\xab")
+        self.assertEqual(host.send(b"\x10\xab"), 0x0101)
         device.dispatch()
         self.assertEqual(host.receive(device.deliver()), 0x00)
-        device.receive_output(build(0x23, 1, b"\x10\xab", 0))
+        device.receive_output(build(0x23, 1, b"\x10\xab", 0, epoch=1))
         device.dispatch()
         self.assertEqual(device.deliver()[3], 0x08)  # Immediate reuse.
         host.reset()
         device.run_reset()
         host.poll()
         self.assertEqual(validate_info(device.info(), 0x22)["clock"], 100)
-        device.receive_output(build(0x23, 1, b"\x10\xab", 0))
-        device.dispatch()  # History cleared: the device accepts ID 1 again.
-        self.assertEqual(device.deliver()[3], 0x00)
-        self.assertEqual(host.send(b"\x10\xab"), 2)  # Host continues.
+        device.receive_output(build(0x23, 1, b"\x10\xab", 0, epoch=1))
+        device.dispatch()  # The old epoch is rejected before the ID history.
+        self.assertEqual(device.deliver()[3], 0x02)
+        self.assertEqual(host.send(b"\x10\xab"), 0x0201)  # seq restarts.
         device.dispatch()
         self.assertEqual(host.receive(device.deliver()), 0x00)
-        self.assertEqual(len(device.bus), 3)
+        self.assertEqual(len(device.bus), 2)
 
     def test_reset_aborts_execution(self):
         device, host = self.ready()

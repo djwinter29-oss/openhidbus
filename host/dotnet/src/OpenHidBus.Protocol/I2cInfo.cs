@@ -8,22 +8,18 @@ public sealed record I2cInfo(
     int MaxWrite,
     int MaxRead,
     int OperationMs,
-    int ClockKhz,
     byte ResetEpoch,
+    uint ClockHz,
     byte StdClocks,
     byte Topology,
     int StretchMs,
-    byte LineState)
+    ChannelDiagnostics Diagnostics)
 {
-    public const byte TenBit = 0x01, WriteRead = 0x02, Probe = 0x04, Monitored = 0x08, BusClear = 0x10;
-    private const byte KnownFeatures = 0x1f, KnownStdClocks = 0x0f, KnownLineState = 0x83;
+    public const byte TenBit = 0x01, WriteRead = 0x02, Probe = 0x04;
+    public const uint MaxClockHz = 1_000_000;
+    private const byte KnownFeatures = 0x07, KnownStdClocks = 0x0f;
 
     public bool Has(byte feature) => (Features & feature) != 0;
-
-    public bool LevelsSampled => (LineState & 0x80) != 0;
-
-    /// <summary>True when the levels were sampled and SDA or SCL was low.</summary>
-    public bool LineLow => LevelsSampled && (LineState & 0x03) != 0x03;
 
     /// <summary>
     /// Validates and decodes I²C INFO. <paramref name="newerMinor"/> applies
@@ -33,53 +29,53 @@ public sealed record I2cInfo(
         int rOut = 64, int rIn = 64, bool newerMinor = false)
     {
         var d = Wire.FeatureData(report, reportId);
-        byte features = d[0], std = d[12], line = d[16];
+        byte features = d[0], std = d[16];
         if (newerMinor)
         {
             features &= KnownFeatures;
             std &= KnownStdClocks;
-            line &= KnownLineState;
         }
         else
         {
             Wire.Require((features & ~KnownFeatures) == 0, "Reserved features bit set");
             Wire.Require((std & ~KnownStdClocks) == 0, "Reserved std_clocks bit set");
-            Wire.Require((line & ~KnownLineState) == 0, "Reserved line_state bit set");
-            Wire.Require(Wire.AllZero(d[17..]), "Nonzero reserved bytes");
+            Wire.Require(Wire.AllZero(d[8..10]) && Wire.AllZero(d[20..24]) && Wire.AllZero(d[32..]),
+                "Nonzero reserved bytes");
         }
         Wire.Require(d[1] <= 2, $"Unknown controller_state {d[1]}");
-        int maxWrite = Wire.U16(d, 2), maxRead = Wire.U16(d, 4);
-        int operationMs = Wire.U16(d, 6), clock = Wire.U16(d, 8);
+        int maxWrite = Wire.U16(d, 2), maxRead = Wire.U16(d, 4), operationMs = Wire.U16(d, 6);
+        uint clock = Wire.U32(d, 12);
         Wire.Require(maxWrite > 0 && maxWrite <= rOut - 10, "max_write outside 1..R_out-10");
         Wire.Require(maxRead > 0 && maxRead <= rIn - 10, "max_read outside 1..R_in-10");
         Wire.Require(operationMs > 0, "operation_ms is zero");
-        Wire.Require(clock is >= 1 and <= 1000, "clock_khz outside 1..1000");
         Wire.Require(d[10] == 0, "reset reads nonzero");
-        Wire.Require(d[13] <= 1, $"Unknown topology {d[13]}");
-        int stretch = Wire.U16(d, 14);
+        Wire.Require(clock is >= 1 and <= MaxClockHz, "clock_hz outside 1..1000000");
+        Wire.Require(d[17] == 1, $"Unknown topology {d[17]}");
+        int stretch = Wire.U16(d, 18);
         Wire.Require(stretch <= operationMs, "stretch_ms exceeds operation_ms");
-        Wire.Require((line & 0x80) != 0 || (line & 0x03) == 0, "Unsampled line_state with level bits");
 
         var info = new I2cInfo(reportId, features, (ControllerState)d[1], maxWrite, maxRead,
-            operationMs, clock, d[11], std, d[13], stretch, line);
-        Wire.Require(info.BudgetHolds(clock), "Execution budget impossible at clock_khz");
+            operationMs, d[11], clock, std, d[17], stretch, ChannelDiagnostics.Read(d));
+        Wire.Require(info.BudgetHolds(clock), "Execution budget impossible at clock_hz");
         foreach (var (bit, rate) in StdRates)
             if ((std & bit) != 0)
-                Wire.Require(info.BudgetHolds(rate), $"std_clocks rate {rate} kHz breaks the budget");
+                Wire.Require(info.BudgetHolds(rate), $"std_clocks rate {rate} Hz breaks the budget");
         return info;
     }
 
-    private static readonly (byte Bit, int Khz)[] StdRates = [(1, 10), (2, 100), (4, 400), (8, 1000)];
+    private static readonly (byte Bit, uint Hz)[] StdRates =
+        [(1, 10_000), (2, 100_000), (4, 400_000), (8, 1_000_000)];
 
-    /// <summary>The nominal clocking minimum for every supported maximum transfer.</summary>
-    public bool BudgetHolds(int clockKhz)
+    /// <summary>The nominal clocking minimum for every supported maximum transfer at <paramref name="clockHz"/>.</summary>
+    public bool BudgetHolds(uint clockHz)
     {
         bool ten = Has(TenBit);
-        long available = (long)OperationMs * clockKhz;
-        bool ok = available >= 9L * (MaxWrite + (ten ? 2 : 1))
-               && available >= 9L * (MaxRead + (ten ? 3 : 1));
+        long available = (long)OperationMs * clockHz;
+        bool Fits(int bytes, int addressBytes, int conditions) =>
+            available >= 1000L * (9L * (bytes + addressBytes) + conditions);
+        bool ok = Fits(MaxWrite, ten ? 2 : 1, 2) && Fits(MaxRead, ten ? 3 : 1, ten ? 3 : 2);
         if (Has(WriteRead))
-            ok &= available >= 9L * (MaxWrite + MaxRead + (ten ? 3 : 2));
+            ok &= Fits(MaxWrite + MaxRead, ten ? 3 : 2, 3);
         return ok;
     }
 
@@ -90,19 +86,11 @@ public sealed record I2cInfo(
     /// </summary>
     public bool AcceptsWrite(ReadOnlySpan<byte> report)
     {
-        if (report.Length != Wire.FeatureLength || report[0] != ReportId)
-            return false;
-        var d = report[1..];
-        int clock = Wire.U16(d, 8);
-        byte reset = d[10];
-        for (int k = 0; k < d.Length; k++)
-            if (k is not (8 or 9 or 10) && d[k] != 0)
-                return false;
-        if ((clock != 0) == (reset != 0))
+        if (!ChannelWrite.TryRead(report, ReportId, out uint clock, out byte reset))
             return false;
         if (reset != 0)
-            return reset == 1 || (reset == 2 && Has(BusClear) && Topology == 1);
-        return clock <= 1000 && State == ControllerState.Operational && BudgetHolds(clock);
+            return reset == 1;
+        return clock <= MaxClockHz && State == ControllerState.Operational && BudgetHolds(clock);
     }
 }
 
@@ -112,4 +100,34 @@ public enum ControllerState : byte
     Operational = 0,
     Inhibited = 1,
     Resetting = 2,
+}
+
+/// <summary>Best-effort channel diagnostic counters at INFO offsets 24..31.</summary>
+public readonly record struct ChannelDiagnostics(uint Transactions, uint Faults)
+{
+    internal static ChannelDiagnostics Read(ReadOnlySpan<byte> data) =>
+        new(Wire.U32(data, 24), Wire.U32(data, 28));
+}
+
+/// <summary>Shape rules shared by I²C and SPI channel Feature writes.</summary>
+internal static class ChannelWrite
+{
+    /// <summary>
+    /// Reads a channel Feature write that sets exactly one of <c>clock_hz</c>
+    /// (offset 12) and <c>reset</c> (offset 10) with every other byte zero.
+    /// </summary>
+    public static bool TryRead(ReadOnlySpan<byte> report, byte reportId, out uint clock, out byte reset)
+    {
+        clock = 0;
+        reset = 0;
+        if (report.Length != Wire.FeatureLength || report[0] != reportId)
+            return false;
+        var d = report[1..];
+        for (int k = 0; k < d.Length; k++)
+            if (k is not (10 or 12 or 13 or 14 or 15) && d[k] != 0)
+                return false;
+        clock = Wire.U32(d, 12);
+        reset = d[10];
+        return (clock != 0) != (reset != 0);
+    }
 }

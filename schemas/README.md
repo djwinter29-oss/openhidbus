@@ -17,7 +17,7 @@ checks the structure only; it cannot check wire semantics.
   and `0x40`/`0x42` for SPI INFO on `spi`/`spi1`. Optional `newer_minor: true`
   means validate as a host reading a newer minor revision, which ignores
   bits and bytes defined later; see the
-  [INFO extension policy](../spec/openhidbus-protocol.md#info-extension-policy).
+  [layout extension policy](../spec/openhidbus-protocol.md#layout-extension-policy).
   Negative reports are malformed host inputs; do not generate them as valid
   device reports.
 * `feature_writes`: independent Feature `SET_REPORT` data for a channel
@@ -31,8 +31,9 @@ checks the structure only; it cannot check wire semantics.
   `input` are exact 64-byte data reports including the report ID; `input`
   is `null` when the device sends no response. Optional `info` names the
   `feature_cases` entry describing the channel's starting INFO instead of
-  the fixture default. Optional `last_id` is the ID of the channel's
-  previous request, for DUPLICATE vectors.
+  the fixture default. Optional `last_id` is the whole ID of the channel's
+  previous request, `seq + 256 * epoch` as an integer, for DUPLICATE
+  vectors.
 * Hexadecimal strings are contiguous, two lowercase digits per octet in
   wire order. Never parse them as integers.
 * `bus`: ordered expected controller calls as descriptive strings; empty

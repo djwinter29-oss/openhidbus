@@ -16,8 +16,19 @@ capability may add general call explicitly.
 ## SPI clock ceiling
 
 Unlike I²C, where every accepted rate is exact, SPI controllers derive
-SCK by division, so the device reports the resulting rate instead of
-rejecting every inexact request.
+SCK by division, so the host writes a ceiling and the device reports the
+rate it committed instead of rejecting every inexact request. The rate is
+a 32-bit Hz field so the protocol imposes no practical SCK limit or
+granularity; only the adapter's `min_hz` and `max_hz` bound it. Folding
+the budget into `min_hz` leaves a single rejection rule for ceilings.
+
+## Select polarity mismatch
+
+A request whose `flags` bit 3 differs from the advertised `cs_high` bit
+returns UNSUPPORTED rather than INVALID. The bit states the polarity the
+host expects; a mismatch means the adapter cannot provide what the host
+asked for on that select, the same class of failure as an unadvertised
+mode, rather than a malformed or out-of-range value.
 
 ## SPI direction bits
 
@@ -31,15 +42,58 @@ report of `R` bytes.
 
 ## Diagnostic counter width
 
-0.1 keeps three 32-bit counters (`transactions`, `faults`, `resets`) so
+0.1 keeps two 32-bit counters (`transactions`, `faults`) so
 that most of the INFO tail stays free for later minors. Request counters
 wrap slowly because the interrupt OUT endpoint limits how many reports
 can arrive, so periodic reading suffices. Byte, rejection and discard
 counters were left out to keep firmware small.
-Every counter except `resets` is best-effort, so that no fault handler,
+Both counters are best-effort, so that no fault handler,
 reset or race between contexts ever has to do extra work, or take a
-lock, only to keep a statistic exact. `resets` stays exact because it is
-updated together with `reset_epoch`, which hosts already rely on.
+lock, only to keep a statistic exact. A separate reset counter was
+dropped: `reset_epoch` already counts completed resets modulo 256, and a
+second, wider copy only added a consistency rule to check.
+
+## One clock field
+
+Both families carry the clock as `clock_hz`, a `u32` in Hz at INFO
+offset 12, and write it at the same offset. I²C commits it exactly and
+SPI treats it as a ceiling, but one unit, width and offset leave hosts
+and firmware one encoding and one 64-bit budget formula. Earlier drafts
+used a 16-bit kHz field for I²C, which could not express rates such as
+the 3.4 MHz High-speed mode a later profile may add.
+
+## Clock-stretch tolerance
+
+A stretch timer counts in whole milliseconds, starts at an arbitrary
+phase of its tick and may run from a clock with a few percent error.
+The window between `stretch_ms` and `stretch_ms + 1 + stretch_ms / 8`
+covers one tick of phase plus 12.5 % of rate error, which suits common
+millisecond tickers and RC oscillators, while keeping the abort bound
+simple integer arithmetic. Targets may rely only on `stretch_ms`.
+
+## Epoch-bound transaction IDs
+
+Earlier drafts correlated responses with a free-running 16-bit host
+sequence that continued across resets and started each session at an
+unpredictable value. Its protection was probabilistic: a new owner could
+still pick an ID that a previous owner's late report carried, and a
+reset by another client was invisible until something timed out.
+
+Every path that can leave a response in flight already ends in a channel
+reset, and every reset changes `reset_epoch`. Binding the epoch into the
+`id` (`seq` at offset 0, `epoch` at offset 1) turns that into a
+deterministic rule: a pre-reset report can never match a post-reset
+request, and a request carrying an epoch the device no longer holds is
+rejected with STALE_EPOCH before any bus effect, which exposes a foreign
+reset at once. The two bytes keep their positions, so the report layout
+is unchanged.
+
+The cost is an 8-bit `seq` within an epoch. That is enough: a channel
+has one outstanding request, so `seq` only has to differ from its
+predecessor, which DUPLICATE checks. Residual exposures are a report
+surviving 256 resets, reports buffered across a USB reset (where the
+epoch restarts at 0 and backend evidence is still required) and two
+clients in one epoch, which single ownership already forbids.
 
 ## Discarding busy-time requests
 
@@ -52,8 +106,9 @@ sender sees a timeout.
 
 ## Interface identification
 
-HID reserves `0xFF00..0xFFFF` for vendor pages and no registry assigns
-them, so no registration can make these values unique. OHBP therefore
+The values spell the protocol: page `0xFF4F` ends in ASCII `O` and
+usage `0x4842` is `HB`. HID reserves `0xFF00..0xFFFF` for vendor pages
+and no registry assigns them, so no registration can make these values unique. OHBP therefore
 identifies an interface in three layers: the usage values, the complete
 descriptor fingerprint and the `signature` in the Device Identity
 report, which a host reads only after the first two match, or on an
@@ -69,11 +124,17 @@ zero.
 
 ## One report per transaction
 
-One size and one packet per report remove multi-packet reassembly,
-short-packet recovery and asymmetric limits from every implementation. A
-transaction therefore never spans reports: at most 54 bytes in each I²C
-direction and 56 SPI bytes at the baseline, and 1014 and 1016 at `R` =
-1024; see [I²C payload
+One report size and one report per transaction remove OHBP-level
+fragmentation, reassembly and asymmetric limits: one OHBP request is one
+complete bus transaction. Packetization stays below OHBP. A report
+larger than the endpoint packet is one USB transfer that the USB stack
+splits and the device receives whole before acting. For example, a
+260-byte SPI exchange is a 268-byte Output report (ID, 7 fixed bytes,
+260 data bytes), which full speed carries in five packets of up to 64
+bytes. The 64-byte baseline stays one packet for the widest host
+support. A transaction never spans
+reports: at most 54 bytes in each I²C direction and 56 SPI bytes at the
+baseline, and 1014 and 1016 at `R` = 1024; see [I²C payload
 sizing](../spec/openhidbus-protocol.md#i²c-payload-sizing) and [SPI
 payload sizing](../spec/openhidbus-protocol.md#spi-payload-sizing).
 Neither devices nor host libraries split a transaction. An application
@@ -83,7 +144,8 @@ flash page per exchange.
 
 ## I²C execution budget example
 
-A seven-bit write-read at 100 kHz with 258 write and 256 read bytes
-needs `9 * (258 + 256 + 2) + 3` = 4647 clocks, or 46.47 ms, before
+A seven-bit write-read at 100 kHz (`clock_hz` 100,000) with 258 write
+and 256 read bytes needs `9 * (258 + 256 + 2) + 3` = 4647 clocks, or
+46.47 ms, before
 stretching, scheduling and cleanup. Budget for the committed clock under
 concurrent load.

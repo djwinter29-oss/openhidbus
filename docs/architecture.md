@@ -62,7 +62,7 @@ status and partial counts even when mapping to a narrower language API.
 For a register read the host obtains ownership, confirms identity, resets
 the channel and drains stale Input, and
 checks combined support, clock and both byte limits. The session assigns
-one ID from an unpredictable starting point. The device receives the
+one ID bound to the confirmed reset epoch. The device receives the
 complete request in one report, validates it, and invokes **one** combined
 controller method. Only that method owns START through STOP. The read
 result returns in one Input report. A timeout waiting for the result is not permission to
@@ -74,7 +74,7 @@ reissue the command: even a read can consume a FIFO entry.
 | --- | --- |
 | Channel configuration | One clock per channel, written through the INFO Feature report, avoids redundant clock changes; alternating target speeds add one control transfer. SPI keeps mode, bit order and select inline but its clock is a channel ceiling |
 | One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels share report sizes and endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
-| One INFO Feature report per channel | Fixed-size discovery bounds storage, and the same report carries the clock, reset and state for both families; SPI advertises a ceiling and the produced rate, not a rate list |
+| One INFO Feature report per channel | Fixed-size discovery bounds storage, and the same report carries the clock, reset and state for both families; SPI advertises its committed rate and bounds in Hz, not a rate list |
 | One request per channel | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |

@@ -25,21 +25,20 @@ public static class I2cTransfer
 
     /// <summary>
     /// Applies the I²C request-processing table up to execution.
-    /// <paramref name="lastId"/> is the channel's last completed ID, or 0 for none.
-    /// Steps that need live bus state use the INFO snapshot.
+    /// <paramref name="lastId"/> is the channel's last completed whole ID, or 0 for none.
+    /// Steps that need live bus state are not modelled.
     /// </summary>
     public static DeviceDecision Evaluate(I2cInfo info, ushort lastId, ReadOnlySpan<byte> output, int rOut = 64)
     {
         if (output.Length != rOut || output[0] != info.ReportId + 1)
             return DeviceDecision.Discard;
-        ushort id = Wire.U16(output, 1);
-        if (id == 0 || info.State == ControllerState.Resetting)
+        if (TransactionId.Seq(output) == 0 || info.State == ControllerState.Resetting)
             return DeviceDecision.Discard;
-        if (id == lastId)
+        if (TransactionId.Epoch(output) != info.ResetEpoch)
+            return DeviceDecision.Respond(OhbpStatus.StaleEpoch);
+        if (Wire.U16(output, 1) == lastId)
             return DeviceDecision.Respond(OhbpStatus.Duplicate);
         byte cmd = output[3];
-        if (cmd == Commands.SpiExchange)
-            return DeviceDecision.Respond(OhbpStatus.Unsupported);
         if (cmd != Commands.I2cTransfer)
             return DeviceDecision.Respond(OhbpStatus.UnknownCommand);
 
@@ -59,11 +58,7 @@ public static class I2cTransfer
             return DeviceDecision.Respond(OhbpStatus.Limit);
         if (info.State == ControllerState.Inhibited)
             return DeviceDecision.Respond(OhbpStatus.ControllerInhibited);
-        if (info.Topology == 0 && !info.Has(I2cInfo.Monitored))
-            return DeviceDecision.Respond(OhbpStatus.BusBusy);
-        // Acquisition needs both lines high; a sampled low line is BUS_BUSY without START.
-        if (info.LineLow)
-            return DeviceDecision.Respond(OhbpStatus.BusBusy);
+        // Step 11, acquiring the bus, needs live line levels and is left to the caller.
         return DeviceDecision.Execute;
     }
 

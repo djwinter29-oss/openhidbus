@@ -60,7 +60,7 @@
         "name": {"$ref": "#/$defs/name"},
         "info": {"$ref": "#/$defs/name"},
         "last_id": {
-          "description": "Transaction ID of the channel's previous request, for DUPLICATE vectors.",
+          "description": "Whole transaction ID of the channel's previous request, seq + 256 * epoch, for DUPLICATE vectors.",
           "type": "integer", "minimum": 1, "maximum": 65535
         },
         "output": {"$ref": "#/$defs/report"},

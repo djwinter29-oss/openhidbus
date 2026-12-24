@@ -5,6 +5,7 @@ public enum OhbpStatus : byte
 {
     Ok = 0x00,
     Malformed = 0x01,
+    StaleEpoch = 0x02,
     UnknownCommand = 0x03,
     Unsupported = 0x04,
     Invalid = 0x05,
@@ -43,8 +44,8 @@ public enum DeviceAction
 
 public static class Commands
 {
-    public const byte I2cTransfer = 0x15;
-    public const byte SpiExchange = 0x20;
+    public const byte I2cTransfer = 0x20;
+    public const byte SpiExchange = 0x40;
 
     internal static bool IsKnownStatus(byte status) =>
         Enum.IsDefined(typeof(OhbpStatus), status);

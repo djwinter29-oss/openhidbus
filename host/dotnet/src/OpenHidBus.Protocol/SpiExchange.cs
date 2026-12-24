@@ -6,31 +6,42 @@ public static class SpiExchange
     private const int Header = 8;
     private const ushort Unknown = 0xffff;
 
+    /// <summary><c>flags</c> bit 4: <c>data</c> carries the bytes to transmit.</summary>
+    public const byte Transmit = 0x10;
+
+    /// <summary><c>flags</c> bit 5: the response carries the received bytes.</summary>
+    public const byte Receive = 0x20;
+
+    /// <summary><c>flags</c> bits 6..7, reserved and zero.</summary>
+    public const byte ReservedFlags = 0xc0;
+
     /// <summary>
     /// Applies the SPI request-processing table up to execution.
-    /// <paramref name="lastId"/> is the channel's last completed ID, or 0 for none.
+    /// <paramref name="lastId"/> is the channel's last completed whole ID, or 0 for none.
     /// </summary>
     public static DeviceDecision Evaluate(SpiInfo info, ushort lastId, ReadOnlySpan<byte> output, int rOut = 64)
     {
         if (output.Length != rOut || output[0] != info.ReportId + 1)
             return DeviceDecision.Discard;
-        ushort id = Wire.U16(output, 1);
-        if (id == 0 || info.State == ControllerState.Resetting)
+        if (TransactionId.Seq(output) == 0 || info.State == ControllerState.Resetting)
             return DeviceDecision.Discard;
-        if (id == lastId)
+        if (TransactionId.Epoch(output) != info.ResetEpoch)
+            return DeviceDecision.Respond(OhbpStatus.StaleEpoch);
+        if (Wire.U16(output, 1) == lastId)
             return DeviceDecision.Respond(OhbpStatus.Duplicate);
         byte cmd = output[3];
-        if (cmd == Commands.I2cTransfer)
-            return DeviceDecision.Respond(OhbpStatus.Unsupported);
         if (cmd != Commands.SpiExchange)
             return DeviceDecision.Respond(OhbpStatus.UnknownCommand);
 
         byte flags = output[4], cs = output[5];
         int n = Wire.U16(output, 6);
         var data = output[Header..];
-        if (n > data.Length || (flags & 0xf0) != 0 || !Wire.AllZero(data[n..]))
+        // The payload depends only on TX: n bytes, or one fill byte.
+        bool tx = (flags & Transmit) != 0, rx = (flags & Receive) != 0;
+        int payload = tx ? n : 1;
+        if (payload > data.Length || (flags & ReservedFlags) != 0 || !Wire.AllZero(data[payload..]))
             return DeviceDecision.Respond(OhbpStatus.Malformed);
-        if (n == 0 || cs >= info.CsCount)
+        if (n == 0 || !(tx || rx) || cs >= info.CsCount)
             return DeviceDecision.Respond(OhbpStatus.Invalid);
         bool lsb = (flags & 0x04) != 0, high = (flags & 0x08) != 0;
         if (!info.SupportsMode(flags & 0x03)
@@ -75,7 +86,9 @@ public static class SpiExchange
         if (status == OhbpStatus.Ok)
         {
             Wire.Require(progress == n, "OK count differs from the request");
-            Wire.Require(Wire.AllZero(body[n..]), "Nonzero padding after received data");
+            int received = (request[4] & Receive) != 0 ? n : 0;
+            Wire.Require(received <= body.Length && Wire.AllZero(body[received..]),
+                received == 0 ? "OK without RX carries data" : "Nonzero padding after received data");
             return status;
         }
         Wire.Require(Wire.AllZero(body), "Error response carries data");

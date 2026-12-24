@@ -36,9 +36,9 @@ entry. Display the I²C and SPI channel counts from the Device Identity report.
 the separate wire version, limits and applicable select polarities. For
 I²C it shows the current clock, guaranteed standard clocks, topology,
 clock-stretch limit, controller state and sampled line state, for
-example "SDA low"; for SPI the clock ceiling, produced `actual_hz`,
+example "SDA low"; for SPI the committed `clock_hz`, `min_hz` and `max_hz`,
 supported modes and bit orders, and controller state. `--max-speed` sets
-the SPI ceiling in whole kHz, rounded down; display the produced rate.
+the SPI ceiling in Hz; display the committed rate.
 Do not reset a shared adapter
 implicitly to recover a failed command. A channel reset on either family needs
 exclusive ownership of that channel and explicit user intent, for example
