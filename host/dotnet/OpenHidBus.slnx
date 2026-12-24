@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/OpenHidBus.Protocol/OpenHidBus.Protocol.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/OpenHidBus.Protocol.Tests/OpenHidBus.Protocol.Tests.csproj" />
+  </Folder>
+</Solution>

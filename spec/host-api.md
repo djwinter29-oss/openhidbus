@@ -15,29 +15,38 @@ entries refer to the same adapter HID interface. One adapter handle carries
 every channel: the library demultiplexes Input reports by report ID to the
 owning channel session. A session permits one outstanding request per
 channel. Sessions for independent channels MUST be usable concurrently, so
-the transport MUST keep reading Input reports while any channel waits.
+the transport MUST keep reading Input reports while the handle is open, as
+[Ownership and concurrency](openhidbus-protocol.md#ownership-and-concurrency)
+requires.
 
 Expose the adapter identifier, report ID, bus type, channel ID, firmware
 version (or unavailable) and negotiated protocol version separately. Read the
 Device Identity report first and derive report IDs from its channel counts; never use
 enumeration order or equate a report ID with a USB interface number. Reject
 ambiguous adapter matches. Cache the validated the Device Identity report and
-validated channel capabilities per open session (I²C Feature read or SPI command);
+validated channel capabilities per open session (the channel's INFO Feature report);
 do not query capabilities or set configuration before every transfer.
-Keep live I²C clock and readiness per channel, following the
-[snapshot ordering rules](openhidbus-protocol.md#i²c-info-capabilities).
-Require monitored acquisition for shared or unknown topology; never infer
-single-master wiring from a feature bit or an exclusive open.
+Keep live clock and readiness per channel, following the snapshot rules
+for [I²C](openhidbus-protocol.md#i²c-info-capabilities) and
+[SPI](openhidbus-protocol.md#spi-info-capabilities) INFO.
+Use the INFO `topology` field: monitored acquisition is required when it
+is 0; never infer single-master wiring from a feature bit or an exclusive
+open. Expose `topology` and `line_state` in device information. Offer a
+[bus clear](openhidbus-protocol.md#bus-clearing) only as a separate,
+explicit call, never as part of reset, retry or open.
 After uncertain completion, invalidate the affected session. Treat unknown
-prior I²C ownership as unclean, even after a successful exclusive open. Use
-an [I²C channel reset](openhidbus-protocol.md#i²c-channel-reset) followed by a fresh INFO Feature
-read on that channel without disturbing sibling sessions. For SPI follow the
-[reset rules](openhidbus-protocol.md#ownership-timing-and-recovery).
-An actual adapter reset invalidates sibling sessions too.
-On SPI, handle a confirmed duplicate ID on a new owner's first command
-as specified in the
-[ownership rules](openhidbus-protocol.md#ownership-timing-and-recovery);
-never apply that exception to a lost or uncertain result.
+prior ownership of any channel as unclean, even after a successful
+exclusive open. Use a [channel reset](openhidbus-protocol.md#channel-reset)
+on either family, polling INFO until `reset_epoch` changes, without
+disturbing sibling sessions. After a second inhibited result, raise an
+inhibited error instead of resetting again. Start each session at an
+unpredictable nonzero [transaction ID](openhidbus-protocol.md#transaction-ids),
+drain queued Input after every reset and continue the channel's ID
+sequence; never restart it. A DUPLICATE the host did not knowingly cause
+is uncertain completion, never a cue to resend. Report the conditions in
+the [recovery limits](openhidbus-protocol.md#recovery-limits) as distinct
+errors, not as generic timeouts. Never reset the USB device automatically;
+an actual adapter reset invalidates sibling sessions too.
 
 ## Python compatibility goal
 
@@ -243,10 +252,15 @@ SpiDev.writebytes2(values) -> None
 
 Supported settings are `mode`, `max_speed_hz`, `bits_per_word`, `lsbfirst`
 and `cshigh`. The OHBP mapping supports modes 0-3 when advertised,
-advertised discrete clock rates, eight-bit words, and advertised bit order
-and fixed chip-select polarity. `cshigh` must match the selected line's
-advertised polarity; it cannot reconfigure the line. Assigning `max_speed_hz` MUST select an exact
-advertised rate; the facade MUST NOT silently round. `bits_per_word` other
+eight-bit words, and advertised bit order and fixed chip-select polarity.
+`cshigh` must match the selected line's advertised polarity; it cannot
+reconfigure the line. `max_speed_hz` maps to the channel's
+[clock ceiling](openhidbus-protocol.md#spi-channel-configuration): the
+facade writes `floor(max_speed_hz / 1000)` kHz, capped at 65535, so the
+clock never exceeds the request, and exposes the resulting `actual_hz`.
+Values below 1000 Hz, or a stalled write, MUST raise an error; the facade
+MUST NOT pick a faster rate. A nonzero per-transfer `speed_hz` is handled
+the same way before that exchange. `bits_per_word` other
 than 8 and settings such as `no_cs`, `threewire`, `loop`, `read0` and
 `mosi_idle_low` MUST fail explicitly.
 
@@ -303,8 +317,10 @@ Full-duplex calls
 MUST preserve one select interval for the complete transfer. Read operations
 clock zero-valued dummy bytes and discard writes' received data as the
 standard abstraction requires. Reject unequal read/write buffer lengths,
-unsupported widths, unmatched clock rates and transfers over the adapter
-limit before bus activity.
+unsupported widths and transfers over the adapter limit before bus
+activity. `ClockFrequency` is written as the channel's clock ceiling in
+whole kHz, rounded down; a rejected ceiling fails before bus activity, and
+the produced rate is exposed through the OpenHIDBus-specific interface.
 
 Async APIs, discovery details and richer OHBP status/progress belong in
 additional OpenHIDBus-specific interfaces, not incompatible changes to
@@ -339,7 +355,9 @@ SpiDevice::transfer_in_place(&mut self, data: &mut [u8])
 
 `transfer` requires equal buffer lengths and maps to one `SPI_EXCHANGE`;
 `transfer_in_place` exchanges each byte in the same buffer. Both keep one
-select interval for that call. Speeds, modes, bit orders, polarity, and
+select interval for that call. `speed_hz` is a ceiling written in whole
+kHz, rounded down, and the device's `actual_hz` is returned in device
+information. Modes, bit orders, polarity, and
 transfer lengths MUST be validated against discovered capabilities before
 submission. Unsupported delay or multi-operation sequences return an
 explicit error rather than being split or approximated.
@@ -347,7 +365,18 @@ explicit error rather than being split or approximated.
 The Rust crate MAY later provide optional adapters for `embedded-hal` 1.0
 traits. Such adapters are not the primary API and MUST reject trait
 operations whose transaction boundaries or delays cannot be represented
-by the OHBP development profile.
+by the OHBP development profile. For `I2c::transaction`, where adjacent
+operations of the same kind have no repeated START between them, map:
+
+| Operations | OHBP request |
+| --- | --- |
+| One or more writes | One write; data concatenated, within `max_write` |
+| One or more reads | One read; lengths summed, within `max_read` |
+| Writes, then reads | One write-read, if feature bit 1 is advertised |
+| Empty, a read followed by a write, or anything else | Unsupported-operation error without bus access |
+
+`i2c_rdwr` messages are separated by repeated STARTs, so they are never
+merged; only the sequences listed for `smbus2` are supported.
 
 ## Conformance and compatibility tests
 

@@ -20,18 +20,20 @@ The host has two user-facing layers:
    framing, USB HID access or bus semantics independently.
 
 Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
-read-only Device Identity Feature report; I²C channel `i` uses report ID
-`0x10 + i` and SPI channel `i` uses `0x30 + i` (see the
+read-only Device Identity Feature report; I²C channel `i` uses Feature
+report `0x20 + 2i` and data report `0x21 + 2i`, and SPI channel `i` uses
+`0x40 + 2i` and `0x41 + 2i` (see the
 [allocation table](../spec/openhidbus-protocol.md#report-id-allocation)).
 Each channel has independent request state; sessions for independent
 controllers can execute bus operations concurrently. The diagram shows one
 channel's data path.
-Requests and responses use the same report ID. Adapter identity, firmware
-and channel counts are in the Device Identity report. Each I²C channel exposes static
-capabilities and a coherent snapshot of its clock and controller state via
-a read-only Feature report with its own report ID. Feature reads use the
-USB control endpoint; clock changes remain ordered with transfers on the
-shared interrupt endpoints. SPI uses INFO as a command.
+Requests and responses use the same data report ID. Adapter identity,
+firmware and channel counts are in the Device Identity report. Each I²C
+and SPI channel exposes static capabilities and a coherent snapshot of its
+clock, controller state and reset epoch via its INFO Feature report, which
+also accepts clock and reset writes. Feature transfers use the USB control
+endpoint; a clock write is accepted only while the channel is Idle, so it
+cannot reorder with a transfer on the shared interrupt endpoints.
 
 Trade-offs of the single interface: the report ID alone names a channel, so
 there is no interface-to-channel mapping to resolve, and an adapter needs
@@ -57,36 +59,36 @@ status and partial counts even when mapping to a narrower language API.
 
 ## Example lifetime
 
-For a register read the host obtains ownership, confirms identity,
-synchronizes if the prior handoff is unknown and
-checks combined support, speed and both byte limits. The session assigns
-one ID. The device stages the complete request within its advertised
-capacity, validates it, and invokes **one** combined controller method.
-Only that method owns START through STOP. A read result is buffered before
-fragmentation. A timeout waiting for the result is not permission to
+For a register read the host obtains ownership, confirms identity, resets
+the channel and drains stale Input, and
+checks combined support, clock and both byte limits. The session assigns
+one ID from an unpredictable starting point. The device receives the
+complete request in one report, validates it, and invokes **one** combined
+controller method. Only that method owns START through STOP. The read
+result returns in one Input report. A timeout waiting for the result is not permission to
 reissue the command: even a read can consume a FIFO entry.
 
 ## Design choices and costs
 
 | Choice | Trade-off |
 | --- | --- |
-| Channel configuration | One I²C session per controller avoids redundant clock changes; alternating target speeds may add one exchange per transfer. SPI keeps settings inline |
+| Channel configuration | One clock per channel, written through the INFO Feature report, avoids redundant clock changes; alternating target speeds add one control transfer. SPI keeps mode, bit order and select inline but its clock is a channel ceiling |
 | One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels share report sizes and endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
-| One capability table per channel | Fixed-size I²C discovery bounds storage and the number of rates; SPI INFO may fragment |
+| One INFO Feature report per channel | Fixed-size discovery bounds storage, and the same report carries the clock, reset and state for both families; SPI advertises a ceiling and the produced rate, not a rate list |
 | One request per channel | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |
 
-Shared framing costs 19 bytes before the command body at the 64-byte
-baseline. I²C transfers fit 39 write bytes or 45 response bytes in one
-report. Compacting the envelope might improve larger transfers but changes
-the shared I²C/SPI binding, validation and compatibility; it cannot remove
-the request/response round trip for small operations. Evaluate it as a
-separate revision against measured results, not an I²C-only shortcut.
-The I²C recovery barrier stays on the ordered command path. A separate
-control-path barrier would require an explicit ordering contract across
-endpoints; it is not assumed to fence pending interrupt traffic.
+The flat I²C data report spends 10 bytes, including the report ID and a
+two-byte target address, before the data; the SPI report spends 8. At the
+64-byte baseline one report carries up to 54 I²C write or read bytes, or a
+56-byte SPI exchange.
+There is no fragmentation: a larger transfer needs larger reports, not more
+of them, and it cannot remove the request/response round trip for small
+operations. The channel reset is a Feature write on the control endpoint;
+it does not fence interrupt traffic by itself, so the device discards
+buffered Output and the host drains queued Input around it.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space
@@ -95,10 +97,11 @@ cannot preserve repeated START must not advertise combined transfers.
 Defer at most one validated operation per channel outside USB callbacks.
 Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as recovery:
-an [I²C channel reset](../spec/openhidbus-protocol.md#i²c-channel-reset)
-recovers just that channel; discard its Input reports received before the
-reset completes. SPI still requires the
-[adapter reset barrier](../spec/openhidbus-protocol.md#ownership-timing-and-recovery).
+a [channel reset](../spec/openhidbus-protocol.md#channel-reset) recovers
+just that I²C or SPI channel; discard its Input reports received before
+the reset completes. Some failures cannot be recovered from the host at
+all; the [recovery limits](../spec/openhidbus-protocol.md#recovery-limits)
+say when to stop and report.
 
 ## Portability boundaries
 

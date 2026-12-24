@@ -1,6 +1,7 @@
 """Hardware-free checks for the OHBP development profile, not a host driver."""
 
 import json
+import secrets
 import struct
 import unittest
 from pathlib import Path
@@ -9,560 +10,710 @@ from pathlib import Path
 CORPUS = json.loads(
     Path(__file__).with_name("ohbp-development.json").read_text(encoding="utf-8")
 )
-CASES = {c["name"]: c for c in CORPUS["cases"]}
+I2C_CASES = {c["name"]: c for c in CORPUS["i2c_cases"]}
 FEATURES = {
     c["name"]: bytes.fromhex(c["report"])
     for c in CORPUS["feature_cases"]
     if c["fixture"].startswith("i2c")
 }
-FEATURE_WRITES = {c["name"]: c for c in CORPUS["feature_writes"]}
+FEATURE_WRITES = {
+    c["name"]: c for c in CORPUS["feature_writes"] if c["fixture"].startswith("i2c")
+}
+
+FIXTURES = {"i2c": ("i2c-info", 0x20), "i2c1": ("i2c1-info", 0x22)}
+STD_CLOCKS = (10, 100, 400, 1000)
+REPORT = 64
+DISCARD = "discard"
+BUS_STATUSES = {0x00, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15}
 
 
-def validate_info(report: bytes, report_id: int) -> int:
-    if len(report) != 64:
-        raise ValueError("Feature length")
-    rid, rid_copy, flags, count, capacity, w, r, gap, budget, clock = (
-        struct.unpack_from("<4B6H", report)
-    )
-    if rid != report_id or rid_copy != report_id or flags & ~15 or not 1 <= count <= 16:
-        raise ValueError("Feature header")
-    if not (0 < w <= 65515 and 0 < r <= 65521 and capacity >= max(w, r) and gap):
+def validate_info(report: bytes, report_id: int, *,
+                  newer_minor: bool = False) -> dict:
+    """Host-side validation of I²C INFO (Feature 0x20 + 2i).
+
+    ``newer_minor`` models a released device advertising a newer compatible
+    minor: unassigned extensible bits are ignored, never used.
+    """
+    if len(report) != REPORT or report[0] != report_id:
+        raise ValueError("Feature length or ID")
+    d = report[1:]
+    features, state = d[0], d[1]
+    max_write, max_read, operation_ms, clock = struct.unpack_from("<4H", d, 2)
+    reset, epoch, std, topology = d[10:14]
+    (stretch,) = struct.unpack_from("<H", d, 14)
+    line = d[16]
+    if newer_minor:
+        features, std, line = features & 0x1F, std & 0x0F, line & 0x83
+    if (features & 0xE0 or state > 2 or reset or std & 0xF0 or topology > 1
+            or line & 0x7C or (not line & 0x80 and line & 3)
+            or (not newer_minor and any(d[17:]))):
+        raise ValueError("reserved")
+    if not (0 < max_write <= REPORT - 10 and 0 < max_read <= REPORT - 10):
         raise ValueError("limits")
-    rates = struct.unpack_from(f"<{count}H", report, 16)
-    if any(report[16 + 2 * count:48]) or report[48] not in (0, 1) or any(report[49:]):
-        raise ValueError("padding or extension")
-    if not 1 <= rates[0] <= rates[-1] <= 1000 or clock not in rates:
+    if not operation_ms or stretch > operation_ms:
+        raise ValueError("timing")
+    if not 1 <= clock <= 1000:
         raise ValueError("clock")
-    if any(a >= b for a, b in zip(rates, rates[1:])):
-        raise ValueError("rate order")
-    ten_bit = bool(flags & 1)
-    longest = max(w + (2 if ten_bit else 1), r + (3 if ten_bit else 1))
-    if flags & 2:
-        longest = w + r + (3 if ten_bit else 2)
-    if budget * rates[0] < 9 * longest:
-        raise ValueError("execution budget")
-    return clock
+    ten_bit = features & 1
+    longest = max(max_write + (2 if ten_bit else 1),
+                  max_read + (3 if ten_bit else 1))
+    if features & 2:
+        longest = max(longest, max_write + max_read + (3 if ten_bit else 2))
+    listed = [rate for bit, rate in enumerate(STD_CLOCKS) if std >> bit & 1]
+    for rate in [clock] + listed:
+        if operation_ms * rate < 9 * longest:
+            raise ValueError("execution budget")
+    return {
+        "features": features, "state": state, "max_write": max_write,
+        "max_read": max_read, "operation_ms": operation_ms, "clock": clock,
+        "epoch": epoch, "std_clocks": listed, "topology": topology,
+        "stretch_ms": stretch, "line_state": line,
+    }
 
 
-def classify_feature_write(report: bytes, report_id: int) -> str:
-    """Device-side check of an I²C Feature SET_REPORT: clock or reset."""
-    if len(report) != 64 or report[0] != report_id:
+def classify_feature_write(report: bytes, report_id: int,
+                           info: dict | None = None) -> str:
+    """Device-side check of an I²C Feature SET_REPORT: clock, reset or bus clear."""
+    if len(report) != REPORT or report[0] != report_id:
         raise ValueError("Feature write length or ID")
     data = report[1:]
     clock = int.from_bytes(data[8:10], "little")
     reset = data[10]
-    if any(data[:8]) or any(data[11:]) or reset > 1 or bool(clock) == bool(reset):
+    if any(data[:8]) or any(data[11:]) or reset > 2 or bool(clock) == bool(reset):
         raise ValueError("malformed Feature write")
+    if reset == 2:
+        if not info or not info["features"] & 0x10 or info["topology"] != 1:
+            raise ValueError("bus clear not permitted")
+        return "bus-clear"
     return "reset" if reset else "clock"
 
 
-def retry_spi_handoff(request: bytes, response: bytes, *, clean: bool) -> bytes:
-    """Model the SPI first-command DUPLICATE exception, not uncertain retries."""
-    expected = request[:6] + b"\x01" + request[7:10] + b"\x00\x00\x08\x00"
-    if not clean or response != expected:
-        raise ValueError("unverified duplicate")
-    current = int.from_bytes(request[8:10], "little")
-    if not current:
-        raise ValueError("zero ID")
-    next_id = 1 if current == 65535 else current + 1
-    return request[:8] + next_id.to_bytes(2, "little") + request[10:]
+def check_request(report: bytes, info: dict, last_id: int | None):
+    """Device validation order for an Idle channel: status, DISCARD or None."""
+    if len(report) != REPORT:
+        return DISCARD
+    txid, cmd, address, write_count, read_count = struct.unpack_from(
+        "<HBHHH", report, 1)
+    data = report[10:]
+    if txid == 0 or info["state"] == 2:
+        return DISCARD
+    if txid == last_id:
+        return 0x08
+    if cmd == 0x20:
+        return 0x04  # SPI_EXCHANGE; the retired 0x01 is UNKNOWN_COMMAND.
+    if cmd != 0x15:
+        return 0x03
+    if address & 0x7C00 or write_count > len(data) or any(data[write_count:]):
+        return 0x01
+    ten_bit = bool(address & 0x8000)
+    if not ten_bit and not 0x08 <= address <= 0x77:
+        return 0x05
+    w = write_count
+    features = info["features"]
+    if (ten_bit and not features & 1) or (w and read_count and not features & 2):
+        return 0x04
+    if not w and not read_count and not features & 4:
+        return 0x04
+    if w > info["max_write"] or read_count > info["max_read"]:
+        return 0x06
+    if info["state"] == 1:
+        return 0x0A
+    if info["topology"] == 0 and not features & 8:
+        return 0x07
+    line = info["line_state"]
+    if line & 0x80 and line & 3 != 3:
+        return 0x07  # Acquisition sees a low line: no START.
+    return None
 
 
-class FakeController:
-    """Model valid writes and channel resets on the I²C 0 fixture."""
+def check_response(request: bytes, response: bytes) -> int:
+    """Host-side structural checks of a response to a validated request."""
+    if (len(response) != REPORT or response[:3] != request[:3]
+            or response[4:6] != request[4:6]):
+        raise ValueError("report ID, transaction ID or address")
+    status, sent, received = struct.unpack_from("<BxxHH", response, 3)
+    req_sent, req_received = struct.unpack_from("<HH", request, 6)
+    data = response[10:]
+    if status == 0x00:
+        if (sent, received) != (req_sent, req_received):
+            raise ValueError("OK counts")
+        if any(data[received:]):
+            raise ValueError("padding")
+        return status
+    if any(data):
+        raise ValueError("error with data")
+    if status in (0x10, 0x11, 0x12, 0x13, 0x14):
+        if sent != 0xFFFF and sent > req_sent:
+            raise ValueError("sent count")
+        if received == 0xFFFF and not req_received or (
+                received != 0xFFFF and received > req_received):
+            raise ValueError("received count")
+    elif sent or received:
+        raise ValueError("counts on a non-bus error")
+    return status
 
-    def __init__(self, *, initialized: bool = True):
-        self.inhibited = not initialized
+
+def build(report_id: int, txid: int, write: bytes, read_count: int,
+          cmd: int = 0x15, address: int = 0x50) -> bytes:
+    report = struct.pack("<BHBHHH", report_id, txid, cmd, address, len(write),
+                         read_count)
+    return (report + write).ljust(REPORT, b"\0")
+
+
+class FakeChannel:
+    """Device model of one I²C channel with asynchronous channel reset."""
+
+    def __init__(self, info_name: str = "i2c-info", report_id: int = 0x20):
+        self.report = bytearray(FEATURES[info_name])
+        self.report_id = report_id
         self.last_id = None
-        self.writes = []
-        self.pending = None
+        self.out_buffer = []  # Received by the endpoint, not yet dispatched.
+        self.in_queue = []  # Queued or armed on the IN endpoint.
+        self.pinned = 0  # Leading Input reports that cannot be withdrawn.
+        self.executing = None
+        self.resetting = False
+        self.cleanup_ok = True
+        self.bus = []
         self.stops = 0
-        self.clock = FEATURES["i2c-info"][14:16]
+        self.clear_requested = False
+        self.stuck_bits = 0  # SCL pulses a target needs before releasing SDA.
 
     def info(self) -> bytes:
-        report = bytearray(FEATURES["i2c-info"])
-        report[14:16] = self.clock
-        report[48] = int(self.inhibited)
-        return bytes(report)
+        return bytes(self.report)
 
-    def reset(self, *, executing: bool = False, cleanup_ok: bool = True) -> None:
-        """Abort, discard the pending response and ID history; keep the clock."""
-        if executing:
-            self.stops += 1
-        self.pending = None
-        self.last_id = None
-        self.inhibited = not cleanup_ok
+    @property
+    def parsed(self) -> dict:
+        return validate_info(self.info(), self.report_id)
+
+    def idle(self) -> bool:
+        return not (self.resetting or self.executing or self.in_queue)
+
+    def receive_output(self, report: bytes) -> None:
+        self.out_buffer.append(report)
+
+    def dispatch(self, *, hold: bool = False) -> None:
+        report = self.out_buffer.pop(0)
+        if not self.idle():
+            return  # Busy or resetting: discard without reply or ID record.
+        status = check_request(report, self.parsed, self.last_id)
+        if status == DISCARD:
+            return
+        self.last_id = int.from_bytes(report[1:3], "little")
+        if status is None:
+            write_count, read_count = struct.unpack_from("<HH", report, 6)
+            self.bus.append(report[10:10 + write_count])
+            response = report[:3] + b"\x00" + report[4:10] + b"\xab" * read_count
+        else:
+            response = report[:3] + bytes([status]) + report[4:6] + bytes(4)
+        self.executing = response.ljust(REPORT, b"\0")
+        if not hold:
+            self.complete()
+
+    def complete(self) -> None:
+        self.in_queue.append(self.executing)
+        self.executing = None
 
     def deliver(self) -> bytes | None:
-        response, self.pending = self.pending, None
-        return response
-
-    def submit(self, request: bytes, *, unsafe_stop: bool = False,
-               hold: bool = False) -> bytes | None:
-        command, txid = struct.unpack_from("<BH", request, 7)
-        status = 0
-        body = b""
-        if txid == self.last_id:
-            status = 0x08
-        elif self.inhibited:
-            status = 0x0A
-        elif command in (0x10, 0x14):
-            status = 0x03  # Retired, including I2C_SYNC.
-        elif command == 0x15:
-            self.writes.append(request[20:])
-            if unsafe_stop:
-                self.inhibited = True
-                status = 0x15
-        else:
-            raise ValueError("unsupported fixture command")
-        self.last_id = txid
-        response = request[:6] + b"\x01" + request[7:10] + struct.pack(
-            "<HBB", len(body), status, 0
-        ) + body
-        if hold:
-            self.pending = response
+        if not self.in_queue:
             return None
-        return response
+        self.pinned = max(0, self.pinned - 1)
+        return self.in_queue.pop(0)
+
+    def write_clock(self, khz: int) -> None:
+        report = bytearray(REPORT)
+        report[0] = self.report_id
+        report[9:11] = khz.to_bytes(2, "little")
+        classify_feature_write(bytes(report), self.report_id)
+        info = self.parsed
+        if not self.idle() or info["state"] != 0:
+            raise ValueError("stall: channel not Idle and operational")
+        if khz not in info["std_clocks"]:
+            raise ValueError("stall: rate not supported by this fixture")
+        self.report[9:11] = khz.to_bytes(2, "little")
+
+    def write_reset(self, value: int = 1) -> None:
+        """SET_REPORT completes at once; the reset proceeds asynchronously."""
+        report = bytearray(REPORT)
+        report[0], report[11] = self.report_id, value
+        kind = classify_feature_write(bytes(report), self.report_id, self.parsed)
+        self.clear_requested |= kind == "bus-clear"
+        self.resetting = True
+        self.report[2] = 2
+        self.out_buffer.clear()
+
+    def run_reset(self) -> bool:
+        """Advance the reset; return True once it has completed."""
+        if not self.resetting:
+            return False
+        if self.executing:
+            self.stops += 1
+            self.executing = None
+        self.in_queue = self.in_queue[:self.pinned]
+        if self.in_queue:
+            return False  # Never publish the epoch with old Input pending.
+        self.last_id = None
+        if self.clear_requested and self.report[17] == 0x82:
+            if self.stuck_bits <= 9:  # At most nine pulses, then STOP.
+                self.report[17] = 0x83
+                self.stuck_bits = 0
+        self.clear_requested = False
+        self.report[2] = 0 if self.cleanup_ok else 1
+        self.report[12] = (self.report[12] + 1) % 256
+        self.resetting = False
+        return True
 
 
-def acquisition_trace(info: bytes, single_master: bool,
-                      events: list[tuple[int, str]]) -> list[str]:
-    """Unknown-history acquisition, in us, with a 5 us fixture bus-free time."""
-    validate_info(info, 0x10)
-    rate = int.from_bytes(info[16:18], "little")
-    guard = max(50, (1000 + rate - 1) // rate)
-    monitored = bool(info[2] & 8)
+class HostChannel:
+    """Host model: channel reset with epoch polling, then one request at a time."""
+
+    def __init__(self, device: FakeChannel, first_id: int | None = None):
+        self.device = device
+        self.state = "needs-reset"
+        self.reset_from = None
+        self.outstanding = None
+        # Unpredictable per session; continues across resets, never restarts.
+        first = first_id or secrets.randbelow(65535) + 1
+        self.last_id = (first - 2) % 65535 + 1
+        self.inhibited_resets = 0
+        self.os_queue = []  # Input already sent by the device, not yet read.
+
+    def reset(self, *, fenced: bool = True, explicit: bool = False) -> None:
+        self.outstanding = None
+        if not fenced:
+            self.state = "needs-reset"
+            raise RuntimeError("host Output cannot be cancelled and joined")
+        if self.state == "inhibited" and not explicit:
+            raise RuntimeError("inhibited: further resets need user action")
+        self.reset_from = validate_info(self.device.info(),
+                                        self.device.report_id)["epoch"]
+        self.device.write_reset()
+        self.state = "resetting"
+
+    def poll(self, report: bytes | None = None) -> str:
+        info = validate_info(report or self.device.info(), self.device.report_id)
+        if (self.state == "resetting" and info["epoch"] != self.reset_from
+                and info["state"] != 2):
+            if info["state"] == 0:
+                self.state, self.inhibited_resets = "ready", 0
+            else:
+                self.inhibited_resets += 1
+                self.state = ("inhibited" if self.inhibited_resets >= 2
+                              else "needs-reset")
+            self.os_queue.clear()  # Drain queued Input without waiting.
+        return self.state
+
+    def send(self, write: bytes, read_count: int = 0) -> int:
+        if self.state != "ready" or self.outstanding is not None:
+            raise RuntimeError("channel isolated")
+        self.last_id = self.last_id % 65535 + 1
+        self.outstanding = self.last_id
+        report_id = self.device.report_id + 1
+        self.device.receive_output(build(report_id, self.last_id, write, read_count))
+        return self.last_id
+
+    def receive(self, response: bytes) -> int | None:
+        txid = int.from_bytes(response[1:3], "little")
+        if self.state != "ready" or txid != self.outstanding:
+            return None
+        self.outstanding = None
+        return response[3]
+
+    def completion_unknown(self) -> None:
+        self.outstanding = None
+        self.state = "needs-reset"
+
+
+def acquisition_trace(info_report: bytes, events: list[tuple[int, str]],
+                      bus_free: int = 5) -> list[str]:
+    """Acquisition decisions in microseconds with a 5 us fixture bus-free time."""
+    info = validate_info(info_report, 0x20)
+    guard = max(50, -(-1000 // info["clock"]))
+    monitored = info["topology"] == 0
+    refuse = monitored and not info["features"] & 8
     high_since = None
+    qualified = False
     trace = []
     for now, event in events:
-        if event in ("sleep", "peer START", "low"):
+        if event == "sleep":
+            high_since, qualified = None, False
+        elif event in ("peer START", "low"):
             high_since = None
-        elif event in ("STOP", "quiescent reset"):
+        elif event in ("STOP", "own STOP", "quiescent reset"):
             high_since = now
         elif event == "high":
-            if single_master and high_since is None:
+            if not monitored and high_since is None:
                 high_since = now
         elif event == "acquire":
-            if ((single_master or monitored) and high_since is not None
-                    and now - high_since >= 5 + guard):
+            needed = bus_free if qualified else bus_free + guard
+            if not refuse and high_since is not None and now - high_since >= needed:
                 trace.append("START")
-                break
-            trace.append("BUS_BUSY")
+                qualified = True
+                high_since = None
+            else:
+                trace.append("BUS_BUSY")
         else:
             raise ValueError(event)
     return trace
 
 
-class FakeSession:
-    """Deterministic host model: schedule read starts and completions separately.
-
-    Recovery is a channel reset followed by a fresh INFO read; there is no
-    in-band barrier.
-    """
-
-    def __init__(self, report_id: int, *, reset_done: bool = False,
-                 last_id: int = 0):
-        self.report_id = report_id
-        self.clock = None
-        self.generation = 0
-        self.state = "readback" if reset_done else "needs-reset"
-        self.last_id = last_id
-        self.outstanding = None
-
-    def next_id(self) -> int:
-        self.last_id = self.last_id % 65535 + 1
-        return self.last_id
-
-    def send(self) -> int:
-        if self.state != "ready" or self.outstanding is not None:
-            raise RuntimeError("channel isolated")
-        self.outstanding = self.next_id()
-        return self.outstanding
-
-    def receive(self, response: bytes) -> int | None:
-        """Accept only the outstanding request's result; drop anything else."""
-        txid = int.from_bytes(response[8:10], "little")
-        if self.outstanding is None or txid != self.outstanding:
-            return None
-        self.outstanding = None
-        return response[12]
-
-    def completion_unknown(self) -> None:
-        self.generation += 1
-        self.state = "needs-reset"
-        self.clock = None
-
-    def reset(self, *, fenced: bool = True) -> None:
-        # Older Output must be unable to reach the device, and Input received
-        # before the reset completes is discarded with the outstanding ID.
-        self.generation += 1
-        self.clock = None
-        self.outstanding = None
-        if not fenced:
-            self.state = "needs-reset"
-            raise RuntimeError("host I/O cannot be fenced")
-        self.state = "readback"
-
-    def failure(self, status: int) -> None:
-        if status not in (0x0A, 0x15):
-            raise ValueError("unexpected controller failure")
-        self.generation += 1
-        self.state = "inhibited" if status == 0x0A else "readback"
-        self.clock = None
-
-    def finish_read(self, generation: int, report: bytes) -> None:
-        if generation != self.generation or self.state != "readback":
-            return
-        try:
-            self.clock = validate_info(report, self.report_id)
-        except ValueError:
-            self.completion_unknown()
-            raise
-        self.generation += 1
-        self.state = "inhibited" if report[48] == 1 else "ready"
-
-    def transfer(self, rate: int) -> list[str]:
-        if self.state != "ready":
-            raise RuntimeError("channel isolated")
-        commands = []
-        if self.clock != rate:
-            commands.append("SET_CONFIG")
-            self.generation += 1
-            self.clock = rate
-        return commands + ["TRANSFER"]
-
-
-class I2CChecks(unittest.TestCase):
-    def test_controller_state_and_multi_master_capability(self):
-        report = bytearray(FEATURES["i2c-info"])
-        report[2] |= 1 << 3
-        report[48] = 0
-        self.assertEqual(validate_info(report, 0x10), 100)
-        report[48] = 1
-        self.assertEqual(validate_info(report, 0x10), 100)
-        report[48] = 2
-        with self.assertRaises(ValueError):
-            validate_info(report, 0x10)
-        report[48] = 0
-        report[2] |= 1 << 4
-        with self.assertRaises(ValueError):
-            validate_info(report, 0x10)
-
-    def test_unsafe_stop_and_late_health_snapshot(self):
-        device = FakeController()
-        host = FakeSession(0x10, reset_done=True)
-        sibling = FakeSession(0x11, reset_done=True)
-        sibling.finish_read(0, FEATURES["i2c1-info"])
-        host.finish_read(0, device.info())
-        old = host.generation, device.info()
-        self.assertEqual(host.transfer(100), ["TRANSFER"])
-        case = CASES["i2c-stop-unsafe-cleanup"]
-        response = device.submit(bytes.fromhex(case["request"]), unsafe_stop=True)
-        self.assertEqual(response.hex(), case["response"])
-        host.failure(response[12])
-        host.finish_read(*old)
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)
-        self.assertEqual(device.info(), FEATURES["i2c-info-inhibited"])
-        host.finish_read(host.generation, device.info())
-        self.assertEqual(host.state, "inhibited")
-        case = CASES["i2c-inhibited-request"]
-        response = device.submit(bytes.fromhex(case["request"]))
-        self.assertEqual(response.hex(), case["response"])
-        self.assertEqual(device.writes, [b"\x10\xab"])
-        host.failure(response[12])
-        host.finish_read(*old)
-        self.assertEqual(host.state, "inhibited")
-        self.assertEqual(sibling.transfer(400), ["TRANSFER"])
-        device.inhibited = False  # Local cleanup established safe resume.
-        host.finish_read(host.generation, device.info())
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)  # State 0 alone never ends recovery.
-        host.reset()
-        device.reset()
-        host.finish_read(host.generation, device.info())
-        self.assertEqual(host.transfer(100), ["TRANSFER"])
-
-    def test_reset_feature_writes(self):
-        for name, case in FEATURE_WRITES.items():
-            with self.subTest(name=name):
-                report = bytes.fromhex(case["report"])
-                if case["expected"] == "accept":
-                    self.assertEqual(classify_feature_write(report, 0x10), "reset")
-                else:
-                    with self.assertRaises(ValueError):
-                        classify_feature_write(report, 0x10)
-        clock = bytearray(64)
-        clock[0], clock[9:11] = 0x10, b"\x90\x01"
-        self.assertEqual(classify_feature_write(bytes(clock), 0x10), "clock")
-
-    def test_retired_commands_are_unknown(self):
-        device = FakeController()
-        for name in ("retired-i2c-write", "retired-i2c-sync"):
-            with self.subTest(name=name):
-                case = CASES[name]
-                self.assertEqual(case["bus"], [])
-                device.last_id = None
-                response = device.submit(bytes.fromhex(case["request"]))
-                self.assertEqual(response.hex(), case["response"])
-                self.assertEqual(response[12], 0x03)
-        self.assertEqual(device.writes, [])
-
-    def test_failed_initialization_and_inhibited_reset(self):
-        device = FakeController(initialized=False)
-        host = FakeSession(0x10)
-        case = CASES["i2c-inhibited-request"]
-        self.assertEqual(device.submit(bytes.fromhex(case["request"])).hex(),
-                         case["response"])
-        host.finish_read(host.generation, device.info())
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)  # No reset yet after acquiring ownership.
-        host.reset()
-        device.reset(cleanup_ok=False)  # Completes, but stays inhibited.
-        self.assertEqual(device.info(), FEATURES["i2c-info-inhibited"])
-        host.finish_read(host.generation, device.info())
-        self.assertEqual(host.state, "inhibited")
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)
-        host.reset()
-        device.reset()  # Repeating a reset is always safe.
-        host.finish_read(host.generation, device.info())
-        self.assertEqual(host.transfer(100), ["TRANSFER"])
-        self.assertEqual((device.writes, device.stops), ([], 0))
-
-    def test_inhibited_readback_requires_another_reset(self):
-        host = FakeSession(0x10)
-        host.reset()
-        generation = host.generation
-        host.finish_read(generation, FEATURES["i2c-info-inhibited"])
-        host.finish_read(generation, FEATURES["i2c-info"])  # Late, stale.
-        host.finish_read(host.generation, FEATURES["i2c-info"])
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)
-        self.assertEqual(host.state, "inhibited")
-        host.reset()
-        host.finish_read(host.generation, FEATURES["i2c-info"])
-        self.assertEqual(host.transfer(100), ["TRANSFER"])
-
-    def test_reset_discards_pending_work_and_id_history(self):
-        device = FakeController()
-        sibling = FakeSession(0x11, reset_done=True)
-        sibling.finish_read(0, FEATURES["i2c1-info"])
-        host = FakeSession(0x10, reset_done=True, last_id=4)
-        host.finish_read(0, device.info())
-        request = bytes.fromhex(CASES["i2c-write"]["request"])
-        self.assertEqual(host.send(), 5)
-        self.assertIsNone(device.submit(request, hold=True))
-        host.completion_unknown()  # Response lost or timed out.
-        with self.assertRaises(RuntimeError):
-            host.send()
-        clock = device.info()[14:16]
-        host.reset()
-        device.reset(executing=True)
-        self.assertEqual(device.stops, 1)
-        self.assertIsNone(device.deliver())  # No Input for pre-reset work.
-        self.assertEqual(device.info()[14:16], clock)  # Reset keeps the clock.
-        host.finish_read(host.generation, device.info())
-        self.assertEqual(host.send(), 6)  # A new ID, never a replay.
-        self.assertEqual(device.writes, [b"\x10\xab"])
-        self.assertEqual(device.submit(request)[12], 0x00)  # History cleared.
-        self.assertEqual(sibling.transfer(400), ["TRANSFER"])
-
-    def test_reset_requires_fenced_host_io(self):
-        host = FakeSession(0x10, reset_done=True, last_id=4)
-        host.finish_read(0, FEATURES["i2c-info"])
-        host.send()
-        with self.assertRaisesRegex(RuntimeError, "fenced"):
-            host.reset(fenced=False)
-        host.finish_read(host.generation, FEATURES["i2c-info"])
-        with self.assertRaises(RuntimeError):
-            host.transfer(100)
-        self.assertEqual(host.state, "needs-reset")
-
-    def test_acquisition_boundaries(self):
-        shared = FEATURES["i2c-info-monitored"]
-        basic = FEATURES["i2c-info"]
-        slow = bytearray(shared)
-        struct.pack_into("<HH", slow, 14, 1, 1)
-        busy = "BUS_BUSY"
-        for info, single, events, expected in (
-            (bytes(slow), False, [(0, "quiescent reset"), (1004, "acquire"),
-                                  (1005, "acquire")], [busy, "START"]),
-            (shared, False, [(0, "high"), (500, "acquire")], [busy]),
-            (basic, False, [(0, "STOP"), (100, "acquire")], [busy]),
-            (basic, True, [(0, "high"), (54, "acquire"), (55, "acquire")],
-             [busy, "START"]),
-            (shared, True, [(0, "high"), (55, "acquire")], ["START"]),
-            (shared, False, [(0, "STOP"), (55, "STOP"), (55, "acquire"),
-                             (110, "acquire")], [busy, "START"]),
-            (shared, False, [(0, "STOP"), (55, "peer START"), (55, "acquire")],
-             [busy]),
-            (shared, False, [(0, "STOP"), (60, "sleep"), (61, "high"),
-                             (200, "acquire"), (201, "quiescent reset"),
-                             (256, "acquire")], [busy, "START"]),
-        ):
-            with self.subTest(single=single, events=events):
-                self.assertEqual(acquisition_trace(info, single, events), expected)
-
-    def test_ten_bit_capability_combinations(self):
-        self.assertEqual(FEATURES["i2c1-info"][2] & 7, 7)
-        for name, write_len, read_len, received in (
-            ("i2c-ten-bit-probe", 0, 0, b""),
-            ("i2c-ten-bit-combined", 1, 2, b"\xab\xcd"),
-        ):
-            with self.subTest(name=name):
-                case = CASES[name]
-                request = bytes.fromhex(case["request"])
-                response = bytes.fromhex(case["response"])
-                self.assertEqual(struct.unpack_from("<3H", request, 14),
-                                 (0x82AB, write_len, read_len))
-                self.assertEqual(len(request), 20 + write_len)
-                self.assertEqual(response[:6], request[:6])
-                self.assertEqual(response[6:10], b"\x01" + request[7:10])
-                self.assertEqual(response[10:], struct.pack("<HH", read_len, 0) + received)
-
-    def test_spi_handoff_duplicate_requires_definitive_result(self):
-        # An I²C channel reset clears ID history, so only SPI can collide.
-        request = bytes.fromhex(CASES["spi-two-bytes"]["request"])
-        duplicate = bytes.fromhex("4f48425000000120020000000800")
-        resubmitted = retry_spi_handoff(request, duplicate, clean=True)
-        self.assertEqual(resubmitted, request[:8] + b"\x03\x00" + request[10:])
-        for reply, clean in (
-            (b"", True),
-            (duplicate[:-1], True),
-            (duplicate[:7] + b"\x03" + duplicate[8:], True),
-            (duplicate[:8] + b"\x06" + duplicate[9:], True),
-            (duplicate + b"\x00", True),
-            (duplicate, False),
-        ):
-            with self.subTest(reply=reply, clean=clean):
-                with self.assertRaises(ValueError):
-                    retry_spi_handoff(request, reply, clean=clean)
-        wrap_request = request[:8] + b"\xff\xff" + request[10:]
-        wrap_response = duplicate[:8] + b"\xff\xff" + duplicate[10:]
-        self.assertEqual(
-            retry_spi_handoff(wrap_request, wrap_response, clean=True)[8:10],
-            b"\x01\x00",
-        )
-
-    def test_stop_failure_vectors(self):
-        timeout = CASES["i2c-stop-timeout"]
-        unsafe = CASES["i2c-stop-unsafe-cleanup"]
-        for case in (timeout, unsafe):
-            request = bytes.fromhex(case["request"])
-            response = bytes.fromhex(case["response"])
-            self.assertEqual(response[:6], request[:6])
-            self.assertEqual(response[6:10], b"\x01" + request[7:10])
-            self.assertEqual(len(request), 14 + int.from_bytes(request[10:12], "little"))
-            self.assertEqual(len(response), 14 + int.from_bytes(response[10:12], "little"))
-        self.assertEqual(
-            bytes.fromhex(timeout["response"])[10:],
-            bytes.fromhex("0400130002000000"),
-        )
-        self.assertEqual(
-            bytes.fromhex(unsafe["response"])[10:],
-            bytes.fromhex("00001500"),
-        )
-        self.assertIn("STOP stalled", timeout["bus"][0])
-        self.assertIn("unsafe cleanup", unsafe["bus"][0])
-
+class I2CVectors(unittest.TestCase):
     def test_feature_vectors(self):
         for case in CORPUS["feature_cases"]:
-            name = case["name"]
-            if name not in FEATURES:
+            if not case["fixture"].startswith("i2c"):
                 continue
-            with self.subTest(name=name):
-                report_id = 0x11 if case["fixture"] == "i2c1" else 0x10
+            with self.subTest(name=case["name"]):
+                report = FEATURES[case["name"]]
+                report_id = FIXTURES[case["fixture"]][1]
+                newer = case.get("newer_minor", False)
                 if case["expected"] == "accept":
-                    validate_info(FEATURES[name], report_id)
+                    validate_info(report, report_id, newer_minor=newer)
                 else:
                     with self.assertRaises(ValueError):
-                        validate_info(FEATURES[name], report_id)
+                        validate_info(report, report_id, newer_minor=newer)
 
-    def test_slowest_rate_and_address_phases(self):
-        report = bytearray(FEATURES["i2c-info-impossible-budget"])
+    def test_feature_writes(self):
+        for name, case in FEATURE_WRITES.items():
+            with self.subTest(name=name):
+                default, report_id = FIXTURES[case["fixture"]]
+                info = validate_info(FEATURES[case.get("info", default)], report_id)
+                report = bytes.fromhex(case["report"])
+                if case["expected"] == "accept":
+                    expected = {0: "clock", 1: "reset", 2: "bus-clear"}[report[11]]
+                    self.assertEqual(
+                        classify_feature_write(report, report_id, info), expected)
+                else:
+                    with self.assertRaises(ValueError):
+                        classify_feature_write(report, report_id, info)
+
+    def test_exchange_vectors(self):
+        for name, case in I2C_CASES.items():
+            with self.subTest(name=name):
+                default, report_id = FIXTURES[case["fixture"]]
+                info = validate_info(FEATURES[case.get("info", default)], report_id)
+                request = bytes.fromhex(case["output"])
+                self.assertEqual(request[0], report_id + 1)
+                expected = check_request(request, info, case.get("last_id"))
+                if case["input"] is None:
+                    self.assertEqual((expected, case["bus"]), (DISCARD, []))
+                    continue
+                status = check_response(request, bytes.fromhex(case["input"]))
+                if status in BUS_STATUSES:
+                    self.assertIsNone(expected)
+                    self.assertTrue(case["bus"])
+                else:
+                    self.assertEqual((expected, case["bus"]), (status, []))
+
+    def test_progress_counts(self):
+        def counts(name):
+            return struct.unpack_from("<BxxHH", bytes.fromhex(I2C_CASES[name]["input"]), 3)
+        # Address phases are never counted; only payload bytes are.
+        self.assertEqual(counts("i2c1-probe-nack"), (0x10, 0, 0))
+        self.assertEqual(counts("i2c-read-address-nack"), (0x10, 1, 0))
+        self.assertEqual(counts("i2c-nack-before-repeated-start"), (0x11, 1, 0))
+        self.assertEqual(counts("i2c-stretch-timeout"), (0x13, 0, 1))
+        self.assertEqual(counts("i2c-unclassified-nack"), (0x14, 0xFFFF, 0))
+
+    def test_budget_covers_standard_clocks(self):
+        tight = FEATURES["i2c-info-tight-budget"]
+        self.assertEqual(validate_info(tight, 0x20)["std_clocks"], [100])
+        report = bytearray(tight)
+        report[13] = 0x03  # Adding 10 kHz needs 594 clocks in 50 ms.
         with self.assertRaisesRegex(ValueError, "execution budget"):
-            validate_info(report, 0x10)
-        report[2] = 0
-        struct.pack_into("<H", report, 12, 300)
-        validate_info(report, 0x10)  # Separate maxima, not their sum.
-        report[2] = 3
-        struct.pack_into("<H", report, 12, 465)
+            validate_info(bytes(report), 0x20)
+        report[13] = 0x02
+        report[1] = 0x03  # Ten-bit write-read needs 9 * 67 clocks.
+        report[7:9] = (6).to_bytes(2, "little")
         with self.assertRaisesRegex(ValueError, "execution budget"):
-            validate_info(report, 0x10)  # Ten-bit combined needs 4653 clocks.
-        struct.pack_into("<H", report, 12, 466)
-        validate_info(report, 0x10)
+            validate_info(bytes(report), 0x20)
+        report[7:9] = (7).to_bytes(2, "little")
+        validate_info(bytes(report), 0x20)
 
-    def test_overlapping_snapshot_and_shared_clock(self):
-        session = FakeSession(0x11, reset_done=True)
-        old = FEATURES["i2c1-info"]
-        session.finish_read(0, old)
-        generation = session.generation
-        case = CASES["i2c1-set-clock"]
-        new = bytes.fromhex(case["request"])[14:]
-        self.assertEqual(bytes.fromhex(case["response"])[14:], new)
-        committed = old[:14] + new + old[16:]
-        self.assertEqual(committed, FEATURES["i2c1-info-after-set"])
-        for torn in (old[:15] + committed[15:], committed[:15] + old[15:]):
-            with self.assertRaisesRegex(ValueError, "clock"):
-                validate_info(torn, 0x11)
-        self.assertEqual(session.transfer(100), ["SET_CONFIG", "TRANSFER"])
-        session.finish_read(generation, old)
-        self.assertEqual(session.transfer(100), ["TRANSFER"])
-        self.assertEqual(session.transfer(400), ["SET_CONFIG", "TRANSFER"])
 
-    def test_unknown_owner_stale_input_and_late_read(self):
-        session = FakeSession(0x10)
-        sibling = FakeSession(0x11, reset_done=True)
-        sibling.finish_read(0, FEATURES["i2c1-info"])
-        info = FEATURES["i2c-info"]
-        session.finish_read(0, info)
+class I2CSequencing(unittest.TestCase):
+    def ready(self, info_name="i2c-info", report_id=0x20, first_id=1):
+        device = FakeChannel(info_name, report_id)
+        host = HostChannel(device, first_id)
+        host.reset()
+        self.assertTrue(device.run_reset())
+        self.assertEqual(host.poll(), "ready")
+        return device, host
+
+    def test_reset_is_asynchronous_and_publishes_epoch(self):
+        device = FakeChannel()
+        host = HostChannel(device, first_id=1)
         with self.assertRaises(RuntimeError):
-            session.transfer(100)  # Exclusive open does not prove idle.
-        before_reset = session.generation
-        session.reset()
-        old = bytes.fromhex(CASES["i2c-write"]["response"])  # Previous owner.
-        self.assertIsNone(session.receive(old))
-        session.finish_read(before_reset, info)  # Read began before reset.
-        with self.assertRaises(RuntimeError):
-            session.transfer(100)
-        self.assertEqual(sibling.transfer(400), ["TRANSFER"])
-        session.finish_read(session.generation, info)
-        txid = session.send()
-        response = old[:8] + txid.to_bytes(2, "little") + old[10:]
-        self.assertIsNone(session.receive(old[:8] + b"\x00\x00" + old[10:]))
-        self.assertEqual(session.receive(response), 0x00)
+            host.send(b"\x10")  # Exclusive open does not prove idle.
+        host.reset()
+        self.assertEqual(validate_info(device.info(), 0x20)["state"], 2)
+        self.assertEqual(host.poll(), "resetting")
+        self.assertTrue(device.run_reset())
+        info = validate_info(device.info(), 0x20)
+        self.assertEqual((info["state"], info["epoch"]), (0, 1))
+        self.assertEqual(host.poll(), "ready")
+        self.assertEqual(host.send(b"\x10", 2), 1)  # Chosen first ID.
 
-    def test_interrupted_reset_is_repeated(self):
-        device = FakeController()
-        session = FakeSession(0x10)
-        session.reset()
-        stalled = session.generation  # Reset or its readback timed out.
-        session.reset()
-        device.reset()
-        device.reset()
-        session.finish_read(stalled, device.info())
-        with self.assertRaises(RuntimeError):
-            session.transfer(100)
-        session.finish_read(session.generation, device.info())
-        self.assertEqual(session.transfer(100), ["TRANSFER"])
-        self.assertEqual((device.writes, device.stops), ([], 0))
+    def test_session_ids_start_unpredictably_and_wrap(self):
+        starts = {HostChannel(FakeChannel()).last_id % 65535 + 1
+                  for _ in range(8)}
+        self.assertNotIn(0, starts)
+        self.assertGreater(len(starts), 1)
+        device, host = self.ready(first_id=65535)
+        self.assertEqual(host.send(b"\x10", 1), 65535)
+        device.dispatch()
+        host.receive(device.deliver())
+        self.assertEqual(host.send(b"\x10", 1), 1)
 
-    def test_fragmented_exchanges(self):
-        for case in CASES.values():
-            if not case["fixture"].startswith("i2c") or "report_sizes" not in case:
-                continue
-            rid = 0x11 if case["fixture"] == "i2c1" else 0x10
-            for direction, field in (("output", "request"), ("input", "response")):
-                with self.subTest(case=case["name"], direction=direction):
-                    message = bytes.fromhex(case[field])
-                    size = case["report_sizes"][direction]
-                    reports = []
-                    for offset in range(0, len(message), size - 5):
-                        header = struct.pack("<B2sH", rid, message[8:10], offset)
-                        data = message[offset:offset + size - 5]
-                        reports.append((header + data).ljust(size, b"\0").hex())
-                    self.assertEqual(reports, case[direction])
+    def test_epoch_wraps_and_late_snapshot_is_ignored(self):
+        device = FakeChannel("i2c-info-epoch-255")
+        host = HostChannel(device)
+        stale = device.info()
+        host.reset()
+        self.assertTrue(device.run_reset())
+        self.assertEqual(host.poll(stale), "resetting")  # Same epoch, state 0.
+        self.assertEqual(validate_info(device.info(), 0x20)["epoch"], 0)
+        self.assertEqual(host.poll(), "ready")
+
+    def test_repeated_reset_increments_epoch_once(self):
+        device = FakeChannel()
+        host = HostChannel(device)
+        host.reset()
+        device.write_reset()  # Control request timed out; host wrote again.
+        self.assertTrue(device.run_reset())
+        self.assertFalse(device.run_reset())
+        self.assertEqual(validate_info(device.info(), 0x20)["epoch"], 1)
+        self.assertEqual(host.poll(), "ready")
+
+    def test_reset_discards_buffered_output(self):
+        device, host = self.ready()
+        host.send(b"\x10\xab")
+        host.completion_unknown()  # Request may still sit in the endpoint.
+        host.reset()
+        self.assertEqual(device.out_buffer, [])
+        device.run_reset()
+        host.poll()
+        self.assertEqual(device.bus, [])
+
+    def test_output_arriving_during_reset_is_discarded(self):
+        device, host = self.ready()
+        device.write_reset()
+        device.receive_output(build(0x21, 9, b"\x10\xab", 0))
+        device.dispatch()
+        self.assertTrue(device.run_reset())
+        self.assertEqual((device.bus, device.in_queue), ([], []))
+
+    def test_stale_input_withheld_until_epoch(self):
+        device, host = self.ready()
+        txid = host.send(b"\x10\xab")
+        device.dispatch()
+        device.pinned = 1  # Response already armed; cannot be withdrawn.
+        host.completion_unknown()
+        host.reset()
+        self.assertFalse(device.run_reset())
+        self.assertEqual(host.poll(), "resetting")
+        old = device.deliver()
+        self.assertEqual(int.from_bytes(old[1:3], "little"), txid)
+        self.assertIsNone(host.receive(old))  # Discarded during the reset.
+        self.assertTrue(device.run_reset())
+        self.assertEqual(host.poll(), "ready")
+        self.assertEqual(host.send(b"\x10\xab"), txid + 1)
+        device.dispatch()
+        self.assertEqual(host.receive(device.deliver()), 0x00)
+
+    def test_os_buffered_input_never_matches_after_reset(self):
+        for drain in (True, False):
+            with self.subTest(drain=drain):
+                device, host = self.ready()
+                txid = host.send(b"\x10\xab")
+                device.dispatch()
+                host.os_queue.append(device.deliver())  # Sent, never read.
+                host.completion_unknown()
+                host.reset()
+                if not drain:
+                    stale = host.os_queue[0]
+                self.assertTrue(device.run_reset())
+                self.assertEqual(host.poll(), "ready")
+                self.assertEqual(host.os_queue, [])
+                self.assertEqual(host.send(b"\x10", 1), txid + 1)
+                if not drain:  # Even undrained, the old ID cannot match.
+                    self.assertIsNone(host.receive(stale))
+                device.dispatch()
+                self.assertEqual(host.receive(device.deliver()), 0x00)
+
+    def test_newer_minor_extensible_bits_ignored(self):
+        report = bytearray(FEATURES["i2c-info"])
+        report[1] |= 0x20  # Unknown feature bit.
+        report[13] |= 0x10  # Unknown standard rate.
+        report[17] |= 0x04  # Unknown line diagnostic.
+        report[30] = 1  # Extension area.
+        with self.assertRaises(ValueError):
+            validate_info(bytes(report), 0x20)
+        info = validate_info(bytes(report), 0x20, newer_minor=True)
+        self.assertEqual((info["features"], info["std_clocks"], info["line_state"]),
+                         (0x02, [100], 0x83))
+        for index, value in ((2, 3), (14, 2), (11, 1)):  # state, topology, reset
+            bad = bytearray(FEATURES["i2c-info"])
+            bad[index] = value
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                validate_info(bytes(bad), 0x20, newer_minor=True)
+
+    def test_reset_clears_id_history_and_keeps_clock(self):
+        device, host = self.ready("i2c1-info", 0x22)
+        device.write_clock(100)
+        host.send(b"\x10\xab")
+        device.dispatch()
+        self.assertEqual(host.receive(device.deliver()), 0x00)
+        device.receive_output(build(0x23, 1, b"\x10\xab", 0))
+        device.dispatch()
+        self.assertEqual(device.deliver()[3], 0x08)  # Immediate reuse.
+        host.reset()
+        device.run_reset()
+        host.poll()
+        self.assertEqual(validate_info(device.info(), 0x22)["clock"], 100)
+        device.receive_output(build(0x23, 1, b"\x10\xab", 0))
+        device.dispatch()  # History cleared: the device accepts ID 1 again.
+        self.assertEqual(device.deliver()[3], 0x00)
+        self.assertEqual(host.send(b"\x10\xab"), 2)  # Host continues.
+        device.dispatch()
+        self.assertEqual(host.receive(device.deliver()), 0x00)
+        self.assertEqual(len(device.bus), 3)
+
+    def test_reset_aborts_execution(self):
+        device, host = self.ready()
+        host.send(b"\x10\xab")
+        device.dispatch(hold=True)
+        host.completion_unknown()
+        host.reset()
+        self.assertTrue(device.run_reset())
+        self.assertEqual((device.stops, device.deliver()), (1, None))
+
+    def test_failed_cleanup_requires_another_reset(self):
+        device = FakeChannel("i2c-info-inhibited")
+        host = HostChannel(device)
+        device.cleanup_ok = False
+        host.reset()
+        device.run_reset()
+        self.assertEqual(host.poll(), "needs-reset")
+        with self.assertRaises(RuntimeError):
+            host.send(b"\x10")
+        device.cleanup_ok = True
+        host.reset()
+        device.run_reset()
+        self.assertEqual(host.poll(), "ready")
+
+    def test_reset_cap_stops_after_second_inhibited_result(self):
+        device = FakeChannel("i2c-info-inhibited")
+        host = HostChannel(device)
+        device.cleanup_ok = False
+        for expected in ("needs-reset", "inhibited"):
+            host.reset()
+            device.run_reset()
+            self.assertEqual(host.poll(), expected)
+        with self.assertRaisesRegex(RuntimeError, "user action"):
+            host.reset()
+        device.cleanup_ok = True
+        host.reset(explicit=True)
+        device.run_reset()
+        self.assertEqual(host.poll(), "ready")
+
+    def test_bus_clear(self):
+        device, host = self.ready("i2c1-info", 0x22)
+        device.report[17], device.stuck_bits = 0x82, 5
+        host.send(b"\x10")
+        device.dispatch()
+        self.assertEqual((host.receive(device.deliver()), device.bus), (0x07, []))
+        host.reset()  # A plain reset never clocks the bus.
+        device.run_reset()
+        self.assertEqual((host.poll(), device.info()[17]), ("ready", 0x82))
+        host.reset()
+        device.write_reset(2)
+        device.run_reset()
+        self.assertEqual((host.poll(), device.info()[17]), ("ready", 0x83))
+        host.send(b"\x10")
+        device.dispatch()
+        self.assertEqual(host.receive(device.deliver()), 0x00)
+
+    def test_bus_clear_gives_up_after_nine_pulses(self):
+        device, host = self.ready("i2c1-info", 0x22)
+        device.report[17], device.stuck_bits = 0x82, 10
+        host.reset()
+        device.write_reset(2)
+        device.run_reset()
+        self.assertEqual(host.poll(), "ready")  # The reset itself completed.
+        vector = FEATURES["i2c1-info-bus-clear-sda-still-low"]
+        info = device.info()
+        self.assertEqual(info[:12] + info[13:], vector[:12] + vector[13:])
+        self.assertEqual(device.info()[17], 0x82)  # Report the stuck bus.
+        host.send(b"\x10")
+        device.dispatch()
+        self.assertEqual((host.receive(device.deliver()), device.bus), (0x07, []))
+
+    def test_bus_clear_rejected_without_capability_or_on_shared_bus(self):
+        for name, report_id in (("i2c-info", 0x20),
+                                ("i2c-info-shared-bus-clear", 0x20)):
+            with self.subTest(name=name):
+                device = FakeChannel(name, report_id)
+                with self.assertRaises(ValueError):
+                    device.write_reset(2)
+                self.assertFalse(device.resetting)
+
+    def test_unfenced_host_cannot_reset(self):
+        device, host = self.ready()
+        host.send(b"\x10")
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            host.reset(fenced=False)
+        with self.assertRaises(RuntimeError):
+            host.send(b"\x10")
+
+    def test_clock_writes(self):
+        device, _ = self.ready("i2c1-info", 0x22)
+        device.write_clock(100)  # Listed in std_clocks.
+        self.assertEqual(device.parsed["clock"], 100)
+        with self.assertRaises(ValueError):
+            device.write_clock(10)
+        device.write_reset()
+        with self.assertRaises(ValueError):
+            device.write_clock(400)  # Resetting.
+        device.run_reset()
+        device.write_clock(400)
+        self.assertEqual(device.parsed["clock"], 400)
+
+    def test_acquisition(self):
+        single = FEATURES["i2c-info"]
+        monitored = FEATURES["i2c-info-monitored"]
+        unmonitored = FEATURES["i2c-info-shared-unmonitored"]
+        slow = bytearray(monitored)
+        slow[9:11] = (1).to_bytes(2, "little")
+        busy = "BUS_BUSY"
+        for name, info, events, expected in (
+            ("timed", single, [(0, "high"), (54, "acquire"), (55, "acquire")],
+             [busy, "START"]),
+            ("line low", single, [(0, "high"), (10, "low"), (20, "high"),
+                                  (74, "acquire"), (75, "acquire")],
+             [busy, "START"]),
+            ("after own STOP", single, [(0, "high"), (55, "acquire"),
+                                        (100, "own STOP"), (104, "acquire"),
+                                        (105, "acquire")],
+             ["START", busy, "START"]),
+            ("unmonitored shared", unmonitored,
+             [(0, "STOP"), (5000, "acquire")], [busy]),
+            ("high is not idle", monitored, [(0, "high"), (500, "acquire")],
+             [busy]),
+            ("STOP restarts", monitored, [(0, "STOP"), (55, "STOP"),
+                                          (55, "acquire"), (110, "acquire")],
+             [busy, "START"]),
+            ("peer START", monitored, [(0, "STOP"), (55, "peer START"),
+                                       (55, "acquire")], [busy]),
+            ("lost tracking", monitored, [(0, "STOP"), (60, "sleep"),
+                                          (61, "high"), (200, "acquire"),
+                                          (201, "quiescent reset"),
+                                          (256, "acquire")], [busy, "START"]),
+            ("slow clock guard", bytes(slow), [(0, "quiescent reset"),
+                                               (1004, "acquire"),
+                                               (1005, "acquire")],
+             [busy, "START"]),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(acquisition_trace(info, events), expected)
 
 
 if __name__ == "__main__":

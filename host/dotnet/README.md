@@ -1,7 +1,30 @@
-# C#/.NET plan
+# C#/.NET host
 
-No assemblies yet. Separate span-based [OHBP](../../spec/openhidbus-protocol.md)
-codecs from HidSharp enumeration and report I/O. Provide a disposable
+## Implemented: protocol codec
+
+`src/OpenHidBus.Protocol` (net10.0, nullable enabled, no dependencies) is
+a hardware-free [OHBP](../../spec/openhidbus-protocol.md) codec, written
+from the specification text rather than from the Python test models. It
+parses and checks Device Identity, I²C INFO and SPI INFO, decides which
+INFO writes a device accepts, evaluates I²C and SPI data requests in the
+specified validation order, builds error responses and validates device
+responses on the host side. It has no HID, OS or hardware access.
+
+`tests/OpenHidBus.Protocol.Tests` runs every case in the
+[shared vectors](../../tests/conformance/ohbp-development.json) plus
+mutated responses. From this directory:
+
+```sh
+dotnet test OpenHidBus.slnx
+```
+
+The codec has the same author as the vectors, so it shows that the
+specification can be implemented a second time and agree with them; it is
+not an independent third-party review.
+
+## Planned
+
+Separate span-based codecs from HidSharp enumeration and report I/O. Provide a disposable
 session and asynchronous operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;
 cancelling a wait does not roll back a submitted transfer.

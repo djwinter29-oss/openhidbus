@@ -69,6 +69,71 @@ history and keeps the clock. Hosts reset after acquiring ownership, after
 unknown completion and to clear inhibition. Update hosts, firmware and
 vectors together.
 
+The I²C channel reset is now asynchronous: the control request completes
+at once, `controller_state` 2 means resetting, and completion is published
+by the new `reset_epoch` (offset 11). I²C INFO also gains `std_clocks`
+(offset 12), `topology` (offset 13) and `stretch_ms` (offsets 14–15);
+the reserved area was then offsets 16..62. An address byte with R/W 1 now
+returns INVALID instead of MALFORMED, and monitored multi-master
+acquisition is an optional section gated by feature bit 3. These are
+incompatible with earlier `(0,0)` drafts. The I²C exchange vectors now use
+the flat data report in `i2c_cases`; SPI vectors are unchanged.
+
+A second I²C review added: `line_state` at INFO offset 16 (reserved area
+now 17..62); an optional bus clear (`reset` 2, feature bit 4, single
+master only, never automatic); a `stretch_ms` tolerance; a guard of
+`max(50, ceil(1000 / clock_khz))` µs; a single I²C request-processing
+order; silent discard of Output reports whose length is not `R_out`; a
+reset time bound excluding unwithdrawable Input; and a host limit of one
+extra reset on an inhibited result. `topology` 1 may now be the
+documented default of a general-purpose adapter and must be shown to
+users. These are incompatible `(0,0)` changes. No independent
+implementation or hardware evidence exists yet.
+
+A third review added the I²C recovery limits: the host is not expected
+to recover every failure, only to detect and report it. Hosts now
+continue their transaction-ID sequence across channel resets and drain
+queued Input, so a stale response cannot match a new request. Released
+minors may assign the reserved bits of `features`, `std_clocks` and
+`line_state`, which newer-minor hosts ignore. The abort cutoff overrides
+the `stretch_ms` lower bound.
+
+A fourth review and the SPI redesign made SPI mirror I²C, again
+incompatibly at `(0,0)`. SPI channel `i` now has an INFO Feature report
+`0x20 + 2i` and a flat data report `0x21 + 2i` (formerly `0x30 + i`), with
+no fragmentation, fragment gap, speed index or SPI INFO command: the
+retired `0x01` returns UNKNOWN_COMMAND and `0x09` (FRAGMENT_TIMEOUT) is
+unassigned. The SPI clock is a per-channel ceiling in kHz with the
+produced `actual_hz` reported; the channel reset, `reset_epoch`,
+`controller_state`, CONTROLLER_INHIBITED and the recovery limits now apply
+to both families, replacing the SPI handoff exception. Hosts start each
+session at an unpredictable nonzero transaction ID and reset and drain at
+every handoff. The automatic USB-reset escalation and unbounded BUS_BUSY
+retry are removed. Vectors moved to `spi_cases` with a JSON schema.
+
+First evidence: a hardware-free [C# codec](../host/dotnet/README.md) by the
+vector author passes every shared vector, and an opt-in Linux hidraw
+check through `/dev/uhid` confirms the Input queueing that channel reset
+relies on, per-handle 63-report queues and unchanged wrong-length Output
+writes. Every holder of a shared handle must now read continuously.
+Firmware, USB, bus, Windows and macOS evidence is still missing; see the
+[conformance plan](../tests/conformance/README.md#evidence-so-far).
+
+Report IDs moved, again incompatibly at `(0,0)`: each family now owns a
+32-ID block aligned to `0x20`. I²C channel `i` uses Feature `0x20 + 2i`
+and data `0x21 + 2i` (formerly `0x10`/`0x11 + 2i`); SPI uses `0x40 + 2i`
+and `0x41 + 2i` (formerly `0x20`/`0x21 + 2i`). `0x02..0x1F` stay reserved
+for adapter-wide reports, `0x30..0x3F` and `0x50..0x5F` for their families,
+and `0x60..0xFF` for future families. Command codes are unchanged.
+
+The I²C data report gained a dedicated `address` field, also incompatible
+at `(0,0)`: `id`, `cmd`, `address` (u16; bits 0..9 address, bit 15 ten-bit,
+bits 10..14 reserved), `write_count`, `read_count`, then `data` at offset 9.
+The address no longer occupies `data` and is never counted; responses echo
+it. The host no longer encodes R/W, so the former R/W-1 INVALID case is
+gone; a reserved address bit is MALFORMED. At 64 bytes, `max_read` falls
+from 56 to 54 and the minimum `R_in` rises from 9 to 11.
+
 The intended first stable release is repository tag `v1.0.0`, after the
 protocol is reviewed and frozen. That release will assign wire major/minor
 `(1,0)`. Patch-level release numbers are repository metadata and do not alter

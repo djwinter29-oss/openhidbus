@@ -28,18 +28,30 @@ open.
 | Read a byte count from an explicit I²C target | `ohbp i2c read --device <selector> --address 0x50 --length 2` |
 | Write explicit bytes to an I²C target | `ohbp i2c write --device <selector> --address 0x50 --data 10ab` |
 | Perform one atomic I²C write-read | `ohbp i2c write-read --device <selector> --address 0x50 --write 10 --read-length 2` |
-| Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --speed 1000000 --tx 9f00` |
+| Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --max-speed 1000000 --tx 9f00` |
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.
 `device info` also shows firmware as major.minor.patch (or unavailable),
-the separate wire version, rates, limits and applicable select polarities.
-Do not reset a shared adapter implicitly to recover a failed command.
+the separate wire version, limits and applicable select polarities. For
+I²C it shows the current clock, guaranteed standard clocks, topology,
+clock-stretch limit, controller state and sampled line state, for
+example "SDA low"; for SPI the clock ceiling, produced `actual_hz`,
+supported modes and bit orders, and controller state. `--max-speed` sets
+the SPI ceiling in whole kHz, rounded down; display the produced rate.
+Do not reset a shared adapter
+implicitly to recover a failed command. A channel reset on either family needs
+exclusive ownership of that channel and explicit user intent, for example
+a `--reset` option, and a [bus clear](../spec/openhidbus-protocol.md#bus-clearing)
+needs its own option such as `--bus-clear`; follow the
+[reset procedure](../spec/openhidbus-protocol.md#channel-reset),
+including waiting for `reset_epoch` to change. Report a channel that stays
+inhibited after one further reset; do not loop.
 
 Every bus operation MUST identify its adapter, channel and target explicitly or
 through an unambiguous user configuration. Validate advertised settings and
 transfer limits before submission. Never silently split a bus transaction,
-round a requested speed or retry an operation with uncertain completion.
+round a requested speed up, or retry an operation with uncertain completion.
 Display received data unambiguously and distinguish device errors from
 transport failures and unknown completion.
 
