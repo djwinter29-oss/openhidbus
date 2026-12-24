@@ -27,7 +27,7 @@ Each channel has independent request state; sessions for independent
 controllers can execute bus operations concurrently. The diagram shows one
 channel's data path.
 Requests and responses use the same report ID. Adapter identity, firmware
-and channel counts are in Device Identity. Each I²C channel exposes static
+and channel counts are in the Device Identity report. Each I²C channel exposes static
 capabilities and a coherent snapshot of its clock and controller state via
 a read-only Feature report with its own report ID. Feature reads use the
 USB control endpoint; clock changes remain ordered with transfers on the

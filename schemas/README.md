@@ -10,7 +10,7 @@ resolve discrepancies before accepting new fixtures.
 * `feature_cases`: independent `GET_REPORT` results. Each has
   `fixture` (`adapter`, `adapter_spi_only`, `adapter_max`, `i2c` or `i2c1`),
   `report` (hexadecimal, including ID) and `expected` (`accept` or `reject`).
-  The fixture declares 64-byte Feature reports: ID `0x01` for Device Identity
+  The fixture declares 64-byte Feature reports: ID `0x01` for the Device Identity report
   and the channel report ID (`0x10` for `i2c`, `0x11` for `i2c1`) for
   I²C INFO. Negative reports are malformed host inputs; do not generate
   them as valid device reports.

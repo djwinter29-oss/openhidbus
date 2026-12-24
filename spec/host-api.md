@@ -18,10 +18,10 @@ channel. Sessions for independent channels MUST be usable concurrently, so
 the transport MUST keep reading Input reports while any channel waits.
 
 Expose the adapter identifier, report ID, bus type, channel ID, firmware
-version (or unavailable) and negotiated protocol version separately. Read
-Device Identity first and derive report IDs from its channel counts; never use
+version (or unavailable) and negotiated protocol version separately. Read the
+Device Identity report first and derive report IDs from its channel counts; never use
 enumeration order or equate a report ID with a USB interface number. Reject
-ambiguous adapter matches. Cache the validated Device Identity and
+ambiguous adapter matches. Cache the validated the Device Identity report and
 validated channel capabilities per open session (I²C Feature read or SPI command);
 do not query capabilities or set configuration before every transfer.
 Keep live I²C clock and readiness per channel, following the

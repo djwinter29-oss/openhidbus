@@ -31,7 +31,8 @@ releases.
 An adapter now exposes one OHBP HID interface instead of a management
 interface plus one interface per channel. Report ID `0x01` is the
 read-only 64-byte Device Identity Feature report (formerly the management
-report), which now carries only I²C and SPI counts; the page-to-interface
+report, later called Adapter INFO). Besides identity and versions it now
+carries only I²C and SPI channel counts; the page-to-interface
 table and Application usages `0x0010`/`0x0020` are retired. I²C channel `i`
 uses report ID `0x10 + i` and SPI channel `i` uses `0x30 + i` for Output,
 Input and, on I²C, the INFO Feature report, replacing report IDs

@@ -31,7 +31,7 @@ open.
 | Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --speed 1000000 --tx 9f00` |
 
 Display the adapter selector, report ID, bus type and channel ID for each
-entry. Display the I²C and SPI channel counts from Device Identity.
+entry. Display the I²C and SPI channel counts from the Device Identity report.
 `device info` also shows firmware as major.minor.patch (or unavailable),
 the separate wire version, rates, limits and applicable select polarities.
 Do not reset a shared adapter implicitly to recover a failed command.
@@ -45,7 +45,7 @@ transport failures and unknown completion.
 
 ## Safe discovery
 
-`device list` and `device info` read Device Identity and channel discovery;
+`device list` and `device info` read the Device Identity report and channel discovery;
 multiple listed channels may share an adapter. They MUST NOT
 scan I²C addresses or issue speculative bus probes. In particular,
 do not reproduce `i2cdetect`-style address probing by default: some targets

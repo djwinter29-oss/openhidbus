@@ -14,7 +14,7 @@ the command body, never in the report ID.
 ## Contents
 
 [Report IDs](#report-id-allocation) ·
-[Device Identity](#device-identity-report-0x01) · [I²C channels](#i²c-channels) ·
+[Device Identity report](#device-identity-report-0x01) · [I²C channels](#i²c-channels) ·
 [SPI channels](#spi-channels) · [Examples](#wire-examples) ·
 [Shared transport](#hid-interface-reference)
 
@@ -23,18 +23,18 @@ the command body, never in the report ID.
 | Report ID | Name | Type | Direction / access | Size including ID | Purpose |
 | --- | --- | --- | --- | --- | --- |
 | `0x00` | None | None | None | None | Unused; every OHBP report is numbered |
-| `0x01` | [Device Identity](#device-identity-report-0x01) | Feature | Host reads with `GET_REPORT` | 64 bytes | Protocol version, adapter identity, firmware and channel counts |
+| `0x01` | [Device Identity report](#device-identity-report-0x01) | Feature | Device to host, control endpoint; read-only | 64 bytes | Protocol version, adapter identity, firmware and channel counts |
 | `0x02..0x0F` | Reserved | None | None | None | Future adapter-wide reports |
 | `0x10 + i` | [I²C request](#fragment-layout) | Output | Host to device, interrupt OUT | `R_out` | Command request fragment for I²C channel `i` |
 | | [I²C response](#fragment-layout) | Input | Device to host, interrupt IN | `R_in` | Command response fragment for I²C channel `i` |
-| | [I²C INFO](#i²c-info-capabilities) | Feature | Host reads with `GET_REPORT` | 64 bytes | Capabilities, limits, clock and controller state of I²C channel `i` |
+| | [I²C INFO](#i²c-info-capabilities) | Feature | Device to host, control endpoint; read-only | 64 bytes | Capabilities, limits, clock and controller state of I²C channel `i` |
 | `0x20..0x2F` | Reserved | None | None | None | Future channel family |
 | `0x30 + i` | [SPI request](#fragment-layout) | Output | Host to device, interrupt OUT | `R_out` | Command request fragment for SPI channel `i`, including [SPI INFO](#command-0x01-info) |
 | | [SPI response](#fragment-layout) | Input | Device to host, interrupt IN | `R_in` | Command response fragment for SPI channel `i` |
 | `0x40..0xFF` | Reserved | None | None | None | Future revisions |
 
 `i` is the zero-based channel number within its family, `0..15`. Only
-channels advertised by [Device Identity](#device-identity-report-0x01) exist:
+channels advertised by [Device Identity report](#device-identity-report-0x01) exist:
 I²C `0x10..0x10 + i2c_count - 1` and SPI `0x30..0x30 + spi_count - 1`.
 A device MUST NOT declare other report IDs, and hosts MUST NOT use them.
 
@@ -77,43 +77,81 @@ peripheral buses.
 
 ### Device Identity layout
 
-Offsets include the report ID. Multibyte numbers are little-endian. The
-layout is fixed at 64 bytes, including zero padding. It is not a core message.
+The report carries 63 data bytes. Offsets count from the first data byte;
+the HID report ID `0x01` that precedes them on the wire is transport
+framing, not a field. Multibyte numbers are little-endian. It is not a
+core message.
 
-| Offset | Type | Field |
-| ---: | --- | --- |
-| 0 | u8 | Report ID: `0x01` |
-| 1 | bytes[4] | Magic: ASCII `OHBP` (`4f 48 42 50`) |
-| 5 | u8, u8 | Highest supported protocol major and minor |
-| 7 | bytes[16] | `device`: stable opaque adapter identifier, all zero if unavailable |
-| 23 | u8, u8, u8 | `fw_major, fw_minor, fw_patch`: firmware version |
-| 26 | u8 | `i2c_count`: 0..16; I²C channel `i` uses report ID `0x10 + i` |
-| 27 | u8 | `spi_count`: 0..16; SPI channel `i` uses report ID `0x30 + i` |
-| 28 | bytes[36] | Reserved zero |
+| Offset | Size | Field | Meaning |
+| ---: | ---: | --- | --- |
+| 0 | 4 | `product_id` | OpenHIDBus adapter product identifier |
+| 4 | 8 | `device_uid` | Adapter unit identifier |
+| 12 | 2 | `protocol_version` | Highest supported protocol major, minor |
+| 14 | 3 | `firmware_version` | Firmware major, minor, patch |
+| 17 | 16 | `mcu_name` | Controller name, informational |
+| 33 | 16 | `board_name` | Board name, informational |
+| 49 | 1 | `i2c_count` | Number of I²C channels |
+| 50 | 1 | `spi_count` | Number of SPI channels |
+| 51 | 12 | `reserved` | Zero |
 
-Channel numbers are dense from zero within each family. An adapter MAY
-have zero channels of either family, but MUST have at least one channel in
-total. Counts and the physical bus behind each channel number MUST stay
-stable across reconnects while the adapter configuration is unchanged.
+**`product_id`** MUST be ASCII `OHBP` (`4f 48 42 50`) on every adapter. It
+identifies the device as an OpenHIDBus adapter, not a vendor product; the
+vendor-defined usage `0xFF00:0x0001` is widely shared, so this fixed value
+is how hosts distinguish OHBP from unrelated reports. Vendor and model
+identification belongs to USB VID/PID and the manufacturer and product
+strings, which require no OHBP registry.
 
-Hosts MUST reject a wrong report ID, magic or length, a count above 16,
-both counts zero, or nonzero reserved bytes. Where the backend exposes the
-report descriptor, hosts MUST verify that it declares exactly the reports
-implied by the counts, with the sizes defined below. Hosts MUST validate
-channel INFO before accessing its bus. After reset, disconnect or
-reconfiguration, rediscover rather than using cached counts.
-USB VID/PID, manufacturer, product and serial strings provide additional
-transport-level hardware identification when available, not authenticated
-identity or a required board-specific numbering scheme.
-Firmware `01 02 03` denotes 1.2.3; `00 00 00` means unavailable. Firmware
-is diagnostic only, never a compatibility or feature test. Device IDs are
-neither authenticated nor guaranteed globally unique. Hosts MUST NOT group
-or select ambiguous adapters by ID alone.
+**`device_uid`** is a stable opaque 8-byte identifier of this adapter
+unit, for example a silicon unique ID; all zero means unavailable. A longer
+source identifier MUST be reduced to 8 bytes by a fixed
+implementation-specific method. Adapters SHOULD report the same value as
+16 uppercase hexadecimal characters, in transmission order, in their USB
+serial string. The value is neither authenticated nor guaranteed globally
+unique, so hosts MUST NOT group or select ambiguous adapters by
+`device_uid` alone.
+
+**`protocol_version`** is the highest supported core version, as in the
+[core header](#core-messages). This report's layout is fixed for a
+protocol major version.
+
+**`firmware_version`** `01 02 03` denotes 1.2.3; `00 00 00` means
+unavailable. It is diagnostic only, never a compatibility or feature test.
+
+**`mcu_name`** and **`board_name`** are free text supplied by the
+firmware, for example `RP2040` and `Pico`: printable ASCII
+(`0x20..0x7E`), terminated by NUL (`0x00`) and zero-padded to 16 bytes; a
+16-character value has no terminator. All zero means unavailable. They are
+informational only. OHBP assigns no values, and hosts MUST NOT use them to
+select features, behaviour or compatibility; capabilities come only from
+channel INFO.
+
+**`i2c_count`** and **`spi_count`** are each 0..16. I²C channel `i` uses
+report ID `0x10 + i` and SPI channel `i` uses `0x30 + i`. Channel numbers
+are dense from zero within each family. An adapter MAY have zero channels
+of either family, but MUST have at least one channel in total. Counts and
+the physical bus behind each channel number MUST stay stable across
+reconnects while the adapter configuration is unchanged.
+
+Hosts always read all 63 data bytes and decode them according to
+`protocol_version`. Later revisions MAY assign fields in the reserved
+bytes but MUST NOT move or redefine fields of the same protocol major
+version. Devices MUST send reserved bytes as zero.
+
+Hosts MUST reject a wrong `product_id` or length, a count above
+16, both counts zero, or a name byte outside `0x20..0x7E` before its first
+NUL or nonzero after it. Hosts MUST reject nonzero reserved bytes when
+`protocol_version` is a version they implement, and MUST ignore them when
+it is a higher minor version of a major version they implement. Where the
+backend exposes the report descriptor, hosts MUST verify that it declares
+exactly the reports implied by the counts, with the sizes defined below.
+Hosts MUST validate channel INFO before accessing its bus. After reset,
+disconnect or reconfiguration, rediscover rather than using cached counts.
 
 For USB, use class `GET_REPORT` with `bmRequestType=0xA1`, `bRequest=0x01`,
 `wValue=0x0301` (Feature, report ID 1), `wIndex` equal to the OHBP
-interface number and `wLength=64`. The host API may handle the report ID
-prefix separately; normalize it exactly once. A failed, short or malformed
+interface number and `wLength=64` (report ID plus 63 data bytes). Host
+APIs differ in whether they return the report ID prefix; strip it exactly
+once before decoding the data bytes. A failed, short or malformed
 read MUST fail discovery, not return default information. The host MUST bound
 the read with a finite implementation-specific deadline. The device MUST
 reject `SET_REPORT` for this read-only report. Reads MAY occur while bus
@@ -130,7 +168,7 @@ An I²C channel represents one controller and one physical bus. The host
 serializes operations on that channel; separate channels are independent.
 The ordinary flow is:
 
-1. Read [Device Identity](#device-identity-report-0x01) and check that
+1. Read [Device Identity report](#device-identity-report-0x01) and check that
    `i < i2c_count`.
 2. Read Feature `RID` (I²C INFO). Check capabilities, limits, clock and
    `controller_state`.
@@ -153,7 +191,7 @@ report and uses neither.
 
 | Access | Request body | Success data |
 | --- | --- | --- |
-| Feature `RID` INFO | HID GET_REPORT | [Capabilities, clock and controller state](#i²c-info-capabilities) |
+| Feature `RID` INFO | None; host reads only | [Capabilities, clock and controller state](#i²c-info-capabilities) |
 | COMMAND:0x03 SET_CONFIG | `clock_khz:u16` | Applied `clock_khz:u16` |
 | COMMAND:0x15 I2C_TRANSFER | `target:u16, w:u16, r:u16, tx:bytes[w]` | `rx:bytes[r]` |
 | COMMAND:0x14 I2C_SYNC | `token:bytes[8]` | Echo token; [recovery only](#i2c_sync-0x14) |
@@ -163,33 +201,34 @@ Command `0x01` is SPI-only (UNSUPPORTED on I²C). Former commands
 
 ### I²C INFO capabilities
 
-Read exactly 64 bytes including report ID using HID `GET_REPORT` for
-Feature `RID` (`bmRequestType=0xA1`, `bRequest=0x01`,
-`wValue=0x03RID`, for example `0x0310` for I²C 0, `wIndex` equal to the
-OHBP interface number, `wLength=64`). No core header,
+Read Feature report `RID` with HID `GET_REPORT` (`bmRequestType=0xA1`,
+`bRequest=0x01`, `wValue=0x03RID`, for example `0x0310` for I²C 0,
+`wIndex` equal to the OHBP interface number, `wLength=64`). The report
+carries 63 data bytes. Offsets count from the first data byte; the report
+ID that precedes them on the wire is transport framing, not a field, and is
+stripped exactly once as for the
+[Device Identity report](#device-identity-report-0x01). No core header,
 fragmentation or transaction ID. Reject `SET_REPORT`. Reads MUST NOT touch
 the bus, consume a pending response, affect ID history, extend deadlines
 or wait for a transaction to complete. A read is not a recovery barrier.
 
-| Offset including ID | Type | Meaning |
-| ---: | --- | --- |
-| 0 | u8 | Report ID `RID` (`0x10 + i`) |
-| 1 | u8 | `RID` repeated; detects a missing or doubled host-API report-ID prefix |
-| 2 | u8 | `features`: bit 0 ten-bit addressing, 1 write-read, 2 address probe, 3 monitored multi-master acquisition; others zero |
-| 3 | u8 | `speed_count`: 1..16 |
-| 4 | u16 | `buffer_bytes`: read-only payload capacity, at least `max(max_write, max_read)` |
-| 6 | u16 | `max_write`: positive write byte limit |
-| 8 | u16 | `max_read`: positive read byte limit |
-| 10 | u16 | `fragment_ms`: nonzero inter-fragment deadline |
-| 12 | u16 | `operation_ms`: nonzero execution budget including cleanup |
-| 14 | u16 | `clock_khz`: currently committed nominal clock, one of the supported rates |
-| 16 | u16[speed_count] | Supported nominal clocks in whole kHz, strictly increasing, 1..1000 |
-| 16 + 2 * speed_count | bytes[32 - 2 * speed_count] | Zero padding through byte 47 |
-| 48 | u8 | `controller_state`: 0 operational, 1 inhibited; other values reserved |
-| 49 | bytes[15] | Reserved zero |
+| Offset | Type | Field | Meaning |
+| ---: | --- | --- | --- |
+| 0 | u8 | `features` | Bit 0 ten-bit addressing, 1 write-read, 2 address probe, 3 monitored multi-master acquisition; others zero |
+| 1 | u8 | `speed_count` | 1..16 |
+| 2 | u16 | `buffer_bytes` | Read-only payload capacity, at least `max(max_write, max_read)` |
+| 4 | u16 | `max_write` | Positive write byte limit |
+| 6 | u16 | `max_read` | Positive read byte limit |
+| 8 | u16 | `fragment_ms` | Nonzero inter-fragment deadline |
+| 10 | u16 | `operation_ms` | Nonzero execution budget including cleanup |
+| 12 | u16 | `clock_khz` | Currently committed nominal clock, one of the supported rates |
+| 14 | u16[speed_count] | `speeds` | Supported nominal clocks in whole kHz, strictly increasing, 1..1000 |
+| 14 + 2 * speed_count | bytes[32 - 2 * speed_count] | `padding` | Zero through offset 45 |
+| 46 | u8 | `controller_state` | 0 operational, 1 inhibited; other values reserved |
+| 47 | bytes[16] | `reserved` | Zero |
 
 Use a finite host deadline. Before any channel command validate the
-descriptor, length, both ID bytes, all fields and padding. Fail discovery on
+descriptor, length, all fields and padding. Fail discovery on
 any mismatch or failed read. Seven-bit addressing, write and read are
 mandatory. Combined transfers use independent directional limits; neither
 their sum nor the storage capacity replaces those limits. `buffer_bytes`
@@ -231,10 +270,10 @@ ten-bit probing when bits 0 and 2 are advertised, and ten-bit write-read
 when bits 0 and 1 are advertised.
 
 **Extension policy:** In `(0,0)` accept only defined value zero or one at
-byte 48 and reject nonzero bytes 49..63. In a released major, a later minor
-MAY assign bytes 49..63 to optional
+offset 46 and reject nonzero offsets 47..62. In a released major, a later
+minor MAY assign offsets 47..62 to optional
 information only. Interpret assignments by the version advertised in
-Device Identity. A device sends zero in unassigned bytes. Hosts reject
+the Device Identity report. A device sends zero in unassigned bytes. Hosts reject
 nonzero unassigned bytes for known versions and ignore the entire area
 for a newer compatible minor. No extension may change the meaning, limits
 or safe use of the base fields. The rate table never extends into this area.
@@ -576,7 +615,7 @@ establish a barrier.
 **Token allocation:** Treat the eight-byte token as a nonce scoped to the
 physical adapter and channel. Generate it with a cryptographically strong
 random source, or use a broker or durable counter that guarantees a
-device-and-channel-specific namespace. A device ID alone is insufficient:
+device-and-channel-specific namespace. A `device_uid` alone is insufficient:
 it can be absent or duplicated. An exclusive open does not establish token
 history. A random collision is possible but negligible for 64 random bits
 relative to the finite number of stale reports one channel can retain. The
@@ -607,7 +646,7 @@ the matching echo, read Feature `0x10` without consuming ID 7. I²C 1 and SPI co
 
 SPI channel `i` uses **report ID `0x30 + i`** for its Output requests and
 Input responses; it has no Feature report. Check `i < spi_count` in
-[Device Identity](#device-identity-report-0x01), then send the `INFO` command
+[Device Identity report](#device-identity-report-0x01), then send the `INFO` command
 (`0x01`) to discover supported modes, bit order, speeds, transfer limit and
 per-select polarity. The [SPI INFO layout](#command-0x01-info) defines the
 exact fields; the SPI-specific values are defined below. SPI commands are
@@ -722,12 +761,16 @@ polarity flag.
 
 ### Discover the adapter
 
-Read Feature report `0x01`. The report describes firmware 1.2.3, two I²C
-channels and two SPI channels:
+Read Feature report `0x01`. The report describes protocol 0.0, firmware
+1.2.3, MCU `RP2040`, board `Pico`, two I²C channels, two SPI channels and
+no `device_uid`:
 
 ```text
 GET_REPORT Feature 01:
-01 4f 48 42 50 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 02 03 02 02 + 36 zeros
+01 4f 48 42 50 00 00 00 00 00 00 00 00 00 00 01 02 03
+52 50 32 30 34 30 00 00 00 00 00 00 00 00 00 00
+50 69 63 6f 00 00 00 00 00 00 00 00 00 00 00 00
+02 02 + 12 zeros
 ```
 
 For the channel examples below, vertical bars separate HID framing, the
@@ -747,7 +790,7 @@ IN  31 01 00 00 00 | 4f 48 42 50 00 00 01 01 01 00 19 00 00 00 | 02 01 f4 01 e8 
 Input bytes 19 and 20 are `02 01`: SPI, channel 1, matching report ID
 `0x31`. Body offsets 14 and 15 advertise two speeds and two selects. Speed
 indices 0 and 1 mean 1 MHz and 2 MHz. The final body byte `02` means CS 0
-is active-low and CS 1 is active-high. Firmware is reported in Device Identity.
+is active-low and CS 1 is active-high. Firmware is reported in the Device Identity report.
 
 ### Exchange two bytes on SPI 1, CS 1
 
@@ -766,13 +809,14 @@ Read I²C 0 INFO, Feature report `0x10`:
 
 ```text
 GET_REPORT Feature 10:
-10 10 02 01 20 00 20 00 20 00 f4 01 e8 03 64 00 64 00 + 46 zeros
+10 02 01 20 00 20 00 20 00 f4 01 e8 03 64 00 64 00 + 47 zeros
 ```
 
-This single-master installation uses an operational channel (byte 48 is
-zero) supporting write-read, 32 bytes in each direction and one clock.
-Bytes 14–15 give the current 100 kHz setting (`64 00`); bytes
-16–17 list that same rate as supported. No configuration command is needed.
+After the report ID `10`, the data bytes describe an operational channel
+(`controller_state` at offset 46 is zero) supporting write-read, 32 bytes
+in each direction and one clock. `clock_khz` at offsets 12–13 gives the
+current 100 kHz setting (`64 00`); `speeds` at offsets 14–15 lists that
+same rate as supported. This is a single-master installation. No configuration command is needed.
 Transaction `0x1234` writes one register byte, issues a
 repeated START and reads two bytes without releasing the bus.
 
@@ -801,7 +845,7 @@ example is shown in [Discover SPI 1](#discover-spi-1).
 
 ## HID interface reference
 
-**Open the adapter's OHBP HID interface, read Device Identity, then use the
+**Open the adapter's OHBP HID interface, read the Device Identity report, then use the
 desired channel's report ID. Select the peripheral in the command body.**
 No transfer body contains a channel number. The [report ID
 allocation](#report-id-allocation) is required for this OHBP profile; it is
@@ -811,7 +855,7 @@ See [Extending OHBP](#extending-ohbp).
 
 Every adapter MUST expose exactly one OHBP HID interface with one
 top-level Application collection, Usage Page `0xFF00`, usage `0x0001`.
-Device Identity is not a bus channel and MUST NOT access peripherals.
+The Device Identity report is not a bus channel and MUST NOT access peripherals.
 Every channel command and its response MUST use the same report ID: the
 host sends Output report `0x10 + i` and receives Input report `0x10 + i`
 for I²C channel `i`, and likewise `0x30 + i` for SPI channel `i`.
@@ -823,8 +867,8 @@ most 16 channels; hardware may support fewer.
 
 1. Enumerate candidate HID interfaces with Usage Page `0xFF00` and usage
    `0x0001`. These values are shared with other products, including
-   PicoUart, so validate Device Identity rather than assuming identity.
-2. Read and validate [Device Identity](#device-identity-report-0x01), its
+   PicoUart, so validate the Device Identity report rather than assuming identity.
+2. Read and validate [Device Identity report](#device-identity-report-0x01), its
    protocol version and channel counts, and the report sizes declared by
    the [report descriptor](#usb-hid-binding).
 3. Establish ownership of the channel and read [I²C Feature
@@ -884,7 +928,7 @@ Draft peers MUST pin the same specification source revision when testing
 interoperability; matching `(0,0)` alone is not a compatibility claim
 between draft implementations. No draft implementation may claim released
 compatibility.
-The host reads Device Identity first. Its version identifies the
+The host reads the Device Identity report first. Its version identifies the
 device's highest supported protocol version. For `(0,0)`, the host MUST
 support exactly that profile. A channel request with an unsupported version
 gets VERSION in the device's supported envelope, echoing command and ID.
@@ -934,7 +978,7 @@ Require exactly `16 + 4*speed_count + ceil(cs_count/8)` body bytes
 (maximum 1068). A device MAY generate this table incrementally. Channel
 IDs MUST equal the channel number `i` of the report ID `0x30 + i` that
 carried the request. Adapter-wide ID and firmware version are reported only
-by [Device Identity](#device-identity-report-0x01).
+by [Device Identity report](#device-identity-report-0x01).
 
 Rates MUST be positive and strictly increasing. SPI transfers select a
 zero-based index below `speed_count`.
@@ -1092,7 +1136,7 @@ multiple packets; verify them separately. Never derive report size from
 packet size.
 
 Hosts MUST establish the usage and the Feature report size before reading
-Device Identity. Before channel discovery, establish all required report
+the Device Identity report. Before channel discovery, establish all required report
 sizes and ownership. If the backend cannot do so or cannot deliver the
 required reports, fail locally rather than guessing sizes or silently
 changing transfer paths.
@@ -1376,7 +1420,7 @@ owning section; summaries and examples do not override normative text.
 | Section | Owns |
 | --- | --- |
 | [Report ID allocation](#report-id-allocation) | Report IDs, report types and channel numbering |
-| [Device Identity](#device-identity-report-0x01) | Device Identity Feature report: identity, versions and channel counts |
+| [Device Identity report](#device-identity-report-0x01) | Device Identity Feature report: identity, versions and channel counts |
 | [I²C channels](#i²c-channels) | I²C Feature INFO, command layouts, capabilities and bus semantics |
 | [SPI channels](#spi-channels) | SPI command layouts, capability bits and bus semantics |
 | [Transport](#hid-interface-reference) | SPI INFO command layout, common discovery rules, envelope, HID binding, status, timing and recovery |

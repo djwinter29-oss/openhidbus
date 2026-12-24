@@ -8,10 +8,10 @@ backend or real firmware. All language implementations
 must pass the same golden corpus for the roles they implement. Independently
 review expected bytes; do not regenerate expectations from the codec under test.
 
-Fixture adapter: one OHBP HID interface. Device Identity (Feature `0x01`)
+Fixture adapter: one OHBP HID interface. The Device Identity report (Feature `0x01`)
 reports a zero device identifier, firmware 1.2.3, two I²C and two SPI
 channels: report IDs `0x10` (`i2c`), `0x11` (`i2c1`), `0x30` (`spi`) and
-`0x31` (`spi1`). Device Identity is a read-only 64-byte Feature report,
+`0x31` (`spi1`). It is a read-only 64-byte Feature report,
 without a channel transaction or fragment deadlines.
 `i2c` and `spi` have channel ID 0
 within their respective families. The I²C
@@ -115,11 +115,11 @@ independent runs. Start each row with fresh state and a virtual clock.
 | Prevent old Input draining, block OUT until the SYNC deadline, or make old host I/O impossible to fence | Recovery fails locally and that channel stays quarantined; no silent success or automatic device reset; sibling channels remain usable |
 | Reset during execution, then deliver a late driver completion | No stale Input; selects inactive, old sessions invalidated, ID history empty |
 | Truncate the SPI INFO bitmap or set bit 7, or return a `channel_id` that differs from the report ID | Host rejects discovery before transfer |
-| Set a count above 16 or both counts to zero; truncate the report; set a reserved byte | Host rejects Device Identity before using any channel |
-| Advertise 16 I²C and 16 SPI channels | Report IDs `0x10..0x1F` and `0x30..0x3F`; Device Identity remains 64 bytes with 36 trailing zero bytes |
+| Set a count above 16 or both counts to zero; truncate the report; set a reserved byte | Host rejects the Device Identity report before using any channel |
+| Advertise 16 I²C and 16 SPI channels | Report IDs `0x10..0x1F` and `0x30..0x3F`; the Device Identity report remains 64 bytes with 36 trailing zero bytes |
 | Descriptor omits a counted channel's report, declares an extra or reserved report ID, or I²C INFO repeats a different ID at byte 1 | Host rejects discovery and performs no peripheral access |
-| Attempt an Device Identity write, or deliver an Input report with another channel's ID and the same transaction ID | Device rejects SET_REPORT; the host routes the report to the other channel, never to the waiting one |
-| Read Device Identity while a bus transaction is active | Complete the report read without disrupting the transaction |
+| Attempt a Device Identity write, or deliver an Input report with another channel's ID and the same transaction ID | Device rejects SET_REPORT; the host routes the report to the other channel, never to the waiting one |
+| Read the Device Identity report while a bus transaction is active | Complete the report read without disrupting the transaction |
 | Two adapters share a zero or duplicate device ID and channel numbers | Host keeps their handles separate and never merges their channels |
 | Usage matches PicoUart but Feature report `0x01` lacks valid OHBP magic and layout | Host rejects the candidate; no bus access |
 | At 64 bytes, use a larger-capacity fixture and send 39 then 40 SPI bytes, or 39 then 40 I²C write bytes with and without a read | One then two Output reports, offset 59 on the second; exactly one bus transaction each |

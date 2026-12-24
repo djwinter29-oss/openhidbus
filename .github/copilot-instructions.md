@@ -20,7 +20,7 @@ or hardware validation evidence.
   Document compatibility impact, negotiation and migration for revisions.
   Raise ambiguous requirements for review rather than guessing.
 * Keep transaction state scoped to each channel report ID on the single
-  adapter HID interface. Device Identity is a read-only Feature report. Permit
+  adapter HID interface. The Device Identity report is a read-only Feature report. Permit
   independent controllers to execute concurrently; serialize operations
   sharing one controller or physical bus.
 * Do not add a bus family or repurpose a reserved value without an approved
