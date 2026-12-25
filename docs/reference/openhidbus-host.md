@@ -130,6 +130,8 @@ leave the channel unused.
 A USB reset can go unnoticed by the application. An open handle does not prove
 continuity. Test how the chosen backend handles pending writes and buffered
 Input across resets; this behavior is unverified for Linux `hidraw`.
+For a System Reset, USB-stack removal does not guarantee that the application
+receives a removal notification.
 
 - Use reset and removal events where the platform has them.
 - Compare `session_id` whenever you read INFO: when opening or

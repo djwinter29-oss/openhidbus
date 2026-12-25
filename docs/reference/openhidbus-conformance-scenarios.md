@@ -38,7 +38,9 @@ separate:
 | Physical hardware, opt-in | I²C, SPI and reboot behavior on the named board only |
 
 A claim about recovery after a USB reset MUST name the host backend and operating
-system that were tested.
+system that were tested. A claim about observing removal during System Reset
+MUST identify the operating system, host controller, any intervening hubs, and
+how USB-stack removal was observed.
 
 ## Message examples
 
@@ -52,8 +54,14 @@ and limits.
   `01 00 20 00 01 00 02 00 50 00 aa bb`.
 - **Unknown command:** on an I²C channel, with no duplicate sequence, request
   `03 00 7f 00 00 00 00 00 00 00` gets
-  `03 00 7f 03 00 00 00 00 00 00`. For the assigned I²C write-read above,
-  `01 00 20 03 00 00 00 00 50 00` is an invalid response.
+  `03 00 7f 03 00 00 00 00 00 00`. With a duplicate sequence, its response is
+  `03 00 7f 08 00 00 00 00 00 00`. Responses
+  `03 00 7f 00 00 00 00 00 00 00` and `03 00 7f 01 00 00 00 00 00 00` are
+  invalid. For the assigned I²C write-read above,
+  `01 00 20 03 00 00 00 00 50 00` is also invalid.
+- **I²C partial read:** request `04 00 20 00 00 00 02 00 50 00` asks for two
+  bytes. If the first byte `aa` is ACKed and a timeout then ends the read with
+  safe cleanup, the response can be `04 00 20 13 00 00 01 00 50 00 aa`.
 - **SPI partial read:** for mode 0, active-low select 0 and half duplex,
   request `02 00 40 00 01 00 02 00 00 10 ff 9f` writes `9f` and then
   requests two bytes using `ff` as fill. If safe timeout cleanup follows
@@ -193,6 +201,8 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | LC-054 | A new owner's request gets `DUPLICATE`, and the earlier request is known to be unrelated | The new request did not execute; its outcome is not made unknown by the earlier request |
 | LC-055 | A response to an assigned command has status `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
 | LC-056 | An unassigned command with a nonzero, non-duplicate `seq` receives `UNKNOWN_COMMAND` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response |
+| LC-057 | An unassigned command repeats the last answered `seq` and receives `DUPLICATE` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response; duplicate checking precedes command checking |
+| LC-058 | An unassigned command receives `OK`, `MALFORMED` or any status other than `DUPLICATE` or `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
 
 ### Discovery and INFO
 
@@ -238,6 +248,7 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | I2-021 | A read-only request receives `DATA_NACK` with `write_count = 0xffff` | Reject as an invalid response; no write phase was active |
 | I2-022 | I²C STOP cannot complete after a transfer times out; the adapter releases both drives | Return `BUS_TIMEOUT` if the adapter verifies that the old operation cannot resume, even if the target still holds the bus. Return `INTERNAL` and inhibit if the old operation could resume |
 | I2-023 | Address is NACKed, then an attempted STOP fails, but a safe state is reached | Return `ADDRESS_NACK`, the first failure; return `INTERNAL` if a safe state is not reached |
+| I2-024 | A two-byte read ACKs its first byte, then times out before the second; cleanup is safe | Return `BUS_TIMEOUT` and the one reliable byte. No later NACK of the ACKed byte is required |
 
 ### SPI
 
@@ -346,3 +357,4 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | RC-050 | System Reset write may have been accepted but its completion is unknown | Do not repeat the reboot write in the same session |
 | RC-051 | An adapter returns after reboot but its identity as the intended adapter cannot be established | Do not use it |
 | RC-052 | Discovery keeps seeing inconsistent sessions, or the adapter does not return after reboot | Stop after the finite discovery time limit or reboot wait, respectively |
+| RC-053 | System Reset occurs while the USB host and path remain operational | The host USB stack registers removal of the pre-reboot device before enumerating the returning device; an application notification is not required |

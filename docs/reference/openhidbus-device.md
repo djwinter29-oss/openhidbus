@@ -113,8 +113,8 @@ return each channel to its startup state before accepting new Output.
 - Start the reboot from the status-stage-complete callback, not when the data
   arrives. Otherwise the host may see its write fail.
 - Limit the time spent on cleanup. A stuck bus must not prevent the reboot.
-- Stay detached long enough for hosts and hubs to notice. Measure this on the
-  target board.
+- Measure the detach interval on the target board, and verify USB-stack removal
+  before re-enumeration on the hosts and hubs being supported.
 - Hung firmware cannot act on a reset or reboot request, so use a hardware
   watchdog. Its restart should detach and reattach like a requested reboot.
 
@@ -130,6 +130,8 @@ State the following for each board:
 
 - clock tolerance, and pin levels while unpowered and during reset;
 - SPI select setup and hold times, and gaps between bytes;
-- which channels share hardware; and
+- which channels share hardware;
+- the measured reboot detach interval and the host OS, controller and hubs
+  tested; and
 - the longest measured time from accepting a reboot to a readable Device
   Identity report.

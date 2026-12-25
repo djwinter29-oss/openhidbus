@@ -346,7 +346,8 @@ time before it treats a response as missing.
 A response is valid if it matches the outstanding request's channel, `seq`,
 `cmd` and `target`, its status is allowed for that command, and its length,
 counts and data follow the rules. `UNKNOWN_COMMAND` is invalid for a command
-assigned to that channel.
+assigned to that channel. For an unassigned command, only `DUPLICATE` and
+`UNKNOWN_COMMAND` are valid statuses.
 
 ### Transport failures
 
@@ -537,9 +538,12 @@ before that, nothing happens. It then:
 2. detaches from USB, restarts and reattaches, even if stopping the bus work
    failed.
 
-The adapter MUST stay detached long enough for the host to see it. The new
-session starts with `Ready`. A completed write means that the reboot was
-accepted, not that it finished.
+The adapter MUST stay detached long enough for the host USB stack to register
+removal of the pre-reboot device before it enumerates the returning device,
+provided the host and USB path remain operational. This doesn't require an
+application-level removal notification. The time depends on the host and hub;
+no universal detach interval is specified. The new session starts with `Ready`.
+A completed write means that the reboot was accepted, not that it finished.
 
 The host waits a finite time for the adapter to return. If acceptance of a
 reboot write is uncertain, it MUST NOT repeat that write in the same session.
@@ -647,8 +651,9 @@ Each request is one complete bus transaction:
 | >0 | >0 | Write-read (feature bit 1) | S, address-write, data, Sr, address-read, data, P |
 | 0 | 0 | Address probe (feature bit 2) | S, address-write, P |
 
-S is START, Sr is repeated START and P is STOP. The adapter ACKs every received
-data byte except the last, which it NACKs before STOP.
+S is START, Sr is repeated START and P is STOP. On a completed read, the adapter
+ACKs every data byte except the last requested byte, which it NACKs before STOP.
+If a read fails early, its last received byte may already have been ACKed.
 
 `OK` means every address and written byte was ACKed, all data arrived and STOP
 completed.
