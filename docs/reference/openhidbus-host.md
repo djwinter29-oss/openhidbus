@@ -155,8 +155,8 @@ gone. If the backend can't exclude it, leave the channels unused.
 The adapter can't tell programs apart, so only one should own the interface at a
 time. A new owner can continue in the current session only if:
 
-- no earlier request is unanswered or still waiting to be sent;
-- no earlier Input can be mistaken for its own; and
+- no request from an earlier owner is unanswered or still waiting to be sent;
+- no Input from an earlier owner can be mistaken for its own; and
 - the channels it uses have had no transport failure.
 
 It then checks each channel's state and clock. If its first request gets
@@ -176,16 +176,17 @@ on in a way that the new owner can trust, such as a lock held throughout. An
 empty Input queue is not enough evidence.
 
 **Verified takeover.** With exclusive access, continue in the same session
-only if the backend can establish that no earlier request is outstanding or
-can still reach the adapter, and that no earlier Input can be mistaken for
-new Input. Do not reuse channels with a known transport failure. A quiet
-interval, an empty Input queue, or matching `session_id` values are not proof:
-`operation_ms` bounds response preparation, not delivery.
+only if the backend can establish that no earlier request is outstanding or can
+still reach the adapter on the stream to be used, and that no earlier Input can
+be mistaken for new Input. Do not reuse channels with a known transport failure.
+A quiet interval, an empty Input queue, or matching `session_id` values are not
+proof: `operation_ms` bounds response preparation, not delivery.
 
 If the backend cannot establish these conditions, start a new session and
-exclude stale reports before issuing writes, or refuse writes. A new session
-alone does not exclude host-buffered traffic. Unresolved operations from the
-earlier owner stay completion unknown and are not replayed.
+exclude stale reports before using the affected stream, or refuse to use it.
+Known, independently tracked requests on other channels need not finish first.
+A new session alone does not exclude host-buffered traffic. Unresolved
+operations from the earlier owner stay completion unknown and are not replayed.
 
 ## Recovery
 
@@ -205,6 +206,10 @@ Suggested policy:
   affected, stop them all at once.
 - Reboot only when the user has asked for it or has agreed to it in advance as a
   recovery policy, because it interrupts every channel.
+- For a recovery reboot with unresolved channel traffic, follow the
+  [ownership and reboot rules](openhidbus-protocol.md#usb-sessions): stop
+  channel Output, exclude earlier queued reboot writes, and fence old traffic
+  before using the new session. Unresolved requests remain completion unknown.
 - Wait up to 5000 ms for the adapter to return (*unmeasured*), and make this
   configurable. Start timing when the write completes or fails.
 - After a manual power reset, ask the operator to confirm that power was

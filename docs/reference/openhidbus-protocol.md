@@ -342,10 +342,21 @@ unstarted request and its remaining deadline, and resume processing after
 resume. It does not report `BUS_TIMEOUT` merely because no execution has begun.
 Suspended time is counted as described in [Suspend and resume](#suspend-and-resume).
 
-If the operation deadline expires, or an already executing operation is aborted,
-the status depends on what the adapter was doing:
+The adapter sets a cutoff early enough to leave time within `operation_ms` for
+any cleanup and response preparation. It MUST choose its advertised limits,
+accepted clocks and cutoff so that no valid I²C transfer or SPI exchange within
+those limits reaches the cutoff before completing when there is no resource or
+bus contention, target-induced delay, target-generated I²C address or data NACK,
+bus or peripheral fault, or USB suspend. This includes time for adapter setup
+and scheduling. The timing inequalities for [I²C](#i²c-info) and
+[SPI](#spi-info) are necessary but do not by themselves establish that this
+requirement is met. The cutoff is adapter-chosen and is not advertised
+separately.
 
-| Deadline or abort while | Status |
+When the cutoff is reached, or an already executing operation is aborted, the
+status depends on what the adapter was doing:
+
+| Cutoff or abort while | Status |
 | --- | --- |
 | Waiting for shared hardware | `RESOURCE_BUSY` |
 | I²C: waiting for a free bus | `BUS_BUSY` |
@@ -412,14 +423,24 @@ responses in a new session. Data messages don't carry `session_id`, so the
 adapter can't recognise a request that was sent before the session changed: it
 handles it like any other.
 
-Before issuing writes, the host MUST have exclusive ownership of the interface
-and establish that earlier requests cannot still execute or arrive, and earlier
-responses cannot be mistaken for responses in the stream it will use. This
-applies when taking ownership as well as when starting a session. If the host
-cannot establish this for the current session, it MUST establish a new session
-and exclude old traffic before writing, or refuse to write. Rediscovery and a
-matching `session_id` alone do not establish it. Requests left unanswered are
-completion unknown.
+Before issuing writes, the host MUST have exclusive ownership of the interface.
+Before using a channel stream, it MUST establish that earlier requests on that
+stream cannot still execute or arrive, and earlier responses cannot be mistaken
+for its own. This applies when taking ownership as well as when starting a
+session. If it cannot establish this for the current session, it MUST establish
+a new session and exclude old traffic before using that stream, or refuse to use
+it. Rediscovery and a matching `session_id` alone do not establish it. These
+checks do not prohibit independently tracked requests on other channels.
+Requests left unanswered are completion unknown.
+
+An exclusively owning host MAY issue an authorized System Reset to recover even
+when earlier channel traffic has not been excluded. Here, authorized means
+permitted by the host's own policy; OHBP does not authenticate or authorize the
+host. Before doing so it MUST stop issuing channel Output and ensure that no
+earlier System Reset write can still arrive; the rule against repeating a reboot
+of uncertain acceptance still applies. Unresolved requests remain completion
+unknown. After reboot, the host MUST exclude old traffic before using channel
+streams in the new session.
 
 When the host detects a session change, it stops using all channels, treats
 unresolved requests as completion unknown, and repeats discovery before further
@@ -656,17 +677,19 @@ operation_ms * clock_hz >=
 This is a minimum. Clock stretching and other delays can still cause a timeout.
 
 **Clock stretching.** If `stretch_ms` is not zero, the adapter MUST allow a
-device to stretch the clock for that long. It MUST give up with `BUS_TIMEOUT`
-after `stretch_ms + 1 + floor(stretch_ms / 8)`, and MAY do so in between. The
-overall time limit can end a stretch sooner.
+device to stretch the clock for that long unless the adapter's
+[cutoff](#time-limits) is reached first. It MUST give up with `BUS_TIMEOUT`
+after `stretch_ms + 1 + floor(stretch_ms / 8)`, and MAY do so in between.
+The cutoff can end a stretch before `stretch_ms`; the resulting status follows
+the time-limit rules.
 
 ### I²C clock
 
 You ask for an exact rate, and `OK` returns that same rate.
 
 - Zero or above 1,000,000 Hz is `INVALID`.
-- A rate the adapter can't produce, or that fails the check above, is
-  `UNSUPPORTED`.
+- A rate the adapter can't produce, that fails the check above, or that cannot
+  meet the [cutoff requirement](#time-limits) is `UNSUPPORTED`.
 
 INFO doesn't list the supported rates, but the current `clock_hz` always works.
 
@@ -850,6 +873,7 @@ no negotiation or translation.
 | INFO | Writable clock and reset, three counters, I²C `std_clocks` | Read-only, new layouts, seven counters, no rate list |
 | Clock and reset | Feature writes | Channel commands |
 | Sessions | Per-channel `epoch` | `session_id` in INFO; clock set in every session |
+| Independent controllers | Must permit concurrent execution | Concurrency is optional; requests may wait or return `RESOURCE_BUSY` |
 | System reboot | None | Report `0x02` |
 | Message header | One-byte `seq` plus `epoch`; command and status share a byte; I²C and SPI differ | Two-byte `seq`; separate command and status; same 10 bytes for both |
 | SPI lengths | One `count` with TX and RX flags | Two counts, a half-duplex bit and `fill` |

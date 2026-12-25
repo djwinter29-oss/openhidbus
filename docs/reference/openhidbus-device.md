@@ -49,8 +49,9 @@ configuration changes.
 response when one is required and the session continues. Stop bus work early
 enough to leave time for cleanup and the response.
 Choose limits so that the largest transfer at the slowest clock fits with room
-for setup and scheduling. The timing checks in the protocol cover only the
-nominal clocking time.
+for setup and scheduling before the cutoff, and for cleanup and response
+preparation afterward. The timing checks in the protocol cover only the nominal
+clocking time.
 
 Update INFO before queuing the response, so that a host that reads INFO right
 after the response sees the final state.
