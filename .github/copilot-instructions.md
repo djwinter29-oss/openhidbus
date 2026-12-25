@@ -5,6 +5,8 @@
 For this session, write or update files only under `docs/reference/`, with
 `spec/openhidbus-protocol.md` as the primary specification reference. Do not
 modify other files unless the user explicitly expands the write scope.
+Do not implement functionality or write executable code during this session;
+limit changes to documentation, diagrams and protocol design.
 
 OpenHIDBus defines a proposed vendor-neutral USB HID protocol. Its current
 profile supports I²C and SPI master transactions; other interface families
