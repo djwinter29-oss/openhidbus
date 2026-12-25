@@ -125,7 +125,7 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | TR-009 | Input START arrives while a partial Input response exists | Discard both messages, stop Output on that channel, and report the outstanding request as completion unknown |
 | TR-010 | Complete Input message is shorter than the 10-byte common header | Do not correlate partial fields; stop Output on that channel and report the outstanding outcome as unknown |
 | TR-011 | Output ordering fails on a channel | Publish state 1 and discard its Output until a new USB session; send no response, not even `CONTROLLER_INHIBITED` |
-| TR-012 | A response frame remains ready while another channel sends, under the active-session and transport conditions for Input fairness | Send no more than one frame from that other channel before serving the waiting frame |
+| TR-012 | A response frame remains ready while other channels send, under the active-session and transport conditions for Input fairness | Send no more than one frame from each other channel before serving the waiting frame |
 | TR-013 | A response remains ready in an active session, the adapter is not rebooting, the channel has no adapter-side transport failure, USB is working and unsuspended, and the host reads | Eventually send the waiting frame |
 | TR-014 | Input START or continuation arrives on an active channel with no outstanding request | Stop Output on that channel immediately; do not retain the unsolicited partial response |
 | TR-015 | `GET_REPORT(Feature)` requests fewer than 64 data bytes | Stall the request |
@@ -149,8 +149,8 @@ vector shows the same session in state 3 at a 1 MHz clock:
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
-| LC-001 | Output arrives while the request is executing or the final response transmission is incomplete | Discard it without response or later execution |
-| LC-002 | Output arrives after the host validated the complete response and final response transmission completed | Accept it as the next request |
+| LC-001 | Output arrives while the request is executing or before its final response frame is committed to the IN endpoint | Discard it without response or later execution |
+| LC-002 | Output arrives after the host validated the complete response, before firmware handles the IN-complete event | Accept it as the next request |
 | LC-003 | Complete channel-reset request arrives during an active bus transaction | Discard it without aborting the transaction or executing the reset later |
 | LC-004 | Complete request with a short header or zero `seq`, then a valid request after `operation_ms` in an adapter-side test | Discard the first request without execution or a response; process the second normally |
 | LC-005 | Remembered `seq` and malformed command data | Return `DUPLICATE` before command-specific validation |
@@ -165,7 +165,7 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | LC-014 | Clock or reset response uses a nonzero request `target` | Echo `target` unchanged in the response |
 | LC-015 | Request status field is nonzero | Ignore it for execution; a valid request executes normally |
 | LC-016 | A response is ready while its channel is inhibited | Do not delay it solely because the channel is inhibited |
-| LC-017 | Independent channels executing concurrently | Keep framing, requests and responses separate |
+| LC-017 | Independent channels execute concurrently if the implementation chooses to permit it | Keep framing, requests and responses separate |
 | LC-018 | Shared hardware becomes unsafe, including when a dependent channel has a prepared response that would normally leave it operational | Publish state 1 for every dependent channel; the prepared response does not restore state 0. Unrelated channels continue |
 | LC-019 | Response differs from its request in channel, `seq`, `cmd` or `target`, or breaks a status, length, count or data rule | Treat it as a transport failure |
 | LC-020 | Clock or reset target does not match the request echo | Treat an echoed target mismatch as a transport failure |
@@ -203,6 +203,9 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | LC-056 | An unassigned command with a nonzero, non-duplicate `seq` receives `UNKNOWN_COMMAND` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response |
 | LC-057 | An unassigned command repeats the last answered `seq` and receives `DUPLICATE` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response; duplicate checking precedes command checking |
 | LC-058 | An unassigned command receives `OK`, `MALFORMED` or any status other than `DUPLICATE` or `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
+| LC-059 | Independent controllers execute concurrently if the implementation permits it | Complete each controller's request without introducing the wrong channel state, response or sequence |
+| LC-060 | Validation or preparation of a rejection exceeds `operation_ms` without execution starting | The adapter has violated the deadline; it cannot report `BUS_TIMEOUT` on the basis that execution started |
+| LC-061 | The final response frame is committed to the IN endpoint, then Output arrives on the same channel | Do not discard it as busy; preserve response frame order |
 
 ### Discovery and INFO
 
@@ -249,6 +252,7 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | I2-022 | I²C STOP cannot complete after a transfer times out; the adapter releases both drives | Return `BUS_TIMEOUT` if the adapter verifies that the old operation cannot resume, even if the target still holds the bus. Return `INTERNAL` and inhibit if the old operation could resume |
 | I2-023 | Address is NACKed, then an attempted STOP fails, but a safe state is reached | Return `ADDRESS_NACK`, the first failure; return `INTERNAL` if a safe state is not reached |
 | I2-024 | A two-byte read ACKs its first byte, then times out before the second; cleanup is safe | Return `BUS_TIMEOUT` and the one reliable byte. No later NACK of the ACKed byte is required |
+| I2-025 | I²C failure occurs before START is sent | Do not attempt STOP; return the applicable pre-START status and establish a safe controller state |
 
 ### SPI
 
@@ -281,13 +285,14 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | SP-025 | SPI mode 1 | MOSI bits are presented on rising edges and sampled on falling edges |
 | SP-026 | SPI mode 2 | First MOSI bit is valid before the first falling edge; later bits are presented on rising edges and sampled on falling edges |
 | SP-027 | SPI mode 3 | MOSI bits are presented on falling edges and sampled on rising edges |
+| SP-028 | SPI clock ceiling equals `min_hz` | Accept the request and return `min_hz`; reject only ceilings below `min_hz` |
 
 ### USB sessions and ownership
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
 | US-001 | USB suspend while a response is ready | Preserve the session and hold the response until resume, unless the session ends |
-| US-002 | USB suspend while 5 ms remains on `operation_ms` | The remaining 5 ms is preserved across suspend, except for time spent on bus work or cleanup during suspend |
+| US-002 | USB suspend while 5 ms remains on `operation_ms` | The remaining 5 ms is preserved across suspend, except for time spent executing, cleaning up or preparing the response during suspend |
 | US-003 | Operation deadline expires safely during I²C acquisition before START | Prepare `BUS_BUSY`; preserve it until resume or discard it if the session ends |
 | US-004 | Operation deadline expires safely during SPI select setup or exchange | Prepare `BUS_TIMEOUT`; preserve it until resume or discard it if the session ends |
 | US-005 | Operation deadline expires without established safety | Publish state 1 and return `INTERNAL` |
@@ -297,10 +302,12 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | US-010 | USB reset with a request running and another still queued in the host | The adapter abandons the running request and never answers it. If the queued request arrives after configuration, the adapter handles it as a new-session request. The host uses the channel only once such writes can no longer arrive |
 | US-011 | USB session end clears counters | Clear every counter, sequence history and partial frame; do not carry prepared work across the session |
 | US-012 | Repeated suspend occurs during an operation | Apply the same rule to each suspend; active work never pauses and never gains time from resume |
-| US-013 | Suspend aborts a wait for a shared resource | Return `RESOURCE_BUSY` with zero counts |
+| US-013 | Suspend occurs while waiting for a shared resource before execution | Preserve the request and remaining deadline; do not return `RESOURCE_BUSY` merely because suspend entered |
 | US-014 | Suspend interrupts I²C acquisition before START | Prepare `BUS_BUSY` with no progress if cleanup succeeds |
-| US-015 | Suspend interrupts I²C transfer after START | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
-| US-016 | Suspend interrupts SPI select setup or exchange | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
+| US-015 | Suspend causes an I²C transfer after START to be aborted | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
+| US-016 | Suspend causes SPI select setup or exchange to be aborted | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
+| US-017 | Suspend occurs after complete-frame acceptance but before validation starts execution | Preserve the unstarted request and resume validation or processing after resume; do not report `BUS_TIMEOUT` before execution begins |
+| US-018 | Suspend occurs during pre-execution validation and the session remains active | Suspend time does not count toward bus-processing time until bus work starts; finish validation or discard the request, and do not expose partial validation state |
 | US-026 | One USB reset while powered, followed by configuration and an INFO read | `session_id` differs from the preceding session; stop all channels and repeat discovery |
 | US-027 | Two channels report different nonzero `session_id` values during discovery | Repeat discovery; do not send Output |
 | US-028 | Powered adapter starts a new session | Every channel INFO reports one nonzero `session_id` that differs from the preceding session |
@@ -314,6 +321,10 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | US-048 | Initial `SET_CONFIGURATION` configures the interface, or one USB reset is followed by initial configuration | Start exactly one session for that configuration; do not end it because of the same request |
 | US-049 | A session change is detected while requests on other channels are unresolved and old Input is buffered | Stop all channels, report unresolved requests as completion unknown, and exclude old traffic before using the new session |
 | US-050 | INFO shows unexpected state 3 after a clock was set in the host's expected session | Treat a session change as possible, stop all channels and repeat discovery |
+| US-051 | A new owner reopens the interface after a crash; the earlier request or response may still arrive, and INFO has the same `session_id` | Do not write based on rediscovery or matching INFO; establish a new session with old traffic excluded, or refuse writes |
+| US-052 | A host has exclusive ownership, establishes a new session, but cannot exclude an earlier queued write or buffered response | Refuse writes until old traffic is excluded |
+| US-053 | A new owner has exclusive ownership and can establish that no earlier request can execute or arrive and no earlier response can be mistaken for its own | It may use the current session, subject to discovery and channel recovery rules |
+| US-054 | An executing operation continues during suspend | Count its execution, cleanup and response preparation time toward `operation_ms`; preserve any prepared response until resume |
 
 ### Clock and recovery
 
@@ -358,3 +369,5 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | RC-051 | An adapter returns after reboot but its identity as the intended adapter cannot be established | Do not use it |
 | RC-052 | Discovery keeps seeing inconsistent sessions, or the adapter does not return after reboot | Stop after the finite discovery time limit or reboot wait, respectively |
 | RC-053 | System Reset occurs while the USB host and path remain operational | The host USB stack registers removal of the pre-reboot device before enumerating the returning device; an application notification is not required |
+| RC-054 | A complete short-header or zero-`seq` request reaches the processing deadline | Discard it and send no response; a later valid request is processed normally |
+| RC-055 | Channel reset response becomes ready while INFO reports state 2 | Hold the response; before transmitting it, publish final state 0, 1 or 3, as required by the response |

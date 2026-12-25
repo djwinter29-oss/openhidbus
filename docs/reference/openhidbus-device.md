@@ -29,12 +29,13 @@ Keep one assembly buffer per channel of `max_message_size` bytes.
 
 **End of a response.** The host can send its next request as soon as it has the
 last response frame, which may be before firmware handles the
-transmit-complete interrupt. Clear the busy state before evaluating Output that
-arrived after that frame, or a valid request will be lost.
+transmit-complete interrupt. Clear the busy state no later than committing that
+frame to the IN endpoint, and keep the committed frame intact while accepting
+the next request.
 
-**Sending.** Each channel needs to hold only one response. Queue at most one
-frame per channel at a time and serve channels in turn, which meets the fairness
-rule. If a response cannot be delivered in full, follow the last paragraph of
+**Sending.** Queue at most one frame per channel at a time and serve channels in
+turn, which meets the fairness rule. If a response cannot be delivered in full,
+follow the last paragraph of
 [Transport failures](openhidbus-protocol.md#transport-failures).
 
 **Unused bytes.** Clear the whole report buffer before filling it.

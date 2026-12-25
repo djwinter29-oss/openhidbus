@@ -36,8 +36,9 @@ An adapter has one HID interface with these reports:
 - **Channel data** carries requests to one channel and brings responses back.
 
 A channel is one I²C or SPI bus. The host sends a request, waits for the
-response, then sends the next. Channels are independent, so several can be busy
-at once.
+response, then sends the next. Channels MAY execute concurrently. Requests that
+share a controller or another resource that cannot safely support concurrent use
+MUST be serialized.
 
 To start, the host reads Device Identity and each channel's INFO, sets the clock
 on the channels it wants, and begins transferring data.
@@ -51,8 +52,8 @@ protocol.
 [OHBP specification](../../spec/openhidbus-protocol.md) applies until
 maintainers replace it. They still need to approve signature `OHB2`, version
 `0x02`, statuses `0x09` and `0x0b`, the `session_id` field and the removal of
-`device_uid`. Conformance claims need the
-[evidence described here](openhidbus-conformance-scenarios.md#conformance-evidence).
+`device_uid`. The [conformance scenarios](openhidbus-conformance-scenarios.md#conformance-evidence)
+describe the evidence needed for conformance claims.
 
 ## USB HID binding
 
@@ -75,11 +76,11 @@ OHBP state.
 The adapter handles each channel's Output reports in the order they arrive. It
 MUST NOT halt an endpoint because of what a report contains or how long it is.
 
-While the session remains active, the adapter is not rebooting, and USB is
-working and unsuspended, no other channel may send more than one frame ahead of
-a ready Input frame on a channel without an adapter-side transport failure. If
-the host keeps reading under those conditions, every such frame MUST eventually
-be sent.
+While the session remains active, the adapter is not rebooting, USB is working
+and unsuspended, and the waiting channel has no adapter-side transport failure:
+once an Input frame is ready, at most one Input frame from each other channel
+may be sent before it. If the host keeps reading under those conditions, every
+such frame MUST eventually be sent.
 
 ### Report IDs
 
@@ -249,9 +250,12 @@ the next one until it has a valid response, or knows that the last request was
 never fully delivered and that none of its frames can still arrive.
 
 The channel is busy from the moment it has a complete request until its last
-response frame is sent, the request is dropped, or the session ends. While busy,
-the adapter drops Output for that channel without a response. The adapter never
-sends unsolicited messages.
+response frame is committed to the IN endpoint, the request is dropped, or the
+session ends. The adapter MUST stop treating the channel as busy no later than
+the commitment of that frame, before the host can receive it. A committed frame
+is available for USB delivery without further firmware action. The adapter
+preserves the ordering of response frames. While busy, it drops Output for that
+channel without a response. The adapter never sends unsolicited messages.
 
 ![Channel stream lifecycle: a complete request is discarded, rejected or executed; the host checks any response before sending another request.](../diagrams/channel-stream-lifecycle.svg)
 
@@ -271,6 +275,9 @@ The adapter checks each request in this order and stops at the first match:
 | 8 | Channel is inhibited, unless this is a [reset](#channel-reset) that is safe to try | `CONTROLLER_INHIBITED` |
 | 9 | Transfer or exchange before the clock is set | `CLOCK_NOT_SET` |
 | 10 | Shared hardware not available in time | `RESOURCE_BUSY` |
+
+A request waiting for shared hardware gets `CONTROLLER_INHIBITED` if that
+hardware becomes unsafe while it waits.
 
 A rejected request never touches the bus. Its response has zero counts and no
 data. A request longer than `max_message_size` is dropped during reassembly, so
@@ -322,24 +329,36 @@ says nothing about the earlier request, which may have run.
 
 ### Time limits
 
-For a complete request that requires a response, the adapter MUST have the full
-response ready within `operation_ms` of accepting the END frame, provided the
+For a complete request, the adapter MUST finish validation and prepare any
+required response within `operation_ms` of accepting the END frame, provided the
 session remains active, no System Reset is accepted, and no adapter-side
-transport failure prevents the response. This covers everything except USB
-delivery.
+transport failure prevents the response. A short header or zero sequence ends
+processing with a discard, not a response. This deadline covers validation,
+waiting, execution, cleanup and response preparation; it excludes USB delivery.
 
-If time runs out or USB suspend interrupts the request, the status depends on
-what the adapter was doing:
+A USB suspend does not turn a pre-execution request into an executed operation.
+If suspend occurs before execution starts, the adapter MUST preserve the
+unstarted request and its remaining deadline, and resume processing after
+resume. It does not report `BUS_TIMEOUT` merely because no execution has begun.
+Suspended time is counted as described in [Suspend and resume](#suspend-and-resume).
 
-| Interrupted while | Status |
+If the operation deadline expires, or an already executing operation is aborted,
+the status depends on what the adapter was doing:
+
+| Deadline or abort while | Status |
 | --- | --- |
 | Waiting for shared hardware | `RESOURCE_BUSY` |
 | I²C: waiting for a free bus | `BUS_BUSY` |
-| Doing anything else | `BUS_TIMEOUT` |
+| Executing a command, except during I²C bus acquisition before START | `BUS_TIMEOUT` |
 | Any of these, if a safe state can't be reached after execution started | `INTERNAL` |
 
+Validation, cleanup and response preparation must still fit within the deadline.
+Missing it during validation or preparation of a rejection violates the timing
+requirement; it does not mean execution started or justify `BUS_TIMEOUT`.
+
 The host uses a finite wait and allows at least `operation_ms` plus USB delivery
-time before it treats a response as missing.
+time before it treats a response as missing. Time spent in USB suspend does not
+count toward the host's response wait.
 
 ### Valid responses
 
@@ -388,12 +407,19 @@ same for every channel. While the adapter has power, it MUST differ from the
 previous session's value. Values can repeat later, so an equal value doesn't
 prove that the session is the same.
 
-**Old traffic.** The adapter MUST NOT continue old work or send old responses in a
-new session. Data messages don't carry `session_id`, so the adapter can't
-recognise a request that was sent before the session changed: it handles it like
-any other. Before the host uses a channel in a new session, it MUST make sure
-that no earlier write can still arrive and that no earlier Input is taken for a
-new response. Requests left unanswered are completion unknown.
+**Old traffic and ownership.** The adapter MUST NOT continue old work or send old
+responses in a new session. Data messages don't carry `session_id`, so the
+adapter can't recognise a request that was sent before the session changed: it
+handles it like any other.
+
+Before issuing writes, the host MUST have exclusive ownership of the interface
+and establish that earlier requests cannot still execute or arrive, and earlier
+responses cannot be mistaken for responses in the stream it will use. This
+applies when taking ownership as well as when starting a session. If the host
+cannot establish this for the current session, it MUST establish a new session
+and exclude old traffic before writing, or refuse to write. Rediscovery and a
+matching `session_id` alone do not establish it. Requests left unanswered are
+completion unknown.
 
 When the host detects a session change, it stops using all channels, treats
 unresolved requests as completion unknown, and repeats discovery before further
@@ -451,10 +477,11 @@ safe for all of them.
 ### Suspend and resume
 
 Suspend doesn't end the session. State and unsent responses are kept; if the
-adapter loses them, it MUST detach and reattach. A bus operation is never paused:
-it either finishes or stops with the status under [Time limits](#time-limits).
-Suspended time doesn't count toward `operation_ms`, except while the adapter is
-still working.
+adapter loses them, it MUST detach and reattach. The adapter MAY abort an
+executing operation on suspend, with the status under [Time limits](#time-limits).
+A bus operation is never paused: it either finishes or stops. Time spent executing,
+cleaning up or preparing its response during suspend counts toward
+`operation_ms`; other suspended time does not.
 
 ## Reset
 
@@ -471,6 +498,10 @@ echoed. A reset is an ordinary request, so it can't interrupt work in progress.
 `OK` means the channel is in its [safe state](#status-values) with its committed
 clock back in effect. It doesn't mean the I²C bus is free. Counters are kept. If
 an inhibited channel can't be reset safely, it returns `CONTROLLER_INHIBITED`.
+
+Before the adapter sends the first frame of a reset response, INFO state MUST
+be the final state 0, 1 or 3 described for that response. It MUST NOT publish a
+ready reset response while INFO is state 2.
 
 ## Device Identity report `0x01`
 
@@ -691,10 +722,12 @@ These add to the [general count rules](#counts-in-a-transfer-response):
 
 In a write-read, any returned data means the whole write completed.
 
-After a failure, the adapter attempts STOP if it still controls the bus, then
-releases SDA and SCL. After losing arbitration it MUST NOT send STOP or more
-clocks. It MUST NOT try to clear the bus by itself. The device may have acted on
-the request even if both counts are zero.
+After a failure that occurs after START has been sent, the adapter attempts STOP
+if it still controls the bus, then releases SDA and SCL. A failure before START
+is sent, including I²C `BUS_BUSY`, does not attempt STOP. After losing
+arbitration it MUST NOT send STOP or more clocks. It MUST NOT try to clear the
+bus by itself. The device may have acted on the request even if both counts are
+zero.
 
 ## SPI
 
@@ -741,7 +774,8 @@ As with I²C, the last check is a minimum.
 You ask for a maximum rate. The adapter picks the highest rate it has that
 doesn't exceed it, and `OK` returns that rate.
 
-- Zero or below `min_hz` is `INVALID`.
+- Zero is `INVALID`.
+- A value below `min_hz` is `INVALID`. A value equal to `min_hz` is valid.
 - `max_hz` or above selects `max_hz`.
 - Asking for the current `clock_hz` keeps it.
 

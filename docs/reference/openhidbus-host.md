@@ -71,7 +71,8 @@ time. For delivery, allow at least one polling interval for each Output frame
 still pending and each Input frame expected. Then add time for other channels,
 operating system buffering and scheduling. For example, two Output frames and
 three Input frames at a 1 ms interval need at least 5 ms more than
-`operation_ms`. Exclude time during which the host has suspended the adapter.
+`operation_ms`. Exclude time during which the host has suspended the adapter;
+suspend time does not count toward the response wait.
 
 **Input queue.** Operating systems buffer a limited number of Input reports and
 may drop reports when the buffer is full. Limit concurrent requests so that all
@@ -182,7 +183,8 @@ interval, an empty Input queue, or matching `session_id` values are not proof:
 `operation_ms` bounds response preparation, not delivery.
 
 If the backend cannot establish these conditions, start a new session and
-exclude stale reports before sending requests. Unresolved operations from the
+exclude stale reports before issuing writes, or refuse writes. A new session
+alone does not exclude host-buffered traffic. Unresolved operations from the
 earlier owner stay completion unknown and are not replayed.
 
 ## Recovery
