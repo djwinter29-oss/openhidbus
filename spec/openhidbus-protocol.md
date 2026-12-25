@@ -511,6 +511,61 @@ its [transaction limits](#i²c-transaction-limits) and
 [execution budget](#execution-budget), or the
 [shared discovery rules](#discovery-rules-for-both-families) is invalid.
 
+### Unassigned-profile proposal: I²C INFO and byte counters
+
+This section is an incomplete proposal for a future profile, **not part of
+OHBP 0.2**. It does not assign a version or signature or authorize using
+reserved 0.2 bytes. The revised identity, stream clock and reset commands,
+and reset-epoch confirmation still require specification. Peers must use
+matching, assigned profiles; there is no version negotiation.
+
+The proposed I²C INFO is a read-only 64-byte Feature report. Unlike the
+0.2 tables, offsets here include the report ID. Integers remain unsigned
+little-endian.
+
+| Report offset | Size | Field | Meaning |
+| ---: | ---: | --- | --- |
+| 0 | 1 | Report ID | `0x20 + 2i` |
+| 1 | 1 | `features` | I²C capability bits as in 0.2 |
+| 2 | 1 | `state` | Channel state as in 0.2 `controller_state` |
+| 3 | 1 | `topology` | Single-master topology as in 0.2 |
+| 4 | 2 | `max_write` | Maximum write data length |
+| 6 | 2 | `max_read` | Maximum read data length |
+| 8 | 2 | `max_message_size` | Maximum message length, excluding report ID and frame headers |
+| 10 | 4 | `clock_hz` | Current nominal clock in Hz |
+| 14 | 2 | `stretch_ms` | Per-stretch timeout in milliseconds |
+| 16 | 2 | `operation_ms` | Execution deadline and START-triggered cleanup bound in milliseconds |
+| 18 | 4 | `counter_resets` | Completed reset count; stream confirmation unresolved |
+| 22 | 4 | `counter_transactions` | Best-effort count of requests that reached execution |
+| 26 | 4 | `counter_tx_bytes` | Best-effort count of confirmed I²C write data bytes |
+| 30 | 4 | `counter_rx_bytes` | Best-effort count of confirmed I²C read data bytes |
+| 34 | 4 | `counter_faults` | Best-effort count of executed requests answered `0x12..0x15` |
+| 38 | 4 | `counter_discards` | Best-effort count of selected discarded Output reports, frames and messages |
+| 42 | 22 | `reserved` | Zero |
+
+Both byte counters are proposed as mandatory read-only diagnostics in this
+INFO layout; no additional capability bit is assigned. They count I²C data
+bytes, including register offsets, but not address bytes or HID framing:
+
+* `counter_tx_bytes` counts data bytes acknowledged by the target.
+* `counter_rx_bytes` counts complete received data bytes, including the
+  final byte when the controller sends NACK.
+* Counts may include confirmed progress on failed, aborted or superseded
+  operations. Unknown progress must not be estimated or counted twice.
+  An implementation may miss events; counters are lower bounds until
+  wraparound and cannot prove an operation's outcome.
+* Both counters wrap modulo 2³², start at zero on device initialization
+  including USB reset or reconnect, and are not cleared by channel reset.
+  They are distinct from `counter_resets`, which must not wrap.
+* Counting must not change transaction, abort or cleanup behavior, create
+  bus activity, delay operations, or trigger retries. INFO remains a
+  coherent snapshot; counters are not authorization or safety signals.
+
+The treatment of the existing transaction, fault and discard counters
+under supersession and stream reset remains open. See the separate
+[draft counter vectors](../tests/conformance/ohbp-i2c-counters-draft.json);
+they do not establish conformance to a released profile.
+
 ### I²C channel configuration
 
 Write `clock_hz` as a [channel Feature write](#channel-feature-writes).

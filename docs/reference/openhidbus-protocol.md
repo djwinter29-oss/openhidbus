@@ -1,9 +1,9 @@
 # OpenHIDBus protocol reference
 
 This reference describes an evolving design with a reordered Device
-Identity layout, read-only channel INFO, clock and reset commands in the
-data stream, START-based recovery, and ignored unused frame bytes. It is not
-a replacement for the authoritative
+Identity and I²C INFO layouts, read-only channel INFO, clock and reset
+commands in the data stream, START-based recovery, and ignored unused frame
+bytes. It is not a replacement for the authoritative
 [protocol specification](../../spec/openhidbus-protocol.md); these changes
 are not part of the current wire specification.
 
@@ -40,7 +40,7 @@ required.
 | Role | Responsibility |
 | --- | --- |
 | Sender | Split messages into frames and coordinate their order for each channel and direction |
-| Receiver | Validate frames, reassemble within channel limits and deliver only complete messages |
+| Receiver | Validate frames, buffer and reassemble within channel limits, and deliver only complete messages |
 | HID backend | Preserve report boundaries and per-channel ordering, or report that it cannot |
 | Channel stream protocol | Define message contents, replies, IDs, results, safe abort and reset behavior |
 
@@ -55,7 +55,7 @@ Each message runs from START through END. The sender must prevent messages
 from interleaving on the same channel and direction. Frames from different
 channels may interleave, so independent channels can proceed concurrently.
 A new START may supersede an incomplete message for
-[recovery](#recovery-with-start).
+[recovery](#recover).
 
 These boundaries provide ordering, not guaranteed delivery, execution,
 rollback or safe replay. The channel stream protocol defines how messages
@@ -130,10 +130,16 @@ Unused byte values are not validated.
 
 ### Message reassembly
 
-Frames are reassembled in index order for each channel and direction.
-Unused fragment bytes are not part of the message.
+The receiver buffers and reassembles frames in index order for each channel
+and direction. It delivers the complete message to the channel stream
+protocol, which does not need to handle HID framing. Unused fragment bytes
+are not part of the message.
 
-![Reassembly for one channel and direction: a valid START within capacity begins or replaces a message, a valid END delivers it, and an error discards the partial message. A continuation without a partial message is discarded.](../diagrams/hid-message-reassembly.svg)
+As an exception to waiting for the complete message, an Output START can
+request an abort of earlier work during [recovery](#recover).
+It does not execute the replacement before that message is complete.
+
+![Reassembly for one channel and direction: the receiver buffers the message until END, then delivers it complete. A valid START within capacity can replace a partial message; an error discards it. Output START can request abort before buffering completes.](../diagrams/hid-message-reassembly.svg)
 
 The channel's `max_message_size` limits the reassembled message, excluding
 report IDs and frame headers. Reaching that limit without END discards the
@@ -153,41 +159,40 @@ Framing defines message boundaries; the channel stream protocol defines
 operation results and reset behavior. Recovery must also protect against
 earlier writes and stale responses.
 
-### Recovery with START
+### Recover
 
-Before sending a new START, the host stops and settles earlier Output
-writes for that channel so none can arrive after it. The backend must
-preserve report boundaries and per-channel frame order.
+In either direction, a valid START within capacity can replace a partial
+message. On a busy channel, an Output START also supersedes the previous
+request and requests an abort of active work; an Input START does not
+abort bus work.
 
-On a busy channel, a valid Output START within capacity supersedes the
-previous request. The device abandons any partial request, requests an
-abort of active work and starts reassembling the new message. Abort may
-begin before the replacement is complete. The new operation cannot execute
-until its complete message has arrived, the old operation has stopped and
-the controller is safe to use. If cleanup cannot make it safe, the channel
-remains inhibited and the replacement is not executed.
+![Output START recovery on a busy channel: the sender settles earlier Output, then the receiver reassembles the replacement and aborts active work. Execution requires the complete message and safe cleanup; if safety cannot be established by the deadline, the channel is inhibited.](../diagrams/channel-start-recovery.svg)
 
-The channel's advertised `operation_ms` bounds abort and cleanup from
-acceptance of the new START. By that deadline, the device must either
-establish safe operation or publish inhibition and prevent the replacement
-from executing. A later START must not extend a deadline already running
-for the previous operation or its cleanup. This bound excludes USB delivery
-and host latency; the host uses its own finite wait. Inhibition does not
-mean a stuck bus or controller has physically stopped.
+The sender must stop and settle earlier Output so none arrives after START;
+the backend must preserve report boundaries and per-channel frame order.
+
+The channel's `operation_ms` bounds abort and cleanup from acceptance of
+START. By that deadline, the receiver must establish safety or publish
+inhibition and prevent execution. If cleanup cannot make the controller
+safe, the channel remains inhibited. A later START must not extend an
+existing deadline for the previous operation or its cleanup. This bound
+excludes USB delivery and sender latency; the sender uses its own finite
+wait. Inhibition does not mean a stuck bus or controller has physically
+stopped.
 
 Abort cannot undo bus effects. The previous operation may have completed or
-partially executed, so its outcome can remain unknown; the host must not
+partially executed, so its outcome can remain unknown; the sender must not
 replay it automatically. Independent channels remain usable. A transport
 failure can also prevent the replacement message from arriving in full.
 The channel stream protocol defines how to identify stale messages and
 communicate operation results.
 
-If the host cannot establish that earlier Output is settled, cannot send
-the new START, or cannot recover ordered Input, it stops using the affected
-channel and reports the failure and any unknown completion. If the
-affected channel cannot be identified, it stops Output on the interface.
-A fresh USB session or external recovery requires explicit user action;
-reopening a handle alone is not proof of recovery.
+If the sender cannot establish that earlier Output is settled, cannot send
+the new START, or cannot recover ordered Input when acting as receiver, it
+stops using the affected channel and reports the failure and any unknown
+completion. If the affected channel cannot be identified, it stops Output
+on the interface. A fresh USB session or external recovery requires
+explicit user action; reopening a handle alone is not proof of recovery.
 
 This differs from the current specification, where START does not abort
 accepted work and a busy channel discards requests.
@@ -198,7 +203,7 @@ On an ownership change, the new owner must establish exclusive channel
 ownership, fence earlier Output and prevent stale Input from affecting a
 new operation. If it cannot, it must not use the channel.
 
-After a USB reset or reconnect, the host reacquires ownership and
+After a USB reset or reconnect, the channel owner reacquires ownership and
 rediscovers the adapter and channel. The backend must not deliver reports
 from an earlier USB session into the new one. Unresolved operations remain
 completion unknown and are not replayed automatically.
@@ -255,20 +260,22 @@ It is a 64-byte read-only Feature report: one report ID byte followed by
 
 ### Device Identity layout
 
-Offsets count from the first data byte, excluding the report ID.
+Offsets include the report ID. The specification's Feature-report offsets
+exclude it.
 
-| Offset | Size | Field | Meaning |
+| Report offset | Size | Field | Description |
 | ---: | ---: | --- | --- |
-| 0 | 4 | `signature` | Signature identifying this layout; value not yet assigned |
-| 4 | 8 | `mcu_name` | Controller name, informational |
-| 12 | 8 | `board_name` | Board name, informational |
-| 20 | 1 | `protocol_version` | Implemented protocol version |
-| 21 | 1 | `firmware_major` | Firmware major |
-| 22 | 1 | `firmware_minor` | Firmware minor |
-| 23 | 1 | `firmware_patch` | Firmware patch |
-| 24 | 1 | `i2c_count` | Number of I²C channels |
-| 25 | 1 | `spi_count` | Number of SPI channels |
-| 26 | 37 | `reserved` | Zero |
+| 0 | 1 | Report ID | `0x01` |
+| 1 | 4 | `signature` | Signature identifying this layout; value not yet assigned |
+| 5 | 8 | `mcu_name` | Controller name, informational |
+| 13 | 8 | `board_name` | Board name, informational |
+| 21 | 1 | `protocol_version` | Implemented protocol version |
+| 22 | 1 | `firmware_major` | Firmware major |
+| 23 | 1 | `firmware_minor` | Firmware minor |
+| 24 | 1 | `firmware_patch` | Firmware patch |
+| 25 | 1 | `i2c_count` | Number of I²C channels |
+| 26 | 1 | `spi_count` | Number of SPI channels |
+| 27 | 37 | `reserved` | Zero |
 
 **`signature`** identifies this layout after the
 [descriptor fingerprint](../../spec/openhidbus-host.md#identifying-an-ohbp-interface)
@@ -342,12 +349,78 @@ complete I²C transaction.
 
 ### I²C channel INFO
 
-The read-only INFO Feature report describes channel state, clock, limits
-and capabilities, including ten-bit addressing, combined write-read,
-supported standard clocks, bus topology and clock-stretch timing. The
-exact layout and reset-related fields remain to be defined for stream-based
-reset. See the current
-[I²C INFO definition](../../spec/openhidbus-protocol.md#i²c-info-capabilities).
+Channel `i` uses read-only Feature report `0x20 + 2i` for INFO. It reports
+the channel's capabilities, limits, clock and state. The layout reorders
+fields and removes the standard-clock bitmask and reset-write field from
+the current specification, so it is wire-incompatible. Matching peers need
+the revised profile; its signature and version remain unassigned. The
+stream-reset semantics remain to be resolved.
+
+The report is 64 bytes including its report ID. Offsets include the ID;
+the specification's Feature-report offsets exclude it. Multi-byte integers
+are unsigned little-endian.
+
+| Report offset | Size | Field | Description |
+| ---: | ---: | --- | --- |
+| 0 | 1 | Report ID | `0x20 + 2i` |
+| 1 | 1 | `features` | Bit 0: ten-bit addressing; bit 1: write-read with repeated START; bit 2: address probe; bits 3–7: reserved, zero |
+| 2 | 1 | `state` | Channel state: 0 operational, 1 inhibited, 2 resetting; other values reserved |
+| 3 | 1 | `topology` | 1 single master; other values reserved |
+| 4 | 2 | `max_write` | Maximum write data length in bytes, including register offsets |
+| 6 | 2 | `max_read` | Maximum read data length in bytes |
+| 8 | 2 | `max_message_size` | Maximum message length in bytes, excluding report ID and frame headers |
+| 10 | 4 | `clock_hz` | Current nominal clock in Hz |
+| 14 | 2 | `stretch_ms` | Per-stretch timeout in milliseconds; 0 disables per-stretch timing |
+| 16 | 2 | `operation_ms` | Execution deadline and START-triggered cleanup bound in milliseconds |
+| 18 | 4 | `counter_resets` | Completed reset count in the current USB session; stream confirmation unresolved |
+| 22 | 4 | `counter_transactions` | Best-effort count of requests that reached execution |
+| 26 | 4 | `counter_tx_bytes` | Best-effort count of confirmed I²C write data bytes |
+| 30 | 4 | `counter_rx_bytes` | Best-effort count of confirmed I²C read data bytes |
+| 34 | 4 | `counter_faults` | Best-effort count of executed requests answered `0x12..0x15` |
+| 38 | 4 | `counter_discards` | Best-effort count of selected discarded Output reports, frames and messages |
+| 42 | 22 | `reserved` | Zero |
+
+The current specification uses Feature writes for reset and clock changes;
+this design instead places those commands in the channel stream. Their
+message formats remain undefined. The specification calls `counter_resets`
+`reset_epoch` and uses it as the transaction epoch. How the stream reset
+confirms `counter_resets` and relates it to that epoch remains to be
+defined; neither the count nor the transaction epoch may wrap within a USB
+session.
+
+Seven-bit addressing, write and read are mandatory. The capabilities also
+combine: bits 0 and 1 allow ten-bit write-read, and bits 0 and 2 allow
+ten-bit probing.
+
+INFO does not enumerate the clock rates a channel accepts. The stream
+clock command and its success and error responses remain undefined;
+support for every rate in the allowed range must not be assumed.
+
+**Limits and state.** `max_write` and `max_read` are positive and each
+fits within `max_message_size - 12`; the message limit is 13 to 1022 bytes.
+`operation_ms` is nonzero, `clock_hz` is 1 to 1,000,000, and a nonzero
+`stretch_ms` cannot exceed `operation_ms`. An operational channel does not
+guarantee that the bus is available or a target is present. The current
+specification calls `state` `controller_state`.
+
+The five diagnostics counters are best-effort `u32` values that wrap
+modulo 2³²; they are not proof of an operation's outcome. TX counts
+acknowledged I²C write data bytes; RX counts complete read data bytes,
+including the final byte when the controller sends NACK. Both exclude
+address and HID framing bytes. They may include confirmed progress from
+failed or superseded operations, but never estimated progress. Channel
+reset does not clear them.
+
+The treatment of transaction, fault and discard counts for superseded
+requests remains to be defined. The current specification calls those
+fields `transactions`, `faults` and `discards`; it has no byte counters.
+For its definitions and validation and timing rules, see
+[I²C INFO](../../spec/openhidbus-protocol.md#i²c-info-capabilities),
+[transaction limits](../../spec/openhidbus-protocol.md#i²c-transaction-limits),
+[execution budget](../../spec/openhidbus-protocol.md#execution-budget) and
+[channel diagnostics](../../spec/openhidbus-protocol.md#channel-diagnostics).
+The byte-counter proposal is described separately in the
+[specification](../../spec/openhidbus-protocol.md#unassigned-profile-proposal-i²c-info-and-byte-counters).
 
 ### I²C response handling
 

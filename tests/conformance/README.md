@@ -13,6 +13,16 @@ real firmware. All language implementations must pass the same golden
 corpus for the roles they implement. Independently review expected bytes;
 do not regenerate expectations from the codec under test.
 
+## Unassigned-profile byte-counter draft
+
+The separate [I²C byte-counter draft vectors](ohbp-i2c-counters-draft.json)
+exercise proposed INFO offsets and best-effort counter bounds. Run
+`python3 -m unittest discover -s tests/conformance -p 'test_i2c_counter_draft.py'`.
+Each event sequence may span transactions; a valid sample is one permitted
+best-effort result, not a required exact count. The vectors use a small fake
+model, not firmware, and are not part of the existing development corpus or
+evidence of conformance to OHBP 0.2.
+
 ## Evidence levels
 
 Conformance evidence has four separate levels. A pass at one level does

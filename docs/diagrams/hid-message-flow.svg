@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="240"
      viewBox="0 0 900 240" role="img" aria-labelledby="title description">
   <title id="title">HID message framing</title>
-  <desc id="description">A sender's channel stream protocol supplies a complete message, which is split into HID frames. The receiver validates and reassembles the frames before delivering the complete message to its channel stream protocol. Output reports travel from host to adapter; Input reports travel from adapter to host.</desc>
+  <desc id="description">A sender's channel stream protocol supplies a complete message, which is split into HID frames. The receiver validates and buffers the frames before delivering the complete message to its channel stream protocol, which need not handle HID framing. Output reports travel from host to adapter; Input reports travel from adapter to host.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
@@ -31,13 +31,13 @@
 
   <rect x="470" y="85" width="180" height="86" rx="9" fill="#fff" stroke="#d7e1ea"/>
   <text x="560" y="111" class="heading">Reassembly</text>
-  <text x="560" y="135" class="body">Validate and assemble</text>
-  <text x="560" y="154" class="body">complete message</text>
+  <text x="560" y="135" class="body">Validate and buffer</text>
+  <text x="560" y="154" class="body">until complete</text>
 
   <rect x="690" y="85" width="180" height="86" rx="9" fill="#eaf8f3" stroke="#bce2d2"/>
   <text x="780" y="111" class="heading">Receiver</text>
-  <text x="780" y="135" class="body">Deliver to stream</text>
-  <text x="780" y="154" class="body">protocol</text>
+  <text x="780" y="135" class="body">Deliver complete</text>
+  <text x="780" y="154" class="body">message to protocol</text>
 
   <path d="M210 128H247" class="arrow"/>
   <path d="M430 128H467" class="arrow"/>
