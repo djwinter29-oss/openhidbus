@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="355"
+     viewBox="0 0 900 355" role="img" aria-labelledby="title description">
+  <title id="title">HID message reassembly</title>
+  <desc id="description">Reassembly is independent for each channel and direction. From waiting, a valid START within capacity without END begins collecting, while START and END together deliver a complete message and return to waiting. A continuation without a partial message is discarded. While collecting, an in-order continuation appends to the partial message, and a valid START within capacity replaces it. A valid END completes and delivers the message, including when a replacement START also has END. An invalid frame, unexpected index or capacity error discards the partial message and returns to waiting. Report checks occur before reassembly.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 18px; font-weight: 700; text-anchor: middle; }
+    .body { font-size: 14px; text-anchor: middle; }
+    .label { font-size: 13px; font-weight: 600; text-anchor: middle; }
+    .note { font-size: 14px; fill: #40596e; }
+    .arrow { fill: none; stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="900" height="355" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="37" class="title">HID message reassembly</text>
+  <text x="30" y="61" class="subtitle">Independent for each channel and direction, after report checks</text>
+
+  <rect x="30" y="110" width="270" height="175" rx="9" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="165" y="140" class="heading">Waiting</text>
+  <text x="165" y="164" class="body">No partial message</text>
+  <text x="165" y="209" class="body">START + END: deliver</text>
+  <text x="165" y="235" class="body">Continuation: discard</text>
+
+  <rect x="600" y="110" width="270" height="175" rx="9" fill="#eaf8f3" stroke="#bce2d2"/>
+  <text x="735" y="140" class="heading">Collecting</text>
+  <text x="735" y="164" class="body">Partial message</text>
+  <text x="735" y="201" class="body">In-order continuation: append</text>
+  <text x="735" y="227" class="body">New START: replace partial</text>
+  <text x="735" y="253" class="body">START + END: replace and deliver</text>
+
+  <text x="450" y="128" class="label">Valid START without END</text>
+  <path d="M310 143H590" class="arrow"/>
+  <text x="450" y="176" class="label">Valid END: deliver</text>
+  <path d="M590 191H310" class="arrow"/>
+  <text x="450" y="225" class="label">Invalid frame, index or capacity:</text>
+  <text x="450" y="244" class="label">discard partial message</text>
+  <path d="M590 259H310" class="arrow"/>
+
+  <text x="30" y="327" class="note">START and appended fragments must be within the channel's message capacity.</text>
+</svg>

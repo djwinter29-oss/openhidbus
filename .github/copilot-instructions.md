@@ -1,5 +1,11 @@
 # Contributing to OpenHIDBus with Copilot
 
+## Session write scope
+
+For this session, write or update files only under `docs/reference/`, with
+`spec/openhidbus-protocol.md` as the primary specification reference. Do not
+modify other files unless the user explicitly expands the write scope.
+
 OpenHIDBus defines a proposed vendor-neutral USB HID protocol. Its current
 profile supports I²C and SPI master transactions; other interface families
 may be proposed for future revisions, but are not part of this profile. It
