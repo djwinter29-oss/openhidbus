@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="420"
+     viewBox="0 0 900 420" role="img" aria-labelledby="title description">
+  <title id="title">Normal channel request and response</title>
+  <desc id="description">Read from top to bottom. The host sends an Output request with a sequence and command. The adapter reassembles, validates and executes it, then sends an Input response echoing the sequence and command and reporting a status. Both directions use the same channel data report ID. The host reassembles and validates the response before sending the next request.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 18px; font-weight: 700; text-anchor: middle; }
+    .label { font-size: 16px; font-weight: 600; text-anchor: middle; }
+    .detail { font-size: 15px; text-anchor: middle; }
+    .lifeline { stroke: #9aafbf; stroke-width: 2; stroke-dasharray: 6 6; }
+    .arrow { fill: none; stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="900" height="420" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="38" class="title">Normal channel request and response</text>
+  <text x="30" y="62" class="subtitle">Both directions use the same channel data report ID.</text>
+
+  <rect x="82" y="82" width="190" height="42" rx="9" fill="#dcecff"/>
+  <text x="177" y="109" class="heading">Host</text>
+  <rect x="628" y="82" width="190" height="42" rx="9" fill="#d8f2e9"/>
+  <text x="723" y="109" class="heading">Adapter</text>
+  <path d="M177 124V397 M723 124V397" class="lifeline"/>
+
+  <text x="450" y="151" class="label">Output request: seq, cmd, command-specific content</text>
+  <path d="M177 162H723" class="arrow"/>
+  <rect x="608" y="181" width="230" height="58" rx="8" fill="#eaf8f3" stroke="#bce2d2"/>
+  <text x="723" y="204" class="detail">Reassemble and validate</text>
+  <text x="723" y="225" class="detail">Execute the request</text>
+
+  <text x="450" y="267" class="label">Input response: echoed seq and cmd, status, result</text>
+  <path d="M723 278H177" class="arrow"/>
+  <rect x="62" y="298" width="230" height="58" rx="8" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="177" y="321" class="detail">Reassemble and validate</text>
+  <text x="177" y="342" class="detail">Match channel, seq and cmd</text>
+  <text x="450" y="377" class="detail">Next request may follow</text>
+  <path d="M177 389H723" class="arrow"/>
+</svg>
