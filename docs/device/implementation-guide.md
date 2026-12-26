@@ -1,9 +1,12 @@
 # OHBP device implementation guide
 
+> Pre-v1 implementation notes. Review every wire-related detail against the
+> released protocol before applying it to an OHBP v1 adapter.
+
 This guide is informative. It collects implementation techniques for
 adapters; it adds no requirement and does not override the
 [OpenHIDBus Protocol (OHBP) specification](../reference/openhidbus-protocol.md)
-or the [device implementation reference](../../spec/openhidbus-device.md).
+or the [device implementation reference](../reference/openhidbus-device.md).
 
 ## Shared I²C payload buffer
 

@@ -5,7 +5,7 @@
 
 This document describes the **planned** host library APIs. It is
 informative: it adds no wire requirement, cannot relax the
-[required host behaviour](../../spec/openhidbus-host.md#part-1-required-host-behaviour)
+[host reference](../reference/openhidbus-host.md)
 and does not override the
 [protocol specification](../reference/openhidbus-protocol.md). No
 implementation of these APIs or compatibility test exists yet. Where this
@@ -33,16 +33,16 @@ Every library implements the required host behaviour unchanged. In API terms it:
   adapter matches;
 * caches validated identity and capabilities per open session and keeps
   live clock and readiness per channel, following
-  [caching controller state](../../spec/openhidbus-host.md#caching-controller-state);
+  [channel preparation](../reference/openhidbus-host.md#preparing-a-channel);
 * invalidates a session after uncertain completion, treats unknown prior
   ownership as unclean and recovers with the
-  [channel reset procedure](../../spec/openhidbus-host.md#channel-reset-procedure) without disturbing
+  [recovery guidance](../reference/openhidbus-host.md#recovery) without disturbing
   sibling sessions;
 * treats a DUPLICATE it did not knowingly cause as uncertain completion,
   never a cue to resend;
 * reports STALE_EPOCH as an ownership error and resets before the next
   request, without resubmitting;
-* reports the [recovery limits](../../spec/openhidbus-host.md#recovery-limits) conditions as distinct
+* reports the [recovery guidance](../reference/openhidbus-host.md#recovery) conditions as distinct
   errors and never resets the USB device automatically.
 
 ## Python compatibility goal
@@ -84,7 +84,7 @@ in the tested support matrix.
 ## I²C API
 
 All handles on a channel share one session, lock and verified clock
-cache, as [host clock configuration](../../spec/openhidbus-host.md#host-clock-configuration)
+cache, as [channel preparation](../reference/openhidbus-host.md#preparing-a-channel)
 requires. Write the requested frequency in Hz exactly; a frequency above
 1 MHz fails locally. Write the clock only when the cached
 value differs. Reject

@@ -101,7 +101,7 @@ After an uncertain exchange, do not treat reopening a handle as recovery:
 a [channel reset](reference/openhidbus-protocol.md#channel-reset) recovers
 just that I²C or SPI channel; discard its Input reports received before
 the reset completes. Some failures cannot be recovered from the host at
-all; the [recovery limits](../spec/openhidbus-host.md#recovery-limits)
+all; the [host recovery guidance](reference/openhidbus-host.md#recovery)
 say when to stop and report.
 
 ## Portability boundaries

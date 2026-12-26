@@ -1,5 +1,8 @@
 # Fixture format
 
+> The current schema and seed corpus describe the earlier 0.1-era design;
+> they are not v1 conformance artifacts.
+
 The [seed corpus](../tests/conformance/ohbp-development.json) uses plain JSON
 for portability. This is a test interchange convention, not another
 protocol definition. The [specification](../docs/reference/openhidbus-protocol.md) takes precedence;

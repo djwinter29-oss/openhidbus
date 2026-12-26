@@ -25,9 +25,10 @@ Numbers marked *unmeasured* are starting points, not test results.
   operating system has parsed.
 - Where USB descriptors are visible, also check the
   [interface and endpoint properties](openhidbus-protocol.md#interface-and-endpoints).
-- A host that also supports the current OHBP specification selects the profile
-  from `signature` before it checks for report `0x02`, which older adapters do
-  not have.
+- Use the data report ID to identify a channel. The I²C target address or SPI
+  chip select identifies a peripheral on that channel, not the channel itself.
+- This guide covers version 1 only. Reject an unsupported protocol version
+  during discovery, before reading channel INFO or sending Output.
 - Report why a candidate was rejected. A rejected candidate may be an unrelated
   device, so do not reset or reboot it. A USB reset is reasonable only for an
   adapter you already know that has stopped responding.
@@ -236,4 +237,7 @@ an ordinary USB reset starts one too.
 
 - Limit access to the HID device with operating system permissions or a broker.
   Anyone who can open it can drive the buses and reboot the adapter.
+- Do not treat VID/PID, the protocol signature, names or serial strings as
+  authentication. Require user selection or trusted configuration before
+  accessing a bus, especially when several candidate adapters are present.
 - Do not log bus payloads by default.

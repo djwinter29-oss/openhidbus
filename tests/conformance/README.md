@@ -2,7 +2,7 @@
 
 This runnable corpus does not target the released OHBP v1 contract and must
 not be cited as v1 conformance evidence. The v1 scenario plan is in
-[`docs/reference/openhidbus-conformance-scenarios.md`](../../docs/reference/openhidbus-conformance-scenarios.md).
+[`docs/reference/openhidbus-conformance.md`](../../docs/reference/openhidbus-conformance.md).
 
 [Seed vectors](ohbp-development.json) follow this [format](../../schemas/README.md).
 Run `python3 -m unittest discover -s tests/conformance -p 'test_*.py'`
@@ -248,9 +248,10 @@ Check SCL-low timing against the `stretch_ms` tolerance.
 
 ### Windows HIDClass gate (planned)
 
-The cases and required records are in the
-[conformance document](../../spec/openhidbus-conformance.md#windows-hidclass-gate).
-Not run yet. Two public sources suggest what to look for, but neither
+This planned mixed-size-report gate applies to the earlier 0.1-era design,
+not the fixed 64-byte v1 profile. A v1 backend-validation plan is in the
+[v1 conformance plan](../../docs/reference/openhidbus-conformance.md).
+This legacy gate has not been run. Two public sources suggest what to look for, but neither
 shows the USB bytes for this descriptor:
 
 * [`HIDP_CAPS`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps)

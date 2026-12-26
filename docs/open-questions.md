@@ -21,7 +21,7 @@ wire, so it cannot wait for a later minor.
 | Multi-channel descriptor | The one-I²C/one-SPI template and a template with several channels per family behave as designed on all three OS families |
 | Independent review | A second implementation authored without copying the first codec's expectations passes the same wire vectors and negative cases |
 | USB and controller behavior | Firmware, USB captures, logic-analyser traces or another instrumented implementation confirm interrupt delivery, reset fencing and bus cleanup |
-| Windows mixed-size HIDClass | Pass the [Windows HIDClass gate](../spec/openhidbus-conformance.md#windows-hidclass-gate) with 63-, 271- and 1023-byte channels |
+| Windows mixed-size HIDClass | Historical pre-v1 gate; see the [v1 conformance plan](reference/openhidbus-conformance.md) for current validation scope |
 
 The [report descriptor](reference/openhidbus-protocol.md)
 declares every report under one top-level Application collection. The

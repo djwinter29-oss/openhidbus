@@ -33,8 +33,9 @@ transmit-complete interrupt. Clear the busy state no later than committing that
 frame to the IN endpoint, and keep the committed frame intact while accepting
 the next request.
 
-**Sending.** Queue at most one frame per channel at a time and serve channels in
-turn, which meets the fairness rule. If a response cannot be delivered in full,
+**Sending.** Queue at most one frame per channel at a time. Serving ready
+channels in turn is a useful local scheduling policy, but v1 does not require
+a particular fairness algorithm. If a response cannot be delivered in full,
 follow the last paragraph of
 [Transport failures](openhidbus-protocol.md#transport-failures).
 
@@ -55,6 +56,23 @@ clocking time.
 
 Update INFO before queuing the response, so that a host that reads INFO right
 after the response sees the final state.
+
+Keep INFO snapshots internally consistent when state or counters change during
+a read. Counter updates must not delay bus work, cleanup or response
+preparation.
+
+## I²C acquisition and stretching
+
+Before START, establish that the bus is free using the controller's supported
+line-state checks. If the bus is not free before the operation cutoff, return
+`BUS_BUSY` without generating START. Do not try to free a stuck bus by clocking
+it; that can alter target state.
+
+When measuring clock stretching, count only time that the adapter has released
+SCL and an external device is holding it low. Stop the stretch timer when SCL
+is observed high. The adapter's own SCL-low time is not stretching. Apply the
+protocol's `stretch_ms` tolerance and `operation_ms` cutoff; the cutoff may
+expire first.
 
 ## Shared hardware
 
@@ -91,6 +109,12 @@ after an abort or reset, check that:
 Releasing the lines is not enough if the controller can still finish an earlier
 operation. Tag work with a session or request number so that a late interrupt
 cannot affect a newer request.
+
+For SPI, a safe abort sequence is to stop controller and DMA clock generation,
+deassert the selected chip select, then return SCK to its configured idle level.
+Do not generate SCK edges while a select is active during cleanup. If the
+adapter cannot establish the safe state required by the protocol, report
+`INTERNAL` and inhibit the affected channel.
 
 ## Sessions
 

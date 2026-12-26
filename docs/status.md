@@ -248,4 +248,4 @@ are untested.
 OHBP v1 is now released as wire version `0x01`. A repository tag such as
 `v1.0.0` is release metadata and does not define or split the wire version.
 This historical design record does not establish v1 conformance evidence;
-see the [v1 conformance status](reference/openhidbus-conformance-scenarios.md).
+see the [v1 conformance plan](reference/openhidbus-conformance.md).

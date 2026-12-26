@@ -126,9 +126,10 @@ refrain from what action and, when useful, what happens instead.
 
 When working in OpenHIDBus, use `docs/reference/openhidbus-protocol.md` as the
 released v1 governing contract and read `docs/architecture.md`. The older
-`spec/` companion documents and 0.1-era vectors are historical material, not
-the current wire contract. Follow the v1 specification's ownership map, and
-do not silently promote proposal-specific values into the current protocol.
+pre-v1 implementation material and 0.1-era vectors are historical, not the
+current wire contract. Keep each wire rule in the protocol reference;
+companion references remain informative. Do not silently promote
+proposal-specific values into the current protocol.
 
 Respect the approved revision's channel, report, transaction, capability,
 error, and safety semantics. Do not introduce a bus family or repurpose a

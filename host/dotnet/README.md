@@ -1,5 +1,8 @@
 # C#/.NET host
 
+> The codec and shared vectors describe the earlier 0.1-era design; they have
+> not been validated against released OHBP v1.
+
 ## Implemented: protocol codec
 
 `src/OpenHidBus.Protocol` (net10.0, nullable enabled, no dependencies) is

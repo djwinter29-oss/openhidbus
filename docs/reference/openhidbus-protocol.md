@@ -50,7 +50,7 @@ observable host or adapter behavior are also normative.
 **Status.** Protocol version 1 defines the released wire contract. Conformance
 is a separate claim for each implementation. The repository's existing
 conformance corpus targets an earlier 0.1-era design, and the draft
-[conformance scenarios](openhidbus-conformance-scenarios.md) are not a v1
+[conformance plan](openhidbus-conformance.md) is not a v1
 test suite or evidence of v1 implementation conformance.
 
 ## USB HID binding

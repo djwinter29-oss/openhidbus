@@ -1,5 +1,8 @@
 # RP2040 / RP2350 reference firmware plan
 
+> Pre-v1 design plan only. No firmware is implemented here, and this plan is
+> not evidence of an OHBP v1 implementation.
+
 This directory covers both families because they can share the Pico SDK
 integration. There is no build or flashable firmware yet.
 
@@ -43,7 +46,7 @@ channel's dispatcher abort, fence late completions, and withdraw or finish
 sending any queued Input before publishing the new `reset_epoch`. Do not
 block in the USB callback, reset other controllers or issue bus clocks
 other than the abort STOP.
-Map controller failures using the [I²C bus behaviour](../../spec/openhidbus-device.md#i²c-bus-behaviour).
+Map controller failures using the [v1 device reference](../../docs/reference/openhidbus-device.md).
 Preserve unknown progress when the driver cannot reliably report it.
 Use the [shared I²C payload buffer lifecycle](../../docs/device/implementation-guide.md#shared-i²c-payload-buffer)
 per channel where the controller permits it. Verify with nonzero write data

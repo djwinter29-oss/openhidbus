@@ -41,7 +41,7 @@ or programming language defines OHBP.
 | --- | --- |
 | [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP v1 wire contract |
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the v1 contract |
-| [Conformance scenarios](docs/reference/openhidbus-conformance-scenarios.md) | Draft v1 validation plan; not an executed conformance suite |
+| [Conformance plan](docs/reference/openhidbus-conformance.md) | Draft v1 validation plan; not an executed conformance suite |
 | [Wire examples](docs/wire-examples.md) | Informative byte-level discovery, I²C and SPI exchanges |
 | [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
 | [Project status](docs/status.md) | Implementation maturity and version/release policy |

@@ -3,7 +3,7 @@
 These are paper examples using the [fixture device](../tests/conformance/README.md),
 not instructions to operate an unknown peripheral.
 
-Start with [bus addressing](../spec/openhidbus-host.md#addressing-a-bus)
+Start with [adapter discovery and channel preparation](../docs/reference/openhidbus-host.md#opening-an-adapter)
 and the [64-byte HID exchanges](../docs/wire-examples.md).
 For readers familiar with the [PicoUart HID Report Reference](https://github.com/djwinter29-oss/PicoUart/blob/main/docs/design/usb/hid-report-reference.md),
 both use channel-specific report IDs on one HID interface, but the

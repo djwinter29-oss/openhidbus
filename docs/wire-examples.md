@@ -19,7 +19,7 @@ is its report ID. In data reports, vertical bars separate the report ID, the fix
 
 To read two bytes from register `0x10` of an I²C target at address `0x50`
 on I²C channel 0, the host follows the
-[ordinary flow](../spec/openhidbus-host.md#ordinary-flow): it reads the Device
+[channel preparation guidance](reference/openhidbus-host.md#preparing-a-channel): it reads the Device
 Identity and the INFO of I²C 0, resets the channel, then sends one
 I2C_TRANSFER as Output report `0x21` with `address` `0x50`, `data`
 holding register byte `0x10` and a read length of two. The result
@@ -82,7 +82,7 @@ complete. The [diagnostic counters](reference/openhidbus-protocol.md)
 are still zero. No clock write is needed.
 
 Each transaction ID is `seq` then `epoch`, as described in
-[choosing transaction IDs](../spec/openhidbus-host.md#choosing-transaction-ids).
+[request handling guidance](reference/openhidbus-host.md#sending-requests).
 After the reset the confirmed epoch is 1, so the first transaction is
 `seq` 1 followed by 32-bit epoch 1 (`01 01 00 00 00`). It writes one register byte, issues a
 repeated START and reads two bytes without releasing the bus:

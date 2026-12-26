@@ -116,7 +116,7 @@ descriptor fingerprint and the `signature` in the Device Identity
 report, which a host reads only after the first two match, or on an
 explicitly selected interface whose descriptor evidence is incomplete,
 as the [identity-only
-candidate](../spec/openhidbus-host.md#identifying-an-ohbp-interface)
+candidate](reference/openhidbus-host.md#opening-an-adapter)
 allows. A foreign device would have to match all three by accident; a
 deliberate imitation is covered by [security
 considerations](reference/openhidbus-protocol.md).

@@ -1,5 +1,8 @@
 # Rust plan
 
+> This plan predates released OHBP v1 and has not been reviewed against its
+> wire contract.
+
 No crates published here. Plan three boundaries around the [specification](../../docs/reference/openhidbus-protocol.md):
 
 * A `no_std` protocol crate: checked slice codecs and framing state using

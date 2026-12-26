@@ -18,9 +18,10 @@ or hardware validation evidence.
 
 ## Contract first
 
-* Read [OHBP](../docs/reference/openhidbus-protocol.md) and the [architecture](../docs/architecture.md)
-  first. Follow the [ownership map](../docs/reference/openhidbus-protocol.md)
-  and avoid copying normative rules between sections. Specify observable
+* Read [OHBP v1](../docs/reference/openhidbus-protocol.md) and the
+  [architecture](../docs/architecture.md) first. Keep each wire rule in the
+  protocol reference and avoid copying normative rules into companion docs.
+  Specify observable
   changes before coding them. Update the spec,
   relevant conformance vectors, tests and examples in the same change.
   Do not let a library, schema, generator or reference board define the wire.

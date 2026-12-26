@@ -1,4 +1,4 @@
-# Draft OHBP v1 conformance scenarios
+# Draft OHBP v1 conformance plan
 
 This document is an unapproved draft plan for v1 validation. Its scenarios
 have not been reconciled into an executable v1 vector corpus. The separate
@@ -34,14 +34,22 @@ separate:
 
 | Evidence | What it validates |
 | --- | --- |
-| Fake adapter | Byte codec and protocol state machine |
-| USB backend | Report boundaries and USB session behavior, including fencing queued Output and buffered Input across reset |
-| Physical hardware, opt-in | I²C, SPI and reboot behavior on the named board only |
+| Vector/fake | Exact bytes and state transitions for the named v1 cases; not OS delivery or peripheral behavior |
+| Host/backend | HID report delivery and session handling for the named OS and backend; not physical bus behavior |
+| Device/firmware | The tested firmware and recorded bus traces on the named controller or board; not every adapter design |
+| Integrated hardware, opt-in | USB and bus traces for the named board, firmware, OS, host backend and wiring; no broader compatibility claim |
 
 A claim about recovery after a USB reset MUST name the host backend and operating
 system that were tested. A claim about observing removal during System Reset
 MUST identify the operating system, host controller, any intervening hubs, and
 how USB-stack removal was observed.
+
+A conformance report SHOULD identify protocol version, repository revision,
+implementation and firmware revisions, board and controller, operating system,
+host backend, named cases, pass/fail counts and omitted combinations. Use
+independently authored implementations or a separately reviewed fake when
+assessing interoperability; tests generated solely from the implementation
+under test do not provide independent evidence.
 
 ## Message examples
 
