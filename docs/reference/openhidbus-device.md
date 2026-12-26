@@ -48,9 +48,10 @@ must survive suspend. Do not advertise limits that the firmware cannot retain.
 
 **End of a response.** The host can send its next request after it has received,
 reassembled and validated the complete response. This may be before firmware
-handles the transmit-complete interrupt. Clear the busy state when committing
-the final frame to the IN endpoint. Keep that frame intact while accepting
-the next request.
+handles the transmit-complete interrupt. When committing the final frame to
+the IN endpoint, make sure the [duplicate history](openhidbus-protocol.md#sequence-numbers)
+is current before clearing the busy state. Keep that frame intact while
+accepting the next request.
 
 **Sending.** Queue at most one frame per channel at a time and serve ready
 channels in turn. The protocol leaves the algorithm to you but
@@ -113,6 +114,13 @@ any independent updates without losing them. Publish each INFO snapshot
 consistently, without delaying required safety updates to preserve an earlier
 response's generation.
 
+Hold a transfer's written-byte count in request-local state until its final
+`write_count` is known. If that is `0xffff`, add nothing to `counter_tx_bytes`,
+as the [counter rules](openhidbus-protocol.md#diagnostic-counters) require.
+Publishing bytes as they go would leave a total that cannot be taken back.
+Likewise, add the final `read_count` to `counter_rx_bytes` in the commit that
+marks the response prepared.
+
 An INFO read and a snapshot commit may run concurrently, but a reader must
 never observe mixed generations. Counter publication must fit the bounded
 response-preparation portion of `operation_ms`; otherwise advertise a larger
@@ -138,6 +146,10 @@ recovery behavior, document the firmware releases that include the change, and
 test the relevant scenarios on each supported combination. The version byte
 alone cannot distinguish earlier behavior. No implementation compatibility
 or hardware validation is established by this guidance.
+
+The same applies to the counter rules. The protocol's
+[revision history](openhidbus-protocol.md#revision-history) lists every change
+to check firmware against.
 
 ## I²C acquisition and stretching
 
@@ -169,19 +181,21 @@ After acquiring a shared controller:
    confirm them; and
 3. only then start I²C bus acquisition or assert an SPI select.
 
-If setup fails, nothing has happened on the bus:
+If setup fails, nothing has happened on the bus. If cleanup cannot establish
+the safe state, return `INTERNAL` regardless of the first failure. Otherwise
+use the first failure to select the status. For example, if the cutoff stops
+setup and routing remains unconfirmed, return `BUS_TIMEOUT`. If routing
+verification failed first, return `BUS_ERROR` even if cleanup reaches the cutoff.
 
 | Result of setup | Status | State |
 | --- | --- | ---: |
-| Stopped by the deadline or suspend; safe state established | `BUS_TIMEOUT` | 0 if the committed clock and routing are verified; otherwise 1 |
-| A request setting failed; safe state established; committed clock and routing confirmed | `BUS_ERROR` | 0 |
-| Committed clock or routing not confirmed; safe state established | `BUS_ERROR` | 1 |
+| Cutoff or suspend abort stopped setup first | `BUS_TIMEOUT` | 0 if the committed clock and routing are verified; otherwise 1 |
+| Configuration failed first | `BUS_ERROR` | 0 if the committed clock and routing are verified; otherwise 1 |
 | Controller cannot be made safe | `INTERNAL` | 1 |
 
-Counts are zero in every case. If the controller cannot be made safe, use
-`INTERNAL` even when another row's setup failure also occurred. This
-implementation strategy inhibits the channel whenever the committed clock or
-routing cannot be confirmed, even where the protocol would permit state 0 after
+Counts are zero in every case. This implementation strategy inhibits the
+channel whenever the committed clock or routing cannot be confirmed, even
+where the protocol would permit state 0 after
 safe cleanup. If the shared hardware itself becomes unsafe, inhibit every
 channel that depends on it, not only the channel whose setup failed. Waiting
 requests on those channels receive `CONTROLLER_INHIBITED`. If an implementation

@@ -75,14 +75,15 @@ does not confirm a reboot, refusal or channel state. See
 
 ## Preparing a channel
 
-Read INFO after discovery. The state tells you what the channel can do, not
-how it got there. Confirm ownership and exclude old traffic before sending
-commands.
+Read INFO after discovery. INFO can change before a response arrives, so no
+state proves that the channel is idle. Before sending any command in the table,
+confirm ownership, exclude old traffic and check that no request is outstanding
+on that channel.
 
 | State | Suggested action |
 | --- | --- |
 | 0: Ready | On a channel this host has already cleaned and verified, use the committed clock or set the intended rate. During fresh-session discovery, require proof that no old request or response can still arrive before treating state 0 as usable. |
-| 1: Inhibited | If no request is outstanding and the stream is synchronized, try a channel reset and verify INFO, or leave the channel unused. |
+| 1: Inhibited | If the stream is synchronized and a reset is safe to try, reset the channel and verify INFO, or leave it unused. |
 | 2: Resetting | Send nothing. Wait a bounded time for the reset to finish or stop. Recheck INFO before proceeding. |
 | 3: Clock required | Set a rate that suits every device on the bus. |
 
@@ -95,40 +96,47 @@ detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts.
 
-Reset-ordering clarifications use the same v1 version and encoding. The version
-byte alone cannot identify firmware with the clarified behavior. Check the
-firmware release and available validation evidence for the adapter in use; an
-`OK` reset response does not override a later INFO state 1.
+The protocol's [revision history](openhidbus-protocol.md#revision-history)
+lists changes to reset ordering and diagnostic counters that use the same v1
+version and encoding. The version byte alone cannot identify which revision
+firmware follows. Check the firmware release and available validation evidence
+for the adapter in use. An `OK` reset response does not override a later INFO
+state 1.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
-target's electrical limits. For SPI, INFO does not list the available rates, so
-the host cannot check that a returned rate is the highest one possible. It can
-check that the rate is not above the request, is within `min_hz` to `max_hz`,
-and is `max_hz` when the request was at or above it.
+target's electrical limits.
+
+For an `OK` [I²C clock response](openhidbus-protocol.md#i²c-clock), require
+the returned rate to equal the exact requested rate.
+
+Treat a violation as a [transport failure](openhidbus-protocol.md#transport-failures).
+
+For an `OK` [SPI clock response](openhidbus-protocol.md#spi-clock), check the
+returned rate against the request and the channel's pre-command INFO:
+
+- It must be within `min_hz` to `max_hz` and no higher than the requested ceiling.
+- If the ceiling is at least `max_hz`, the rate must equal `max_hz`.
+- If the ceiling includes the current `clock_hz`, the rate cannot be lower
+  than that clock. Requesting exactly the current rate must preserve it.
+
+Treat a violation as a [transport failure](openhidbus-protocol.md#transport-failures).
+INFO does not list every supported rate, so these checks cannot always prove
+that the adapter selected the highest possible rate.
 
 ## Sending requests
 
 **Limits.** Check requests against INFO before sending. The adapter discards an
 oversized message without a response.
 
-**Sequence state.** Keep sequence state separately for each channel. Maintain
-one outstanding request, a nonzero current `seq`, and the previous sequence
-that received a non-`DUPLICATE` response. Each request's sequence must be
-nonzero and different from the preceding request's sequence. Incrementing and
-wrapping from `0xffff` to 1 is one way to choose it. Do not assume reuse is
-safe just because the application restarts or a backend call failed. A
-timed-out operation keeps its prior sequence outcome unknown until the channel
-is recovered.
-
-When a new process takes over a cleanly verified session, it may start with
-any permitted nonzero `seq` if the previous value is unavailable. If the
-adapter returns `DUPLICATE` for that first request, the request did not run;
-preserve every outstanding or unknown outcome, advance to a different value
-and continue on the verified session after accounting for the earlier
-operation that could have produced the duplicate. `seq` is only a per-channel
-correlation value; it is not a durable request identifier, transaction-log key
-or restart token.
+**Sequence state.** Track at most one outstanding request per channel. Keep
+the last `seq` sent on each channel, including a request that received
+`DUPLICATE`. Choose a nonzero value different from the preceding request's
+`seq`, for example by incrementing and wrapping from `0xffff` to 1. The
+[adapter's duplicate check](openhidbus-protocol.md#sequence-numbers) does
+not replace this host check. Preserve sequence state across
+[handover](#sharing-and-handover). Recovering the channel does not resolve
+the outcome of a timed-out operation.
 
 **Wait time.** Set a finite, backend-specific wait of at least `operation_ms`
 plus the USB delivery time expected for that backend. Allow at least one
@@ -209,9 +217,12 @@ the lost-report condition.
 
 Process each Input response in this order:
 
-1. validate the HID report, frame fields and channel ID;
-2. reassemble and validate the complete message;
-3. find the one outstanding request for that channel;
+1. validate the HID report and identify its channel;
+2. before buffering any fragment on an active channel, check that the channel
+   has an outstanding request. If it has none, stop Output on that channel
+   immediately and treat the unsolicited Input as a transport failure;
+3. validate the frame fields, reassemble the complete message and check that
+   it contains the full 10-byte header;
 4. compare `seq`, `cmd` and `target`, then validate the status, length, counts
    and data for that command;
 5. commit the result to the application; and
@@ -301,26 +312,28 @@ The adapter can't tell programs apart, so only one should own the interface at a
 time. A new owner can continue in the current session only if:
 
 - no request from an earlier owner is unanswered or still waiting to be sent;
-- no Input from an earlier owner can be mistaken for its own; and
+- no Input from an earlier owner can be mistaken for its own;
+- for each channel it will use, it knows the previous request's `seq` or can
+  establish that no request has been sent in this session; and
 - the channels it uses have had no transport failure.
 
-It then checks each channel's state and clock. If its first request gets
-`DUPLICATE`, that request did not run. A different `seq` avoids only this
-correlation collision. Account for the earlier operation that may have
-produced the duplicate, preserve any unknown outcome and do not replay that
-operation automatically. Options, simplest first:
+It then checks each channel's state and clock. If sequence history is unknown,
+start a new session and exclude old traffic, or leave that channel unused.
+Do not send a trial request to discover the last `seq`: it could execute.
+Options, simplest first:
 
 | Method | Suits |
 | --- | --- |
 | Start a new session and exclude old traffic | Any case, including an unknown earlier owner |
 | Keep one process open that serves all clients (a broker) | Several programs, or frequent short commands |
 | Clean handover | Programs that run one after another and cooperate |
-| Verified takeover | Taking over after a crash when earlier traffic can be excluded |
+| Verified takeover | Taking over after a crash when sequence history is known and earlier traffic can be excluded |
 
 **Clean handover.** The earlier owner has received a valid response to every
 request, has no Output queued and has had no transport failure. It passes this
-on in a way that the new owner can trust, such as a lock held throughout. An
-empty Input queue is not enough evidence.
+information and each channel's sequence history to the new owner through a
+trusted handover, for example under a lock held throughout. An empty Input
+queue is not enough evidence.
 
 **Verified takeover.** With exclusive access, continue in the same session
 only if the backend can establish that no earlier request is outstanding or can

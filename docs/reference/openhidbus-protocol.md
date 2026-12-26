@@ -22,6 +22,7 @@ and [device](openhidbus-device.md) guides offer practical implementation advice.
 - [I²C](#i²c)
 - [SPI](#spi)
 - [Security](#security)
+- [Revision history](#revision-history)
 
 ## Overview
 
@@ -49,6 +50,9 @@ observable host or adapter behavior are also normative.
 is a separate claim for each implementation. The repository's existing
 conformance corpus and draft [conformance plan](openhidbus-conformance.md) do
 not provide a v1 test suite or evidence of v1 implementation conformance.
+
+**Document revision.** This is revision 2 of the v1 text. The
+[revision history](#revision-history) lists what changed.
 
 ## USB HID binding
 
@@ -696,9 +700,19 @@ cannot establish how a request ended.
 All except `counter_resets` wrap around. They start at zero in each session, and
 a channel reset doesn't clear them.
 
+A transfer or exchange whose response reports `write_count` as `0xffff` adds
+nothing to `counter_tx_bytes`, even if some of its bytes are known to have been
+written.
+
+`counter_rx_bytes` increases by the `read_count` of each transfer or exchange
+response the adapter prepares, even when USB fails to deliver it. Bytes left out
+of `read_count` are not counted.
+
 If an invalid frame takes a partial message with it, `counter_discards` counts
 both. It doesn't count a partial message replaced by a new START, a request
-answered with an error, or anything cleared when a session ends.
+answered with an error, or anything cleared when a session ends. A report with
+the wrong size counts if its ID is one of the channel's data reports. A report
+with an unknown ID belongs to no channel, so no counter changes.
 
 ## I²C
 
@@ -958,5 +972,35 @@ program from another. Names, serial numbers and other identity fields are
 copyable, so they do not prove who is using the device.
 
 Both sides MUST treat incoming reports as untrusted. Before using a report, they
-MUST validate its length, ID, counts, reserved fields and arithmetic. Counters
-MUST NOT reveal payload data or device addresses.
+MUST validate its length, ID, counts, reserved fields and arithmetic.
+
+[Diagnostic counters](#diagnostic-counters) MUST count only the defined
+events. They MUST NOT encode payload data or device addresses. With the same
+starting values and counted events, changing the payload or address MUST NOT
+change the counter values. Counters can still reveal traffic patterns. For
+example, a target that NACKs a write can change the number of confirmed bytes.
+
+## Revision history
+
+The document revision identifies the text of this reference. It is separate from
+`protocol_version`, which stays `0x01`, and the adapter does not report it. State
+the revision when claiming or testing conformance.
+
+| Revision | Changes |
+| ---: | --- |
+| 2 | See the list below |
+| 1 | The v1 text before these changes (repository commit `dbf58b2`) |
+
+Revision 2 makes these changes without changing the wire encoding:
+
+- [Shared hardware](#shared-hardware) that becomes unsafe during or after a
+  [channel reset](#channel-reset) puts the channel in state 1, ahead of the
+  reset's own state.
+- A host cannot infer the adapter's [channel state](#channel-states) from a
+  transport failure that the host detected.
+- [Diagnostic counters](#diagnostic-counters) count only the defined events and
+  do not encode payload data or addresses.
+- A response with `write_count` of `0xffff` adds nothing to `counter_tx_bytes`.
+- `counter_rx_bytes` follows the response's `read_count`.
+- `counter_discards` counts a wrong-size report that has a channel's data report
+  ID, and does not count a report with an unknown ID.
