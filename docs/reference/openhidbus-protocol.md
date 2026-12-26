@@ -1,8 +1,9 @@
 # OpenHIDBus protocol reference
 
 OpenHIDBus Protocol (OHBP) lets a computer talk to I²C and SPI devices through
-a USB adapter. It uses ordinary USB HID reports. OHBP is a proposed
-vendor-neutral protocol, not an official USB standard.
+a USB adapter. It uses ordinary USB HID reports. This document defines released
+OHBP protocol version 1, a vendor-neutral protocol that is not an official USB
+standard.
 
 This document defines what crosses the wire and what each side can rely on. How
 to build either side is up to you; the [host](openhidbus-host.md) and
@@ -22,7 +23,6 @@ to build either side is up to you; the [host](openhidbus-host.md) and
 - [Channel INFO](#channel-info)
 - [I²C](#i²c)
 - [SPI](#spi)
-- [Changes from the current specification](#changes-from-the-current-specification)
 - [Security](#security)
 
 ## Overview
@@ -48,11 +48,9 @@ BCP 14 (RFC 2119 and RFC 8174) when written in capitals. Layouts, assigned
 values and plain statements of what a host or adapter does are also part of the
 protocol.
 
-**Status.** This is a proposal. The current
-[OHBP specification](../../spec/openhidbus-protocol.md) applies until
-maintainers replace it. They still need to approve signature `OHB2`, version
-`0x02`, statuses `0x09` and `0x0b`, the `session_id` field and the removal of
-`device_uid`. The [conformance scenarios](openhidbus-conformance-scenarios.md#conformance-evidence)
+**Status.** This is the released wire specification for protocol version 1.
+That release does not establish that any implementation has passed
+conformance testing. The [conformance scenarios](openhidbus-conformance-scenarios.md#conformance-evidence)
 describe the evidence needed for conformance claims.
 
 ## USB HID binding
@@ -534,7 +532,7 @@ Read-only Feature report:
 | 1 | 4 | `signature` | `4f 48 42 32` (`OHB2`) |
 | 5 | 8 | `mcu_name` | Controller name |
 | 13 | 8 | `board_name` | Board name |
-| 21 | 1 | `protocol_version` | `0x02` |
+| 21 | 1 | `protocol_version` | `0x01` |
 | 22 | 1 | `firmware_major` | Firmware major |
 | 23 | 1 | `firmware_minor` | Firmware minor |
 | 24 | 1 | `firmware_patch` | Firmware patch |
@@ -544,7 +542,10 @@ Read-only Feature report:
 
 - `signature` identifies this layout, and `protocol_version` the protocol. Any
   incompatible change gets a new version, so a higher number doesn't mean
-  compatible.
+  compatible. The version is one unsigned byte: `0x00` is reserved, and
+  `0x01` identifies this release. Values `0x02..0xff` are reserved for future
+  assignments to individual wire profiles. There is no major/minor split or
+  version negotiation. Hosts MUST accept only versions they implement.
 - Names are printable ASCII (`0x20` to `0x7e`), padded with zeros. All zeros means
   no name, and the host treats a malformed name as no name.
 - Firmware version `0.0.0` means unknown. Names and firmware version don't
@@ -858,32 +859,6 @@ These add to the [general count rules](#counts-in-a-transfer-response):
 - In full duplex, a known `write_count` MUST be at least the smaller of the
   requested `write_count` and the returned `read_count`.
 - If the exchange fails after the last byte, the received data is still returned.
-
-## Changes from the current specification
-
-This protocol isn't compatible with the
-[current specification](../../spec/openhidbus-protocol.md). A host tells them
-apart by `signature`. An adapter speaks only one of them at a time, and there is
-no negotiation or translation.
-
-| Area | Current specification | This proposal |
-| --- | --- | --- |
-| Signature and version | `OHBP`, major and minor | `OHB2`, one version byte |
-| Device Identity | Has `device_uid` | No unique ID |
-| INFO | Writable clock and reset, three counters, I²C `std_clocks` | Read-only, new layouts, seven counters, no rate list |
-| Clock and reset | Feature writes | Channel commands |
-| Sessions | Per-channel `epoch` | `session_id` in INFO; clock set in every session |
-| Independent controllers | Must permit concurrent execution | Concurrency is optional; requests may wait or return `RESOURCE_BUSY` |
-| System reboot | None | Report `0x02` |
-| Message header | One-byte `seq` plus `epoch`; command and status share a byte; I²C and SPI differ | Two-byte `seq`; separate command and status; same 10 bytes for both |
-| SPI lengths | One `count` with TX and RX flags | Two counts, a half-duplex bit and `fill` |
-| Error responses | No data | Can include partial data |
-| Unused frame bytes | Must be zero | Ignored |
-| Fault counter | Excludes NACKs | Includes NACKs |
-
-Status `0x02 STALE_EPOCH` is gone and stays reserved. `0x09 RESOURCE_BUSY` and
-`0x0b CLOCK_NOT_SET` are new. `BUS_TIMEOUT` now applies only after execution has
-started. The other statuses are unchanged.
 
 ## Security
 
