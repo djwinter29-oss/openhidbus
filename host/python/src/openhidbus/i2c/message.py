@@ -21,8 +21,17 @@ class I2cMessage:
         return cls(address, bytes(_length(length, 1012)), reading=True)
 
     @classmethod
-    def write(cls, address: int, data: Sequence[int]) -> "I2cMessage":
+    def write(
+        cls, address: int, data: Sequence[int] | None = None, *,
+        buf: Sequence[int] | None = None,
+    ) -> "I2cMessage":
         """Create a write phase from a nonempty sequence of bytes."""
+        if data is None:
+            if buf is None:
+                raise TypeError("provide exactly one of data or buf")
+            data = buf
+        elif buf is not None:
+            raise TypeError("provide exactly one of data or buf")
         _length(len(data), 1012)
         return cls(address, bytes(_byte(value) for value in data), reading=False)
 

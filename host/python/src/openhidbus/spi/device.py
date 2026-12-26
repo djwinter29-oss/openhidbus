@@ -11,6 +11,7 @@ class SpiDev:
 
     This is not a drop-in ``spidev`` replacement. The instance owns the
     supplied channel; ``max_speed_hz`` must be set before an exchange.
+    An unbound instance can be created, but routing is not implemented.
     """
 
     __slots__ = (
@@ -18,11 +19,14 @@ class SpiDev:
         "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh",
     )
 
-    def __init__(self, channel: SpiChannel, chip_select: int):
-        if not isinstance(chip_select, int) or isinstance(chip_select, bool) or not 0 <= chip_select < channel.capabilities.cs_count:
+    def __init__(self, channel: SpiChannel | None = None, chip_select: int | None = None):
+        if channel is None:
+            if chip_select is not None:
+                raise ValueError("chip select requires an SPI channel")
+        elif not isinstance(chip_select, int) or isinstance(chip_select, bool) or not 0 <= chip_select < channel.capabilities.cs_count:
             raise ValueError("chip select is not advertised")
         self._channel = channel
-        self._chip_select = chip_select
+        self._chip_select = chip_select if chip_select is not None else 0
         self._closed = False
         self._failed = False
         self._speed_hz = 0
@@ -42,7 +46,68 @@ class SpiDev:
     def close(self) -> None:
         if not self._closed:
             self._closed = True
-            self._channel.close()
+            if self._channel is not None:
+                self._channel.close()
+
+    def open(self, bus: int, device: int) -> None:
+        """Open a logical route; route configuration is not implemented."""
+        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+
+    def open_path(self, path: str) -> None:
+        """Open a configured logical path; route configuration is not implemented."""
+        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+
+    def _require_channel(self) -> SpiChannel:
+        if self._closed:
+            raise ValueError("SPI device is closed")
+        if self._channel is None:
+            raise UnsupportedOperationError("SPI logical route selection is not implemented")
+        return self._channel
+
+    @property
+    def no_cs(self) -> bool:
+        """Disabling chip select is not supported."""
+        raise UnsupportedOperationError("SPI no_cs is not supported")
+
+    @no_cs.setter
+    def no_cs(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI no_cs is not supported")
+
+    @property
+    def threewire(self) -> bool:
+        """Three-wire SPI is not supported."""
+        raise UnsupportedOperationError("SPI threewire is not supported")
+
+    @threewire.setter
+    def threewire(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI threewire is not supported")
+
+    @property
+    def loop(self) -> bool:
+        """SPI loopback mode is not supported."""
+        raise UnsupportedOperationError("SPI loop is not supported")
+
+    @loop.setter
+    def loop(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI loop is not supported")
+
+    @property
+    def read0(self) -> bool:
+        """SPI read0 is not supported."""
+        raise UnsupportedOperationError("SPI read0 is not supported")
+
+    @read0.setter
+    def read0(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI read0 is not supported")
+
+    @property
+    def mosi_idle_low(self) -> bool:
+        """SPI MOSI idle-level control is not supported."""
+        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
+
+    @mosi_idle_low.setter
+    def mosi_idle_low(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
 
     @property
     def mode(self) -> int:
@@ -52,7 +117,7 @@ class SpiDev:
     def mode(self, value: int) -> None:
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3:
             raise ValueError("SPI mode must be between 0 and 3")
-        if not self._channel.capabilities.modes & (1 << value):
+        if not self._require_channel().capabilities.modes & (1 << value):
             raise UnsupportedOperationError("SPI mode is not supported")
         self._mode = value
 
@@ -64,7 +129,7 @@ class SpiDev:
     def lsbfirst(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise ValueError("lsbfirst must be a boolean")
-        if value and not self._channel.capabilities.lsb_first:
+        if value and not self._require_channel().capabilities.lsb_first:
             raise UnsupportedOperationError("LSB-first is not supported")
         self._lsbfirst = value
 
@@ -76,7 +141,7 @@ class SpiDev:
     def cshigh(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise ValueError("cshigh must be a boolean")
-        if value != bool(self._channel.capabilities.cs_high & (1 << self._chip_select)):
+        if value != bool(self._require_channel().capabilities.cs_high & (1 << self._chip_select)):
             raise UnsupportedOperationError("chip-select polarity does not match the channel")
         self._cshigh = value
 
@@ -107,16 +172,15 @@ class SpiDev:
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ValueError("SPI speed ceiling must be positive")
         speed = min(value, 0xFFFFFFFF)
-        if speed < self._channel.capabilities.min_hz:
+        if speed < self._require_channel().capabilities.min_hz:
             raise ValueError("SPI speed ceiling is below channel minimum")
         return speed
 
     def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
-        if self._closed:
-            raise ValueError("SPI device is closed")
+        channel = self._require_channel()
         if self._failed:
             raise CompletionUnknownError("channel cannot be reused after a transport failure")
-        caps = self._channel.capabilities
+        caps = channel.capabilities
         if not caps.modes & (1 << self._mode):
             raise UnsupportedOperationError("SPI mode is not supported")
         if self._cshigh != bool(caps.cs_high & (1 << self._chip_select)):
@@ -129,17 +193,17 @@ class SpiDev:
             raise ValueError("SPI exchange exceeds channel limits")
         speed = self._validate_speed(speed_hz if speed_hz else self._speed_hz)
         try:
-            result = self._channel.exchange(
+            result = channel.exchange(
                 self._chip_select, self._mode, self._lsbfirst, self._cshigh,
                 speed, write, read_length,
             )
         except TransportError:
             self._failed = True
-            self._channel.invalidate()
+            channel.invalidate()
             raise
         except OSError as exc:
             self._failed = True
-            self._channel.invalidate()
+            channel.invalidate()
             raise CompletionUnknownError("channel I/O failed; completion is unknown") from exc
         if (
             not isinstance(result, SpiExchangeResult)
@@ -151,7 +215,7 @@ class SpiDev:
             or (speed >= caps.max_hz and result.clock_hz != caps.max_hz)
         ):
             self._failed = True
-            self._channel.invalidate()
+            channel.invalidate()
             raise CompletionUnknownError("invalid SPI response; channel cannot be reused")
         self._committed_speed_hz = result.clock_hz
         return result.data
@@ -159,7 +223,7 @@ class SpiDev:
     def _data(self, values: Sequence[int]) -> bytes:
         if not values:
             raise ValueError("SPI data must not be empty")
-        if len(values) > self._channel.capabilities.max_write:
+        if len(values) > self._require_channel().capabilities.max_write:
             raise ValueError("SPI exchange exceeds channel limits")
         if any(not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 255 for v in values):
             raise ValueError("SPI values must be bytes")

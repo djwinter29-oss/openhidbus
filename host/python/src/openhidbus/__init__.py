@@ -7,7 +7,7 @@ from .errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from .i2c import I2cCapabilities, I2cChannel, I2cMessage, SMBus
+from .i2c import I2cCapabilities, I2cChannel, I2cMessage, SMBus, i2c_msg
 from .protocol.i2c import I2cInfo
 from .protocol.identity import DeviceIdentity
 from .spi import SpiCapabilities, SpiChannel, SpiDev, SpiExchangeResult
@@ -28,4 +28,5 @@ __all__ = [
     "SpiExchangeResult",
     "TransportError",
     "UnsupportedOperationError",
+    "i2c_msg",
 ]

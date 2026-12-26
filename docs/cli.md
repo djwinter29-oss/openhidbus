@@ -1,8 +1,10 @@
 # Host command-line tools
 
 **Status: proposed, with an initial Python frontend.** The
-[Python project](../host/python/README.md) implements I²C read, write and
-write-read and an SPI transfer command over explicitly supplied channel providers; it does not
+[Python project](../host/python/README.md) implements I²C read, write,
+write-read, and a subset of i2cget/i2cset/i2ctransfer-style commands, as well
+as an SPI transfer command and a spidev_test-style subset over explicitly
+supplied channel providers; it does not
 include a HID backend or implement all commands proposed below. OpenHIDBus
 plans two host-facing layers: language
 libraries provide the APIs, and command-line tools use those libraries to
@@ -16,7 +18,9 @@ The CLI MUST call the corresponding host library for discovery, capability
 checks, transactions, response validation and errors. It MUST NOT duplicate
 the OHBP codec, HID framing, retry policy or bus transaction implementation.
 The first reference CLI will be Python and MUST use the Python host library.
-Its syntax and output are not yet fixed. If language-specific front ends are
+The current Python syntax and output are documented in the
+[Python README](../host/python/README.md); the broader proposed interface
+is not yet fixed. If language-specific front ends are
 later added, command names, arguments, output, exit behavior and safety rules
 MUST match.
 

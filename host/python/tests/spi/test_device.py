@@ -47,7 +47,7 @@ def test_unsupported_and_invalid_requests_do_not_touch_bus():
             (lambda: setattr(spi, "mode", 4), ValueError),
             (lambda: setattr(spi, "cshigh", True), UnsupportedOperationError),
             (lambda: setattr(spi, "bits_per_word", 16), UnsupportedOperationError),
-            (lambda: setattr(spi, "no_cs", True), AttributeError),
+            (lambda: setattr(spi, "no_cs", True), UnsupportedOperationError),
             (lambda: spi.xfer([1], delay_usec=1), UnsupportedOperationError),
             (lambda: spi.xfer([1], bits_per_word=16), UnsupportedOperationError),
             (lambda: spi.xfer([1], speed_hz=99_999), ValueError),
@@ -132,3 +132,47 @@ def test_ceiling_above_maximum_requires_maximum_committed_clock():
             spi.xfer([0])
     assert len(channel.calls) == 1
     assert channel.invalidated == 1
+
+
+@pytest.mark.parametrize("name", ["no_cs", "threewire", "loop", "read0", "mosi_idle_low"])
+def test_unimplemented_spi_settings_fail_without_io(name):
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 0) as spi:
+        with pytest.raises(UnsupportedOperationError):
+            getattr(spi, name)
+        for value in (True, False):
+            with pytest.raises(UnsupportedOperationError):
+                setattr(spi, name, value)
+        assert channel.calls == []
+        assert channel.closed == 0
+
+
+def test_unimplemented_spi_routing_preserves_injected_channel():
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 0) as spi:
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.open(0, 0)
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.open_path("/logical/spi")
+        assert channel.calls == []
+        assert channel.closed == 0
+        spi.max_speed_hz = 500_000
+        assert spi.xfer([1]) == [0]
+    assert len(channel.calls) == 1
+
+
+def test_unbound_spi_fails_explicitly_without_a_route():
+    with SpiDev() as spi:
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.open(0, 0)
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.open_path("/logical/spi")
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.xfer([1])
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            spi.max_speed_hz = 500_000
+    spi.close()
+    with pytest.raises(ValueError, match="closed"):
+        spi.xfer([1])
+    with pytest.raises(ValueError, match="requires"):
+        SpiDev(chip_select=0)

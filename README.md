@@ -13,6 +13,24 @@ This repository does not claim a released host package, reference firmware,
 or verified hardware/OS compatibility. Its existing conformance corpus is
 for an earlier 0.1-era design, not v1.
 
+## Python host project
+
+The [Python project](host/python/README.md) in `host/python/` is a pre-alpha,
+PyPI-style package with two interfaces:
+
+* An SMBus-style I²C library and a spidev-style SPI library, both using
+  explicitly supplied channel providers.
+* The `ohbp` command-line frontend, including i2c-tools-style I²C commands
+  and spidev_test-style SPI transfers.
+
+It also contains hardware-independent protocol codecs and pytest tests.
+There is **no bundled HID backend, discovery, session management or released
+package**, so it cannot communicate with USB adapters on its own. Some API
+entry points are placeholders that raise an unsupported-operation error;
+the package is not a drop-in replacement for `smbus2` or `spidev`. See the
+[Python README](host/python/README.md) for the project layout, development
+commands, examples and current limitations.
+
 ## How it would work
 
 1. Find a candidate OHBP HID interface. Read adapter identity, firmware and
@@ -50,7 +68,7 @@ or programming language defines OHBP.
 | [docs/](docs/architecture.md) | Layer boundaries, [design rationale](docs/design-rationale.md), trade-offs and [roadmap](docs/roadmap.md) |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
-| [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has a hardware-free I²C/CLI foundation and .NET has a protocol codec |
+| [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
 | [examples/](examples/README.md) | Worked protocol exchanges, not executable drivers |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |

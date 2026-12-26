@@ -5,6 +5,7 @@ from openhidbus import (
     I2cMessage,
     SMBus,
     UnsupportedOperationError,
+    i2c_msg,
 )
 
 from tests.i2c.fakes import FakeI2cChannel
@@ -118,3 +119,55 @@ def test_i2c_rdwr_keeps_read_buffer_on_failure():
         with pytest.raises(CompletionUnknownError):
             bus.i2c_rdwr(read)
     assert bytes(read) == b"\x00\x00"
+
+
+@pytest.mark.parametrize("operation", [
+    lambda bus: bus.open(1),
+    lambda bus: bus.read_quick(0x50),
+    lambda bus: bus.process_call(0x50, 0x10, 0x1234),
+    lambda bus: bus.read_block_data(0x50, 0x10),
+    lambda bus: bus.write_block_data(0x50, 0x10, [1, 2]),
+    lambda bus: bus.block_process_call(0x50, 0x10, [1, 2]),
+    lambda bus: bus.enable_pec(),
+    lambda bus: bus.enable_pec(False),
+    lambda bus: bus.pec,
+    lambda bus: setattr(bus, "pec", True),
+    lambda bus: setattr(bus, "pec", False),
+    lambda bus: bus.funcs,
+])
+def test_unimplemented_smbus_entry_points_fail_without_io_or_closing(operation):
+    channel = FakeI2cChannel()
+    with SMBus(channel) as bus:
+        with pytest.raises(UnsupportedOperationError):
+            operation(bus)
+        assert channel.calls == []
+        assert channel.closed == 0
+        assert bus.read_byte(0x50) == 0
+    assert len(channel.calls) == 1
+
+
+def test_unbound_smbus_and_logical_selectors_fail_explicitly():
+    with SMBus() as bus:
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            bus.open(1)
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            bus.read_byte(0x50)
+    bus.close()
+    with pytest.raises(ValueError, match="closed"):
+        bus.read_byte(0x50)
+    for selector in (1, "/logical/i2c"):
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            SMBus(selector)
+        with pytest.raises(UnsupportedOperationError, match="route"):
+            SMBus(bus=selector)
+    with pytest.raises(UnsupportedOperationError, match="force"):
+        SMBus(force=True)
+
+
+def test_i2c_msg_alias_accepts_both_write_keyword_names():
+    assert i2c_msg is I2cMessage
+    assert bytes(i2c_msg.write(0x50, buf=[1, 2])) == b"\x01\x02"
+    assert bytes(i2c_msg.write(0x50, data=[3])) == b"\x03"
+    for kwargs in ({}, {"data": [1], "buf": [2]}):
+        with pytest.raises(TypeError):
+            i2c_msg.write(0x50, **kwargs)
