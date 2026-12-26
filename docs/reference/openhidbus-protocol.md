@@ -48,7 +48,7 @@ observable host or adapter behavior are also normative.
 
 **Status.** Protocol version 1 defines the released wire contract. Conformance
 is a separate claim for each implementation. The repository's existing
-conformance corpus and draft [conformance plan](openhidbus-conformance.md) do
+conformance corpus and [conformance plan](openhidbus-conformance.md) do
 not provide a v1 test suite or evidence of v1 implementation conformance.
 
 **Document revision.** This is revision 2 of the v1 text. The
@@ -700,9 +700,10 @@ cannot establish how a request ended.
 All except `counter_resets` wrap around. They start at zero in each session, and
 a channel reset doesn't clear them.
 
-A transfer or exchange whose response reports `write_count` as `0xffff` adds
-nothing to `counter_tx_bytes`, even if some of its bytes are known to have been
-written.
+The adapter adds a transfer or exchange's confirmed write count to
+`counter_tx_bytes` when it prepares the response. If `write_count` is
+`0xffff`, it adds nothing. It prepares no response, and adds no bytes, when
+the request is interrupted before response preparation.
 
 `counter_rx_bytes` increases by the `read_count` of each transfer or exchange
 response the adapter prepares, even when USB fails to deliver it. Bytes left out
@@ -986,21 +987,32 @@ The document revision identifies the text of this reference. It is separate from
 `protocol_version`, which stays `0x01`, and the adapter does not report it. State
 the revision when claiming or testing conformance.
 
-| Revision | Changes |
-| ---: | --- |
-| 2 | See the list below |
-| 1 | The v1 text before these changes (repository commit `dbf58b2`) |
+| Revision | Date | Changes |
+| ---: | --- | --- |
+| 2 | 2026-12-26 | Revision 2 changes listed below |
+| 1 | 2026-12-26 | The v1 text before these changes (repository commit `dbf58b2`) |
+
+This is a revision of the document, not a change to `protocol_version`.
+Every change to required wire behavior, observable state or response semantics
+after a revision is released requires a new revision number. Informational
+changes such as formatting or links do not.
 
 Revision 2 makes these changes without changing the wire encoding:
 
 - [Shared hardware](#shared-hardware) that becomes unsafe during or after a
   [channel reset](#channel-reset) puts the channel in state 1, ahead of the
   reset's own state.
+- A reset that completed successfully before a later unsafe condition still
+  prepares and sends `OK`. A reset interrupted by unsafe hardware succeeds only
+  if it re-establishes safety and restores the committed clock.
 - A host cannot infer the adapter's [channel state](#channel-states) from a
   transport failure that the host detected.
 - [Diagnostic counters](#diagnostic-counters) count only the defined events and
   do not encode payload data or addresses.
 - A response with `write_count` of `0xffff` adds nothing to `counter_tx_bytes`.
+- A prepared transfer or exchange response adds its normal confirmed
+  `write_count` to `counter_tx_bytes`; no bytes are added when no response is
+  prepared.
 - `counter_rx_bytes` follows the response's `read_count`.
 - `counter_discards` counts a wrong-size report that has a channel's data report
   ID, and does not count a report with an unknown ID.

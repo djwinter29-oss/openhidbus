@@ -1,6 +1,6 @@
-# Draft OHBP v1 conformance plan
+# OHBP v1 conformance plan
 
-This draft lists scenarios for testing the [v1 protocol](openhidbus-protocol.md)
+This document lists scenarios for testing the [v1 protocol](openhidbus-protocol.md)
 and says how to turn them into executable tests. It is not normative. If a
 scenario and the protocol differ, the protocol governs and the scenario needs
 fixing.
@@ -14,6 +14,8 @@ internal design belongs in the [host](openhidbus-host.md) and
 hardware result exists. The existing
 [test corpus](../../tests/conformance/README.md) predates v1. Review any case
 against the v1 protocol before reusing it.
+
+This plan targets [OHBP v1 document revision 2](openhidbus-protocol.md#revision-history).
 
 ## Contents
 
@@ -90,7 +92,7 @@ length; do not pad or shorten it. If the backend supplies the report ID
 separately, record the ID and the data separately. For a control transfer,
 also record the setup packet.
 
-**Starting assignments.** Use these as a first draft, then check each case:
+**Starting assignments.** Use these as an initial assignment, then check each case:
 
 | Family | Side | Profiles |
 | --- | --- | --- |
@@ -160,7 +162,7 @@ appear in more than one row.
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
 | [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002 |
-| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065 |
+| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-049, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
 | [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
@@ -387,7 +389,7 @@ assuming the bytes are retained data.
 | LC-044 | Ready channel's shared-controller setup times out; cleanup is safe and shared hardware remains safe, but the committed clock or routing cannot be verified | Return `BUS_TIMEOUT` with zero counts and state 0 or 1. If state 1, the next otherwise valid transfer gets `CONTROLLER_INHIBITED`; if state 0, later bus work still uses the committed clock and correct routing |
 | LC-045 | A clock response has the correct length for `OK`, `BUS_TIMEOUT`, or `BUS_ERROR`, but one count is nonzero | Reject it as a transport failure |
 | LC-048 | An adapter answers three otherwise valid requests with sequences 10, 11, 10 in one session | The third request is not a duplicate of the first: only 11 is remembered |
-| LC-049 | A response-bearing request is interrupted by session end, accepted System Reset or an adapter-side transport failure that prevents its response before `operation_ms` | The old response need not be prepared or delivered |
+| LC-049 | A response-bearing transfer or exchange is interrupted by session end, accepted System Reset or an adapter-side transport failure that prevents its response before `operation_ms` | The old response need not be prepared or delivered. No `counter_tx_bytes`, `counter_rx_bytes` or `counter_faults` update occurs for an unprepared response |
 | LC-050 | A clock or reset returns `OK`, but INFO cannot confirm the expected session, ready state and committed clock | Do not start a transfer or exchange on that channel until it is recovered and confirmed |
 | LC-051 | A clock or reset returns `OK`, and INFO confirms the expected session, ready state and committed clock | A transfer or exchange may proceed on that channel |
 | LC-052 | A clock or reset returns `OK` and the host wants to send another request on that channel | Read INFO and check the expected session, state and clock first |
@@ -672,7 +674,7 @@ count.
 `RESOURCE_BUSY` as controls. Neither changes `counter_faults`. Use device-side
 instrumentation or a controlled fake to identify the preparation event and
 coordinate the reads; a black-box host
-cannot necessarily observe that event. Draft the case for the `device` side:
+cannot necessarily observe that event. Assign the case to the `device` side:
 use an instrumented implementation for the `device` profile, and a controlled
 fake-peer harness for the `wire` profile. A fake model alone is evidence only
 about that model. A host-only profile does not test the adapter's internal
