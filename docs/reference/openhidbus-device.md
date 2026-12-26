@@ -114,13 +114,12 @@ any independent updates without losing them. Publish each INFO snapshot
 consistently, without delaying required safety updates to preserve an earlier
 response's generation.
 
-Hold a transfer's written-byte count in request-local state until its final
-`write_count` is known. If that is `0xffff`, add nothing to `counter_tx_bytes`,
-as the [counter rules](openhidbus-protocol.md#diagnostic-counters) require.
-Publishing bytes as they go would leave a total that cannot be taken back.
-Likewise, add the final normal `write_count` or `read_count` only in the commit
-that marks the response prepared. If no response is prepared because the session
-ends or transport prevents preparation, add neither byte count.
+Hold a transfer's byte counts in request-local state until the response is
+final. In the commit that marks it prepared, add `write_count` to
+`counter_tx_bytes`, unless it is `0xffff`, and add `read_count` to
+`counter_rx_bytes`. If no response is prepared, add neither. Publishing bytes as
+they go would leave a total that cannot be taken back. See the
+[counter rules](openhidbus-protocol.md#diagnostic-counters).
 
 An INFO read and a snapshot commit may run concurrently, but a reader must
 never observe mixed generations. Counter publication must fit the bounded

@@ -700,20 +700,21 @@ cannot establish how a request ended.
 All except `counter_resets` wrap around. They start at zero in each session, and
 a channel reset doesn't clear them.
 
-The adapter adds a transfer or exchange's confirmed write count to
-`counter_tx_bytes` when it prepares the response. If `write_count` is
-`0xffff`, it adds nothing. It prepares no response, and adds no bytes, when
-the request is interrupted before response preparation.
-
-`counter_rx_bytes` increases by the `read_count` of each transfer or exchange
-response the adapter prepares, even when USB fails to deliver it. Bytes left out
-of `read_count` are not counted.
+When the adapter prepares a transfer or exchange response, it adds the
+response's `write_count` to `counter_tx_bytes`, unless that count is `0xffff`.
+It adds the `read_count` to `counter_rx_bytes`, so bytes left out of
+`read_count` are not counted. Both apply even when USB fails to deliver the
+response. If no response is prepared, for example after an adapter-side
+transport failure, neither counter changes.
 
 If an invalid frame takes a partial message with it, `counter_discards` counts
 both. It doesn't count a partial message replaced by a new START, a request
 answered with an error, or anything cleared when a session ends. A report with
 the wrong size counts if its ID is one of the channel's data reports. A report
-with an unknown ID belongs to no channel, so no counter changes.
+with an unknown ID belongs to no channel, so no counter changes. After an
+[adapter-side transport failure](#transport-failures), each Output report that
+arrives on the channel counts once; a partial message cleared by the failure
+does not.
 
 ## I²C
 
@@ -987,17 +988,21 @@ The document revision identifies the text of this reference. It is separate from
 `protocol_version`, which stays `0x01`, and the adapter does not report it. State
 the revision when claiming or testing conformance.
 
-| Revision | Date | Changes |
+| Revision | Date | Status |
 | ---: | --- | --- |
-| 2 | 2026-12-26 | Revision 2 changes listed below |
-| 1 | 2026-12-26 | The v1 text before these changes (repository commit `dbf58b2`) |
+| 2 | 2026-12-26 | Released |
+| 1 | 2026-12-26 | Superseded. Repository commit `dbf58b2` |
 
-This is a revision of the document, not a change to `protocol_version`.
-Every change to required wire behavior, observable state or response semantics
-after a revision is released requires a new revision number. Informational
-changes such as formatting or links do not.
+A document revision covers only compatible changes: the wire encoding stays the
+same, and hosts and adapters written to an earlier revision still interoperate.
+It may clarify or tighten behavior, so an implementation may need changes to
+conform to it. An incompatible change needs a new
+[`protocol_version`](#device-identity-report-0x01) instead.
 
-Revision 2 makes these changes without changing the wire encoding:
+After a revision is released, any change to required behavior gets a new
+revision number. Changes to formatting or links do not.
+
+### Changes in revision 2
 
 - [Shared hardware](#shared-hardware) that becomes unsafe during or after a
   [channel reset](#channel-reset) puts the channel in state 1, ahead of the
@@ -1009,10 +1014,8 @@ Revision 2 makes these changes without changing the wire encoding:
   transport failure that the host detected.
 - [Diagnostic counters](#diagnostic-counters) count only the defined events and
   do not encode payload data or addresses.
-- A response with `write_count` of `0xffff` adds nothing to `counter_tx_bytes`.
-- A prepared transfer or exchange response adds its normal confirmed
-  `write_count` to `counter_tx_bytes`; no bytes are added when no response is
-  prepared.
-- `counter_rx_bytes` follows the response's `read_count`.
+- `counter_tx_bytes` and `counter_rx_bytes` follow the counts in each prepared
+  response. A `write_count` of `0xffff` adds nothing.
 - `counter_discards` counts a wrong-size report that has a channel's data report
-  ID, and does not count a report with an unknown ID.
+  ID, and does not count a report with an unknown ID. It also counts Output
+  reports refused after an adapter-side transport failure.
