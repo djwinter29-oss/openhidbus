@@ -254,6 +254,11 @@ USB can deliver a committed frame without further firmware action. The adapter
 preserves response-frame order. While busy, it drops new Output reports for
 that channel without replying. It sends no unsolicited messages.
 
+**Execution** begins when the adapter starts to carry out a request that has
+passed every [check](#checking-a-request), including setting up the controller.
+Checking the request and waiting for shared hardware come before execution.
+Waiting for a free I²C bus is part of execution.
+
 ![Channel stream lifecycle: a complete request is discarded, rejected or executed; the host checks any response before sending another request.](../diagrams/channel-stream-lifecycle.svg)
 
 ### Checking a request
@@ -307,9 +312,10 @@ receive only `DUPLICATE` or `UNKNOWN_COMMAND`, in [validation order](#checking-a
 
 Other values are reserved. The number tells you how far the request got:
 
-- **`0x01` to `0x0b`:** nothing happened on the bus.
-- **`0x10` to `0x15`:** execution started. This includes setting up the
-  controller, so the bus may or may not have been used.
+- **`0x01` to `0x0b`:** nothing happened on the bus. Execution never began,
+  except with `BUS_BUSY`, where the adapter was waiting for a free I²C bus.
+- **`0x10` to `0x15`:** execution began, but it may have failed during controller
+  setup, so the bus may or may not have been used.
 
 **Safe state.** Statuses `0x10` to `0x14` guarantee that the request has stopped
 and cannot resume. They also guarantee that the adapter has released the bus:
@@ -339,10 +345,10 @@ or zero sequence is discarded without a response. The deadline covers
 validation, waiting, execution, cleanup and response preparation, but not USB
 delivery.
 
-If USB suspends before a request starts, the adapter MUST keep the request
+If USB suspends before execution begins, the adapter MUST keep the request
 unexecuted and preserve its remaining deadline. When USB resumes, the adapter
 resumes processing. It MUST NOT report `BUS_TIMEOUT` solely because execution
-has not started. Suspended time follows the rules in
+has not begun. Suspended time follows the rules in
 [Suspend and resume](#suspend-and-resume).
 
 The adapter sets a cutoff that leaves time within `operation_ms` for cleanup
@@ -363,11 +369,11 @@ status depends on what the adapter was doing:
 | Waiting for shared hardware | `RESOURCE_BUSY` |
 | I²C: waiting for a free bus | `BUS_BUSY` |
 | Executing a command, except during I²C bus acquisition before START | `BUS_TIMEOUT` |
-| Any of these, if the adapter cannot reach a safe state after execution starts | `INTERNAL` |
+| Any of these, if the adapter cannot reach a safe state after execution begins | `INTERNAL` |
 
 Validation, cleanup and response preparation must also fit within the deadline.
 Missing the deadline while validating or preparing a rejection violates the
-timing requirement. It does not mean execution started and does not justify
+timing requirement. It does not mean execution began and does not justify
 `BUS_TIMEOUT`.
 
 The host waits for a finite period. It MUST allow at least `operation_ms` plus

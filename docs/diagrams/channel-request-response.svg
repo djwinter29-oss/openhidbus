@@ -37,7 +37,7 @@
   <path d="M723 278H177" class="arrow"/>
   <rect x="62" y="298" width="230" height="58" rx="8" fill="#eef5ff" stroke="#bfd3eb"/>
   <text x="177" y="321" class="detail">Reassemble and validate</text>
-  <text x="177" y="342" class="detail">Match channel, seq and cmd</text>
+  <text x="177" y="342" class="detail">Match channel, seq, cmd, target</text>
   <text x="450" y="377" class="detail">Next request may follow</text>
   <path d="M177 389H723" class="arrow"/>
 </svg>

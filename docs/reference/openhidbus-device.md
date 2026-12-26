@@ -10,6 +10,7 @@ Numbers marked *unmeasured* are starting points, not test results.
 
 - [USB handling](#usb-handling)
 - [Running a request](#running-a-request)
+- [I²C acquisition and stretching](#i²c-acquisition-and-stretching)
 - [Shared hardware](#shared-hardware)
 - [Stopping safely](#stopping-safely)
 - [Sessions](#sessions)
@@ -32,10 +33,11 @@ cleanup or an operation deadline. A bounded, non-waiting critical section may
 copy a snapshot or mark queued state. Otherwise copy or enqueue bounded work
 so the callback does not depend on bus progress.
 
-For System Reset, validate and retain the control-request data, return from
-the data callback, and schedule the reboot path. Treat the reboot as accepted
-only in the status-stage-complete callback. No bus teardown or reboot starts
-before that acceptance point.
+For System Reset, validate the data stage, mark a reboot as pending and return
+from the callback. The reboot is accepted only when the status stage completes,
+so start bus teardown and the reboot from that callback. If the status stage
+does not complete, for example because a new SETUP packet or a USB reset arrives
+first, clear the pending reboot.
 
 **Receiving.** Process Output reports in the order in which USB delivers them.
 Before advertising INFO, reserve an assembly buffer large enough for the
@@ -48,10 +50,12 @@ handles the transmit-complete interrupt. Clear the busy state when committing
 the final frame to the IN endpoint. Keep that frame intact while accepting
 the next request.
 
-**Sending.** Queue at most one frame per channel at a time. Serving ready
-channels in turn is a useful local scheduling policy, but v1 does not require
-a particular fairness algorithm. If a response cannot be delivered in full,
-follow the last paragraph of
+**Sending.** Queue at most one frame per channel at a time and serve ready
+channels in turn. The protocol leaves the algorithm to you but
+[limits the wait](openhidbus-protocol.md#interface-and-endpoints): once a channel
+has a frame ready, each other channel may send at most one frame ahead of it.
+Fixed channel priorities can break that limit. If a response cannot be delivered
+in full, follow the last paragraph of
 [Transport failures](openhidbus-protocol.md#transport-failures).
 
 Keep response storage immutable while the channel is delivering it. For every
@@ -104,6 +108,10 @@ Before the initial START, use the controller's line-state checks to wait for
 a free bus. Leave the stretch timer off. At the cutoff, return `BUS_BUSY`
 without generating START if cleanup is safe, or `INTERNAL` otherwise. Do not
 try to free a stuck bus by clocking it; that can alter target state.
+
+This wait is part of [execution](openhidbus-protocol.md#requests-and-responses).
+If USB suspends during it, either keep waiting, with the time still counting
+toward `operation_ms`, or stop and return `BUS_BUSY` once cleanup is safe.
 
 Reset the stretch timer each time SCL goes high. Keep the operation deadline
 running across stretches so the cutoff can still end the transfer. See
@@ -197,8 +205,8 @@ fenced.
 
 Preserve a complete but unstarted request, its partial validation state, channel
 busy state and remaining deadline across suspend. Resume validation or
-processing after USB resumes; do not report `BUS_TIMEOUT` merely because no
-execution started.
+processing after USB resumes; do not report `BUS_TIMEOUT` merely because
+execution has not begun.
 
 Finish active work only if the USB suspend power budget allows it. Otherwise
 abort it and clean up before reducing power. Keep a prepared response in memory
@@ -217,7 +225,7 @@ State the following for each board:
 - SPI select setup and hold times, and gaps between bytes;
 - which channels share hardware;
 - the measured reboot detach interval and the host OS, controller and hubs
-  tested; and
+  tested;
 - the longest measured time from accepting a reboot to a readable Device
   Identity report;
 - measured validation, setup, scheduling, cleanup and response-preparation

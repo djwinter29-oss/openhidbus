@@ -43,10 +43,7 @@ Numbers marked *unmeasured* are starting points, not test results.
 Check every Feature report before using any field. HID APIs differ in how they
 expose report IDs. Before protocol validation, reconstruct the canonical
 64-byte OHBP report by placing a separately supplied report ID in byte 0; do
-not shift a buffer that already contains it. A parsed descriptor value does not
-replace validation of the received report:
-
-Normalize each interrupt or Feature report before protocol processing:
+not shift a buffer that already contains it. Do this for interrupt reports too:
 
 ```text
 if backend returns 63 data bytes and a separate report ID:
@@ -56,6 +53,9 @@ else if backend returns 64 bytes:
 else:
     reject the report
 ```
+
+Then check each Feature report in this order. A value parsed from the
+descriptor does not replace these checks:
 
 1. require the exact 64-byte report length;
 2. require the expected report ID;
@@ -141,14 +141,15 @@ backend I/O deadline      = the backend operation's own bounded wait
 
 The backend deadline is not an adapter timing guarantee. It is the point at
 which one read or write call stops waiting. A host may need multiple bounded
-backend calls to reach the response deadline. Do not convert a backend I/O
-timeout into a protocol result until the host's full response deadline has
-expired and no valid response can still complete safely.
+backend calls to reach the response deadline. A backend timeout before then
+means only that the host should keep waiting. Once the response deadline
+expires, declare the transport failure, even if a response could still arrive
+later.
 
-Treat a confirmed handle invalidation, device disconnect or closed endpoint as
-an immediate transport failure for every request whose report stream depended
-on that handle. Do not keep waiting on the old handle or reinterpret reports
-obtained through another open attempt as responses to those requests.
+If the device disconnects or the handle becomes invalid, stop waiting at once.
+Every outstanding request on that handle is completion unknown. A disconnect
+also ends the USB session. Do not treat reports read through a newly opened
+handle as responses to those requests.
 
 For a write-call timeout, first classify END delivery. If the backend proves
 that END was not submitted and no queued frame can still reach the adapter,
@@ -172,12 +173,12 @@ every report. If the host cannot account for the backend's capacity and
 buffered traffic, send one request at a time on the whole interface.
 Read continuously to reduce queue pressure.
 
-On the Linux `hidraw` implementation used by this project, the ring has 64
-entries and can hold 63 unread reports; another report may be dropped without
-an explicit read error. That capacity can hold three 18-frame responses.
-Treat this as a backend observation, not an OHBP guarantee: kernel,
-distribution and configuration behavior can differ. Verify the selected
-backend independently.
+For example, an opt-in check with a virtual device on one Linux kernel found
+that each `hidraw` handle held 63 unread reports and dropped newer ones. That is
+room for three 18-frame responses. The
+[test notes](../../tests/conformance/README.md#evidence-so-far) record the kernel
+version and what the check covered. Other kernels and backends may differ, so
+check the one you use.
 
 If the backend reports a queue overflow or an Input report is provably lost,
 treat it as a transport failure on every channel whose response could occupy
@@ -203,10 +204,14 @@ result.
 
 Use a dedicated reader or event loop while any request is outstanding. A
 backend timeout ends only that bounded read call; it does not discard unread
-Input or complete an OHBP request. Reassemble and commit results on the
-host-side event path, while the per-channel request remains outstanding. A
-complete response or a transport failure releases that channel state only
-through the validation path above.
+Input or complete an OHBP request. Keep the request outstanding until one of
+these happens:
+
+- **A valid response arrives.** Deliver the result. The channel can take its next
+  request, after an [INFO check](openhidbus-protocol.md#channel-states) if this
+  was a clock or reset command.
+- **The channel has a transport failure or the session ends.** Report completion
+  unknown. Do not use the channel again until a new session.
 
 - I²C `OK` means that the device ACKed. It may still be busy inside, for example
   with an EEPROM write.
@@ -235,7 +240,7 @@ be a copy of the same operation and its outcome is unknown, the operation
 remains completion unknown; do not replay it automatically. If the earlier
 request is known to be unrelated, the rejected operation did not execute.
 
-`RESOURCE_BUSY` means execution never started. With `BUS_BUSY`, the adapter
+`RESOURCE_BUSY` means execution never began. With `BUS_BUSY`, the adapter
 tried to acquire the I²C bus but never sent START. In either case, no bus
 transaction began. The host may submit a new request with a new `seq`.
 
