@@ -24,8 +24,21 @@ long transfer or a held bus never blocks them. A useful target is to answer
 within 50 ms (*unmeasured*). Copy INFO under a lock, or swap complete buffers,
 so that a read never mixes old and new values.
 
+Do not block a USB callback while waiting for another task, interrupt path,
+channel lock, controller lock, DMA completion, resource acquisition, bus
+cleanup or an operation deadline. A bounded, non-waiting critical section may
+copy a snapshot or mark queued state. Otherwise copy or enqueue bounded work
+so the callback does not depend on bus progress.
+
+For System Reset, validate and retain the control-request data, return from
+the data callback, and schedule the reboot path. Treat the reboot as accepted
+only in the status-stage-complete callback. No bus teardown or reboot starts
+before that acceptance point.
+
 **Receiving.** Process Output reports in the order in which USB delivers them.
-Keep one assembly buffer per channel of `max_message_size` bytes.
+Before advertising INFO, reserve an assembly buffer large enough for the
+channel's full `max_message_size`, including the largest partial request that
+must survive suspend. Do not advertise limits that the firmware cannot retain.
 
 **End of a response.** The host can send its next request after it has received,
 reassembled and validated the complete response. This may be before firmware
@@ -38,6 +51,12 @@ channels in turn is a useful local scheduling policy, but v1 does not require
 a particular fairness algorithm. If a response cannot be delivered in full,
 follow the last paragraph of
 [Transport failures](openhidbus-protocol.md#transport-failures).
+
+Keep response storage immutable while the channel is delivering it. For every
+active channel, retain either the complete response or enough immutable source
+data to produce every remaining frame until the final frame is committed.
+Do not reuse that storage while a frame is queued, and invalidate it on
+session end or channel transport failure before reuse.
 
 **Unused bytes.** Clear the whole report buffer before filling it.
 
@@ -54,12 +73,28 @@ for setup and scheduling before the cutoff, and for cleanup and response
 preparation afterward. The timing checks in the protocol cover only the nominal
 clocking time.
 
-Update INFO before queuing the response, so that a host that reads INFO right
-after the response sees the final state.
+Publish a command's result in this order:
 
-Keep INFO snapshots internally consistent when state or counters change during
-a read. Counter updates must not delay bus work, cleanup or response
-preparation.
+1. finish cleanup or establish the required failure state;
+2. update state and counters atomically;
+3. prepare the complete response;
+4. make its frames available to the IN path; and
+5. clear the channel busy state when the final frame is committed.
+
+This lets a host that reads INFO after receiving the response see the final
+state. A prepared complete message, final channel state and counter snapshot
+are locally retained as one immutable response. USB-frame commitment and
+delivery remain separate; they can still fail after preparation.
+
+Record each confirmed counter event in request-local or generation-tagged
+state. Apply the resulting state, clock and counters as one atomic INFO commit
+before publishing the response. Keep reads on the prior complete snapshot until
+the commit becomes visible.
+
+An INFO read and a snapshot commit may run concurrently, but a reader must
+never observe mixed generations. Counter publication must fit the bounded
+response-preparation portion of `operation_ms`; otherwise advertise a larger
+`operation_ms` or reduce the work performed before the commit.
 
 ## I²C acquisition and stretching
 
@@ -133,14 +168,24 @@ keeps its contents through every reset cause that the adapter supports. If it
 does not, use other storage. Counting up is safer than switching between two
 values, because one USB reset can be followed by more than one new session.
 
-**Ending a session.** Stop active work, clear buffers and sequence history, and
-return each channel to its startup state before accepting new Output.
+**Ending a session.** Stop active work. Fence the USB endpoints and DMA before
+publishing the next session: cancel or invalidate pending OUT and IN work,
+clear buffers and sequence history, and ensure stale transfer-complete
+callbacks cannot clear or publish new-session state. Tag callbacks or queued
+work with the session/request generation, or otherwise prove that it cannot
+affect newer work.
+
+Then return every channel to its startup state, publish the new `session_id`,
+and accept new Output only after the old endpoint and callback paths are
+fenced.
 
 ## Reboot and watchdog
 
 - Start the reboot from the status-stage-complete callback, not when the data
   arrives. Otherwise the host may see its write fail.
-- Limit the time spent on cleanup. A stuck bus must not prevent the reboot.
+- Give bus cleanup, endpoint/DMA fencing and reset preparation separate finite
+  bounds. When a cleanup bound expires, continue teardown and reboot; a stuck
+  bus must not extend or prevent the accepted reboot.
 - Measure the detach interval on the target board, and verify USB-stack removal
   before re-enumeration on the hosts and hubs being supported.
 - Hung firmware cannot act on a reset or reboot request, so use a hardware
@@ -148,9 +193,19 @@ return each channel to its startup state before accepting new Output.
 
 ## Suspend
 
+Preserve a complete but unstarted request, its partial validation state, channel
+busy state and remaining deadline across suspend. Resume validation or
+processing after USB resumes; do not report `BUS_TIMEOUT` merely because no
+execution started.
+
 Finish active work only if the USB suspend power budget allows it. Otherwise
 abort it and clean up before reducing power. Keep a prepared response in memory
-that stays powered. If memory is lost, detach and reattach.
+that stays powered. Preserve partial Output assembly only while the session
+remains active and its channel state is valid.
+
+If any required request, response, channel state, partial assembly or callback
+generation is lost, detach and reattach rather than continuing from an
+incomplete session snapshot.
 
 ## Board documentation
 
@@ -162,4 +217,9 @@ State the following for each board:
 - the measured reboot detach interval and the host OS, controller and hubs
   tested; and
 - the longest measured time from accepting a reboot to a readable Device
-  Identity report.
+  Identity report;
+- measured validation, setup, scheduling, cleanup and response-preparation
+  overhead, the bounds for each reboot-cleanup phase, and the resulting cutoff
+  margin before `operation_ms`;
+- tested clock-stretch and target-delay behavior; and
+- maximum concurrent-channel load on the USB IN path.

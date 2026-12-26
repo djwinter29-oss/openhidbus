@@ -7,7 +7,9 @@ Scenario IDs remain stable, so removed cases leave gaps.
 
 The scenarios await review and approval before conversion to executable
 vectors. The existing [test corpus](../../tests/conformance/README.md) does
-not establish v1 conformance. No v1 hardware results are recorded here.
+not establish v1 conformance and is historical only; no sentence in that
+corpus defines the v1 wire or recovery behavior. No v1 hardware results are
+recorded here.
 
 ## Conformance evidence
 
@@ -44,6 +46,81 @@ host backend, named cases, pass/fail counts and omitted combinations. Use
 independently authored implementations or a separately reviewed fake when
 assessing interoperability; tests generated solely from the implementation
 under test do not provide independent evidence.
+
+### Conformance profiles
+
+An executable suite MUST assign every scenario an applicable profile. A result
+supports only its declared profile:
+
+| Profile | Required coverage | Permitted claim |
+| --- | --- | --- |
+| Wire-vector | All `TR`, `LC` and `DI` byte, framing, validation and state cases; applicable I²C/SPI codec cases | The named implementation matches the approved v1 vectors |
+| Host/backend | Wire-vector cases plus host-owned `TR`, `LC`, `US` and `RC` cases on the named OS/backend | The named host/backend handles the tested v1 reports, sessions and recovery paths |
+| Device/firmware | Wire-vector cases plus device-owned `TR`, `LC`, I²C, SPI, `US` and `RC` cases on the named firmware/controller | The named firmware/controller implements the tested v1 behavior |
+| Integrated | Host/backend and device/firmware cases plus USB and bus traces for every named combination | The named end-to-end combination passes the listed cases |
+
+Each case is `required` or `not applicable` for a profile. A result MUST NOT
+silently omit a required case. A skipped required case, failed case or
+unrecorded outcome blocks the profile claim. A narrower report MUST state the
+exact completed subset and MUST NOT use “OHBP conformant” without a completed
+profile.
+
+### Requirement traceability
+
+This is the normative ownership map for the scenario inventory. Before the
+suite is approved, every normative paragraph in the linked protocol section
+must have at least one scenario or an explicitly reviewed `not applicable`
+entry in the executable baseline.
+
+| Protocol requirements | Primary scenarios |
+| --- | --- |
+| [USB binding, descriptor and Feature reports](openhidbus-protocol.md#usb-hid-binding) | `TR-015`–`TR-020`, `DI-001`–`DI-016` |
+| [Frame encoding and invalid frames](openhidbus-protocol.md#frames) | `TR-001`–`TR-011`, `TR-022`–`TR-023` |
+| [Message envelope and counts](openhidbus-protocol.md#messages) | `LC-004`–`LC-008`, `LC-014`, `LC-019`–`LC-023`, `LC-038`–`LC-045`, `LC-055`–`LC-058` |
+| [Request lifecycle, status and timing](openhidbus-protocol.md#requests-and-responses) | `LC-*`, applicable `TR-012`–`TR-046` |
+| [Sessions, state and shared hardware](openhidbus-protocol.md#sessions-and-channel-state) | `US-*`, `LC-018`, `LC-025`, `LC-030`–`LC-035`, `LC-037`, `LC-059` |
+| [Channel and System Reset](openhidbus-protocol.md#reset) and [System Reset report](openhidbus-protocol.md#system-reset-report-0x02) | `RC-*` |
+| [Device Identity and discovery](openhidbus-protocol.md#device-identity-report-0x01) | `DI-*` |
+| [I²C requirements](openhidbus-protocol.md#i²c) | `I2-*` |
+| [SPI requirements](openhidbus-protocol.md#spi) | `SP-*` |
+| [Security and untrusted-input requirements](openhidbus-protocol.md#security) | Malformed-report `DI-*` and `TR-*` cases; logging and access behavior remains host implementation evidence |
+
+An executable conversion MUST preserve this traceability per case. A scenario
+may link to several requirements, and a requirement may need several cases.
+
+### Execution metadata
+
+Each executable case MUST define:
+
+| Field | Required meaning |
+| --- | --- |
+| `profile` | One of the four profiles above |
+| `protocol_revision` | Protocol version and repository revision |
+| `scenario_id` | Stable ID from this plan |
+| `requirements` | Linked protocol section anchors |
+| `preconditions` | Session, channel state, capabilities, limits, prior `seq`, counters and fixture |
+| `stimulus` | Exact report, frame sequence, control transfer, timing event or bus stimulus |
+| `observation` | Ordered observable output, state, counters and bus effects |
+| `window` | Finite polling/observation interval and event that starts it |
+| `expected` | Exact pass, failure, stall, discard or transport-failure result |
+| `outcome` | `pass`, `fail`, `skip` or `not_applicable`, with no other success-shaped value |
+| `evidence` | Log, capture, byte trace or artifact location and hash when available |
+
+“Eventually” scenarios require a finite `window` in the executable baseline.
+OS-, USB-stack-, hub-, controller- and backend-dependent scenarios MUST name
+those variables in `preconditions`.
+
+### Vector envelope
+
+One machine-readable vector SHOULD contain `profile`, `protocol_revision`,
+`scenario_id`, `requirements`, `preconditions`, `stimulus`, `observation`,
+`window`, `expected` and `evidence`. A byte-vector `stimulus` or `expected`
+value MUST preserve a complete 64-byte HID report, report boundary and byte
+order. The complete result also records the expected channel state, committed
+clock, counters, partial counts and bus activity.
+
+Keep normative requirement text and executable expectations separate: the
+protocol owns the rule; the vector records one test instance of it.
 
 ## Report and message examples
 
@@ -169,8 +246,13 @@ preparation deadline or failed to deliver a ready frame.
 | TR-037 | A channel has stopped Input and Output after an adapter-side transport failure; the session remains active and the adapter is not rebooting | Valid INFO and other advertised Feature reads remain available |
 | TR-038 | A response is ready when System Reset is accepted or the session ends | Stop sending the old response; eventual delivery is not required |
 | TR-039 | Three channels each allow 18-frame responses and the selected Input queue has fewer than 54 free reports after accounting for already buffered Input | Do not admit all three requests; send serially or prove additional capacity |
-| TR-040 | A selected HID backend supplies the report ID separately from a 63-byte payload | Reconstruct a 64-byte canonical report once, then validate byte 0 as the channel or Feature ID |
+| TR-040 | A selected HID backend supplies an Input report ID separately from a 63-byte payload | Reconstruct a 64-byte canonical data report once, then validate byte 0 as the channel report ID |
 | TR-041 | A selected HID backend already includes the report ID in its 64-byte buffer | Validate the existing byte 0; do not prepend or remove another byte |
+| TR-042 | Feature request arrives while a channel owns the shared-controller mutex and bus cleanup is pending | Complete or stall the control request without waiting for the mutex, cleanup or DMA completion |
+| TR-043 | Some response frames are committed to the IN endpoint, then endpoint queueing fails | Publish the adapter-side transport failure for that channel, stop further Input and Output there, and preserve the per-channel boundary |
+| TR-044 | Firmware advertises a channel `max_message_size` but has no retained buffer large enough for that complete partial message and suspend preservation | Reject the configuration before publishing INFO; do not advertise unsupported capacity |
+| TR-045 | A selected HID backend supplies a Feature report ID separately from a 63-byte payload | Reconstruct a 64-byte canonical Feature report and validate its expected report ID |
+| TR-046 | A backend returns neither a canonical 64-byte buffer nor 63 bytes plus a separate ID | Reject the report before framing or correlation |
 
 ### Request lifecycle
 
@@ -240,6 +322,16 @@ preparation deadline or failed to deliver a ready frame.
 | LC-066 | A backend read call times out before the host's full `operation_ms` plus expected USB delivery deadline | Continue bounded waiting; do not declare a transport failure solely from that one backend call |
 | LC-067 | A backend write call times out, but END remains queued or its delivery is uncertain | Continue waiting for a valid response; do not send a replacement request |
 | LC-068 | A backend write call proves that END was not submitted and no frame remains queued | The request did not execute; a fresh request may replace the partial message |
+| LC-069 | INFO read overlaps a state and counter commit for a completed command | Return either complete before-snapshot or complete after-snapshot; never mix state, clock and counters |
+| LC-070 | USB callback completion needs a channel lock during active bus cleanup | Return from the callback without waiting; completion cannot corrupt the channel or delay bounded cleanup |
+| LC-071 | Confirmed bus bytes and a state transition occur while an INFO read is copying counters | The reader receives either the complete before-generation or after-generation snapshot; no counter or state field can come from the other generation |
+| LC-072 | Counter publication reaches the response-preparation budget | The adapter has already bounded this work in its advertised `operation_ms`; it must not silently omit increments or publish the response first |
+| LC-073 | INFO read overlaps a wrapping counter commit from `0xffffffff` to zero, except for the saturating reset counter | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation |
+| LC-074 | A response remains in the delivery scheduler while its last frame is not yet committed | Preserve the complete response or immutable remaining source data; do not reuse its storage |
+| LC-075 | A USB callback uses a short, non-waiting critical section to copy a stable state bit and then queues work | The callback completes without waiting for another task, interrupt or peripheral |
+| LC-076 | A new process takes over a cleanly verified session without the previous `seq`; its first request receives `DUPLICATE` | The request did not run. Advance to another value after accounting for the earlier sequence, then recover normally |
+| LC-077 | A backend read call times out while the reader still has outstanding requests and Input could arrive later | Keep the requests outstanding and continue bounded reads; the call timeout alone does not release channel state |
+| LC-078 | A complete response is received by the asynchronous reader | Keep the per-channel request outstanding until frame reassembly, correlation and response validation succeed, then publish the result |
 
 ### Discovery and INFO
 
@@ -367,6 +459,10 @@ preparation deadline or failed to deliver a ready frame.
 | US-052 | A host has exclusive ownership, establishes a new session, but cannot exclude an earlier queued write or buffered response | Do not use the affected stream until old traffic is excluded |
 | US-053 | A new owner has exclusive ownership and can establish that no earlier request can execute or arrive and no earlier response can be mistaken for its own | It may use the current session, subject to discovery and channel recovery rules |
 | US-054 | An executing operation continues during suspend | Count its execution, cleanup and response preparation time toward `operation_ms`; preserve any prepared response until resume |
+| US-055 | A complete request is accepted, retained unstarted, and USB suspends with 5 ms remaining | Preserve the request, channel busy state and 5 ms deadline; resume validation after resume without `BUS_TIMEOUT` solely from suspend |
+| US-056 | Suspend occurs after a partial Output message has been accepted and the session remains active | Preserve the assembly state, channel boundary and remaining reports until resume |
+| US-057 | Pending OUT and IN DMA and a stale completion callback exist when the session ends | Fence the endpoint and DMA, invalidate the callbacks and publish no old output, response or state in the new session |
+| US-058 | One stale IN-complete callback arrives after new-session work has started | Tag or fence the callback so it cannot clear a new busy state, advance a frame pointer or publish old response state |
 
 ### Clock and recovery
 
@@ -418,3 +514,5 @@ preparation deadline or failed to deliver a ready frame.
 | RC-058 | An exclusively owning new host is authorized to reboot after a previous owner crashed; earlier channel traffic is uncertain but no earlier System Reset write can still arrive or has uncertain acceptance in this session | Permit System Reset without using the affected stream; keep unresolved requests completion unknown and exclude old traffic before using the new session |
 | RC-059 | The host's own policy does not permit a recovery reboot | Do not issue System Reset; OHBP itself provides no host authorization |
 | RC-060 | A reboot write has uncertain acceptance and an independent USB reset starts a new session | Do not replay the write automatically. A new reboot requires rediscovery, exclusive ownership, policy authorization, stopped channel Output and confirmation that no earlier reboot write can arrive |
+| RC-061 | A valid System Reset data stage completes, but its USB status stage has not completed | Retain or queue the accepted request without starting bus teardown or reboot |
+| RC-062 | Accepted System Reset status stage completes while bus cleanup remains stuck beyond its finite bound | Continue endpoint/DMA teardown and reboot without waiting for the bus |

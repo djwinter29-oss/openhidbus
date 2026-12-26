@@ -46,6 +46,17 @@ expose report IDs. Before protocol validation, reconstruct the canonical
 not shift a buffer that already contains it. A parsed descriptor value does not
 replace validation of the received report:
 
+Normalize each interrupt or Feature report before protocol processing:
+
+```text
+if backend returns 63 data bytes and a separate report ID:
+    canonical_report = report_ID || data
+else if backend returns 64 bytes:
+    canonical_report = returned_buffer
+else:
+    reject the report
+```
+
 1. require the exact 64-byte report length;
 2. require the expected report ID;
 3. validate the layout-specific signature, protocol version, enumerations,
@@ -98,6 +109,12 @@ that received a non-`DUPLICATE` response. Use the protocol's next-value rule
 when advancing; never reuse a sequence just because the application restarts
 or a backend call failed. A timed-out operation keeps its prior sequence
 outcome unknown until the channel is recovered.
+
+When a new process takes over a cleanly verified session, it may start with
+any permitted nonzero `seq` if the previous value is unavailable. If the
+adapter returns `DUPLICATE` for that first request, the request did not run;
+advance to a different value after accounting for any earlier operation that
+could have produced the duplicate.
 
 **Wait time.** Set a finite, backend-specific wait of at least `operation_ms`
 plus the USB delivery time expected for that backend. Allow at least one
@@ -168,6 +185,13 @@ Process each Input response in this order:
 
 An unexpected report or a failed check is a transport failure, not a command
 result.
+
+Use a dedicated reader or event loop while any request is outstanding. A
+backend timeout ends only that bounded read call; it does not discard unread
+Input or complete an OHBP request. Reassemble and commit results on the
+host-side event path, while the per-channel request remains outstanding. A
+complete response or a transport failure releases that channel state only
+through the validation path above.
 
 - I²C `OK` means that the device ACKed. It may still be busy inside, for example
   with an EEPROM write.
