@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="420"
      viewBox="0 0 900 420" role="img" aria-labelledby="title description">
   <title id="title">Normal channel request and response</title>
-  <desc id="description">Read from top to bottom. The host sends an Output request with a sequence and command. The adapter reassembles, validates and executes it, then sends an Input response echoing the sequence and command and reporting a status. Both directions use the same channel data report ID. The host reassembles and validates the response before sending the next request.</desc>
+  <desc id="description">Read from top to bottom. The host sends an Output request with a sequence, command and target. The adapter reassembles, validates and executes it, then sends an Input response echoing the sequence, command and target and reporting a status. Both directions use the same channel data report ID. The host reassembles and validates the response before sending the next request.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
@@ -27,13 +27,13 @@
   <text x="723" y="109" class="heading">Adapter</text>
   <path d="M177 124V397 M723 124V397" class="lifeline"/>
 
-  <text x="450" y="151" class="label">Output request: seq, cmd, command-specific content</text>
+  <text x="450" y="151" class="label">Output request: seq, cmd, target, command-specific content</text>
   <path d="M177 162H723" class="arrow"/>
   <rect x="608" y="181" width="230" height="58" rx="8" fill="#eaf8f3" stroke="#bce2d2"/>
   <text x="723" y="204" class="detail">Reassemble and validate</text>
   <text x="723" y="225" class="detail">Execute the request</text>
 
-  <text x="450" y="267" class="label">Input response: echoed seq and cmd, status, result</text>
+  <text x="450" y="267" class="label">Input response: echoed seq, cmd and target, status, result</text>
   <path d="M723 278H177" class="arrow"/>
   <rect x="62" y="298" width="230" height="58" rx="8" fill="#eef5ff" stroke="#bfd3eb"/>
   <text x="177" y="321" class="detail">Reassemble and validate</text>

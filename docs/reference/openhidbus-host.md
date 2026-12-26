@@ -81,7 +81,7 @@ commands.
 
 | State | Suggested action |
 | --- | --- |
-| 0: Ready | Check the clock. In a new session, set the intended rate even if it already matches. |
+| 0: Ready | On a channel this host has already cleaned and verified, use the committed clock or set the intended rate. During fresh-session discovery, require proof that no old request or response can still arrive before treating state 0 as usable. |
 | 1: Inhibited | If the stream is synchronized, try a channel reset and verify INFO, or leave the channel unused. |
 | 2: Resetting | Send nothing. Wait a bounded time for the reset to finish or stop. Recheck INFO before proceeding. |
 | 3: Clock required | Set a rate that suits every device on the bus. |
@@ -167,8 +167,9 @@ sum of ceil(max_message_size / 60) over outstanding requests
     <= Input reports the backend can hold
 ```
 
-Account for every outstanding channel, reports already buffered, and reports
-that may arrive while the host is recovering or changing ownership. The
+In practical terms, outstanding response frames plus already buffered Input
+frames must fit within the backend's available queue capacity. Also account for
+reports that may arrive while the host is recovering or changing ownership. The
 formula is a capacity check, not proof that a particular backend preserves
 every report. If the host cannot account for the backend's capacity and
 buffered traffic, send one request at a time on the whole interface.
@@ -269,8 +270,12 @@ On a session change:
 1. stop all channels and forget cached INFO and clocks;
 2. cancel or wait for old writes, including System Reset, and discard buffered
    Input;
-3. repeat discovery and set each clock again, even if INFO shows state 0 and the
-   right rate. A late clock command from before the change can cause that.
+3. repeat discovery. Do not send on a channel that changed from state 3 or 1 to
+   state 0 before this host sent a clock command; that is evidence that old
+   Output ran in the new session. Re-establish a clean session, or leave the
+   channel unused, unless the backend proves that no old request or response
+   can still execute or arrive. Once the channel is clean, set the intended
+   clock even if INFO already reports the same rate.
 
 A matching `session_id` or a higher `seq` does not prove that old traffic is
 gone. If the backend can't exclude it, leave the channels unused.
@@ -329,7 +334,10 @@ Use the narrowest recovery boundary that applies:
 | Problem | What helps |
 | --- | --- |
 | State 1, `INTERNAL` or `CONTROLLER_INHIBITED` with a synchronized stream | [Channel reset](openhidbus-protocol.md#channel-reset) if safe to try |
-| Channel reset fails | [System Reset](openhidbus-protocol.md#system-reset-report-0x02). After `RESOURCE_BUSY`, the channel reset can also be tried again |
+| Channel reset returns `RESOURCE_BUSY` | Retry with a new `seq` after a bounded delay; the reset did not run |
+| Channel reset returns `CONTROLLER_INHIBITED` | Resolve the unsafe condition before considering another reset |
+| Channel reset returns `BUS_TIMEOUT` or `BUS_ERROR` | Leave the channel unused; consider authorized broader recovery if it is needed |
+| Channel reset returns `INTERNAL` | Leave the channel inhibited; consider authorized broader recovery if it is needed |
 | Transport failure | A new session, for example through a System Reset |
 | Adapter doesn't respond or doesn't come back | USB reset, then a manual power reset |
 | I²C keeps returning `BUS_BUSY` | A device may be holding the bus. No reset here is guaranteed to free it |
@@ -369,7 +377,7 @@ What the reboot write tells the host:
 | Result of the write | Next step |
 | --- | --- |
 | Completes | The reboot was accepted; wait for a new session |
-| Stalls | This write was not accepted. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: the reboot was refused |
+| Stalls | The control request did not complete successfully. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: no reboot is currently indicated; treat the write as rejected or unconfirmed according to what the backend can establish |
 | Times out or fails in another way | Wait for a new session without retrying. If none appears and the backend cannot force a new USB session, stop and require physical disconnect/reconnect or power cycling |
 
 Before using the returned device, establish that it is the intended adapter.
@@ -389,4 +397,6 @@ an ordinary USB reset starts one too.
 - Do not treat VID/PID, the protocol signature, names or serial strings as
   authentication. Require user selection or trusted configuration before
   accessing a bus, especially when several candidate adapters are present.
-- Do not log bus payloads by default.
+- Log protocol errors, channel-state changes, session changes, status codes and
+  diagnostic counters, but do not record bus payloads or target addresses by
+  default.

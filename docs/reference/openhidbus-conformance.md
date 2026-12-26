@@ -87,8 +87,8 @@ someone other than the author has checked the expected bytes.
 This Markdown file is a scenario inventory, not an executable baseline. The
 current scenarios do not yet have instantiated profile assignments, finite
 observation windows, machine-readable stimuli or independently reviewed
-expected bytes. A future executable baseline MUST record those fields for every
-scenario and MUST report the number of cases that are complete for each
+expected bytes. A future executable baseline must record those fields for every
+scenario and must report the number of cases that are complete for each
 profile. Until that baseline exists and is approved, every executable
 conformance metric is zero and no implementation can make a v1 profile claim.
 
@@ -119,8 +119,8 @@ appear in more than one row.
 | Protocol section | Scenarios |
 | --- | --- |
 | [Interface and endpoints](openhidbus-protocol.md#interface-and-endpoints) | TR-012, TR-013, TR-016 to TR-018, TR-038 |
-| [Report descriptor](openhidbus-protocol.md#report-descriptor) and [Feature reports](openhidbus-protocol.md#feature-reports) | TR-015, TR-018 to TR-020, TR-040, TR-041, TR-045, TR-046, DI-001, DI-005, DI-014 to DI-016 |
-| [Frames](openhidbus-protocol.md#frames) | TR-001 to TR-011, TR-022, TR-023, LC-017 |
+| [Report IDs](openhidbus-protocol.md#report-ids), [report descriptor](openhidbus-protocol.md#report-descriptor) and [Feature reports](openhidbus-protocol.md#feature-reports) | TR-007, TR-015, TR-016, TR-018 to TR-020, TR-040, TR-041, TR-045, TR-046, TR-050, DI-001, DI-005, DI-014 to DI-016 |
+| [Frames](openhidbus-protocol.md#frames) | TR-001 to TR-011, TR-022, TR-023, TR-051, LC-017 |
 | [Messages](openhidbus-protocol.md#messages) | LC-014, LC-015, LC-038, LC-043, LC-045 |
 | [Requests and responses](openhidbus-protocol.md#requests-and-responses) | LC-001 to LC-003, LC-016, LC-061, LC-062 |
 | [Checking a request](openhidbus-protocol.md#checking-a-request) | LC-004 to LC-007, LC-025, LC-038, LC-039, RC-038, RC-044, RC-054 |
@@ -132,7 +132,7 @@ appear in more than one row.
 | [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, RC-035, RC-036, RC-038, RC-039, RC-044 |
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059 |
 | [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056 |
-| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055 |
+| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
 | [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, RC-042, SP-001, SP-002 |
@@ -239,8 +239,8 @@ preparation deadline or failed to deliver a ready frame.
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
-| TR-001 | A 60-byte message, or a 61-byte message | One frame; or two frames with fragment lengths 60 and 1 |
-| TR-002 | Initialized, nonzero unused fragment bytes | Ignore them when reassembling the message |
+| TR-001 | A 60-byte message, or a 61-byte message | The 60-byte case uses one frame with START and END, index 0 and length 60. The 61-byte case uses two frames: START, index 0, length 60; then END, index 1, length 1 |
+| TR-002 | A receiver gets a valid frame whose unused fragment bytes are nonzero | The receiver ignores the nonzero unused bytes when reassembling. This is receiver tolerance; it does not permit a sender to emit them |
 | TR-003 | Output continuation skips, repeats or reverses a frame index | Discard the partial message and offending frame; wait for START |
 | TR-004 | An incomplete Output message waits without another frame or session end | Retain it without an assembly timer; accept a valid next continuation |
 | TR-005 | Valid Output START arrives during a partial request | Drop the partial request and begin the new one |
@@ -258,7 +258,7 @@ preparation deadline or failed to deliver a ready frame.
 | TR-017 | USB endpoint halt occurs | Stop Output on every channel, discard partial Input, treat unresolved requests as completion unknown and begin a new USB session before further use |
 | TR-018 | Control request reads or writes stream data reports | Stall `GET_REPORT(Input)` and `SET_REPORT(Output)` |
 | TR-019 | Feature read, a write to Identity or INFO, or an idle or protocol class request | Feature reads return a snapshot; writes to Identity or INFO stall; none of these requests change OHBP state |
-| TR-020 | Feature `GET_REPORT` or `SET_REPORT(0x02)` arrives during a multi-second transfer or wedged bus | Answer or complete the status stage promptly on the control endpoint without waiting for active bus work or channel locks |
+| TR-020 | Feature `GET_REPORT` or `SET_REPORT(0x02)` arrives during a multi-second transfer or wedged bus | Answer or complete the status stage promptly on the control endpoint without waiting for active bus work, another channel command or Input delivery |
 | TR-022 | Channel has `max_message_size = 60` and receives a 60-byte START without END | Invalid: the message reaches the limit without END. Drop the frame and any partial message |
 | TR-023 | Read `counter_discards` before and after the replacement in TR-005, with no other discards | The counter stays unchanged |
 | TR-024 | Late Input arrives on a channel after its transport failure | Ignore it; healthy channels are not affected |
@@ -277,6 +277,8 @@ preparation deadline or failed to deliver a ready frame.
 | TR-047 | A host backend closes the handle or reports confirmed disconnect while requests are outstanding | Treat every dependent request as completion unknown, stop use of the old handle and recover through a new session |
 | TR-048 | The backend reports an Input queue overflow while responses on channels A and B may be outstanding | Treat both channels as transport failures and require a new session before reuse |
 | TR-049 | A valid START creates a partial message, then a continuation with an invalid fragment index arrives | Discard the offending frame and partial message; increment `counter_discards` by two, once for the frame and once for the partial message |
+| TR-050 | `GET_REPORT(Feature)` requests more than 64 bytes | Return exactly 64 bytes without treating the extra requested length as part of the Feature report |
+| TR-051 | A sender transmits a frame whose fragment is shorter than 60 bytes, after reusing a report buffer that contained nonzero data | Every unused report byte is zero before the report is sent |
 
 ### Request lifecycle
 
@@ -305,7 +307,7 @@ preparation deadline or failed to deliver a ready frame.
 | LC-021 | Host detects an invalid status for a clock or reset command | Treat it as a transport failure; do not treat the invalid family status as a bus result |
 | LC-022 | I²C clock response contains `ADDRESS_NACK` or `DATA_NACK` | Reject as invalid status applicability |
 | LC-023 | SPI clock or reset response contains a bus-specific I²C status | Reject as invalid status applicability |
-| LC-024 | Valid `INTERNAL` response to a transfer or clock request | Do not replay. The stream is still usable, and the channel stays in state 1 until a reset succeeds |
+| LC-024 | Valid `INTERNAL` response to a transfer or clock request, with the HID stream synchronized and no transport failure | Do not replay. The channel stays in state 1 until a reset succeeds, and the synchronized stream can carry that reset and later responses. If response delivery fails, apply the separate transport-failure rules instead |
 | LC-025 | Shared resource becomes unsafe while a request waits for it | Return `CONTROLLER_INHIBITED` with zero counts before bus setup |
 | LC-026 | Channel reset and existing counters | Keep every counter value; increment only for confirmed events |
 | LC-027 | An execution fault response is prepared but lost in transport, or transport fails without a fault response | Increment `counter_faults` once in the first case and not at all in the second; pre-execution rejections and `BUS_BUSY` also do not count |
@@ -313,7 +315,7 @@ preparation deadline or failed to deliver a ready frame.
 | LC-030 | Channel shares an unsafe resource and is reset while another dependent channel is still unsafe | The reset does not succeed; every dependent channel remains inhibited |
 | LC-031 | Inhibited channel with intact stream receives a valid transfer or clock command | Return `CONTROLLER_INHIBITED` without execution |
 | LC-032 | Shared controller switches from channel A at 100 kHz to B at 400 kHz and back | A's next transfer uses its routing and 100 kHz; B's committed clock stays at 400 kHz |
-| LC-033 | Ready channel A's shared-controller setup fails because its committed clock or routing cannot be confirmed; cleanup is safe and shared hardware remains safe | No bus activity; return `BUS_ERROR` with zero progress and state 0 or 1. `counter_faults` increments; I²C `counter_transactions` does not |
+| LC-033 | Ready channel A's shared-controller setup fails because its committed clock or routing cannot be confirmed; cleanup is safe and shared hardware remains safe | No bus activity; return `BUS_ERROR` with zero progress. Publish state 0 only if later bus work can still use the committed clock and correct routing; otherwise publish state 1. `counter_faults` increments; I²C `counter_transactions` does not |
 | LC-034 | Shared SPI controller cannot verify selected mode while committed clock and routing remain verified | No select assertion; zero progress, state 0 and `BUS_ERROR` after safe cleanup, otherwise `INTERNAL` |
 | LC-035 | Shared controller setup is stopped at the adapter's cutoff or by suspend; safe state reached, committed clock and routing confirmed | Return `BUS_TIMEOUT` with zero counts and state 0; prepare the response within `operation_ms` |
 | LC-037 | Routine clock command succeeds but its next INFO read shows a different `session_id` | Do not rely on the clock result for the new session; stop all channels, mark unresolved work unknown and restart discovery |
@@ -331,7 +333,7 @@ preparation deadline or failed to deliver a ready frame.
 | LC-051 | A clock or reset returns `OK`, and INFO confirms the expected session, ready state and committed clock | A transfer or exchange may proceed on that channel |
 | LC-052 | A clock or reset returns `OK` and the host wants to send another request on that channel | Read INFO and check the expected session, state and clock first |
 | LC-053 | A `DUPLICATE` response follows an earlier possible copy of the same operation whose outcome is unknown | The present copy did not execute; the operation remains completion unknown and is not replayed automatically |
-| LC-054 | A new owner's request gets `DUPLICATE`, and the earlier request is known to be unrelated | The new request did not execute; its outcome is not made unknown by the earlier request |
+| LC-054 | The new owner has exclusive ownership and has verified that no earlier request or response can still arrive. The earlier request is known to be unrelated, and the new owner's request gets `DUPLICATE` | The new request did not execute; its outcome is not made unknown by the earlier request |
 | LC-055 | A response to an assigned command has status `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
 | LC-056 | An unassigned command with a nonzero, non-duplicate `seq` receives `UNKNOWN_COMMAND` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response |
 | LC-057 | An unassigned command repeats the last answered `seq` and receives `DUPLICATE` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response; duplicate checking precedes command checking |
@@ -407,7 +409,14 @@ preparation deadline or failed to deliver a ready frame.
 | I2-029 | Before the initial START, SCL stays low for 30 ms until cutoff with `stretch_ms = 10`. Cleanup is safe | Wait past 10 ms without sending START. At cutoff return `BUS_BUSY` with zero counts, not `BUS_TIMEOUT` |
 | I2-030 | A successful I²C write confirms three data bytes after the address | `counter_tx_bytes` increases by three; address and R/W bytes are excluded |
 | I2-031 | A successful I²C read returns four bytes | `counter_rx_bytes` increases by four; address and NACK activity are excluded |
-| I2-032 | A valid I²C clock request asks for exactly 1,000,000 Hz, and the adapter advertises that it can produce and complete transfers at that rate | Accept the request when all other clock checks pass, and return 1,000,000 Hz in the OK response |
+| I2-032 | A valid I²C clock request asks for exactly 1,000,000 Hz, and the adapter supports completing transfers at that rate | Accept the request when all other clock checks pass, and return 1,000,000 Hz in the OK response |
+| I2-033 | A seven-bit target has target bit 15 clear and is outside `0x08` to `0x77` | Return `INVALID` with zero counts and no bus activity |
+| I2-034 | A request uses target bit 15 for a valid ten-bit address, but feature bit 0 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
+| I2-035 | A request has nonzero write and read counts, but feature bit 1 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
+| I2-036 | A request has zero write and read counts, but feature bit 2 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
+| I2-037 | `write_count` exceeds `max_write`, or `read_count` exceeds `max_read`, while the complete message fits `max_message_size` | Return `LIMIT` with zero counts and no bus activity |
+| I2-038 | I²C clock request asks for 0 Hz, or for a rate greater than 1,000,000 Hz | Return `INVALID`; preserve the previous `clock_hz` |
+| I2-039 | I²C INFO advertises limits or a committed clock that fail the timing inequality | Reject INFO during host discovery; exclude that channel |
 
 ### SPI
 
@@ -418,7 +427,7 @@ preparation deadline or failed to deliver a ready frame.
 | SP-003 | SPI receives command `0x41` with a valid clock payload | Process it as the clock command |
 | SP-004 | SPI receives command `0x42` with an empty command payload | Process it as the reset command |
 | SP-005 | SPI clock request and OK/error response lengths | Request and OK are 14 message bytes; error is 10 message bytes |
-| SP-006 | Ceiling reaches `max_hz` but OK returns a lower rate | Reject the response; test intermediate optimality separately against controller rates |
+| SP-006 | A valid SPI INFO advertises `max_hz`, and controller-rate discovery has established that the adapter supports `max_hz`; the clock ceiling reaches `max_hz`, but OK returns a lower rate | Reject the response because the adapter must select the highest supported rate at or below the ceiling. Test intermediate optimality separately against controller rates |
 | SP-007 | SPI reset request and response lengths | Request and response are exactly 10 message bytes |
 | SP-008 | SPI execution fault with reliable receive prefix | Return the prefix as exactly `read_count`; report `write_count` only for confirmed write bytes |
 | SP-009 | SPI write progress is unknown | Use `0xffff` only for an active write with unknown confirmed progress |
@@ -495,8 +504,8 @@ preparation deadline or failed to deliver a ready frame.
 | --- | --- | --- |
 | RC-001 | `counter_resets < 0xffffffff` and reset establishes the safe state and verifies the clock | Publish the incremented `counter_resets` and state 0, or state 3 if no clock command has succeeded in this session; then return `OK` |
 | RC-002 | Successful reset completes and INFO has a changed `session_id` | Do not rely on the reset result for the new session; stop all channels, mark unresolved work unknown and restart discovery |
-| RC-004 | Reset cannot restore or verify the clock | Publish state 1 and return `BUS_ERROR` if cleanup is safe |
-| RC-005 | Clock or reset execution starts and then fails | Increment `counter_controls` and `counter_faults`, whether or not the response is delivered |
+| RC-004 | Reset execution cannot restore or verify the clock, but the adapter establishes the protocol's required safe state | Publish state 1 and return `BUS_ERROR` with zero counts. If safe state cannot be established, return `INTERNAL` instead |
+| RC-005 | Clock or reset enters execution and prepares a response with status `0x13`, `0x14` or `0x15` | Increment `counter_controls` when execution begins and `counter_faults` when the fault response is prepared, whether or not USB delivers that response |
 | RC-006 | Host has an I²C or SPI operation with unknown completion | Do not replay. After a transport failure, send nothing on the channel until a new session; after a valid `INTERNAL`, a channel reset can be sent |
 | RC-007 | Reset after `counter_resets` reaches `0xffffffff` | A successful reset leaves the counter saturated |
 | RC-008 | Inhibited channel receives a reset that cannot be attempted safely | Return `CONTROLLER_INHIBITED` without executing the reset; the channel remains inhibited |
@@ -541,3 +550,5 @@ preparation deadline or failed to deliver a ready frame.
 | RC-060 | A reboot write has uncertain acceptance and an independent USB reset starts a new session | Do not replay the write automatically. A new reboot requires rediscovery, exclusive ownership, policy authorization, stopped channel Output and confirmation that no earlier reboot write can arrive |
 | RC-061 | A valid System Reset data stage completes, but its USB status stage has not completed | The reboot is not accepted yet. Bus work and the session continue, and the adapter does not detach |
 | RC-062 | Accepted System Reset status stage completes while a stuck bus prevents cleanup from finishing | Detach, restart and reattach without waiting for the bus |
+| RC-063 | A channel reset passes validation and begins execution while recovery is in progress | Publish state 2 before attempting recovery; keep it until the final state is ready |
+| RC-064 | A channel reset is rejected before execution | Leave the previous INFO state unchanged; never publish state 2 |

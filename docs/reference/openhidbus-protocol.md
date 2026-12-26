@@ -71,11 +71,11 @@ OHBP state.
 The adapter handles each channel's Output reports in the order they arrive. It
 MUST NOT halt an endpoint because of what a report contains or how long it is.
 
-During an active session, while USB is operational and unsuspended, and while
-the adapter is running without a transport failure on the waiting channel, it
-MUST send no more than one Input frame from each other channel before sending
-a ready frame on the waiting channel. If the host keeps reading under these
-conditions, the adapter MUST eventually send every ready frame.
+During an active session, while USB is operational and unsuspended, no System
+Reset has been accepted, and the waiting channel has no transport failure, the
+adapter MUST send no more than one Input frame from each other channel before
+sending a ready frame on the waiting channel. If the host keeps reading under
+these conditions, the adapter MUST eventually send every ready frame.
 
 ### Report IDs
 
@@ -171,7 +171,7 @@ A frame is invalid if:
 
 - the report is not 64 bytes, or its ID is not an advertised data report;
 - a reserved flag is set;
-- `fragment_length` is 0 or above 60, or below 60 without END;
+- `fragment_length` is 0 or greater than 60, or below 60 without END;
 - START comes with a nonzero index, or index 0 comes without START;
 - it continues a message that was never started, or skips or repeats an index; or
 - the message would grow past `max_message_size`, or reach it without END.
@@ -483,6 +483,11 @@ traffic.
 
 Other values are reserved.
 
+After a transport failure on a channel, that channel remains at state 1 and
+accepts no Output until a new USB session. The host MUST NOT try to recover that
+channel with a channel-reset command; the state-1 reset entry in the table
+applies only when the stream remains synchronized.
+
 The adapter updates INFO before it sends the response:
 
 | Response | New state |
@@ -760,6 +765,14 @@ If a read fails early, its last received byte may already have been ACKed.
 `OK` means every address and written byte was ACKed, all data arrived and STOP
 completed.
 
+These checks add to the [general validation order](#checking-a-request):
+
+| Problem | Status |
+| --- | --- |
+| Seven-bit target outside `0x08` to `0x77` | `INVALID` |
+| Ten-bit target, write-read or address probe needs a feature the adapter did not advertise | `UNSUPPORTED` |
+| `write_count` above `max_write`, or `read_count` above `max_read` | `LIMIT` |
+
 #### Target address
 
 | `target` bits | Meaning |
@@ -788,7 +801,7 @@ These add to the [general count rules](#counts-in-a-transfer-response):
 | --- | --- | --- |
 | `BUS_BUSY` | 0 | 0 |
 | `ADDRESS_NACK` | 0, or the full count if a write-read's read address was NACKed | 0 |
-| `DATA_NACK` (writes only) | Less than requested, or `0xffff` | 0 |
+| `DATA_NACK` (write or write-read) | Less than requested, or `0xffff` | 0 |
 | Other `0x10` to `0x15` | Bytes ACKed, or `0xffff` | Bytes received |
 
 In a write-read, any returned data means the whole write completed.

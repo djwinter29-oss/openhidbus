@@ -33,11 +33,13 @@ cleanup or an operation deadline. A bounded, non-waiting critical section may
 copy a snapshot or mark queued state. Otherwise copy or enqueue bounded work
 so the callback does not depend on bus progress.
 
-For System Reset, validate the data stage, mark a reboot as pending and return
-from the callback. The reboot is accepted only when the status stage completes,
-so start bus teardown and the reboot from that callback. If the status stage
-does not complete, for example because a new SETUP packet or a USB reset arrives
-first, clear the pending reboot.
+For System Reset, validate the data stage. Stall an invalid action, a nonzero
+reserved byte, a wrong-length transfer or any further write after acceptance.
+For a valid write, mark a reboot as pending and return from the callback. The
+reboot is accepted only when the status stage completes, so start bus teardown
+and the reboot from that callback. If the status stage does not complete, for
+example because a new SETUP packet or a USB reset arrives first, clear the
+pending reboot.
 
 **Receiving.** Process Output reports in the order in which USB delivers them.
 Before advertising INFO, reserve an assembly buffer large enough for the
@@ -92,6 +94,12 @@ state. A prepared complete message, final channel state and counter snapshot
 are locally retained as one immutable response. USB-frame commitment and
 delivery remain separate; they can still fail after preparation.
 
+Associate each prepared response with the final INFO generation produced by its
+command. Do not let a later command overwrite that generation with a newer
+state, clock or counter result until the current response's final frame has
+been committed. An INFO snapshot and the response it accompanies must describe
+the same completed operation.
+
 Record each confirmed counter event in request-local or generation-tagged
 state. Apply the resulting state, clock and counters as one atomic INFO commit
 before publishing the response. Keep reads on the prior complete snapshot until
@@ -101,6 +109,10 @@ An INFO read and a snapshot commit may run concurrently, but a reader must
 never observe mixed generations. Counter publication must fit the bounded
 response-preparation portion of `operation_ms`; otherwise advertise a larger
 `operation_ms` or reduce the work performed before the commit.
+
+For a channel reset, publish state 2 when reset execution begins. Do not publish
+state 2 if the request is rejected before execution. Before making the reset
+response available, publish its final state: 0, 1 or 3.
 
 ## I²C acquisition and stretching
 
@@ -125,10 +137,6 @@ This setup sequence applies to I²C transfers and SPI exchanges on a ready
 channel. For clock and reset commands, follow their own
 [state transitions](openhidbus-protocol.md#channel-states).
 
-For a channel reset, publish state 2 when reset execution begins. Do not publish
-state 2 if the request is rejected before execution. Before making the reset
-response available, publish its final state: 0, 1 or 3.
-
 After acquiring a shared controller:
 
 1. check again that the channel is not inhibited;
@@ -145,10 +153,14 @@ If setup fails, nothing has happened on the bus:
 | Committed clock or routing not confirmed | `BUS_ERROR` | 1 |
 | Controller cannot be made safe | `INTERNAL` | 1 |
 
-Counts are zero in every case. Inhibition here is a conservative choice; when
-cleanup is safe and shared hardware is not unsafe, the protocol also permits
-leaving the channel ready if the clock or routing cannot be confirmed. Any later
-bus work must still use the committed clock and correct routing.
+Counts are zero in every case. This implementation strategy inhibits the channel
+whenever the committed clock or routing cannot be confirmed, even where the
+protocol would permit state 0 after safe cleanup. If the shared hardware itself
+becomes unsafe, inhibit every channel that depends on it, not only the channel
+whose setup failed. Waiting requests on those channels receive
+`CONTROLLER_INHIBITED`. If an implementation chooses state 0 after safe
+cleanup, it must still establish and confirm the committed clock and correct
+routing before later bus work.
 
 ## Stopping safely
 
@@ -180,9 +192,12 @@ adapter cannot establish the safe state required by the protocol, report
 
 Increasing it at session start, rather than when a reboot is requested, handles
 USB resets, reboots and watchdog restarts in the same way. Check that the memory
-keeps its contents through every reset cause that the adapter supports. If it
-does not, use other storage. Counting up is safer than switching between two
-values, because one USB reset can be followed by more than one new session.
+keeps its contents through every reset cause that the adapter supports. If any
+reset cause can erase the counter while power remains present, ordinary RAM
+alone cannot guarantee the required `session_id` transition. Use storage that
+survives every such reset path, including watchdog and other MCU reset paths.
+Counting up is safer than switching between two values, because one USB reset
+can be followed by more than one new session.
 
 **Ending a session.** Stop active work. Fence the USB endpoints and DMA before
 publishing the next session: cancel or invalidate pending OUT and IN work,
