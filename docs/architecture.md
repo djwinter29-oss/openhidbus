@@ -1,8 +1,10 @@
 # OpenHIDBus architecture
 
-Design proposal, not an implementation inventory. The
-[OHBP draft](../spec/OHBP-0.1.md) owns all field definitions, validation
+Design overview, not an implementation inventory. The
+[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
+The current profile covers I²C and SPI; additional interface families require
+an explicit protocol revision.
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
 
@@ -16,6 +18,31 @@ The host has two user-facing layers:
 2. **CLI tools** provide familiar, scriptable operations inspired by
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
+
+Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
+read-only Device Identity Feature report; I²C channel `i` uses Feature
+report `0x20 + 2i` and data report `0x21 + 2i`, and SPI channel `i` uses
+`0x40 + 2i` and `0x41 + 2i` (see the
+[allocation table](reference/openhidbus-protocol.md#report-ids)).
+Each channel has independent request state; sessions for independent
+controllers can execute bus operations concurrently. The diagram shows one
+channel's data path.
+Requests and responses use the same data report ID. Adapter identity,
+firmware and channel counts are in the Device Identity report. Each I²C
+and SPI channel exposes capabilities and a coherent snapshot of its clock,
+state, session and counters through a read-only INFO Feature report. Clock
+and channel-reset operations are commands on that channel's data report. They
+therefore follow the same stream ordering as transfers and exchanges.
+
+Trade-offs of the single interface: the report ID alone names a channel, so
+there is no interface-to-channel mapping to resolve, and an adapter needs
+only two interrupt endpoints for up to 16 channels per family. Each channel
+advertises its own message limits, while every report remains 64 bytes. All
+channels share one endpoint pair, so the device must keep the OUT endpoint
+serviceable while any channel is busy and discards Output reports for a busy
+channel rather than backpressuring them.
+An exclusive OS open claims the whole adapter; per-channel ownership between
+processes needs one owner or broker that demultiplexes Input reports.
 
 The first reference CLI will be Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
@@ -32,31 +59,50 @@ status and partial counts even when mapping to a narrower language API.
 
 ## Example lifetime
 
-For a register read the host obtains ownership, confirms identity and
-checks combined support, speed and both byte limits. The session assigns
-one ID. The device stages the complete request within its advertised
-capacity, validates it, and invokes **one** combined controller method.
-Only that method owns START through STOP. A read result is buffered before
-fragmentation. A timeout waiting for the result is not permission to
-reissue the command: even a read can consume a FIFO entry.
+For a register read the host obtains ownership, confirms identity, establishes
+a clean session and channel, sets the clock, and checks combined support and
+both byte limits. The host may split a request over several Output reports.
+The device reassembles it, validates it and then performs **one** combined
+controller transaction. Only that transaction owns START through STOP. The
+response can also span several Input reports. A timeout does not prove what
+happened and is not permission to reissue the command: even a read can have
+consumed a peripheral FIFO entry.
 
 ## Design choices and costs
 
 | Choice | Trade-off |
 | --- | --- |
-| Inline configuration | A few repeated bytes instead of stale state or races between configure and transfer calls |
-| Discrete nominal speeds by index | Extra discovery traffic instead of ambiguous rounding; rediscover after reset |
-| One request at a time | Less throughput than pipelining, but bounded buffers, straightforward ownership and ordering |
+| Channel configuration | One clock per channel, set by a channel-data command, avoids redundant clock changes; alternating target speeds adds a request/response round trip. SPI keeps mode, bit order and select inline but its clock is a channel ceiling |
+| One HID interface, one report ID per channel | Two interrupt endpoints for up to 16 channels per family and no interface mapping; channels advertise separate message limits but share 64-byte reports and endpoints, a busy channel's Output is discarded, and OS exclusive open cannot isolate one channel |
+| One read-only INFO Feature report per channel | Fixed-size discovery bounds storage and publishes capabilities, clock, state, session and counters. Clock and reset commands use the channel data stream |
+| One request per channel | Bounded per-controller state and straightforward ordering, while independent controllers remain concurrent |
 | Store before dispatch | Costs RAM proportional to advertised limits; streaming would tie bus timing to host scheduling |
 | Numbered, descriptor-sized reports | Framing overhead in exchange for explicit direction and no assumption about API buffer sizes |
 | Last-ID rejection | Tiny state, not exactly-once delivery; lost outcomes still require application judgement |
+
+Every report is 64 bytes. A channel-data report uses four bytes for its frame
+header, leaving at most 60 message bytes per report. Each message has a
+10-byte common header. Therefore, a one-frame I²C request carries up to 50
+message-data bytes, while a one-frame SPI request carries up to 49 write-data
+bytes because it also carries `fill`. Larger messages are fragmented and
+reassembled before dispatch. This adds framing work while avoiding a dependency
+on larger transport-specific report sizes. A channel reset is a normal
+10-byte channel-data command. The host cannot use that reset as a transport
+flush or fence: a transport failure requires a new USB session.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space
 before publishing capabilities. Reject oversize input early. A driver that
 cannot preserve repeated START must not advertise combined transfers.
-If keeping USB responsive requires deferred work, queue a single validated
-operation outside the USB callback and enforce the execution deadline there.
+Defer at most one validated operation per channel outside USB callbacks.
+Service channels independently and budget cleanup within each deadline.
+After an uncertain exchange, do not treat reopening a handle as proof of
+recovery. A synchronized state-1 channel can use a
+[channel reset](reference/openhidbus-protocol.md#channel-reset). A transport
+failure instead requires a new USB session and exclusion of old traffic.
+Some failures cannot be recovered from the host at all; the
+[host recovery guidance](reference/openhidbus-host.md#recovery) says when to
+stop and report.
 
 ## Portability boundaries
 

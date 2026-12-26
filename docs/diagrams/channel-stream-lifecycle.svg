@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="850"
+     viewBox="0 0 1000 850" role="img" aria-labelledby="title description">
+  <title id="title">Channel stream lifecycle</title>
+  <desc id="description">For uninterrupted processing of a complete request, the adapter checks the header and sequence. If the header is incomplete or the sequence is zero, it discards the request without a response. Otherwise, it validates the request. A rejected request receives an error response; an accepted command is executed and a response is sent. The host checks the response. If it is valid, the host may send the next request; if it is missing or invalid, the host stops and the outcome may be unknown. Ordering and transport failures are described in the accompanying text.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#627b94"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 26px; font-weight: 700; }
+    .subtitle { font-size: 16px; fill: #52677b; }
+    .heading { font-size: 18px; font-weight: 700; }
+    .detail { font-size: 15px; fill: #52677b; }
+    .badge { font-size: 14px; font-weight: 700; text-anchor: middle; fill: #285e92; }
+    .actor { font-size: 12px; font-weight: 700; letter-spacing: 1px; fill: #52677b; }
+    .branch { font-size: 13px; font-weight: 600; fill: #52677b; }
+    .connector { fill: none; stroke: #8299ae; stroke-width: 2; }
+    .arrow { fill: none; stroke: #8299ae; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+
+  <rect width="1000" height="850" rx="18" fill="#f3f6fa"/>
+  <text x="40" y="46" class="title">Channel stream lifecycle</text>
+  <text x="40" y="73" class="subtitle">What happens after a complete request arrives</text>
+
+  <path d="M308 200V250" class="arrow"/>
+  <path d="M308 326V376" class="arrow"/>
+  <path d="M308 452V500" class="arrow"/>
+  <path d="M308 576V626" class="arrow"/>
+  <path d="M308 702V758" class="arrow"/>
+  <path d="M560 162H650" class="arrow"/>
+  <path d="M560 288H650" class="arrow"/>
+  <path d="M560 664H650" class="arrow"/>
+  <path d="M797 326V480H308" class="connector"/>
+
+  <rect x="56" y="124" width="504" height="76" rx="12" fill="#fff" stroke="#cfdae5"/>
+  <circle cx="92" cy="162" r="20" fill="#e2efff"/>
+  <text x="92" y="167" class="badge">1</text>
+  <text x="126" y="154" class="heading">Check the header</text>
+  <text x="126" y="178" class="detail">Complete header and nonzero seq?</text>
+  <text x="475" y="149" class="actor">ADAPTER</text>
+  <text x="320" y="230" class="branch">Yes</text>
+
+  <rect x="650" y="124" width="294" height="76" rx="12" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="670" y="154" class="heading">No: discard request</text>
+  <text x="670" y="178" class="detail">No response or execution</text>
+
+  <rect x="56" y="250" width="504" height="76" rx="12" fill="#fff" stroke="#cfdae5"/>
+  <circle cx="92" cy="288" r="20" fill="#e2efff"/>
+  <text x="92" y="293" class="badge">2</text>
+  <text x="126" y="280" class="heading">Validate the request</text>
+  <text x="126" y="304" class="detail">Apply the validation checks in order</text>
+  <text x="475" y="275" class="actor">ADAPTER</text>
+  <text x="320" y="356" class="branch">Accepted</text>
+
+  <rect x="650" y="250" width="294" height="76" rx="12" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="670" y="280" class="heading">Rejected</text>
+  <text x="670" y="304" class="detail">Prepare an error response</text>
+
+  <rect x="56" y="376" width="504" height="76" rx="12" fill="#fff" stroke="#cfdae5"/>
+  <circle cx="92" cy="414" r="20" fill="#e2efff"/>
+  <text x="92" y="419" class="badge">3</text>
+  <text x="126" y="406" class="heading">Execute the command</text>
+  <text x="126" y="430" class="detail">Perform the requested operation</text>
+  <text x="475" y="401" class="actor">ADAPTER</text>
+
+  <rect x="56" y="500" width="504" height="76" rx="12" fill="#e7f2ff" stroke="#bfd3eb"/>
+  <circle cx="92" cy="538" r="20" fill="#d2e7ff"/>
+  <text x="92" y="543" class="badge">4</text>
+  <text x="126" y="530" class="heading">Prepare the response</text>
+  <text x="126" y="554" class="detail">Echo request fields and report the result</text>
+  <text x="475" y="525" class="actor">ADAPTER</text>
+
+  <rect x="56" y="626" width="504" height="76" rx="12" fill="#fff" stroke="#cfdae5"/>
+  <circle cx="92" cy="664" r="20" fill="#d8f2e9"/>
+  <text x="92" y="669" class="badge">5</text>
+  <text x="126" y="656" class="heading">Check the response</text>
+  <text x="126" y="680" class="detail">Match and validate the complete response</text>
+  <text x="510" y="651" class="actor">HOST</text>
+  <text x="320" y="735" class="branch">Valid</text>
+
+  <rect x="650" y="626" width="294" height="76" rx="12" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="670" y="656" class="heading">Missing or invalid</text>
+  <text x="670" y="680" class="detail">Stop; outcome may be unknown</text>
+
+  <rect x="56" y="758" width="504" height="56" rx="12" fill="#e4f6ee" stroke="#bce2d2"/>
+  <text x="126" y="792" class="heading">Host may send the next request</text>
+</svg>

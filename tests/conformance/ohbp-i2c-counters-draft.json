@@ -1,0 +1,75 @@
+{
+  "profile": "unassigned I2C INFO byte-counter proposal",
+  "info_cases": [
+    {
+      "name": "little-endian-counters",
+      "report": "20020001200020004000a08601000000e80301000000020000000403020108070605030000000400000000000000000000000000000000000000000000000000",
+      "expected": {
+        "counter_resets": 1,
+        "counter_transactions": 2,
+        "counter_tx_bytes": 16909060,
+        "counter_rx_bytes": 84281096,
+        "counter_faults": 3,
+        "counter_discards": 4
+      }
+    }
+  ],
+  "counter_cases": [
+    {
+      "name": "confirmed-payload-and-final-nack",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["address_ack", "write_ack", "write_ack", "write_nack", "read_ack", "read_nack", "read_incomplete"],
+      "after": {"tx": 7, "rx": 9},
+      "valid": true
+    },
+    {
+      "name": "best-effort-may-miss-confirmed-bytes",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["write_ack", "write_ack", "read_ack", "read_nack"],
+      "after": {"tx": 6, "rx": 8},
+      "valid": true
+    },
+    {
+      "name": "unknown-progress-must-not-be-counted",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["write_ack", "unknown_progress"],
+      "after": {"tx": 7, "rx": 7},
+      "valid": false
+    },
+    {
+      "name": "address-write-nack-and-incomplete-read-are-not-payload",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["address_ack", "write_nack", "read_incomplete"],
+      "after": {"tx": 6, "rx": 8},
+      "valid": false
+    },
+    {
+      "name": "superseded-confirmed-progress",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["write_ack", "read_nack", "superseded"],
+      "after": {"tx": 6, "rx": 8},
+      "valid": true
+    },
+    {
+      "name": "wrapping-u32",
+      "before": {"tx": 4294967295, "rx": 4294967295},
+      "events": ["write_ack", "read_nack"],
+      "after": {"tx": 0, "rx": 0},
+      "valid": true
+    },
+    {
+      "name": "channel-reset-preserves-counts",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["channel_reset"],
+      "after": {"tx": 5, "rx": 7},
+      "valid": true
+    },
+    {
+      "name": "channel-reset-does-not-clear-counts",
+      "before": {"tx": 5, "rx": 7},
+      "events": ["channel_reset"],
+      "after": {"tx": 0, "rx": 0},
+      "valid": false
+    }
+  ]
+}

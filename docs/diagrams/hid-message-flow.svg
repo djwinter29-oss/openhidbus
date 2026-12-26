@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240"
+     viewBox="0 0 900 240" role="img" aria-labelledby="title description">
+  <title id="title">HID message framing</title>
+  <desc id="description">A sender's channel stream protocol supplies a complete message, which is split into HID frames. The receiver validates and buffers the frames before delivering the complete message to its channel stream protocol, which need not handle HID framing. Output reports travel from host to adapter; Input reports travel from adapter to host.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 17px; font-weight: 700; text-anchor: middle; }
+    .body { font-size: 15px; text-anchor: middle; }
+    .arrow { fill: none; stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="900" height="240" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="37" class="title">HID message framing</text>
+  <text x="30" y="61" class="subtitle">One message on one channel</text>
+
+  <rect x="30" y="85" width="180" height="86" rx="9" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="120" y="111" class="heading">Sender</text>
+  <text x="120" y="135" class="body">Stream protocol</text>
+  <text x="120" y="154" class="body">provides a message</text>
+
+  <rect x="250" y="85" width="180" height="86" rx="9" fill="#fff" stroke="#d7e1ea"/>
+  <text x="340" y="111" class="heading">HID frames</text>
+  <text x="340" y="135" class="body">START to END</text>
+  <text x="340" y="154" class="body">Output or Input</text>
+
+  <rect x="470" y="85" width="180" height="86" rx="9" fill="#fff" stroke="#d7e1ea"/>
+  <text x="560" y="111" class="heading">Reassembly</text>
+  <text x="560" y="135" class="body">Validate and buffer</text>
+  <text x="560" y="154" class="body">until complete</text>
+
+  <rect x="690" y="85" width="180" height="86" rx="9" fill="#eaf8f3" stroke="#bce2d2"/>
+  <text x="780" y="111" class="heading">Receiver</text>
+  <text x="780" y="135" class="body">Deliver complete</text>
+  <text x="780" y="154" class="body">message to protocol</text>
+
+  <path d="M210 128H247" class="arrow"/>
+  <path d="M430 128H467" class="arrow"/>
+  <path d="M650 128H687" class="arrow"/>
+  <text x="450" y="210" class="body">Output: host to adapter  |  Input: adapter to host</text>
+</svg>
