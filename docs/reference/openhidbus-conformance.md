@@ -82,6 +82,16 @@ The suite is ready for approval when every case has all of these fields, every
 requirement is covered or has a reviewed reason why it cannot be tested, and
 someone other than the author has checked the expected bytes.
 
+### Current readiness
+
+This Markdown file is a scenario inventory, not an executable baseline. The
+current scenarios do not yet have instantiated profile assignments, finite
+observation windows, machine-readable stimuli or independently reviewed
+expected bytes. A future executable baseline MUST record those fields for every
+scenario and MUST report the number of cases that are complete for each
+profile. Until that baseline exists and is approved, every executable
+conformance metric is zero and no implementation can make a v1 profile claim.
+
 ## Recording a run
 
 A run record contains:
@@ -126,13 +136,10 @@ appear in more than one row.
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
 | [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, RC-042, SP-001, SP-002 |
-| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, LC-026, LC-027, LC-033, LC-059, LC-073, US-011, I2-002, RC-001, RC-005, RC-007, RC-009 |
+| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080, LC-081, US-011, I2-002, I2-030, I2-031, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
-| [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016 |
-
-Known gap: no scenario checks that `counter_tx_bytes`, `counter_rx_bytes` and
-`counter_discards` have the right values after ordinary traffic.
+| [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
 
 ## Report and message examples
 
@@ -269,6 +276,7 @@ preparation deadline or failed to deliver a ready frame.
 | TR-046 | A backend returns neither a canonical 64-byte buffer nor 63 bytes plus a separate ID | Reject the report before framing or correlation |
 | TR-047 | A host backend closes the handle or reports confirmed disconnect while requests are outstanding | Treat every dependent request as completion unknown, stop use of the old handle and recover through a new session |
 | TR-048 | The backend reports an Input queue overflow while responses on channels A and B may be outstanding | Treat both channels as transport failures and require a new session before reuse |
+| TR-049 | A valid START creates a partial message, then a continuation with an invalid fragment index arrives | Discard the offending frame and partial message; increment `counter_discards` by two, once for the frame and once for the partial message |
 
 ### Request lifecycle
 
@@ -343,6 +351,8 @@ preparation deadline or failed to deliver a ready frame.
 | LC-073 | INFO read overlaps a wrapping counter commit from `0xffffffff` to zero, except for the saturating reset counter | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation |
 | LC-076 | A new process takes over a cleanly verified session without the previous `seq`; its first request receives `DUPLICATE` | The request did not run. Advance to another value after accounting for the earlier sequence, then recover normally |
 | LC-077 | A backend read call times out while the reader still has outstanding requests and Input could arrive later | Keep the requests outstanding and continue bounded reads; the call timeout alone does not release channel state |
+| LC-080 | An I²C transfer uses distinctive payload bytes and a distinctive device address | Every counter value is exactly the protocol-defined count or event for that transfer. No counter mirrors or encodes the payload or device address |
+| LC-081 | An SPI exchange uses distinctive payload bytes, chip-select number, mode, bit order, active level and duplex setting | Every counter value is exactly the protocol-defined count or event for that exchange. No counter mirrors or encodes the payload or target settings |
 
 ### Discovery and INFO
 
@@ -353,7 +363,7 @@ preparation deadline or failed to deliver a ready frame.
 | DI-003 | INFO fails any check in its bus's validation list | Exclude that channel; other channels remain usable |
 | DI-004 | Device Identity signature or version is unsupported | Reject discovery and do not read or use channel INFO |
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
-| DI-006 | Identity firmware name or serial number differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
+| DI-006 | `mcu_name`, `board_name`, firmware version or USB serial differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
 | DI-007 | Adapter reports `OHB1` version `0x02` with an otherwise valid descriptor | Reject the unsupported protocol version |
 | DI-009 | Device Identity has a malformed `mcu_name` or `board_name` | Treat that name as unavailable without exposing raw bytes; do not reject an otherwise valid Identity report |
 | DI-010 | First INFO read of a channel in a new session, before any command | State is 3, or 1 if the channel is not safe to use; counters are zero |
@@ -395,6 +405,9 @@ preparation deadline or failed to deliver a ready frame.
 | I2-027 | A valid read, or supported write-read, runs within advertised limits with no contention, target-induced delay, target-generated NACK, fault or USB suspend | Complete before the cutoff; the adapter's NACK of the final read byte does not exclude the transfer from the cutoff guarantee |
 | I2-028 | With `stretch_ms = 10` and ample time before cutoff, the adapter drives SCL low for 5 ms, then the target stretches for 7 ms. SCL goes high before another 7 ms stretch | Allow both stretches. Exclude the adapter's own low time and measure each stretch separately |
 | I2-029 | Before the initial START, SCL stays low for 30 ms until cutoff with `stretch_ms = 10`. Cleanup is safe | Wait past 10 ms without sending START. At cutoff return `BUS_BUSY` with zero counts, not `BUS_TIMEOUT` |
+| I2-030 | A successful I²C write confirms three data bytes after the address | `counter_tx_bytes` increases by three; address and R/W bytes are excluded |
+| I2-031 | A successful I²C read returns four bytes | `counter_rx_bytes` increases by four; address and NACK activity are excluded |
+| I2-032 | A valid I²C clock request asks for exactly 1,000,000 Hz, and the adapter advertises that it can produce and complete transfers at that rate | Accept the request when all other clock checks pass, and return 1,000,000 Hz in the OK response |
 
 ### SPI
 
@@ -407,7 +420,7 @@ preparation deadline or failed to deliver a ready frame.
 | SP-005 | SPI clock request and OK/error response lengths | Request and OK are 14 message bytes; error is 10 message bytes |
 | SP-006 | Ceiling reaches `max_hz` but OK returns a lower rate | Reject the response; test intermediate optimality separately against controller rates |
 | SP-007 | SPI reset request and response lengths | Request and response are exactly 10 message bytes |
-| SP-008 | SPI execution fault with reliable receive prefix | Return the prefix as exactly `read_count` and `write_count` only for confirmed clocks |
+| SP-008 | SPI execution fault with reliable receive prefix | Return the prefix as exactly `read_count`; report `write_count` only for confirmed write bytes |
 | SP-009 | SPI write progress is unknown | Use `0xffff` only for an active write with unknown confirmed progress |
 | SP-010 | SPI exchange returns when `read_count < write_count` in full duplex | Retain only requested reliable receive positions; discard later receive samples |
 | SP-011 | SPI direction count or `max_exchange` is exceeded | Reject before select assertion with `LIMIT` |
@@ -431,6 +444,8 @@ preparation deadline or failed to deliver a ready frame.
 | SP-029 | A supported one-byte SPI exchange uses `min_hz = 1000`, `operation_ms = 100` and a cutoff 4 ms after END; no contention, delay or failure occurs | Reject the adapter's timing configuration as nonconformant: clocking one byte alone requires 8 ms before cleanup and response preparation |
 | SP-030 | Abort mid-cycle with CPOL 0, SCK high and select active | Stop clocking and release select before SCK falls to idle. No further edge occurs while selected |
 | SP-031 | Abort mid-cycle with CPOL 1, SCK low and select active | Stop clocking and release select before SCK rises to idle. No further edge occurs while selected |
+| SP-032 | A successful SPI read-only exchange clocks four `fill` bytes | `counter_tx_bytes` does not change; `counter_rx_bytes` increases by four |
+| SP-033 | A successful full-duplex SPI exchange writes four bytes and requests two receive bytes | `counter_tx_bytes` increases by four. `counter_rx_bytes` increases by two, excluding the two received samples the exchange throws away |
 
 ### USB sessions and ownership
 

@@ -110,8 +110,10 @@ without generating START if cleanup is safe, or `INTERNAL` otherwise. Do not
 try to free a stuck bus by clocking it; that can alter target state.
 
 This wait is part of [execution](openhidbus-protocol.md#requests-and-responses).
-If USB suspends during it, either keep waiting, with the time still counting
-toward `operation_ms`, or stop and return `BUS_BUSY` once cleanup is safe.
+If USB suspends during it, either keep waiting or stop and return `BUS_BUSY`
+once cleanup is safe. Continuing across suspend gives the request no extra
+time. If acquisition reaches the internal cutoff, stop it and return
+`BUS_BUSY`; the response must still be ready within `operation_ms`.
 
 Reset the stretch timer each time SCL goes high. Keep the operation deadline
 running across stretches so the cutoff can still end the transfer. See
@@ -122,6 +124,10 @@ running across stretches so the cutoff can still end the transfer. See
 This setup sequence applies to I²C transfers and SPI exchanges on a ready
 channel. For clock and reset commands, follow their own
 [state transitions](openhidbus-protocol.md#channel-states).
+
+For a channel reset, publish state 2 when reset execution begins. Do not publish
+state 2 if the request is rejected before execution. Before making the reset
+response available, publish its final state: 0, 1 or 3.
 
 After acquiring a shared controller:
 

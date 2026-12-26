@@ -92,11 +92,12 @@ detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts.
 
-Clock values are nominal. Leave margin for the adapter's stated clock tolerance
-and for each target's electrical limits. For SPI, INFO does not list the
-available rates, so the host cannot check that a returned rate is the highest
-one possible. It can check that the rate is not above the request, is within
-`min_hz` to `max_hz`, and is `max_hz` when the request was at or above it.
+Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
+the board or deployment documents a tolerance, leave margin for it and for each
+target's electrical limits. For SPI, INFO does not list the available rates, so
+the host cannot check that a returned rate is the highest one possible. It can
+check that the rate is not above the request, is within `min_hz` to `max_hz`,
+and is `max_hz` when the request was at or above it.
 
 ## Sending requests
 
@@ -284,8 +285,10 @@ time. A new owner can continue in the current session only if:
 - the channels it uses have had no transport failure.
 
 It then checks each channel's state and clock. If its first request gets
-`DUPLICATE`, that request did not run, and a different `seq` avoids the clash.
-Options, simplest first:
+`DUPLICATE`, that request did not run. A different `seq` avoids only this
+correlation collision. Account for the earlier operation that may have
+produced the duplicate, preserve any unknown outcome and do not replay that
+operation automatically. Options, simplest first:
 
 | Method | Suits |
 | --- | --- |
@@ -355,7 +358,11 @@ Suggested policy:
 - After a manual power reset, ask the operator to confirm that power was
   removed. Enumeration alone does not show it. If the channel still fails, stop.
 - If the reboot write is not confirmed and no usable new session appears, try
-  one authorized host-driven USB reset before requesting manual power reset.
+  one authorized host-driven USB reset if the backend and operating system can
+  establish one. Not every user-mode host API can reset a USB device. If the
+  API cannot reset it, stop and require an authorized physical disconnect and
+  reconnect or power cycle. Do not issue another System Reset write while
+  acceptance of the earlier write remains uncertain.
 
 What the reboot write tells the host:
 
@@ -363,7 +370,7 @@ What the reboot write tells the host:
 | --- | --- |
 | Completes | The reboot was accepted; wait for a new session |
 | Stalls | This write was not accepted. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: the reboot was refused |
-| Times out or fails in another way | Wait for a new session without retrying. Apply the [System Reset rules](openhidbus-protocol.md#system-reset-report-0x02) to any new reboot request |
+| Times out or fails in another way | Wait for a new session without retrying. If none appears and the backend cannot force a new USB session, stop and require physical disconnect/reconnect or power cycling |
 
 Before using the returned device, establish that it is the intended adapter.
 The OHBP signature and protocol version establish compatibility, not identity.

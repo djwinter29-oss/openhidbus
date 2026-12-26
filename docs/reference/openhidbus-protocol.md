@@ -73,9 +73,9 @@ MUST NOT halt an endpoint because of what a report contains or how long it is.
 
 During an active session, while USB is operational and unsuspended, and while
 the adapter is running without a transport failure on the waiting channel, it
-may send at most one Input frame from each other channel before a ready frame
-on that channel. If the host keeps reading under these conditions, the adapter
-MUST eventually send every ready frame.
+MUST send no more than one Input frame from each other channel before sending
+a ready frame on the waiting channel. If the host keeps reading under these
+conditions, the adapter MUST eventually send every ready frame.
 
 ### Report IDs
 
@@ -310,19 +310,25 @@ receive only `DUPLICATE` or `UNKNOWN_COMMAND`, in [validation order](#checking-a
 | `0x14 BUS_ERROR` | Any other failure during execution | All |
 | `0x15 INTERNAL` | Safe state not established; outcome unknown | All |
 
-Other values are reserved. The number tells you how far the request got:
+Other values are reserved. Status identifies what happened without relying on
+the number alone:
 
-- **`0x01` to `0x0b`:** nothing happened on the bus. Execution never began,
-  except with `BUS_BUSY`, where the adapter was waiting for a free I²C bus.
-- **`0x10` to `0x15`:** execution began, but it may have failed during controller
-  setup, so the bus may or may not have been used.
+- `MALFORMED`, `UNKNOWN_COMMAND`, `UNSUPPORTED`, `INVALID`, `LIMIT`,
+  `DUPLICATE`, `RESOURCE_BUSY`, `CONTROLLER_INHIBITED` and `CLOCK_NOT_SET`
+  occur before execution.
+- `BUS_BUSY` occurs after execution begins during I²C bus acquisition, but
+  before START. No bus transaction begins.
+- `ADDRESS_NACK`, `DATA_NACK`, `ARBITRATION_LOST`, `BUS_TIMEOUT`, `BUS_ERROR`
+  and `INTERNAL` occur after execution begins. The failure may happen during
+  controller setup or later, so the bus may or may not have been used.
 
 **Safe state.** Statuses `0x10` to `0x14` guarantee that the request has stopped
 and cannot resume. They also guarantee that the adapter has released the bus:
 I²C lines are released, or the SPI clock has stopped and every chip select is
 inactive. If the adapter cannot guarantee this state, it MUST return
 `INTERNAL`. Otherwise, it reports the first failure. For example, a NACK
-followed by a failed STOP remains a NACK.
+followed by a failed STOP remains a NACK if the adapter subsequently
+establishes the required safe state.
 
 ### Sequence numbers
 
@@ -453,9 +459,8 @@ An exclusively owning host MAY use System Reset even if it has not excluded
 earlier channel traffic. The host's own policy determines whether the reset is
 authorized; OHBP provides no host authentication or authorization. Before
 resetting, the host MUST stop sending channel Output and ensure that no earlier
-System Reset write can still arrive. If acceptance is uncertain, follow the
-[System Reset rules](#system-reset-report-0x02). Outstanding requests keep
-their unknown outcomes.
+System Reset write can still arrive. Outstanding requests keep their unknown
+outcomes.
 After reboot, the host MUST exclude old traffic before using channels in the new
 session.
 
@@ -472,7 +477,7 @@ traffic.
 | State | Meaning | What it accepts |
 | ---: | --- | --- |
 | 0 | Ready | Everything |
-| 1 | Inhibited: not safe or not ready to use | Channel reset if safe to try and the stream is synchronized. A [transport failure](#transport-failures) requires a new USB session |
+| 1 | Inhibited: not safe or not ready to use | Channel reset, if safe to try |
 | 2 | A channel reset is running | Nothing |
 | 3 | Clock not set in this session, whatever `clock_hz` shows | Clock and channel reset |
 
@@ -539,6 +544,9 @@ already in progress.
 committed clock is active again. The I²C bus may still be busy. A reset
 preserves counters. If the adapter cannot safely reset an inhibited channel,
 it returns `CONTROLLER_INHIBITED`.
+
+When reset execution begins, the adapter publishes state 2 before attempting
+recovery. A rejection before execution leaves the previous state unchanged.
 
 Before the adapter sends the first frame of a reset response, INFO state MUST
 be the final state 0, 1 or 3 described for that response. It MUST NOT publish a
@@ -625,8 +633,8 @@ has finished.
 The host waits for the adapter for a finite time. If acceptance is uncertain,
 the host MUST NOT repeat the write in the same session or replay it
 automatically in a later session. A new reboot request requires authorization
-under the host's policy and exclusion of pending reboot writes, as described
-in [USB sessions](#usb-sessions).
+under the host's policy, exclusive ownership of the interface, stopped channel
+Output, and proof that no earlier System Reset write can still arrive.
 
 Before using the returning adapter, the host MUST confirm its identity.
 If the host cannot confirm it, the host stops.
@@ -649,8 +657,8 @@ cannot establish how a request ended.
 | Counter | What it counts |
 | --- | --- |
 | `counter_resets` | Successful channel resets. Stops at `0xffffffff` |
-| `counter_controls` | Clock and reset commands that started |
-| `counter_transactions` | I²C transfers that tried to send START, or SPI exchanges that started, including setup |
+| `counter_controls` | Clock and reset commands that entered execution |
+| `counter_transactions` | I²C transfers that sent START, or SPI exchanges that entered execution, including controller setup |
 | `counter_tx_bytes` | Data bytes confirmed written, without I²C address or SPI `fill` bytes |
 | `counter_rx_bytes` | Data bytes received, without bytes that SPI throws away |
 | `counter_faults` | Responses prepared with status `0x10` to `0x15`, even when USB fails to deliver them |
@@ -726,7 +734,7 @@ the time-limit rules.
 
 The host requests an exact rate. On success, the adapter returns that rate.
 
-- Zero or above 1,000,000 Hz is `INVALID`.
+- Zero or greater than 1,000,000 Hz is `INVALID`.
 - The adapter returns `UNSUPPORTED` for a rate it cannot produce, a rate that
   fails the check above, or a rate that cannot meet the
   [cutoff requirement](#time-limits).
