@@ -27,11 +27,11 @@ so that a read never mixes old and new values.
 **Receiving.** Process Output reports in the order in which USB delivers them.
 Keep one assembly buffer per channel of `max_message_size` bytes.
 
-**End of a response.** The host can send its next request as soon as it has the
-last response frame, which may be before firmware handles the
-transmit-complete interrupt. Clear the busy state no later than committing that
-frame to the IN endpoint, and keep the committed frame intact while accepting
-the next request.
+**End of a response.** The host can send its next request after it has received,
+reassembled and validated the complete response. This may be before firmware
+handles the transmit-complete interrupt. Clear the busy state no later than
+committing the final frame to the IN endpoint, and keep the committed frame
+intact while accepting the next request.
 
 **Sending.** Queue at most one frame per channel at a time. Serving ready
 channels in turn is a useful local scheduling policy, but v1 does not require

@@ -49,9 +49,8 @@ observable host or adapter behavior are also normative.
 
 **Status.** Protocol version 1 defines the released wire contract. Conformance
 is a separate claim for each implementation. The repository's existing
-conformance corpus targets an earlier 0.1-era design, and the draft
-[conformance plan](openhidbus-conformance.md) is not a v1
-test suite or evidence of v1 implementation conformance.
+conformance corpus and draft [conformance plan](openhidbus-conformance.md) do
+not provide a v1 test suite or evidence of v1 implementation conformance.
 
 ## USB HID binding
 
@@ -251,7 +250,7 @@ delivered and none of its frames can still reach the adapter.
 
 The adapter marks a channel busy when it has a complete request. The channel
 stays busy until the adapter commits the final response frame to the IN
-endpoint, drops the request, or ends the session. The adapter MUST clear the
+endpoint, drops the request, or the session ends. The adapter MUST clear the
 busy state when it commits that final frame, before the host can receive it.
 USB can deliver a committed frame without further firmware action. The adapter
 preserves response-frame order. While busy, it drops new Output reports for
@@ -371,8 +370,14 @@ timing requirement. It does not mean execution started and does not justify
 `BUS_TIMEOUT`.
 
 The host waits for a finite period. It MUST allow at least `operation_ms` plus
-USB delivery time before treating the response as missing. Exclude USB-suspended
-time from this wait.
+the USB delivery time it expects for its selected backend. OHBP sets no
+protocol-wide upper bound for USB delivery. If the host's deadline expires
+before a valid response arrives, the host treats the event as a
+[transport failure](#transport-failures), even though the adapter may still
+deliver the response later. Expiry alone does not show that the adapter
+violated `operation_ms` or its eventual-delivery requirement. The host chooses
+its deadline for its operating system and backend. Exclude USB-suspended time
+from this wait.
 
 ### Valid responses
 
@@ -539,7 +544,7 @@ Read-only Feature report:
 | Report offset | Size | Field | Description |
 | ---: | ---: | --- | --- |
 | 0 | 1 | Report ID | `0x01` |
-| 1 | 4 | `signature` | `4f 48 42 32` (`OHB2`) |
+| 1 | 4 | `signature` | `4f 48 42 31` (`OHB1`) |
 | 5 | 8 | `mcu_name` | Controller name |
 | 13 | 8 | `board_name` | Board name |
 | 21 | 1 | `protocol_version` | `0x01` |
@@ -550,12 +555,13 @@ Read-only Feature report:
 | 26 | 1 | `spi_count` | Number of SPI channels, 0 to 16 |
 | 27 | 37 | `reserved` | Zero |
 
-- `signature` identifies this layout, and `protocol_version` the protocol. Any
-  incompatible change gets a new version, so a higher number doesn't mean
-  compatible. The version is one unsigned byte: `0x00` is reserved, and
-  `0x01` identifies this release. Values `0x02..0xff` are reserved for future
-  assignments to individual wire profiles. There is no major/minor split or
-  version negotiation. Hosts MUST accept only versions they implement.
+- `signature` identifies this Device Identity layout, and `protocol_version`
+  identifies the wire protocol. Any incompatible change gets a new version,
+  so a higher number doesn't mean compatible. The version is one unsigned
+  byte: `0x00` is reserved, and `0x01` identifies this release. Values
+  `0x02..0xff` are reserved for future protocol versions. There is no
+  major/minor split or version negotiation. Hosts MUST accept only versions
+  they implement.
 - Names are printable ASCII (`0x20` to `0x7e`), padded with zeros. All zeros means
   no name, and the host treats a malformed name as no name.
 - Firmware version `0.0.0` means unknown. Names and firmware version don't

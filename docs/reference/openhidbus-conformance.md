@@ -1,10 +1,10 @@
 # Draft OHBP v1 conformance plan
 
 This document is an unapproved draft plan for v1 validation. Its scenarios
-have not been reconciled into an executable v1 vector corpus. The separate
-[`tests/conformance/` corpus](../../tests/conformance/README.md) represents an
-earlier 0.1-era design and does not establish v1 conformance. No v1 hardware
-results are recorded here. These scenarios are not normative; the
+have not been reconciled into an executable v1 vector corpus. The existing
+[`tests/conformance/` corpus](../../tests/conformance/README.md) does not
+establish v1 conformance. No v1 hardware results are recorded here. These
+scenarios are not normative; the
 [protocol reference](openhidbus-protocol.md) governs if they differ.
 
 They cover only behavior that the protocol defines. Implementation choices in
@@ -14,6 +14,10 @@ not reused, so the numbering has gaps.
 
 The released v1 contract is fixed by the protocol reference. Scenarios in
 this draft require review before they can become v1 conformance vectors.
+The protocol requires eventual response delivery under its stated conditions,
+but sets no finite delivery-time bound. Scenarios for host deadlines test
+backend-specific timeout handling; timeout alone does not establish an adapter
+delivery-deadline violation.
 
 ## Conformance evidence
 
@@ -150,7 +154,7 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | TR-026 | END delivery uncertain, no valid response by timeout | Treat as transport failure; discard partial Input and do not replay |
 | TR-032 | Failed Output submitted some frames, but provably not the END frame, and nothing remains queued | The request did not start; send a new request whose START replaces the partial message |
 | TR-035 | A send reports failure while its END may still be queued | Do not send a replacement START. Use a valid response if it arrives; otherwise treat it as a transport failure |
-| TR-036 | No valid response arrives by the host's finite deadline, which allows at least `operation_ms` plus USB delivery time | Treat it as a transport failure; do not replay |
+| TR-036 | No valid response arrives by the host's finite, backend-specific deadline, which allows at least `operation_ms` plus its expected USB delivery time | Treat it as a transport failure; do not replay. The timeout alone does not establish an adapter delivery-deadline violation |
 | TR-037 | A channel has stopped Input and Output after an adapter-side transport failure; the session remains active and the adapter is not rebooting | Valid INFO and other advertised Feature reads remain available |
 | TR-038 | A response is ready when System Reset is accepted or the session ends | Stop sending the old response; eventual delivery is not required |
 
@@ -228,8 +232,8 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | DI-004 | Device Identity signature or version is unsupported | Reject discovery and do not read or use channel INFO |
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
 | DI-006 | Identity firmware name or serial number differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
-| DI-007 | Adapter reports `OHB2` version `0x02` with an otherwise valid descriptor | Reject the unsupported protocol version |
-| DI-015 | Adapter reports `OHB2` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
+| DI-007 | Adapter reports `OHB1` version `0x02` with an otherwise valid descriptor | Reject the unsupported protocol version |
+| DI-015 | Adapter reports `OHB1` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
 | DI-009 | Device Identity has a malformed `mcu_name` or `board_name` | Treat that name as unavailable without exposing raw bytes; do not reject an otherwise valid Identity report |
 | DI-010 | First INFO read of a channel in a new session, before any command | State is 3, or 1 if the channel is not safe to use; counters are zero |
 | DI-012 | Descriptor, signature, version or Identity validation fails | Reject the interface; write nothing to it |
