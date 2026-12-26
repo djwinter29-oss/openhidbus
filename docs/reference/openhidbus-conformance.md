@@ -7,9 +7,10 @@ Scenario IDs remain stable, so removed cases leave gaps.
 
 The scenarios await review and approval before conversion to executable
 vectors. The existing [test corpus](../../tests/conformance/README.md) does
-not establish v1 conformance and is historical only; no sentence in that
-corpus defines the v1 wire or recovery behavior. No v1 hardware results are
-recorded here.
+not establish v1 conformance and is historical only. Its process guidance may
+be reused, but none of its cases, values or expected results may serve as a v1
+vector without independent review against this protocol. No v1 hardware
+results are recorded here.
 
 ## Conformance evidence
 
@@ -40,7 +41,7 @@ system that were tested. A claim about observing removal during System Reset
 MUST identify the operating system, host controller, any intervening hubs, and
 how USB-stack removal was observed.
 
-A conformance report SHOULD identify protocol version, repository revision,
+An approved conformance report MUST identify protocol version, repository revision,
 implementation and firmware revisions, board and controller, operating system,
 host backend, named cases, pass/fail counts and omitted combinations. Use
 independently authored implementations or a separately reviewed fake when
@@ -65,6 +66,22 @@ unrecorded outcome blocks the profile claim. A narrower report MUST state the
 exact completed subset and MUST NOT use “OHBP conformant” without a completed
 profile.
 
+The executable baseline MUST classify each case with one or more roles:
+`host`, `device`, or `combined`. Use these defaults, then record explicit
+exceptions in the case:
+
+| Family | Default role | Default profiles |
+| --- | --- | --- |
+| `TR` | Mixed; each case states `host` or `device` | Host/backend or device/firmware; both for combined delivery cases |
+| `LC` | Mixed | Host/backend and device/firmware for validation/correlation; one side where the assertion is side-specific |
+| `DI` | Host, with a device fixture supplying the report | Host/backend and wire-vector |
+| `I2`, `SP` | Device, with host response-validation counterparts where named | Device/firmware; integrated for bus traces |
+| `US` | Combined | Host/backend, device/firmware or integrated according to the stated event |
+| `RC` | Combined | Host/backend and device/firmware; integrated for reset and USB-path claims |
+
+The baseline is complete only after every case has an explicit `roles`,
+`profiles` and `required` assignment.
+
 ### Requirement traceability
 
 This is the normative ownership map for the scenario inventory. Before the
@@ -87,34 +104,102 @@ entry in the executable baseline.
 
 An executable conversion MUST preserve this traceability per case. A scenario
 may link to several requirements, and a requirement may need several cases.
+The approved traceability record MUST link each individual normative paragraph
+to at least one concrete scenario ID, or include a reviewed reason why no case
+applies. Wildcard ranges in the map above identify ownership for drafting;
+they do not satisfy requirement-level traceability by themselves.
+
+When the protocol is revised, the approval check MUST report:
+
+- changed or removed requirement anchors;
+- new anchors without scenarios;
+- scenarios whose inputs or expected results changed; and
+- obsolete scenarios retained only for historical reference.
 
 ### Execution metadata
 
-Each executable case MUST define:
+Each executable case MUST define definition-time and run-time fields. The
+fields marked "definition" are fixed in the approved vector; those marked
+"run" are recorded for each execution:
 
-| Field | Required meaning |
-| --- | --- |
-| `profile` | One of the four profiles above |
-| `protocol_revision` | Protocol version and repository revision |
-| `scenario_id` | Stable ID from this plan |
-| `requirements` | Linked protocol section anchors |
-| `preconditions` | Session, channel state, capabilities, limits, prior `seq`, counters and fixture |
-| `stimulus` | Exact report, frame sequence, control transfer, timing event or bus stimulus |
-| `observation` | Ordered observable output, state, counters and bus effects |
-| `window` | Finite polling/observation interval and event that starts it |
-| `expected` | Exact pass, failure, stall, discard or transport-failure result |
-| `outcome` | `pass`, `fail`, `skip` or `not_applicable`, with no other success-shaped value |
-| `evidence` | Log, capture, byte trace or artifact location and hash when available |
+| Field | Stage | Required meaning |
+| --- | --- | --- |
+| `profiles` | Definition | One or more applicable profiles from the table above |
+| `primary_profile` | Definition | Primary applicable profile; required when `profiles` contains more than one entry |
+| `roles` | Definition | `host`, `device` or `combined`, including the implementation side that produces each assertion |
+| `required` | Definition | `true` for each applicable profile or `false` with a reviewed `not_applicable_reason` |
+| `not_applicable_reason` | Definition | Reviewed reason and affected profile; required when `required` is false |
+| `protocol_revision` | Definition | Protocol version and repository revision |
+| `scenario_id` | Definition | Stable ID from this plan |
+| `requirements` | Definition | Linked protocol section anchors |
+| `preconditions` | Definition | Session, channel state, capabilities, limits, prior `seq`, counters and fixture |
+| `stimulus` | Definition | Exact report, frame sequence, control transfer, timing event or bus stimulus |
+| `observation` | Definition | Ordered observable output, state, counters and bus effects |
+| `window` | Definition | Finite polling/observation interval and event that starts it |
+| `expected` | Definition | Exact pass, failure, stall, discard or transport-failure result |
+| `definition_evidence` | Definition | Independent review of expected bytes, reviewers and reviewed baseline revision |
+| `outcome` | Run | `pass`, `fail`, `skip` or `not_applicable`, with no other success-shaped value |
+| `outcome_reason` | Run | Reviewed `skip` or `not_applicable` reason; for `not_applicable`, reference `not_applicable_reason` |
+| `result_evidence` | Run | Run log, capture, byte trace or artifact location and hash |
 
 “Eventually” scenarios require a finite `window` in the executable baseline.
 OS-, USB-stack-, hub-, controller- and backend-dependent scenarios MUST name
 those variables in `preconditions`.
 
+`definition_evidence` is required before a vector is approved. A `pass` or
+`fail` result requires `result_evidence`; deterministic in-memory runs may
+embed the structured result and runner revision, but must identify the executed
+artifact or a reproducible command and result hash.
+
+Every run attempt remains a separate record. A rerun MUST reference earlier
+attempts for the same scenario and environment by run identifier. It may
+supersede a prior result for the profile claim only when the rerun conditions
+and reason are recorded; it MUST NOT silently replace or erase an earlier
+attempt.
+
+A run-level record MUST also identify:
+
+- tool and implementation revisions;
+- operating system, USB stack, backend, host controller and hubs when present;
+- board, controller, firmware and peripheral fixture when present;
+- profiles and primary profile, plus protocol and scenario-plan revisions;
+- UTC execution time and time base used by `window`;
+- case totals by outcome; and
+- omitted or non-applicable cases with reasons.
+
+The top-level conformance record MUST contain these fields:
+
+```text
+record_version
+protocol_version
+protocol_revision
+scenario_plan_revision
+profiles
+primary_profile
+implementation_revision
+environment
+started_at
+completed_at
+case_results
+counts
+evidence_index
+claim
+```
+
+`counts` records passed, failed, skipped and not-applicable totals over the
+cases required for the selected `primary_profile`. It MUST also retain
+separate complete-run totals so omitted, skipped or `not_applicable` cases
+cannot disappear from a percentage or claim.
+`environment` names the backend, operating system, USB path, board, firmware,
+controller, fixture and tool revisions that apply to the selected profile.
+`case_results` uses the same definition/result evidence separation. This
+record defines the minimum content; `record_version` changes only when this
+record structure or its field meanings change. A future schema may add fields.
+
 ### Vector envelope
 
-One machine-readable vector SHOULD contain `profile`, `protocol_revision`,
-`scenario_id`, `requirements`, `preconditions`, `stimulus`, `observation`,
-`window`, `expected` and `evidence`. A byte-vector `stimulus` or `expected`
+One machine-readable vector MUST contain the definition-stage fields listed
+above. A byte-vector `stimulus` or `expected`
 value MUST preserve a complete 64-byte HID report, report boundary and byte
 order. The complete result also records the expected channel state, committed
 clock, counters, partial counts and bus activity.
@@ -122,7 +207,64 @@ clock, counters, partial counts and bus activity.
 Keep normative requirement text and executable expectations separate: the
 protocol owns the rule; the vector records one test instance of it.
 
+Every complete byte vector MUST specify:
+
+- canonical report ID and the complete 64-byte report;
+- frame flags, index, length and message boundary for each fragment;
+- advertised reports, capabilities, limits and starting INFO snapshot;
+- session, channel state, committed clock, prior `seq` and counter snapshot;
+- expected output or response report bytes;
+- final state, counters and partial counts; and
+- expected bus stimulus and absence of unintended activity.
+
+Where a scenario combines several values or outcomes, the approved baseline
+MUST use stable subcase IDs such as `SP-019.0` through `SP-019.3`. Each subcase
+has one primary assertion. A parent ID remains a stable grouping label and is
+not itself a passing result unless its own vector is defined. Until the
+executable baseline expands them, the compound cases remain draft planning
+entries, not approved vectors.
+
+The machine-readable baseline, rather than this Markdown plan, MUST populate
+`roles`, `profiles`, `required`, requirement anchors, `definition_evidence`
+and subcases for every case. This document defines the required structure but
+does not claim that the assignments have been completed.
+
+### Approval stages
+
+The following stages are separate and cumulative:
+
+1. **Scenario-plan approval:** The scenario inventory and its traceability,
+   profile and metadata rules are reviewed.
+2. **Executable-baseline approval:** Machine-readable cases satisfy the
+   approval gate below and are independently reviewed.
+3. **Implementation run:** One named implementation or environment executes
+   the approved baseline and records case outcomes and evidence.
+4. **Profile claim:** A completed run satisfies all required cases for one
+   profile and issues only that profile's permitted claim.
+
+Advancing one stage does not imply that any later stage is complete.
+
+### Approval gate
+
+The executable v1 baseline is approved only when:
+
+1. every profile and role assignment is complete;
+2. every normative protocol anchor has explicit traceability;
+3. every executable case has complete preconditions, stimulus, finite
+   observation rules, exact expectations and a machine-readable representation;
+4. all required wire cases have independently reviewed expected bytes; and
+5. the baseline revision is frozen independently of implementation revisions.
+
+This plan can define the gate, but an executable v1 suite and recorded results
+remain separate deliverables. No document-only review establishes v1
+conformance.
+
 ## Report and message examples
+
+These examples illustrate encodings and are not executable conformance vectors.
+They are not approved baseline inputs until converted into a machine-readable
+case with the metadata, evidence, complete state and finite observation rules
+defined above.
 
 ### Device Identity
 
@@ -253,6 +395,8 @@ preparation deadline or failed to deliver a ready frame.
 | TR-044 | Firmware advertises a channel `max_message_size` but has no retained buffer large enough for that complete partial message and suspend preservation | Reject the configuration before publishing INFO; do not advertise unsupported capacity |
 | TR-045 | A selected HID backend supplies a Feature report ID separately from a 63-byte payload | Reconstruct a 64-byte canonical Feature report and validate its expected report ID |
 | TR-046 | A backend returns neither a canonical 64-byte buffer nor 63 bytes plus a separate ID | Reject the report before framing or correlation |
+| TR-047 | A host backend closes the handle or reports confirmed disconnect while requests are outstanding | Treat every dependent request as completion unknown, stop use of the old handle and recover through a new session |
+| TR-048 | The backend reports an Input queue overflow while responses on channels A and B may be outstanding | Treat both channels as transport failures and require a new session before reuse |
 
 ### Request lifecycle
 
@@ -332,6 +476,7 @@ preparation deadline or failed to deliver a ready frame.
 | LC-076 | A new process takes over a cleanly verified session without the previous `seq`; its first request receives `DUPLICATE` | The request did not run. Advance to another value after accounting for the earlier sequence, then recover normally |
 | LC-077 | A backend read call times out while the reader still has outstanding requests and Input could arrive later | Keep the requests outstanding and continue bounded reads; the call timeout alone does not release channel state |
 | LC-078 | A complete response is received by the asynchronous reader | Keep the per-channel request outstanding until frame reassembly, correlation and response validation succeed, then publish the result |
+| LC-079 | Host treats a lower, equal or higher `seq` across a restart as a durable request identifier | Reject that host interpretation; `seq` is only a per-channel correlation value and cannot fence stale traffic by itself |
 
 ### Discovery and INFO
 
@@ -344,11 +489,11 @@ preparation deadline or failed to deliver a ready frame.
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
 | DI-006 | Identity firmware name or serial number differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
 | DI-007 | Adapter reports `OHB1` version `0x02` with an otherwise valid descriptor | Reject the unsupported protocol version |
-| DI-015 | Adapter reports `OHB1` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
 | DI-009 | Device Identity has a malformed `mcu_name` or `board_name` | Treat that name as unavailable without exposing raw bytes; do not reject an otherwise valid Identity report |
 | DI-010 | First INFO read of a channel in a new session, before any command | State is 3, or 1 if the channel is not safe to use; counters are zero |
 | DI-012 | Descriptor, signature, version or Identity validation fails | Reject the interface; write nothing to it |
 | DI-014 | An Identity, INFO, or System Reset read returns the wrong length or report ID but otherwise plausible fields | Reject the report before interpreting its payload; a bad Identity rejects discovery, bad INFO excludes the channel, and bad reset status does not confirm recovery |
+| DI-015 | Adapter reports `OHB1` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
 | DI-016 | A Feature report has the right length and ID but a malformed reserved field, range or arithmetic relation | Reject it before using any dependent field: reject Identity, exclude the affected INFO channel, or treat reset status as unconfirmed |
 
 ### I²C

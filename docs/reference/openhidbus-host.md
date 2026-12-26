@@ -113,8 +113,11 @@ outcome unknown until the channel is recovered.
 When a new process takes over a cleanly verified session, it may start with
 any permitted nonzero `seq` if the previous value is unavailable. If the
 adapter returns `DUPLICATE` for that first request, the request did not run;
-advance to a different value after accounting for any earlier operation that
-could have produced the duplicate.
+preserve every outstanding or unknown outcome, advance to a different value
+and continue on the verified session after accounting for the earlier
+operation that could have produced the duplicate. `seq` is only a per-channel
+correlation value; it is not a durable request identifier, transaction-log key
+or restart token.
 
 **Wait time.** Set a finite, backend-specific wait of at least `operation_ms`
 plus the USB delivery time expected for that backend. Allow at least one
@@ -141,6 +144,11 @@ which one read or write call stops waiting. A host may need multiple bounded
 backend calls to reach the response deadline. Do not convert a backend I/O
 timeout into a protocol result until the host's full response deadline has
 expired and no valid response can still complete safely.
+
+Treat a confirmed handle invalidation, device disconnect or closed endpoint as
+an immediate transport failure for every request whose report stream depended
+on that handle. Do not keep waiting on the old handle or reinterpret reports
+obtained through another open attempt as responses to those requests.
 
 For a write-call timeout, first classify END delivery. If the backend proves
 that END was not submitted and no queued frame can still reach the adapter,
@@ -170,6 +178,13 @@ an explicit read error. That capacity can hold three 18-frame responses.
 Treat this as a backend observation, not an OHBP guarantee: kernel,
 distribution and configuration behavior can differ. Verify the selected
 backend independently.
+
+If the backend reports a queue overflow or an Input report is provably lost,
+treat it as a transport failure on every channel whose response could occupy
+that queue. Stop those channels, preserve completion-unknown outcomes and
+recover through a new session. A generic backend I/O error is not proof of
+overflow unless the backend identifies it or the host can otherwise establish
+the lost-report condition.
 
 ## Reading results
 

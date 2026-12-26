@@ -21,8 +21,10 @@ Numbers marked *unmeasured* are starting points, not test results.
 
 **Feature reports.** Handle control requests separately from bus work, so that a
 long transfer or a held bus never blocks them. A useful target is to answer
-within 50 ms (*unmeasured*). Copy INFO under a lock, or swap complete buffers,
-so that a read never mixes old and new values.
+within 50 ms (*unmeasured*). Prefer copying from or swapping a complete
+immutable INFO snapshot. If synchronization is necessary, use only a bounded,
+non-waiting critical section that cannot wait for bus work or another task.
+Never let a read mix old and new values.
 
 Do not block a USB callback while waiting for another task, interrupt path,
 channel lock, controller lock, DMA completion, resource acquisition, bus
