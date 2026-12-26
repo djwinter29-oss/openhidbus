@@ -138,19 +138,6 @@ reports a completed reset, not the safety of the hardware at delivery. See
 [Shared hardware](openhidbus-protocol.md#shared-hardware) and
 [LC-083 to LC-086](openhidbus-conformance.md#request-lifecycle).
 
-**Compatibility and rollout.** These reset-ordering clarifications change no
-wire encoding or protocol version, and v1 has no negotiation for them. An
-implementation using a different ordering needs to be updated before claiming
-conformance to the clarified contract. Check affected firmware and host
-recovery behavior, document the firmware releases that include the change, and
-test the relevant scenarios on each supported combination. The version byte
-alone cannot distinguish earlier behavior. No implementation compatibility
-or hardware validation is established by this guidance.
-
-The same applies to the counter rules. The protocol's
-[revision history](openhidbus-protocol.md#revision-history) lists every change
-to check firmware against.
-
 ## I²C acquisition and stretching
 
 Before the initial START, use the controller's line-state checks to wait for

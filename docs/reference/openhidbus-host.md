@@ -96,12 +96,7 @@ detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts.
 
-The protocol's [revision history](openhidbus-protocol.md#revision-history)
-lists changes to reset ordering and diagnostic counters that use the same v1
-version and encoding. The version byte alone cannot identify which revision
-firmware follows. Check the firmware release and available validation evidence
-for the adapter in use. An `OK` reset response does not override a later INFO
-state 1.
+An `OK` reset response does not override a later INFO state 1.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each

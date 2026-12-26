@@ -10,13 +10,6 @@ host needs to exchange reports correctly. Advice about locks, buffers and other
 internal design belongs in the [host](openhidbus-host.md) and
 [device](openhidbus-device.md) guides.
 
-**Status.** The scenarios are unapproved, and no executable v1 suite or v1
-hardware result exists. The existing
-[test corpus](../../tests/conformance/README.md) predates v1. Review any case
-against the v1 protocol before reusing it.
-
-This plan targets [OHBP v1 document revision 2](openhidbus-protocol.md#revision-history).
-
 ## Contents
 
 - [What a result shows](#what-a-result-shows)
@@ -37,8 +30,8 @@ Each profile supports a different claim:
 | `device` | Device cases on named firmware and a named controller, with bus traces | That firmware passed the tested cases on that controller |
 | `integrated` | Host and device together, with USB and bus traces | That exact combination passed the tested end-to-end cases |
 
-Do not claim OHBP conformance until an approved suite exists and every case
-required for the claimed profile has passed. For anything less, list the cases
+Claim conformance for a profile only when an approved test suite covers it and
+every case required for that profile has passed. For anything less, list the cases
 that ran. A claim about USB reset recovery names the operating system and
 backend. A claim about removal during System Reset also names the host
 controller and hubs, and says how removal was observed.
@@ -59,7 +52,7 @@ evidence. Have someone else write or review the expected results.
 | `stimulus` | The reports, control transfers, bus events or timing events applied, in order |
 | `expected` | The reports, stalls, discards, final state, counters and bus activity that must follow, and any activity that must not |
 | `window` | How long to watch, and the event that starts the clock. Always finite, even where the protocol says “eventually” |
-| `reviewed_by` | Who checked the expected result, and against which protocol revision |
+| `reviewed_by` | Who checked the expected result, and against which protocol version |
 
 For an unbounded eventual-delivery requirement, record the observation window,
 conditions and observed delivery time. Delivery within the window is evidence,
@@ -92,7 +85,7 @@ length; do not pad or shorten it. If the backend supplies the report ID
 separately, record the ID and the data separately. For a control transfer,
 also record the setup packet.
 
-**Starting assignments.** Start from these, then check each case:
+**Assignments by family.** Check each case against these:
 
 | Family | Side | Profiles |
 | --- | --- | --- |
@@ -101,27 +94,16 @@ also record the setup packet.
 | `I2`, `SP` | Device, except cases where the host checks INFO or a response | `wire`, plus `device` or `host` to match the side |
 | `US`, `RC` | Set for each case | `host` or `device` to match the side, plus `integrated` for USB reset, removal and reboot |
 
-The suite is ready for approval when every case has all of these fields, every
+A test suite is ready for approval when every case has all of these fields, every
 requirement is covered or has a reviewed reason why it cannot be tested, and
-someone other than the author has checked the expected bytes.
-
-### Current readiness
-
-This Markdown file is a scenario inventory, not an executable baseline. The
-current scenarios do not yet have instantiated profile assignments, finite
-observation windows, machine-readable stimuli or independently reviewed
-expected bytes. A future executable baseline must record those fields for every
-scenario and must report the number of cases that are complete for each
-profile. Until that baseline exists and is approved, every executable
-conformance metric is zero and no implementation can make a v1 profile claim.
+someone other than the author has checked the expected bytes. It reports the
+number of cases that are complete for each profile.
 
 ## Recording a run
 
 A run record contains:
 
-- the profile, the protocol's
-  [document revision](openhidbus-protocol.md#revision-history) and the suite
-  revision;
+- the profile, protocol version and suite revision;
 - the implementation, tool and firmware revisions;
 - the environment: operating system, backend, host controller, hubs, board, bus
   controller and test devices, where they apply;
@@ -254,7 +236,7 @@ select:
 
 ## Scenarios
 
-IDs never change, so removed scenarios leave gaps.
+IDs are stable, so the numbering can have gaps.
 
 ### Transport
 

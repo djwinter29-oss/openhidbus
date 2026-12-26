@@ -22,7 +22,6 @@ and [device](openhidbus-device.md) guides offer practical implementation advice.
 - [I²C](#i²c)
 - [SPI](#spi)
 - [Security](#security)
-- [Revision history](#revision-history)
 
 ## Overview
 
@@ -46,13 +45,8 @@ on the channels it wants, and begins transferring data.
 BCP 14 (RFC 2119 and RFC 8174). Layouts, assigned values and statements of
 observable host or adapter behavior are also normative.
 
-**Status.** Protocol version 1 defines the released wire contract. Conformance
-is a separate claim for each implementation. The repository's existing
-conformance corpus and [conformance plan](openhidbus-conformance.md) do
-not provide a v1 test suite or evidence of v1 implementation conformance.
-
-**Document revision.** This is revision 2 of the v1 text. The
-[revision history](#revision-history) lists what changed.
+**Conformance.** Conformance is a separate claim for each implementation. The
+[conformance plan](openhidbus-conformance.md) lists test scenarios.
 
 ## USB HID binding
 
@@ -981,41 +975,3 @@ events. They MUST NOT encode payload data or device addresses. With the same
 starting values and counted events, changing the payload or address MUST NOT
 change the counter values. Counters can still reveal traffic patterns. For
 example, a target that NACKs a write can change the number of confirmed bytes.
-
-## Revision history
-
-The document revision identifies the text of this reference. It is separate from
-`protocol_version`, which stays `0x01`, and the adapter does not report it. State
-the revision when claiming or testing conformance.
-
-| Revision | Date | Status |
-| ---: | --- | --- |
-| 2 | 2026-12-26 | Released |
-| 1 | 2026-12-26 | Superseded. Repository commit `dbf58b2` |
-
-A document revision covers only compatible changes: the wire encoding stays the
-same, and hosts and adapters written to an earlier revision still interoperate.
-It may clarify or tighten behavior, so an implementation may need changes to
-conform to it. An incompatible change needs a new
-[`protocol_version`](#device-identity-report-0x01) instead.
-
-After a revision is released, any change to required behavior gets a new
-revision number. Changes to formatting or links do not.
-
-### Changes in revision 2
-
-- [Shared hardware](#shared-hardware) that becomes unsafe during or after a
-  [channel reset](#channel-reset) puts the channel in state 1, ahead of the
-  reset's own state.
-- A reset that completed successfully before a later unsafe condition still
-  prepares and sends `OK`. A reset interrupted by unsafe hardware succeeds only
-  if it re-establishes safety and restores the committed clock.
-- A host cannot infer the adapter's [channel state](#channel-states) from a
-  transport failure that the host detected.
-- [Diagnostic counters](#diagnostic-counters) count only the defined events and
-  do not encode payload data or addresses.
-- `counter_tx_bytes` and `counter_rx_bytes` follow the counts in each prepared
-  response. A `write_count` of `0xffff` adds nothing.
-- `counter_discards` counts a wrong-size report that has a channel's data report
-  ID, and does not count a report with an unknown ID. It also counts Output
-  reports refused after an adapter-side transport failure.
