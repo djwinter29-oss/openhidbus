@@ -1,14 +1,15 @@
 # OpenHIDBus host implementation reference
 
-Practical advice for writing host software that follows the
-[protocol reference](openhidbus-protocol.md). Nothing here is a protocol rule, so
-feel free to do it differently. If the two disagree, the protocol wins.
+This guide describes one way to implement OHBP host software. The
+[protocol reference](openhidbus-protocol.md) defines the requirements for
+interoperability.
 
 Numbers marked *unmeasured* are starting points, not test results.
 
 ## Contents
 
 - [Opening an adapter](#opening-an-adapter)
+- [Validating Feature reports](#validating-feature-reports)
 - [Preparing a channel](#preparing-a-channel)
 - [Sending requests](#sending-requests)
 - [Reading results](#reading-results)
@@ -36,6 +37,30 @@ Numbers marked *unmeasured* are starting points, not test results.
   attempts. Discovery attempts must be bounded.
 - Do not rely on a USB serial string to be present or unique. If several
   adapters match, ask the user to choose.
+
+## Validating Feature reports
+
+Check every Feature report before using any field. HID APIs differ in how they
+expose report IDs. Before protocol validation, reconstruct the canonical
+64-byte OHBP report by placing a separately supplied report ID in byte 0; do
+not shift a buffer that already contains it. A parsed descriptor value does not
+replace validation of the received report:
+
+1. require the exact 64-byte report length;
+2. require the expected report ID;
+3. validate the layout-specific signature, protocol version, enumerations,
+   counts, limits, ranges, reserved fields and arithmetic;
+4. reject nonzero reserved bytes; and
+5. for Identity or INFO, use only one consistent snapshot from a completed
+   read.
+
+An invalid Device Identity rejects the interface before any Output write. An
+invalid channel INFO excludes only that channel. An invalid System Reset status
+does not confirm a reboot, refusal or channel state. See
+[Feature reports](openhidbus-protocol.md#feature-reports),
+[Device Identity](openhidbus-protocol.md#device-identity-report-0x01),
+[Channel INFO](openhidbus-protocol.md#channel-info) and
+[System Reset](openhidbus-protocol.md#system-reset-report-0x02).
 
 ## Preparing a channel
 
@@ -67,6 +92,13 @@ one possible. It can check that the rate is not above the request, is within
 **Limits.** Check requests against INFO before sending. The adapter discards an
 oversized message without a response.
 
+**Sequence state.** Keep sequence state separately for each channel. Maintain
+one outstanding request, a nonzero current `seq`, and the previous sequence
+that received a non-`DUPLICATE` response. Use the protocol's next-value rule
+when advancing; never reuse a sequence just because the application restarts
+or a backend call failed. A timed-out operation keeps its prior sequence
+outcome unknown until the channel is recovered.
+
 **Wait time.** Set a finite, backend-specific wait of at least `operation_ms`
 plus the USB delivery time expected for that backend. Allow at least one
 polling interval for each Output frame still pending and each Input frame
@@ -79,6 +111,26 @@ transport failure; the missing response alone does not prove that the adapter
 missed `operation_ms`. Exclude time during which the host has suspended the
 adapter; suspend time does not count toward the response wait.
 
+Keep these deadlines separate in host state:
+
+```text
+adapter preparation limit = operation_ms
+host response deadline    = operation_ms + backend USB-delivery allowance
+backend I/O deadline      = the backend operation's own bounded wait
+```
+
+The backend deadline is not an adapter timing guarantee. It is the point at
+which one read or write call stops waiting. A host may need multiple bounded
+backend calls to reach the response deadline. Do not convert a backend I/O
+timeout into a protocol result until the host's full response deadline has
+expired and no valid response can still complete safely.
+
+For a write-call timeout, first classify END delivery. If the backend proves
+that END was not submitted and no queued frame can still reach the adapter,
+the request did not run and a fresh request may replace the partial message.
+Otherwise END may be queued or may have reached the adapter: keep waiting and
+do not submit a replacement.
+
 **Input queue.** Operating systems buffer a limited number of Input reports and
 may drop reports when the buffer is full. Limit concurrent requests so that all
 their responses fit at once:
@@ -88,13 +140,34 @@ sum of ceil(max_message_size / 60) over outstanding requests
     <= Input reports the backend can hold
 ```
 
-Linux `hidraw`, for example, has a 64-entry ring per open handle. It holds 63
-unread reports and drops further ones without telling the reader. That is enough
-for three outstanding requests with 18-frame responses. If the capacity is not
-known, send one request at a time on the whole interface. Reading continuously
-in a dedicated thread also helps.
+Account for every outstanding channel, reports already buffered, and reports
+that may arrive while the host is recovering or changing ownership. The
+formula is a capacity check, not proof that a particular backend preserves
+every report. If the host cannot account for the backend's capacity and
+buffered traffic, send one request at a time on the whole interface.
+Read continuously to reduce queue pressure.
+
+On the Linux `hidraw` implementation used by this project, the ring has 64
+entries and can hold 63 unread reports; another report may be dropped without
+an explicit read error. That capacity can hold three 18-frame responses.
+Treat this as a backend observation, not an OHBP guarantee: kernel,
+distribution and configuration behavior can differ. Verify the selected
+backend independently.
 
 ## Reading results
+
+Process each Input response in this order:
+
+1. validate the HID report, frame fields and channel ID;
+2. reassemble and validate the complete message;
+3. find the one outstanding request for that channel;
+4. compare `seq`, `cmd` and `target`, then validate the status, length, counts
+   and data for that command;
+5. commit the result to the application; and
+6. release the host-side channel only after validation succeeds.
+
+An unexpected report or a failed check is a transport failure, not a command
+result.
 
 - I²C `OK` means that the device ACKed. It may still be busy inside, for example
   with an EEPROM write.
@@ -121,9 +194,11 @@ the operation is safe to repeat. `DUPLICATE` means this copy did not execute,
 but an earlier request with that sequence may have. If that earlier request may
 be a copy of the same operation and its outcome is unknown, the operation
 remains completion unknown; do not replay it automatically. If the earlier
-request is known to be unrelated, the rejected operation did not execute. After
-`BUS_BUSY` or `RESOURCE_BUSY`, the request did not execute and may be submitted
-as a new request with a new `seq`.
+request is known to be unrelated, the rejected operation did not execute.
+
+`RESOURCE_BUSY` means execution never started. With `BUS_BUSY`, the adapter
+tried to acquire the I²C bus but never sent START. In either case, no bus
+transaction began. The host may submit a new request with a new `seq`.
 
 After a valid `INTERNAL` response, a channel reset may recover the channel if
 it is safe to attempt. Use the channel again only after reset returns `OK` and
@@ -195,13 +270,29 @@ operations from the earlier owner stay completion unknown and are not replayed.
 
 ## Recovery
 
+Use the narrowest recovery boundary that applies:
+
+1. A synchronized state-1 channel may use channel reset, if safe to try.
+2. A channel transport failure requires a new USB session before that channel
+   is reused.
+3. An adapter-wide failure or failed session recovery may require an
+   authorized System Reset or host-driven USB reset.
+4. A device that remains unavailable may require manual power reset.
+
 | Problem | What helps |
 | --- | --- |
-| State 1, `INTERNAL` or `CONTROLLER_INHIBITED` | [Channel reset](openhidbus-protocol.md#channel-reset) |
+| State 1, `INTERNAL` or `CONTROLLER_INHIBITED` with a synchronized stream | [Channel reset](openhidbus-protocol.md#channel-reset) if safe to try |
 | Channel reset fails | [System Reset](openhidbus-protocol.md#system-reset-report-0x02). After `RESOURCE_BUSY`, the channel reset can also be tried again |
 | Transport failure | A new session, for example through a System Reset |
 | Adapter doesn't respond or doesn't come back | USB reset, then a manual power reset |
 | I²C keeps returning `BUS_BUSY` | A device may be holding the bus. No reset here is guaranteed to free it |
+
+**Example.** An SPI write times out at the host. Even if INFO shows state 1,
+leave the channel alone and report completion unknown. An authorized USB
+reset can start a new session without rebooting the adapter. If a reboot is
+needed instead, use System Reset. In either case, exclude stale traffic,
+repeat discovery and set the clock before resuming transfers. Never replay
+the write automatically.
 
 Suggested policy:
 
@@ -228,12 +319,15 @@ What the reboot write tells the host:
 | --- | --- |
 | Completes | The reboot was accepted; wait for a new session |
 | Stalls | This write was not accepted. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: the reboot was refused |
-| Times out or fails in another way | Wait for a new session; do not write again |
+| Times out or fails in another way | Wait for a new session without retrying. Apply the [System Reset rules](openhidbus-protocol.md#system-reset-report-0x02) to any new reboot request |
 
-Before using the returned device, establish that it is the intended adapter, for
-example by a unique serial string together with its USB port path. Neither is
-enough alone. If this is unclear, ask the user, or stop if the system is
-unattended.
+Before using the returned device, establish that it is the intended adapter.
+The OHBP signature and protocol version establish compatibility, not identity.
+A unique serial string, when present, together with the USB topology or trusted
+host configuration can support selection of the intended adapter, but none of
+those fields authenticates the device. Security-sensitive operation requires
+explicit trusted configuration or user confirmation. If identity is unclear,
+ask the user, or stop if the system is unattended.
 A new session shows that communication is back, not that the adapter restarted:
 an ordinary USB reset starts one too.
 

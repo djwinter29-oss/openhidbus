@@ -1,8 +1,8 @@
 # OpenHIDBus device implementation reference
 
-Practical advice for writing adapter firmware that follows the
-[protocol reference](openhidbus-protocol.md). Nothing here is a protocol rule, so
-feel free to do it differently. If the two disagree, the protocol wins.
+This guide describes one way to implement OHBP adapter firmware. The
+[protocol reference](openhidbus-protocol.md) defines the requirements for
+interoperability.
 
 Numbers marked *unmeasured* are starting points, not test results.
 
@@ -29,9 +29,9 @@ Keep one assembly buffer per channel of `max_message_size` bytes.
 
 **End of a response.** The host can send its next request after it has received,
 reassembled and validated the complete response. This may be before firmware
-handles the transmit-complete interrupt. Clear the busy state no later than
-committing the final frame to the IN endpoint, and keep the committed frame
-intact while accepting the next request.
+handles the transmit-complete interrupt. Clear the busy state when committing
+the final frame to the IN endpoint. Keep that frame intact while accepting
+the next request.
 
 **Sending.** Queue at most one frame per channel at a time. Serving ready
 channels in turn is a useful local scheduling policy, but v1 does not require
@@ -63,18 +63,20 @@ preparation.
 
 ## I²C acquisition and stretching
 
-Before START, establish that the bus is free using the controller's supported
-line-state checks. If the bus is not free before the operation cutoff, return
-`BUS_BUSY` without generating START. Do not try to free a stuck bus by clocking
-it; that can alter target state.
+Before the initial START, use the controller's line-state checks to wait for
+a free bus. Leave the stretch timer off. At the cutoff, return `BUS_BUSY`
+without generating START if cleanup is safe, or `INTERNAL` otherwise. Do not
+try to free a stuck bus by clocking it; that can alter target state.
 
-When measuring clock stretching, count only time that the adapter has released
-SCL and an external device is holding it low. Stop the stretch timer when SCL
-is observed high. The adapter's own SCL-low time is not stretching. Apply the
-protocol's `stretch_ms` tolerance and `operation_ms` cutoff; the cutoff may
-expire first.
+Reset the stretch timer each time SCL goes high. Keep the operation deadline
+running across stretches so the cutoff can still end the transfer. See
+[I²C INFO](openhidbus-protocol.md#i²c-info) for the measurement and tolerance rules.
 
 ## Shared hardware
+
+This setup sequence applies to I²C transfers and SPI exchanges on a ready
+channel. For clock and reset commands, follow their own
+[state transitions](openhidbus-protocol.md#channel-states).
 
 After acquiring a shared controller:
 
@@ -110,9 +112,9 @@ Releasing the lines is not enough if the controller can still finish an earlier
 operation. Tag work with a session or request number so that a late interrupt
 cannot affect a newer request.
 
-For SPI, a safe abort sequence is to stop controller and DMA clock generation,
-deassert the selected chip select, then return SCK to its configured idle level.
-Do not generate SCK edges while a select is active during cleanup. If the
+For SPI, stop both controller and DMA clock generation. Check that disabling
+the controller won't force SCK back to idle while the peripheral is still
+selected. Follow the [abort sequence](openhidbus-protocol.md#spi-errors). If the
 adapter cannot establish the safe state required by the protocol, report
 `INTERNAL` and inhibit the affected channel.
 

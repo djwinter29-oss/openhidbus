@@ -1,13 +1,11 @@
 # OpenHIDBus protocol reference v1
 
-OpenHIDBus Protocol (OHBP) is a vendor-neutral application protocol defined by
-this project. It uses USB HID to carry I²C and SPI transactions. USB HID
-provides the transport; OHBP defines the messages and their behavior. This
-document describes the released version 1 wire contract.
+OpenHIDBus Protocol (OHBP) is a vendor-neutral protocol for carrying I²C and
+SPI transactions over USB HID. A host sends requests to an adapter, which
+performs the transactions and returns the results.
 
-This document defines the wire contract: what each side sends, receives and
-can rely on. The [host](openhidbus-host.md) and
-[device](openhidbus-device.md) references explain implementation choices.
+This document defines version 1 of the protocol. The [host](openhidbus-host.md)
+and [device](openhidbus-device.md) guides offer practical implementation advice.
 
 ## Contents
 
@@ -284,16 +282,19 @@ reassembly and sends no response.
 
 ### Status values
 
+“All” means all commands assigned to the channel. An unassigned command can
+receive only `DUPLICATE` or `UNKNOWN_COMMAND`, in [validation order](#checking-a-request).
+
 | Status | Meaning | Used by |
 | --- | --- | --- |
 | `0x00 OK` | Command completed | All |
 | `0x01 MALFORMED` | Wrong length or reserved field | All |
 | `0x03 UNKNOWN_COMMAND` | Command not assigned to this channel | Unassigned commands |
-| `0x04 UNSUPPORTED` | Feature or setting not supported | All |
-| `0x05 INVALID` | Invalid target, count or parameter | All |
-| `0x06 LIMIT` | Count above an advertised limit | All |
+| `0x04 UNSUPPORTED` | Feature or setting not supported | Transfer, exchange, I²C clock |
+| `0x05 INVALID` | Invalid target, count or parameter | Transfer, exchange, both clock commands |
+| `0x06 LIMIT` | Count above an advertised limit | Transfer, exchange |
 | `0x07 BUS_BUSY` | Bus not free, so no START was sent | I²C transfer |
-| `0x08 DUPLICATE` | `seq` matches the last answered request | All |
+| `0x08 DUPLICATE` | `seq` matches the last answered request | All, plus unassigned commands |
 | `0x09 RESOURCE_BUSY` | Shared hardware not available in time | All |
 | `0x0a CONTROLLER_INHIBITED` | Channel is inhibited | All |
 | `0x0b CLOCK_NOT_SET` | Clock not set in this session | Transfer, exchange |
@@ -381,11 +382,10 @@ from this wait.
 
 ### Valid responses
 
-A response is valid if it matches the outstanding request's channel, `seq`,
-`cmd` and `target`, its status is allowed for that command, and its length,
-counts and data follow the rules. `UNKNOWN_COMMAND` is invalid for a command
-assigned to that channel. For an unassigned command, only `DUPLICATE` and
-`UNKNOWN_COMMAND` are valid statuses.
+A response must match the outstanding request's channel, `seq`, `cmd` and
+`target`. Its length, counts and data must follow the command's rules. The
+host MUST treat a response as a [transport failure](#transport-failures) if
+its [status](#status-values) does not apply to the requested command.
 
 ### Transport failures
 
@@ -447,8 +447,9 @@ An exclusively owning host MAY use System Reset even if it has not excluded
 earlier channel traffic. The host's own policy determines whether the reset is
 authorized; OHBP provides no host authentication or authorization. Before
 resetting, the host MUST stop sending channel Output and ensure that no earlier
-System Reset write can still arrive. It MUST NOT repeat a reboot whose
-acceptance is uncertain. Outstanding requests keep their unknown outcomes.
+System Reset write can still arrive. If acceptance is uncertain, follow the
+[System Reset rules](#system-reset-report-0x02). Outstanding requests keep
+their unknown outcomes.
 After reboot, the host MUST exclude old traffic before using channels in the new
 session.
 
@@ -465,7 +466,7 @@ traffic.
 | State | Meaning | What it accepts |
 | ---: | --- | --- |
 | 0 | Ready | Everything |
-| 1 | Inhibited: not safe or not ready to use | Channel reset, if safe to try |
+| 1 | Inhibited: not safe or not ready to use | Channel reset if safe to try and the stream is synchronized. A [transport failure](#transport-failures) requires a new USB session |
 | 2 | A channel reset is running | Nothing |
 | 3 | Clock not set in this session, whatever `clock_hz` shows | Clock and channel reset |
 
@@ -615,10 +616,14 @@ protocol sets no universal duration. The new session starts in `Ready`. A
 completed write confirms that the adapter accepted the reboot, not that reboot
 has finished.
 
-The host waits for the adapter for a finite time. If it is unsure whether the
-adapter accepted the reboot write, it MUST NOT repeat the write in the same
-session. Before using the returning adapter, the host MUST confirm its
-identity. If the host cannot confirm it, the host stops.
+The host waits for the adapter for a finite time. If acceptance is uncertain,
+the host MUST NOT repeat the write in the same session or replay it
+automatically in a later session. A new reboot request requires authorization
+under the host's policy and exclusion of pending reboot writes, as described
+in [USB sessions](#usb-sessions).
+
+Before using the returning adapter, the host MUST confirm its identity.
+If the host cannot confirm it, the host stops.
 
 ## Channel INFO
 
@@ -694,7 +699,17 @@ operation_ms * clock_hz >=
 
 This is a minimum. Clock stretching and other delays can still cause a timeout.
 
-**Clock stretching.** For nonzero `stretch_ms`, the adapter MUST allow a
+**Bus acquisition.** Before the initial START, a low SCL or SDA keeps the bus
+busy. If the adapter is still waiting for a free bus at the cutoff, it follows
+the [`BUS_BUSY` rules](#time-limits). The `stretch_ms` limit applies only
+after START.
+
+**Clock stretching.** Each stretch starts when the adapter releases SCL and
+an external device holds it low. It ends when the adapter observes SCL high.
+Apply `stretch_ms` separately to each continuous stretch. Exclude time the
+adapter itself drives SCL low.
+
+For nonzero `stretch_ms`, the adapter MUST allow a
 device to stretch the clock for that long unless the adapter's
 [cutoff](#time-limits) is reached first. It MUST give up with `BUS_TIMEOUT`
 after `stretch_ms + 1 + floor(stretch_ms / 8)`, and MAY do so in between.
@@ -858,8 +873,9 @@ is about the order of the bytes, not 3-wire SPI.
 | Mode or bit order not supported, or bit 11 doesn't match `cs_high` | `UNSUPPORTED` |
 | A count above its limit, or more bytes clocked than `max_exchange` | `LIMIT` |
 
-**Signals.** SCK rests at the CPOL level before the select is asserted and before
-it is released. Each byte takes exactly eight clock cycles, with no extra edges
+**Signals.** SCK rests at the CPOL level before the adapter asserts the select.
+On normal completion, SCK returns to that level before the adapter releases
+the select. Each complete byte takes exactly eight clock cycles, with no extra edges
 while the select is asserted. Data is sampled on the first edge of each cycle if
 CPHA is 0, and on the second if CPHA is 1. The adapter presents each MOSI bit
 on the opposite edge from its sampling edge, except that with CPHA 0 the first
@@ -869,6 +885,11 @@ edge. Select timing and gaps between bytes depend on the board.
 `OK` means the exchange finished and the select was released.
 
 #### SPI errors
+
+If the adapter aborts an exchange with the select asserted, it MUST stop
+clocking, release the select, then restore SCK to the CPOL level. If SCK
+stops away from idle, the adapter MUST NOT generate another edge while the
+select is active. The [safe-state rules](#status-values) still apply.
 
 These add to the [general count rules](#counts-in-a-transfer-response):
 
