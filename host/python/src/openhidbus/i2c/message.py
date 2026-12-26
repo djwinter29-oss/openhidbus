@@ -1,0 +1,33 @@
+"""I²C message phases for SMBus-style operations."""
+
+from collections.abc import Iterator, Sequence
+
+from .validation import _address, _byte, _length
+
+
+class I2cMessage:
+    """A read or write phase for :meth:`SMBus.i2c_rdwr`."""
+
+    def __init__(self, address: int, data: bytes, *, reading: bool):
+        self._address = _address(address)
+        if not data:
+            raise ValueError("message must not be empty")
+        self._data = data
+        self._reading = reading
+
+    @classmethod
+    def read(cls, address: int, length: int) -> "I2cMessage":
+        """Create a read phase of the requested length."""
+        return cls(address, bytes(_length(length, 1012)), reading=True)
+
+    @classmethod
+    def write(cls, address: int, data: Sequence[int]) -> "I2cMessage":
+        """Create a write phase from a nonempty sequence of bytes."""
+        _length(len(data), 1012)
+        return cls(address, bytes(_byte(value) for value in data), reading=False)
+
+    def __iter__(self) -> Iterator[int]:
+        return iter(self._data)
+
+    def __bytes__(self) -> bytes:
+        return self._data

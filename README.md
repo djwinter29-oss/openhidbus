@@ -50,7 +50,7 @@ or programming language defines OHBP.
 | [docs/](docs/architecture.md) | Layer boundaries, [design rationale](docs/design-rationale.md), trade-offs and [roadmap](docs/roadmap.md) |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
-| [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Library plans targeting Windows, Linux and macOS; .NET has a hardware-free protocol codec |
+| [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has a hardware-free I²C/CLI foundation and .NET has a protocol codec |
 | [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
 | [examples/](examples/README.md) | Worked protocol exchanges, not executable drivers |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |

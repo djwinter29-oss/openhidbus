@@ -1,0 +1,60 @@
+"""Command-line frontend; all bus operations use the host library."""
+
+import sys
+from collections.abc import Sequence
+
+from ..errors import CompletionUnknownError, DeviceError, OpenHidBusError, TransportError
+from ..i2c import SMBus
+from ..spi import SpiDev
+from .arguments import _parser
+from .backend import _load_factory, _load_spi_factory
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if not 0 <= args.channel <= 15:
+        print("ohbp: channel must be between 0 and 15", file=sys.stderr)
+        return 2
+    try:
+        if args.family == "i2c":
+            factory = _load_factory(args.backend)
+            with SMBus(factory(args.device, args.channel)) as bus:
+                if args.operation == "read":
+                    print(bus.read(args.address, args.length).hex())
+                elif args.operation == "write":
+                    bus.write(args.address, args.data)
+                else:
+                    print(bus.write_read(args.address, args.data, args.length).hex())
+        else:
+            spi_factory = _load_spi_factory(args.backend)
+            channel = spi_factory(args.device, args.channel)
+            try:
+                spi = SpiDev(channel, args.cs)
+            except ValueError:
+                channel.close()
+                raise
+            with spi:
+                spi.mode = args.mode
+                spi.max_speed_hz = args.max_speed
+                spi.lsbfirst = args.lsb_first
+                spi.cshigh = args.cs_high
+                received = spi.xfer2(args.tx)
+                print(bytes(received).hex())
+                print(f"clock_hz: {spi.committed_speed_hz}", file=sys.stderr)
+    except CompletionUnknownError as exc:
+        print(f"ohbp: completion unknown: {exc}", file=sys.stderr)
+        return 1
+    except DeviceError as exc:
+        print(
+            f"ohbp: device error: {exc} (write count {exc.write_count}, "
+            f"read count {len(exc.read_data)})",
+            file=sys.stderr,
+        )
+        return 1
+    except TransportError as exc:
+        print(f"ohbp: transport error: {exc}", file=sys.stderr)
+        return 1
+    except (OpenHidBusError, ValueError, OSError) as exc:
+        print(f"ohbp: {exc}", file=sys.stderr)
+        return 1
+    return 0

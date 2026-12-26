@@ -1,0 +1,29 @@
+"""Errors exposed by the host API and its channel providers."""
+
+
+class OpenHidBusError(Exception):
+    """Base class for OpenHIDBus errors."""
+
+
+class UnsupportedOperationError(OpenHidBusError):
+    """The operation cannot be represented or is not supported."""
+
+
+class TransportError(OpenHidBusError):
+    """Communication with the adapter failed."""
+
+
+class CompletionUnknownError(TransportError):
+    """A submitted operation may have executed and must not be retried blindly."""
+
+
+class DeviceError(OpenHidBusError):
+    """A peer reported a failure, including its raw status and progress."""
+
+    def __init__(
+        self, status: int, write_count: int, read_data: bytes = b""
+    ) -> None:
+        self.status = status
+        self.write_count = write_count
+        self.read_data = read_data
+        super().__init__(f"adapter returned status 0x{status:02x}")

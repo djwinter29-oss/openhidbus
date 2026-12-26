@@ -8,7 +8,10 @@ informative: it adds no wire requirement, cannot relax the
 [host reference](../reference/openhidbus-host.md)
 and does not override the
 [protocol specification](../reference/openhidbus-protocol.md). No
-implementation of these APIs or compatibility test exists yet. Where this
+drop-in implementation of these APIs or compatibility test exists yet. The
+[initial Python project](../../host/python/README.md) provides non-drop-in
+SMBus-style and spidev-style subsets over separately supplied channel providers,
+not a HID backend. Where this
 document says MUST, it states the planned library contract, which a library adopts by
 claiming a profile; wire conformance does not depend on it.
 

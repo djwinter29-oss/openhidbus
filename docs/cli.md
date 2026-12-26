@@ -1,6 +1,10 @@
 # Host command-line tools
 
-**Status: proposed.** OpenHIDBus plans two host-facing layers: language
+**Status: proposed, with an initial Python frontend.** The
+[Python project](../host/python/README.md) implements I²C read, write and
+write-read and an SPI transfer command over explicitly supplied channel providers; it does not
+include a HID backend or implement all commands proposed below. OpenHIDBus
+plans two host-facing layers: language
 libraries provide the APIs, and command-line tools use those libraries to
 let users and scripts perform common operations. The tools should feel
 familiar to `i2c-tools` users without claiming to be a drop-in replacement

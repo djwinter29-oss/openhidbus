@@ -1,0 +1,134 @@
+import pytest
+
+from openhidbus import (
+    CompletionUnknownError, DeviceError, SpiCapabilities, SpiDev,
+    SpiExchangeResult, UnsupportedOperationError,
+)
+from tests.spi.fakes import FakeSpiChannel
+
+
+def test_full_duplex_read_write_and_select_settings():
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 1) as spi:
+        spi.mode = 3
+        spi.lsbfirst = True
+        spi.cshigh = True
+        spi.max_speed_hz = 500_000
+        assert spi.xfer2([0x9F, 0]) == [0, 1]
+        assert spi.committed_speed_hz == 500_000
+        assert spi.readbytes(2) == [0, 1]
+        spi.writebytes2([0xAA])
+    assert channel.calls == [
+        (1, 3, True, True, 500_000, b"\x9f\x00", 2),
+        (1, 3, True, True, 500_000, b"", 2),
+        (1, 3, True, True, 500_000, b"\xaa", 0),
+    ]
+    assert channel.closed == 1
+
+
+def test_per_transfer_speed_and_clock_ceiling():
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        assert spi.xfer([1], speed_hz=2**40) == [0]
+        assert channel.calls[0][4] == 0xFFFFFFFF
+        assert spi.max_speed_hz == 1_000_000
+        spi.xfer3([1])
+        assert channel.calls[1][4] == 500_000
+        assert spi.max_speed_hz == 500_000
+
+
+def test_unsupported_and_invalid_requests_do_not_touch_bus():
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        for operation, error in [
+            (lambda: setattr(spi, "mode", 2), UnsupportedOperationError),
+            (lambda: setattr(spi, "mode", 4), ValueError),
+            (lambda: setattr(spi, "cshigh", True), UnsupportedOperationError),
+            (lambda: setattr(spi, "bits_per_word", 16), UnsupportedOperationError),
+            (lambda: setattr(spi, "no_cs", True), AttributeError),
+            (lambda: spi.xfer([1], delay_usec=1), UnsupportedOperationError),
+            (lambda: spi.xfer([1], bits_per_word=16), UnsupportedOperationError),
+            (lambda: spi.xfer([1], speed_hz=99_999), ValueError),
+            (lambda: spi.xfer([]), ValueError),
+            (lambda: spi.xfer([256]), ValueError),
+            (lambda: spi.xfer3([1] * 9), ValueError),
+            (lambda: spi.writebytes2([1] * 9), ValueError),
+            (lambda: spi.readbytes(9), ValueError),
+            (lambda: spi.readbytes(0), ValueError),
+        ]:
+            with pytest.raises(error):
+                operation()
+    assert channel.calls == []
+
+
+def test_explicit_clock_and_active_high_required():
+    channel = FakeSpiChannel()
+    with SpiDev(channel, 1) as spi:
+        with pytest.raises(UnsupportedOperationError):
+            spi.xfer([1])
+        spi.cshigh = True
+        with pytest.raises(ValueError):
+            spi.xfer([1])
+    assert not channel.calls
+
+
+@pytest.mark.parametrize("response", [
+    b"bad", SpiExchangeResult(b"", 500_000),
+    SpiExchangeResult(b"\x00", 500_001),
+    SpiExchangeResult(b"\x00", 99_999),
+    OSError("disconnected"), CompletionUnknownError("timeout"),
+])
+def test_invalid_or_uncertain_completion_invalidates_without_retry(response):
+    channel = FakeSpiChannel()
+    channel.response = response
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(CompletionUnknownError):
+            spi.xfer([1])
+        with pytest.raises(CompletionUnknownError):
+            spi.xfer([1])
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 1 and channel.closed == 1
+
+
+def test_peer_error_preserves_status_and_progress():
+    channel = FakeSpiChannel()
+    channel.response = DeviceError(0x14, 1, b"\xff")
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(DeviceError) as exc:
+            spi.xfer([1, 2])
+    assert (exc.value.status, exc.value.write_count, exc.value.read_data) == (0x14, 1, b"\xff")
+    assert len(channel.calls) == 1
+
+
+def test_capability_validation_and_invalid_chip_select():
+    with pytest.raises(ValueError):
+        SpiCapabilities(8, 8, 8, 19, 100, 1000, 1, 2, 4)
+    with pytest.raises(ValueError):
+        SpiCapabilities(9, 8, 8, 19, 100, 1000, 1, 1)
+    with pytest.raises(ValueError):
+        SpiDev(FakeSpiChannel(), 2)
+
+
+def test_unsupported_bit_order_is_rejected_before_exchange():
+    caps = SpiCapabilities(8, 8, 8, 19, 100_000, 1_000_000, 1, 1)
+    channel = FakeSpiChannel(caps=caps)
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(UnsupportedOperationError):
+            spi.lsbfirst = True
+    assert not channel.calls
+
+
+def test_ceiling_above_maximum_requires_maximum_committed_clock():
+    channel = FakeSpiChannel()
+    channel.response = SpiExchangeResult(b"\x00", 500_000)
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 2_000_000
+        with pytest.raises(CompletionUnknownError):
+            spi.xfer([0])
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 1

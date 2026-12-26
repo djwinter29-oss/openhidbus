@@ -114,7 +114,8 @@ report that limitation rather than guessing. USB identity is not a trust
 boundary; opening a device can grant physical bus access.
 
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
-and [.NET](../host/dotnet/README.md) plans share [fixtures](../tests/conformance/README.md),
-not a mandatory runtime. The [reference board](../firmware/rp2040/README.md)
+and [.NET](../host/dotnet/README.md) projects share [fixture plans](../tests/conformance/README.md),
+not a mandatory runtime. The current fixtures target an older protocol and are
+not v1 evidence. The [reference board](../firmware/rp2040/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.
