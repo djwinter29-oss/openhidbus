@@ -498,9 +498,9 @@ later event, command results have these effects:
 | Any command: `0x01` to `0x0b` | No change |
 | Any command: `INTERNAL` | 1 |
 | Transfer or exchange: `OK` | 0 |
-| Transfer or exchange: `0x10` to `0x14` | 0, or 1 if the committed clock or pin routing can't be confirmed |
+| Transfer or exchange: `0x10` to `0x14` | 0. MAY be 1 if the committed clock or pin routing can't be confirmed |
 | Clock: `OK` | 0 |
-| Clock: `BUS_TIMEOUT` or `BUS_ERROR` | No change, or 1 if the previous clock or pin routing can't be confirmed |
+| Clock: `BUS_TIMEOUT` or `BUS_ERROR` | No change. MAY be 1 if the previous clock or pin routing can't be confirmed |
 | Reset: `OK` | 0, or 3 if the clock hasn't been set in this session |
 | Reset: `BUS_TIMEOUT` or `BUS_ERROR` | 1 |
 
@@ -510,9 +510,9 @@ committed clock. If the session changed, it follows
 [USB sessions](#usb-sessions). It sends no bus work until INFO confirms the
 channel is ready at the expected clock.
 
-If a channel remains ready after a failure, later bus work uses its committed
-clock and correct routing. The adapter starts bus work only when it can ensure
-both.
+Where the table allows state 1 with “MAY”, the adapter chooses. If a channel
+remains ready after a failure, later bus work uses its committed clock and
+correct routing. The adapter starts bus work only when it can ensure both.
 
 ### Shared hardware
 
@@ -531,8 +531,13 @@ running. The reset MAY continue only while it is safe to do so, and the channel
 stays in state 1 until the reset finishes. The reset can satisfy that channel's
 reset requirement only if it establishes the required safe state and restores
 the committed clock after the unsafe event, with the shared hardware safe for
-every dependent channel. Otherwise it fails using the applicable status and
-safe-state rules. Other affected channels still need their own resets.
+every dependent channel. Other affected channels still need their own resets.
+
+The unsafe event is not itself the reset's failure. If the reset does not
+recover, what stops it decides the [status](#status-values): `BUS_TIMEOUT` if
+the cutoff or a USB suspend abort stops it, or `BUS_ERROR` if it gives up
+earlier. In either case the status is `INTERNAL` if the adapter cannot establish
+the safe state.
 
 If shared hardware becomes unsafe after a channel reset has completed, state 1
 takes precedence over the reset's final state, even before its response is

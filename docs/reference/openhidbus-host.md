@@ -94,29 +94,28 @@ After a clock or reset command returns `OK`, check INFO as required by the
 [protocol](openhidbus-protocol.md#channel-states). A different `session_id`
 detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
-reason, leave the channel unused for bus work; limit recovery attempts.
-
-An `OK` reset response does not override a later INFO state 1.
+reason, leave the channel unused for bus work; limit recovery attempts. An `OK`
+reset response does not override a later INFO state 1.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
 target's electrical limits.
 
-For an `OK` [I²C clock response](openhidbus-protocol.md#i²c-clock), require
-the returned rate to equal the exact requested rate.
+Check the rate in every `OK` clock response, and treat a violation of these
+checks as a [transport failure](openhidbus-protocol.md#transport-failures).
 
-Treat a violation as a [transport failure](openhidbus-protocol.md#transport-failures).
+For [I²C](openhidbus-protocol.md#i²c-clock), the returned rate must equal the
+requested rate.
 
-For an `OK` [SPI clock response](openhidbus-protocol.md#spi-clock), check the
-returned rate against the request and the channel's pre-command INFO:
+For [SPI](openhidbus-protocol.md#spi-clock), compare the returned rate with the
+request and the channel's pre-command INFO:
 
 - It must be within `min_hz` to `max_hz` and no higher than the requested ceiling.
 - If the ceiling is at least `max_hz`, the rate must equal `max_hz`.
 - If the ceiling includes the current `clock_hz`, the rate cannot be lower
   than that clock. Requesting exactly the current rate must preserve it.
 
-Treat a violation as a [transport failure](openhidbus-protocol.md#transport-failures).
-INFO does not list every supported rate, so these checks cannot always prove
+INFO does not list every supported SPI rate, so these checks cannot always prove
 that the adapter selected the highest possible rate.
 
 ## Sending requests
@@ -266,6 +265,11 @@ request is known to be unrelated, the rejected operation did not execute.
 `RESOURCE_BUSY` means execution never began. With `BUS_BUSY`, the adapter
 tried to acquire the I²C bus but never sent START. In either case, no bus
 transaction began. The host may submit a new request with a new `seq`.
+
+After a transfer or clock command fails with a status from `0x10` to `0x14`, read
+INFO before sending more work on that channel. The adapter
+[may have inhibited it](openhidbus-protocol.md#channel-states), and would then
+answer the next transfer with `CONTROLLER_INHIBITED`.
 
 After a valid `INTERNAL` response, a channel reset may recover the channel if
 it is safe to attempt. Use the channel again only after reset returns `OK` and

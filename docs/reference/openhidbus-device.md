@@ -130,13 +130,16 @@ For a channel reset, publish state 2 when reset execution begins. Do not publish
 state 2 if the request is rejected before execution. If shared hardware becomes
 unsafe during recovery, publish state 1 for every dependent channel, including
 the one being reset. If recovery continues, establish safety and restore the
-committed clock again after that event before reporting success. Publish the
-reset's final state before making its response available, unless shared hardware
-has become unsafe since the reset completed. If it has, keep the affected
-channels in state 1 instead. Send a prepared `OK` response unchanged; it
-reports a completed reset, not the safety of the hardware at delivery. See
+committed clock again after that event before reporting success. If recovery
+cannot succeed, return `BUS_ERROR` when the reset gives up before the cutoff or
+`BUS_TIMEOUT` when the cutoff or a suspend abort stops it. Return `INTERNAL` if
+the safe state cannot be established. Publish the reset's final state before
+making its response available, unless shared hardware has become unsafe since the
+reset completed. If it has, keep the affected channels in state 1 instead. Send
+a prepared `OK` response unchanged; it reports a completed reset, not the safety
+of the hardware at delivery. See
 [Shared hardware](openhidbus-protocol.md#shared-hardware) and
-[LC-083 to LC-086](openhidbus-conformance.md#request-lifecycle).
+[LC-083 to LC-086 and LC-100](openhidbus-conformance.md#request-lifecycle).
 
 ## I²C acquisition and stretching
 
