@@ -481,14 +481,19 @@ traffic.
 | 2 | A channel reset is running | Nothing |
 | 3 | Clock not set in this session, whatever `clock_hz` shows | Clock and channel reset |
 
-Other values are reserved.
+Other values are reserved. State 2 indicates a reset is running, but an unsafe
+shared-hardware condition can override it with state 1 while the reset is still
+running. The normal [busy-channel rules](#requests-and-responses) still apply.
 
-After a transport failure on a channel, that channel remains at state 1 and
-accepts no Output until a new USB session. The host MUST NOT try to recover that
-channel with a channel-reset command; the state-1 reset entry in the table
-applies only when the stream remains synchronized.
+After a host-detected transport failure, the host cannot infer the adapter's
+state from the failure alone. It MUST NOT try to recover the affected channel
+with a channel-reset command; the state-1 reset entry in the table applies only
+when the stream remains synchronized. The adapter-side conditions that require
+state 1 and prohibit further Input and Output are in
+[Transport failures](#transport-failures).
 
-The adapter updates INFO before it sends the response:
+The adapter updates INFO before it sends the response. In the absence of a
+later event, command results have these effects:
 
 | Response | New state |
 | --- | --- |
@@ -522,6 +527,23 @@ whatever the table above says, and waiting requests get `CONTROLLER_INHIBITED`.
 Each affected channel needs its own reset. A reset succeeds only after the
 shared hardware is safe for every channel that uses it.
 
+If shared hardware becomes unsafe while a dependent channel's reset is
+executing, that channel also enters state 1, even though its reset is still
+running. The reset MAY continue only while it is safe to do so, and the channel
+stays in state 1 until the reset finishes. The reset can satisfy that channel's
+reset requirement only if it establishes the required safe state and restores
+the committed clock after the unsafe event, with the shared hardware safe for
+every dependent channel. Otherwise it fails using the applicable status and
+safe-state rules. Other affected channels still need their own resets.
+
+If shared hardware becomes unsafe after a channel reset has completed, state 1
+takes precedence over the reset's final state, even before its response is
+prepared or sent. A reset that completed successfully returns `OK`; if its
+response is already prepared, the adapter sends it without changing or
+delaying it solely because of the later unsafe condition. That `OK` reports
+that the reset completed; it does not mean the hardware is still safe when the
+host receives the response.
+
 ### Suspend and resume
 
 Suspend preserves the session, channel state and unsent responses. If the
@@ -553,9 +575,11 @@ it returns `CONTROLLER_INHIBITED`.
 When reset execution begins, the adapter publishes state 2 before attempting
 recovery. A rejection before execution leaves the previous state unchanged.
 
-Before the adapter sends the first frame of a reset response, INFO state MUST
-be the final state 0, 1 or 3 described for that response. It MUST NOT publish a
-ready reset response while INFO is state 2.
+Before the adapter sends the first frame of a reset response, it MUST publish
+the final state 0, 1 or 3 described for that response, unless shared hardware
+has become unsafe since the reset completed. It MUST NOT publish a ready reset
+response while INFO is state 2. The unsafe condition takes precedence as
+described in [Shared hardware](#shared-hardware).
 
 ## Device Identity report `0x01`
 

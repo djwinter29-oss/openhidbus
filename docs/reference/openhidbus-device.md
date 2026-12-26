@@ -84,26 +84,34 @@ clocking time.
 Publish a command's result in this order:
 
 1. finish cleanup or establish the required failure state;
-2. update state and counters atomically;
-3. prepare the complete response;
+2. assemble the complete response privately;
+3. mark the response prepared and publish the final state and counter changes
+   together as one atomic commit;
 4. make its frames available to the IN path; and
 5. clear the channel busy state when the final frame is committed.
 
-This lets a host that reads INFO after receiving the response see the final
-state. A prepared complete message, final channel state and counter snapshot
-are locally retained as one immutable response. USB-frame commitment and
-delivery remain separate; they can still fail after preparation.
+In this strategy, private assembly does not yet mark the response prepared.
+The commit is the preparation event: for a fault response it includes the
+`counter_faults` increment. An INFO read overlapping the commit sees a
+consistent snapshot from before or after it; a read after the commit sees the
+increment, subject to later counter changes. The commit must fit within
+`operation_ms`. Retain the prepared response as immutable data until its final
+frame is committed. USB-frame commitment and delivery remain separate; they
+can still fail after preparation.
 
-Associate each prepared response with the final INFO generation produced by its
-command. Do not let a later command overwrite that generation with a newer
-state, clock or counter result until the current response's final frame has
-been committed. An INFO snapshot and the response it accompanies must describe
-the same completed operation.
+A later INFO read can reflect events after the command completed. In particular,
+publish state 1 if shared hardware becomes unsafe, even while a response is
+pending; do not let an older response restore state 0. Discard events and other
+independent counter changes can also occur during delivery. An INFO snapshot
+need not describe only the operation whose response is pending.
 
-Record each confirmed counter event in request-local or generation-tagged
-state. Apply the resulting state, clock and counters as one atomic INFO commit
-before publishing the response. Keep reads on the prior complete snapshot until
-the commit becomes visible.
+Record confirmed counter events as they occur. Count each event once, subject
+to the counter's wrapping or saturation rules. Recording an event in
+request-local state does not publish it; once it is committed to INFO, do not
+apply it again. If committing a command's state and counters together, merge
+any independent updates without losing them. Publish each INFO snapshot
+consistently, without delaying required safety updates to preserve an earlier
+response's generation.
 
 An INFO read and a snapshot commit may run concurrently, but a reader must
 never observe mixed generations. Counter publication must fit the bounded
@@ -111,8 +119,25 @@ response-preparation portion of `operation_ms`; otherwise advertise a larger
 `operation_ms` or reduce the work performed before the commit.
 
 For a channel reset, publish state 2 when reset execution begins. Do not publish
-state 2 if the request is rejected before execution. Before making the reset
-response available, publish its final state: 0, 1 or 3.
+state 2 if the request is rejected before execution. If shared hardware becomes
+unsafe during recovery, publish state 1 for every dependent channel, including
+the one being reset. If recovery continues, establish safety and restore the
+committed clock again after that event before reporting success. Publish the
+reset's final state before making its response available, unless shared hardware
+has become unsafe since the reset completed. If it has, keep the affected
+channels in state 1 instead. Send a prepared `OK` response unchanged; it
+reports a completed reset, not the safety of the hardware at delivery. See
+[Shared hardware](openhidbus-protocol.md#shared-hardware) and
+[LC-083 to LC-086](openhidbus-conformance.md#request-lifecycle).
+
+**Compatibility and rollout.** These reset-ordering clarifications change no
+wire encoding or protocol version, and v1 has no negotiation for them. An
+implementation using a different ordering needs to be updated before claiming
+conformance to the clarified contract. Check affected firmware and host
+recovery behavior, document the firmware releases that include the change, and
+test the relevant scenarios on each supported combination. The version byte
+alone cannot distinguish earlier behavior. No implementation compatibility
+or hardware validation is established by this guidance.
 
 ## I²C acquisition and stretching
 
@@ -149,18 +174,19 @@ If setup fails, nothing has happened on the bus:
 | Result of setup | Status | State |
 | --- | --- | ---: |
 | Stopped by the deadline or suspend; safe state established | `BUS_TIMEOUT` | 0 if the committed clock and routing are verified; otherwise 1 |
-| A request setting failed; committed clock and routing confirmed | `BUS_ERROR` | 0 |
-| Committed clock or routing not confirmed | `BUS_ERROR` | 1 |
+| A request setting failed; safe state established; committed clock and routing confirmed | `BUS_ERROR` | 0 |
+| Committed clock or routing not confirmed; safe state established | `BUS_ERROR` | 1 |
 | Controller cannot be made safe | `INTERNAL` | 1 |
 
-Counts are zero in every case. This implementation strategy inhibits the channel
-whenever the committed clock or routing cannot be confirmed, even where the
-protocol would permit state 0 after safe cleanup. If the shared hardware itself
-becomes unsafe, inhibit every channel that depends on it, not only the channel
-whose setup failed. Waiting requests on those channels receive
-`CONTROLLER_INHIBITED`. If an implementation chooses state 0 after safe
-cleanup, it must still establish and confirm the committed clock and correct
-routing before later bus work.
+Counts are zero in every case. If the controller cannot be made safe, use
+`INTERNAL` even when another row's setup failure also occurred. This
+implementation strategy inhibits the channel whenever the committed clock or
+routing cannot be confirmed, even where the protocol would permit state 0 after
+safe cleanup. If the shared hardware itself becomes unsafe, inhibit every
+channel that depends on it, not only the channel whose setup failed. Waiting
+requests on those channels receive `CONTROLLER_INHIBITED`. If an implementation
+chooses state 0 after safe cleanup, it must still establish and confirm the
+committed clock and correct routing before later bus work.
 
 ## Stopping safely
 

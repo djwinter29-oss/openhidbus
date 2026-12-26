@@ -30,10 +30,10 @@ Each profile supports a different claim:
 
 | Profile | What runs | What a full pass shows |
 | --- | --- | --- |
-| `wire` | Exact bytes and state changes, using a fake peer | The implementation matches the v1 vectors. Says nothing about an OS or a physical bus |
-| `host` | Host cases on a named operating system and backend | That host handles v1 reports, sessions and recovery on that backend |
-| `device` | Device cases on named firmware and a named controller, with bus traces | That firmware implements v1 on that controller |
-| `integrated` | Host and device together, with USB and bus traces | That exact combination works end to end |
+| `wire` | Exact bytes and state changes, using a fake peer | The implementation matches the tested v1 vectors. Says nothing about an OS or a physical bus |
+| `host` | Host cases on a named operating system and backend | That host passed the tested cases on that backend |
+| `device` | Device cases on named firmware and a named controller, with bus traces | That firmware passed the tested cases on that controller |
+| `integrated` | Host and device together, with USB and bus traces | That exact combination passed the tested end-to-end cases |
 
 Do not claim OHBP conformance until an approved suite exists and every case
 required for the claimed profile has passed. For anything less, list the cases
@@ -58,6 +58,13 @@ evidence. Have someone else write or review the expected results.
 | `expected` | The reports, stalls, discards, final state, counters and bus activity that must follow, and any activity that must not |
 | `window` | How long to watch, and the event that starts the clock. Always finite, even where the protocol says “eventually” |
 | `reviewed_by` | Who checked the expected result, and against which protocol revision |
+
+For an unbounded eventual-delivery requirement, record the observation window,
+conditions and observed delivery time. Delivery within the window is evidence,
+not proof for every execution. If delivery has not occurred when the window
+ends, record an inconclusive result rather than a protocol failure based solely
+on that window. A separate, justified implementation-specific bound can be
+tested and reported as such.
 
 A case is **required** for a profile when `profiles` says so and the
 implementation has every feature in `capabilities`. All other cases are not
@@ -101,15 +108,16 @@ A run record contains:
 - the environment: operating system, backend, host controller, hubs, board, bus
   controller and test devices, where they apply;
 - the start and end times;
-- the result of each required case: `pass`, `fail` or `skip`, with a reason for
-  each skip and a link to the log or trace;
-- the number of required cases that passed, failed and were skipped, which add up
-  to the number of required cases; and
+- the result of each required case: `pass`, `fail`, `skip` or `inconclusive`,
+  with a reason for each skip or inconclusive result and a link to the log or
+  trace;
+- the number of required cases in each result category, which add up to the
+  number of required cases; and
 - the cases that did not apply, listed separately with their reasons.
 
-A failed or skipped required case blocks the profile claim. Keep the record of
-every attempt. A rerun refers to the earlier attempt and says why it was
-repeated.
+A failed, skipped or inconclusive required case blocks the profile claim. Keep
+the record of every attempt. A rerun refers to the earlier attempt and says why
+it was repeated.
 
 ## Requirement coverage
 
@@ -127,16 +135,16 @@ appear in more than one row.
 | [Status values](openhidbus-protocol.md#status-values) and [valid responses](openhidbus-protocol.md#valid-responses) | LC-009, LC-019 to LC-023, LC-055 to LC-058, LC-064, LC-065, RC-045 |
 | [Sequence numbers](openhidbus-protocol.md#sequence-numbers) | LC-005, LC-007, LC-008, LC-029, LC-048, LC-053, LC-054, LC-076 |
 | [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011 to LC-013, LC-049, LC-060, LC-063, LC-066, LC-077 |
-| [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024 to TR-026, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, LC-010, LC-067, LC-068, RC-006, RC-011, RC-023 |
+| [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024 to TR-026, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, LC-010, LC-067, LC-068, RC-006, RC-011, RC-023 |
 | [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042 to US-044, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060 |
-| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, RC-035, RC-036, RC-038, RC-039, RC-044 |
-| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059 |
+| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, RC-035, RC-036, RC-038, RC-039, RC-044 |
+| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086 |
 | [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056 |
-| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064 |
+| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
-| [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, RC-042, SP-001, SP-002 |
-| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080, LC-081, US-011, I2-002, I2-030, I2-031, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009 |
+| [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002 |
+| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, US-011, I2-002, I2-030, I2-031, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
 | [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
@@ -235,12 +243,13 @@ IDs never change, so removed scenarios leave gaps.
 Test [eventual delivery](openhidbus-protocol.md#interface-and-endpoints)
 separately from the [host's deadline](openhidbus-protocol.md#time-limits).
 A backend timeout alone cannot establish that the adapter missed its
-preparation deadline or failed to deliver a ready frame.
+preparation deadline or failed to deliver a ready frame. Apply the finite-window
+limitations described under [Writing a test case](#writing-a-test-case).
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
 | TR-001 | A 60-byte message, or a 61-byte message | The 60-byte case uses one frame with START and END, index 0 and length 60. The 61-byte case uses two frames: START, index 0, length 60; then END, index 1, length 1 |
-| TR-002 | A receiver gets a valid frame whose unused fragment bytes are nonzero | The receiver ignores the nonzero unused bytes when reassembling. This is receiver tolerance; it does not permit a sender to emit them |
+| TR-002 | A receiver gets a valid frame whose unused fragment bytes are nonzero | The receiver ignores the unused bytes when reassembling. Senders must not leave old data in those bytes, but zero padding is not required |
 | TR-003 | Output continuation skips, repeats or reverses a frame index | Discard the partial message and offending frame; wait for START |
 | TR-004 | An incomplete Output message waits without another frame or session end | Retain it without an assembly timer; accept a valid next continuation |
 | TR-005 | Valid Output START arrives during a partial request | Drop the partial request and begin the new one |
@@ -251,7 +260,7 @@ preparation deadline or failed to deliver a ready frame.
 | TR-010 | Complete Input message is shorter than the 10-byte common header | Do not correlate partial fields; stop Output on that channel and report the outstanding outcome as unknown |
 | TR-011 | Output ordering fails on a channel | Publish state 1 and discard its Output until a new USB session; send no response, not even `CONTROLLER_INHIBITED` |
 | TR-012 | A response frame remains ready while other channels send, under the active-session and transport conditions for Input fairness | Send no more than one frame from each other channel before serving the waiting frame |
-| TR-013 | A response remains ready in an active session, the adapter is not rebooting, the channel has no adapter-side transport failure, USB is working and unsuspended, and the host reads | Eventually send the waiting frame |
+| TR-013 | A response remains ready in an active session, the adapter is not rebooting, the channel has no adapter-side transport failure, USB is working and unsuspended, and the host reads | Pass and record the observed delivery time if the frame arrives within the window. Otherwise the result is inconclusive; the protocol does not set an upper delivery bound |
 | TR-014 | Input START or continuation arrives on an active channel with no outstanding request | Stop Output on that channel immediately; do not retain the unsolicited partial response |
 | TR-015 | `GET_REPORT(Feature)` requests fewer than 64 data bytes | Stall the request |
 | TR-016 | Malformed report ID, length or payload is received on a data endpoint | Discard or reject in-band; do not halt the interrupt endpoint |
@@ -278,7 +287,16 @@ preparation deadline or failed to deliver a ready frame.
 | TR-048 | The backend reports an Input queue overflow while responses on channels A and B may be outstanding | Treat both channels as transport failures and require a new session before reuse |
 | TR-049 | A valid START creates a partial message, then a continuation with an invalid fragment index arrives | Discard the offending frame and partial message; increment `counter_discards` by two, once for the frame and once for the partial message |
 | TR-050 | `GET_REPORT(Feature)` requests more than 64 bytes | Return exactly 64 bytes without treating the extra requested length as part of the Feature report |
-| TR-051 | A sender transmits a frame whose fragment is shorter than 60 bytes, after reusing a report buffer that contained nonzero data | Every unused report byte is zero before the report is sent |
+| TR-051 | A sender sends a short fragment after a controlled prior message contained a distinctive pattern; use instrumentation or another controlled method to track whether old data reaches unused bytes | No old data is left in the unused bytes. Nonzero freshly generated padding is allowed; matching byte values alone do not prove old data was retained |
+| TR-052 | The host's deadline expires while a response is ready but delayed, with no adapter-side transport failure or session change | The host treats the outcome as unknown, sends no channel reset and waits for a new session before reuse. A host timeout alone does not require the adapter to publish state 1; ignore a late response |
+
+**TR-002 and TR-051 test method.** For TR-002, inject nonzero unused bytes and
+check that the receiver ignores them. For TR-051, control or observe buffer
+reuse and use instrumentation or an equivalent controlled method to track the
+origin of unused bytes. Record the method and evidence. Nonzero padding or a
+match with earlier byte values alone is not a sender failure. If the origin
+cannot be established, record a skip or inconclusive result rather than
+assuming the bytes are retained data.
 
 ### Request lifecycle
 
@@ -301,7 +319,7 @@ preparation deadline or failed to deliver a ready frame.
 | LC-015 | Request status field is nonzero | Ignore it for execution; a valid request executes normally |
 | LC-016 | A response is ready while its channel is inhibited | Do not delay it solely because the channel is inhibited |
 | LC-017 | Interleave frames of two multi-frame requests on independent channels using the same `seq` | Reassemble each request separately and match each response to its channel |
-| LC-018 | Shared hardware becomes unsafe, including when a dependent channel has a prepared response that would normally leave it operational | Publish state 1 for every dependent channel; the prepared response does not restore state 0. Unrelated channels continue |
+| LC-018 | Shared hardware becomes unsafe, including when a dependent channel has a prepared response that would normally leave it operational | Publish state 1 for every dependent channel; the prepared response does not restore state 0. Unrelated channels continue. For the reset-response first-frame overlap, see LC-083 |
 | LC-019 | Response differs from its request in channel, `seq`, `cmd` or `target`, or breaks a status, length, count or data rule | Treat it as a transport failure |
 | LC-020 | Clock or reset target does not match the request echo | Treat an echoed target mismatch as a transport failure |
 | LC-021 | Host detects an invalid status for a clock or reset command | Treat it as a transport failure; do not treat the invalid family status as a bus result |
@@ -349,12 +367,38 @@ preparation deadline or failed to deliver a ready frame.
 | LC-067 | A backend write call times out, but END remains queued or its delivery is uncertain | Continue waiting for a valid response; do not send a replacement request |
 | LC-068 | A backend write call proves that END was not submitted and no frame remains queued | The request did not execute; a fresh request may replace the partial message |
 | LC-069 | INFO read overlaps a state and counter commit for a completed command | Return either complete before-snapshot or complete after-snapshot; never mix state, clock and counters |
-| LC-071 | Confirmed bus bytes and a state transition occur while an INFO read is copying counters | The reader receives either the complete before-generation or after-generation snapshot; no counter or state field can come from the other generation |
+| LC-071 | Confirmed bus bytes and a state transition occur while an INFO read is copying counters | The reader receives a consistent snapshot from some point during the read, including any valid intermediate snapshot if the events were published separately |
 | LC-073 | INFO read overlaps a wrapping counter commit from `0xffffffff` to zero, except for the saturating reset counter | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation |
 | LC-076 | A new process takes over a cleanly verified session without the previous `seq`; its first request receives `DUPLICATE` | The request did not run. Advance to another value after accounting for the earlier sequence, then recover normally |
 | LC-077 | A backend read call times out while the reader still has outstanding requests and Input could arrive later | Keep the requests outstanding and continue bounded reads; the call timeout alone does not release channel state |
-| LC-080 | An I²C transfer uses distinctive payload bytes and a distinctive device address | Every counter value is exactly the protocol-defined count or event for that transfer. No counter mirrors or encodes the payload or device address |
-| LC-081 | An SPI exchange uses distinctive payload bytes, chip-select number, mode, bit order, active level and duplex setting | Every counter value is exactly the protocol-defined count or event for that exchange. No counter mirrors or encodes the payload or target settings |
+| LC-080 | Compare controlled I²C transfers with the same defined counter events but different payloads or supported device addresses, with no unrelated events | Counter deltas match the defined events and are the same across the pair. A counter coincidentally equal to a payload or address is not a failure; these cases alone do not prove privacy for all inputs |
+| LC-081 | Compare controlled SPI exchanges with the same defined counter events but different payloads or supported target settings, with no unrelated events | Counter deltas match the defined events and are the same across the pair. A counter coincidentally equal to a payload or target setting is not a failure; these cases alone do not prove privacy for all inputs |
+| LC-082 | A channel has a prepared response whose final frame has not been committed; one new Output report arrives on it, with no other discards | Drop the Output without a response, increment `counter_discards` once and preserve the prepared response. INFO reads remain consistent and can reflect the new counter value while the response is pending |
+| LC-083 | A successful reset publishes state 0 or 3 and prepares an `OK` response; shared hardware then becomes unsafe before the first response frame is sent. The session stays active, no System Reset is accepted, USB is operational and unsuspended, the channel has no adapter-side transport failure, the host keeps reading, and no later channel reset occurs | Publish state 1 for every dependent channel and send the prepared `OK` without changing or delaying it solely because of the unsafe condition. An INFO read started after inhibition reports state 1. The host checks INFO after `OK` and sends no bus work while the channel is inhibited |
+| LC-084 | A reset completes successfully; shared hardware then becomes unsafe before the reset result is published or its response is prepared. The session and transport conditions are as in LC-083 | Publish state 1 for every dependent channel without later restoring the reset's state 0 or 3. Prepare the `OK` response within `operation_ms` and send it under the normal delivery rules |
+| LC-085 | Shared hardware becomes unsafe while channel A's reset is executing. A single-frame transfer request arrives on A after inhibition but before the reset finishes. Recovery continues safely and, before the cutoff and without another failure, completes after establishing the safe state and restoring A's committed clock; the shared hardware is safe for all dependent channels. The session, transport and delivery conditions are as in LC-083 | Publish state 1 for all dependent channels when the hardware becomes unsafe, including A while its reset continues. Drop the Output report without a response or later execution. Return `OK` for the reset and publish A's state 0 or 3; other affected channels stay inhibited until their own resets succeed |
+| LC-086 | Shared hardware becomes unsafe while a reset is executing. The reset remains executing until the cutoff without re-establishing safety and restoring the committed clock. The session, transport and delivery conditions are as in LC-083 | Do not return `OK`. Publish state 1 for every dependent channel; return `BUS_TIMEOUT` if the executing reset can be stopped in the required safe state, otherwise `INTERNAL`. Do not count the reset as successful |
+
+For LC-083 and LC-084, use device instrumentation or a controlled fake to
+inject the unsafe condition at the specified point. Identify and record how
+reset completion, response preparation, the unsafe event, INFO publication,
+first-frame sending and full response delivery are observed. In the
+[device guide's strategy](openhidbus-device.md#running-a-request), preparation
+is the atomic commit that marks the response prepared and publishes its state
+and counter changes, not private response assembly or frame delivery. Other
+implementations must identify their own preparation event; the protocol does
+not require that particular atomic-commit strategy. Exercise both successful
+reset states, 0 and 3. A fake establishes model behavior, not device
+conformance. If the necessary ordering cannot be observed, record a skip or
+inconclusive result rather than a failure based only on missing instrumentation.
+LC-084 is not applicable if completion and response preparation are indivisible
+in the implementation; record the evidence for that conclusion.
+
+For LC-085 and LC-086, inject the unsafe condition during reset execution and
+observe the state changes and recovery outcome with device instrumentation or
+a controlled fake. Record the event ordering and observation method. A fake
+shows model behavior only; if the ordering cannot be observed, record a skip or
+inconclusive result rather than a failure based only on missing instrumentation.
 
 ### Discovery and INFO
 
@@ -436,12 +480,12 @@ preparation deadline or failed to deliver a ready frame.
 | SP-012 | SPI mode is not advertised | Return `UNSUPPORTED` before select assertion |
 | SP-013 | SPI chip-select index is unknown | Return `INVALID` before select assertion |
 | SP-014 | SPI select assertion fails before the first 8 clocks | Return no reliable receive bytes and `read_count = 0` |
-| SP-015 | SPI exchange fails after the final byte is reliably sampled | Return the received prefix; use `BUS_TIMEOUT` or `BUS_ERROR` after safe cleanup, or `INTERNAL` if cleanup or select deassertion fails |
+| SP-015 | SPI exchange fails after the final byte is reliably sampled | Return the received prefix. If the required safe state is ultimately established, report the first failure as `BUS_TIMEOUT` or `BUS_ERROR`, as applicable; otherwise return `INTERNAL` |
 | SP-016 | SPI read-only exchange transmits fill | Do not increment `write_count`; retain only reliable received bytes |
 | SP-017 | SPI request has both counts zero | Return `INVALID` before select assertion |
 | SP-018 | SPI exchange count is nonzero but exceeds a limit | Return `LIMIT` before select assertion |
 | SP-019 | SPI mode 0, 1, 2 or 3 | Use the specified idle level and sample edge; present MOSI on the opposite edge, except for the first CPHA-0 bit before the first edge; one byte has eight complete cycles |
-| SP-020 | SPI select setup, hold and inter-byte gaps vary by board | All are valid; the host does not require continuous clocks |
+| SP-020 | SPI select setup, hold and inter-byte gaps vary by board while the advertised timing requirements are met | The host does not require continuous clocks. Board-specific timing remains subject to the cutoff and response-preparation deadline |
 | SP-021 | SPI polarity bit does not match `cs_high` | Return `UNSUPPORTED` before select assertion |
 | SP-022 | SPI exchange times out; the clock has stopped and all selects are inactive, but the exchange may still resume | Return `INTERNAL` and inhibit the channel, not `BUS_TIMEOUT` |
 | SP-023 | A full-duplex request asks to write and read four bytes. A `BUS_TIMEOUT` response returns three reliable read bytes but reports only two bytes written | Reject as a transport failure: clocking the three read bytes also clocked three requested write bytes |
@@ -509,7 +553,7 @@ preparation deadline or failed to deliver a ready frame.
 | RC-006 | Host has an I²C or SPI operation with unknown completion | Do not replay. After a transport failure, send nothing on the channel until a new session; after a valid `INTERNAL`, a channel reset can be sent |
 | RC-007 | Reset after `counter_resets` reaches `0xffffffff` | A successful reset leaves the counter saturated |
 | RC-008 | Inhibited channel receives a reset that cannot be attempted safely | Return `CONTROLLER_INHIBITED` without executing the reset; the channel remains inhibited |
-| RC-009 | Reset fails after execution begins | Publish state 1 before the error response; increment `counter_controls` and `counter_faults`, not `counter_resets` |
+| RC-009 | Reset fails after execution begins and prepares a fault response in the same session | Publish state 1 before the error response; increment `counter_controls` and `counter_faults`, not `counter_resets` |
 | RC-010 | Reset reaches its execution cutoff | Publish state 1; return `BUS_TIMEOUT` if cleanup is safe, otherwise `INTERNAL` |
 | RC-011 | Lost response or timeout | Stop sending on the channel, including channel reset; report completion unknown without replay; recover with a system reboot or another new USB session |
 | RC-012 | System Reset report `0x02` receives action `0x01` | Accept when the status stage completes, then detach, restart and reattach in a new session |
@@ -535,7 +579,7 @@ preparation deadline or failed to deliver a ready frame.
 | RC-043 | Channel reset while in state 3 | Execute it; on success return `OK` and publish state 3 |
 | RC-044 | Inhibited channel in a new session receives a transfer | Return `CONTROLLER_INHIBITED`, which takes precedence over `CLOCK_NOT_SET` |
 | RC-045 | Clock or reset response contains `CLOCK_NOT_SET` | Reject as invalid status applicability |
-| RC-047 | A channel reset succeeds while INFO still reports state 2 | Publish state 0 if the clock was set in this session, otherwise state 3, before making the `OK` response available |
+| RC-047 | A channel reset succeeds while INFO still reports state 2, and no independent unsafe condition arises | Publish state 0 if the clock was set in this session, otherwise state 3, before making the `OK` response available |
 | RC-049 | Status stage completes and the adapter accepts reboot | Change report `0x02` status to `Rebooting` between acceptance and detach; all successful reads during that interval return that status |
 | RC-050 | System Reset write may have been accepted but its completion is unknown | Do not repeat the reboot write in the same session |
 | RC-051 | An adapter returns after reboot but its identity as the intended adapter cannot be established | Do not use it |
@@ -550,5 +594,21 @@ preparation deadline or failed to deliver a ready frame.
 | RC-060 | A reboot write has uncertain acceptance and an independent USB reset starts a new session | Do not replay the write automatically. A new reboot requires rediscovery, exclusive ownership, policy authorization, stopped channel Output and confirmation that no earlier reboot write can arrive |
 | RC-061 | A valid System Reset data stage completes, but its USB status stage has not completed | The reboot is not accepted yet. Bus work and the session continue, and the adapter does not detach |
 | RC-062 | Accepted System Reset status stage completes while a stuck bus prevents cleanup from finishing | Detach, restart and reattach without waiting for the bus |
-| RC-063 | A channel reset passes validation and begins execution while recovery is in progress | Publish state 2 before attempting recovery; keep it until the final state is ready |
+| RC-063 | A channel reset passes validation and begins execution; no independent unsafe condition arises during recovery | Publish state 2 before attempting recovery; keep it until the final state is ready |
 | RC-064 | A channel reset is rejected before execution | Leave the previous INFO state unchanged; never publish state 2 |
+| RC-065 | An instrumented device or controlled fake observes a clock or reset response-preparation event, with no other fault responses. Controlled INFO reads finish before, overlap, and start after that event, before response delivery | The read before preparation excludes the fault. The overlapping read is a consistent before or after snapshot. The read started after preparation includes exactly one fault increment |
+
+**RC-065 test method.** Use device-side instrumentation or a controlled fake to
+identify the preparation event and coordinate the reads; a black-box host
+cannot necessarily observe that event. Draft the case for the `device` side:
+use an instrumented implementation for the `device` profile, and a controlled
+fake-peer harness for the `wire` profile. A fake model alone is evidence only
+about that model. A host-only profile does not test the adapter's internal
+preparation event. Record the implementation and instrumentation used; an
+instrumented run does not by itself establish the behavior of an uninstrumented
+build.
+
+If a required run cannot observe the event, record a skip or inconclusive result
+with the reason; lack of instrumentation alone is not a protocol failure. A
+skipped or inconclusive required case still blocks the profile claim. Finalize
+profile assignments when the suite is reviewed.

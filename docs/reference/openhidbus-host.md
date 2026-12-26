@@ -82,15 +82,23 @@ commands.
 | State | Suggested action |
 | --- | --- |
 | 0: Ready | On a channel this host has already cleaned and verified, use the committed clock or set the intended rate. During fresh-session discovery, require proof that no old request or response can still arrive before treating state 0 as usable. |
-| 1: Inhibited | If the stream is synchronized, try a channel reset and verify INFO, or leave the channel unused. |
+| 1: Inhibited | If no request is outstanding and the stream is synchronized, try a channel reset and verify INFO, or leave the channel unused. |
 | 2: Resetting | Send nothing. Wait a bounded time for the reset to finish or stop. Recheck INFO before proceeding. |
 | 3: Clock required | Set a rate that suits every device on the bus. |
+
+State 1 can appear while a reset is still running. If the reset is outstanding,
+keep waiting for its response; do not send another request on that channel.
 
 After a clock or reset command returns `OK`, check INFO as required by the
 [protocol](openhidbus-protocol.md#channel-states). A different `session_id`
 detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts.
+
+Reset-ordering clarifications use the same v1 version and encoding. The version
+byte alone cannot identify firmware with the clarified behavior. Check the
+firmware release and available validation evidence for the adapter in use; an
+`OK` reset response does not override a later INFO state 1.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
@@ -106,10 +114,12 @@ oversized message without a response.
 
 **Sequence state.** Keep sequence state separately for each channel. Maintain
 one outstanding request, a nonzero current `seq`, and the previous sequence
-that received a non-`DUPLICATE` response. Use the protocol's next-value rule
-when advancing; never reuse a sequence just because the application restarts
-or a backend call failed. A timed-out operation keeps its prior sequence
-outcome unknown until the channel is recovered.
+that received a non-`DUPLICATE` response. Each request's sequence must be
+nonzero and different from the preceding request's sequence. Incrementing and
+wrapping from `0xffff` to 1 is one way to choose it. Do not assume reuse is
+safe just because the application restarts or a backend call failed. A
+timed-out operation keeps its prior sequence outcome unknown until the channel
+is recovered.
 
 When a new process takes over a cleanly verified session, it may start with
 any permitted nonzero `seq` if the previous value is unavailable. If the
@@ -159,21 +169,27 @@ Otherwise END may be queued or may have reached the adapter: keep waiting and
 do not submit a replacement.
 
 **Input queue.** Operating systems buffer a limited number of Input reports and
-may drop reports when the buffer is full. Limit concurrent requests so that all
-their responses fit at once:
+may drop reports when the buffer is full. If the queue is empty before the
+requests are sent, this conservative check reserves enough space for every
+complete response:
 
 ```text
 sum of ceil(max_message_size / 60) over outstanding requests
     <= Input reports the backend can hold
 ```
 
-In practical terms, outstanding response frames plus already buffered Input
-frames must fit within the backend's available queue capacity. Also account for
-reports that may arrive while the host is recovering or changing ownership. The
-formula is a capacity check, not proof that a particular backend preserves
-every report. If the host cannot account for the backend's capacity and
-buffered traffic, send one request at a time on the whole interface.
-Read continuously to reduce queue pressure.
+Once traffic is in flight, count each frame only once: already buffered frames
+plus the maximum remaining response frames that could still arrive must fit in
+the total queue capacity. Account separately for any other reports that could
+arrive, including during recovery or ownership changes. Equivalently, the
+remaining arrivals must fit in the capacity left after buffered frames.
+
+The check is not proof that a particular backend preserves every report. If
+capacity or buffered traffic cannot be established, one request at a time on
+the whole interface reduces pressure but does not guarantee that even one
+response fits. Read continuously, report the limitation, and do not claim
+lossless handling without evidence. If lossless handling is required and cannot
+be established, do not use that backend for the operation.
 
 For example, an opt-in check with a virtual device on one Linux kernel found
 that each `hidraw` handle held 63 unread reports and dropped newer ones. That is
@@ -215,11 +231,10 @@ these happens:
 - **The channel has a transport failure or the session ends.** Report completion
   unknown. Do not use the channel again until a new session.
 
-- I²C `OK` means that the device ACKed. It may still be busy inside, for example
-  with an EEPROM write.
-- SPI `OK` does not show that a device was there or accepted the data.
-- After an I²C failure, the device may still hold the bus and may have acted on
-  the request, even if both counts are zero.
+**Interpreting bus results.** I²C `OK` means that the device ACKed. It may still
+be busy inside, for example with an EEPROM write. SPI `OK` does not show that a
+device was there or accepted the data. After an I²C failure, the device may still
+hold the bus and may have acted on the request, even if both counts are zero.
 
 ## Handling failures
 
