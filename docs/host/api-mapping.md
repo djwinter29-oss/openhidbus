@@ -1,10 +1,13 @@
 # OHBP host API mapping
 
+> Proposal only; this mapping has not been reviewed or validated against the
+> released v1 contract.
+
 This document describes the **planned** host library APIs. It is
 informative: it adds no wire requirement, cannot relax the
 [required host behaviour](../../spec/openhidbus-host.md#part-1-required-host-behaviour)
 and does not override the
-[protocol specification](../../spec/openhidbus-protocol.md). No
+[protocol specification](../reference/openhidbus-protocol.md). No
 implementation of these APIs or compatibility test exists yet. Where this
 document says MUST, it states the planned library contract, which a library adopts by
 claiming a profile; wire conformance does not depend on it.
@@ -123,7 +126,7 @@ explicitly.
 
 | API operation | OHBP behaviour and support |
 | --- | --- |
-| `write_quick` | One [address probe](../../spec/openhidbus-protocol.md#operations) (`w=0`, `r=0`); only when feature bit 2 is advertised, otherwise unsupported without bus access |
+| `write_quick` | One [address probe](../reference/openhidbus-protocol.md) (`w=0`, `r=0`); only when feature bit 2 is advertised, otherwise unsupported without bus access |
 | `read_byte`, `write_byte` | One raw one-byte read or write |
 | `read_byte_data`, `write_byte_data` | Register byte followed by read, or register plus value write |
 | `read_word_data`, `write_word_data` | Register plus two data bytes; SMBus word byte order |
@@ -253,7 +256,7 @@ and `cshigh`. The OHBP mapping supports modes 0-3 when advertised,
 eight-bit words, and advertised bit order and fixed chip-select polarity.
 `cshigh` must match the selected line's advertised polarity; it cannot
 reconfigure the line. `max_speed_hz` maps to the channel's
-[clock ceiling](../../spec/openhidbus-protocol.md#spi-channel-configuration): the
+[clock ceiling](../reference/openhidbus-protocol.md): the
 facade writes `max_speed_hz` as `clock_hz`, so the clock never exceeds
 the request, and exposes the committed `clock_hz`. A value above
 `2^32 - 1` is written as `2^32 - 1`. Zero, or a stalled write, MUST raise
@@ -328,7 +331,7 @@ rollback; detailed APIs MUST expose uncertain completion.
 ### Rust: OpenHIDBus-native API
 
 The Rust SPI surface uses typed settings and explicit buffers for each
-[direction](../../spec/openhidbus-protocol.md#spi-data-report).
+[direction](../reference/openhidbus-protocol.md).
 It is a project API, not an attempt to mirror `spidev` or the .NET method
 names:
 

@@ -1,33 +1,33 @@
 # Project status
 
-OpenHIDBus is an experimental, proposed open protocol. It is not an
-officially recognised USB standard. This repository has no stable release,
-host library package, reference firmware release or verified hardware/OS
-compatibility claims.
+OHBP version 1 is the released wire protocol. The
+[protocol reference](reference/openhidbus-protocol.md) is the normative
+contract. OHBP is a project-defined protocol carried over USB HID; it is not
+an official USB standard.
 
-The [protocol specification](../spec/openhidbus-protocol.md) is the normative
-reference for the current design, not a release-readiness statement. Open
-design questions remain in that document and require resolution or explicit
-deferral before a stable release.
+This is a protocol-version statement, not a claim that the repository has a
+released host package or reference firmware, or that any implementation has
+been verified on hardware or across operating systems. The existing
+development code and conformance corpus describe earlier 0.1-era designs;
+they are not evidence of OHBP v1 conformance.
 
 ## Version and release policy
 
-Development design changes do not receive incremental protocol version
-numbers. `(0,0)` appears in this history only as a historical marker for
-development revisions; it is not an assigned release version and does not
-distinguish incompatible edits. Development implementations and vectors
-from different repository revisions are not guaranteed to interoperate.
-Use matching revisions when testing.
+The Device Identity report assigns one unsigned-byte `protocol_version`:
+`0x01` identifies the released wire contract. `0x00` is reserved, and
+`0x02..0xff` are reserved for future protocol versions. There is no
+major/minor split or version negotiation. Firmware version fields and
+repository or package release labels are separate from the wire version.
+Conformance claims must identify the exact protocol version and evidence
+level; publishing this specification does not certify an implementation.
 
-The current draft is **OHBP 0.1**, identified in the Device Identity
-report by `protocol_major = 0` and `protocol_minor = 1`. Conformance
-corpora MUST record their represented wire version; an implementation
-passes 0.1 vectors only if it implements that exact draft, not merely
-because it shares an earlier `(0,0)` historical marker. No stable release
-exists until this protocol is frozen and its independent implementation
-evidence is recorded.
+The design record below describes earlier drafts and revisions. It is
+historical context only: present-tense wording in those notes records the
+then-current draft and does not describe the released v1 wire contract.
 
-The current 0.1 draft uses a five-byte transaction ID: `seq` followed by
+## Historical design record: pre-v1 drafts
+
+The 0.1 draft used a five-byte transaction ID: `seq` followed by
 a 32-bit `reset_epoch` that increments without wrapping. Both channel INFO
 layouts also carry descriptor-derived `report_size`, and data report
 headers use the resulting 51-byte I²C and 53-byte SPI payloads at
@@ -245,8 +245,7 @@ Adapters with sizes such as 320, 512 or 1024 must change them. A Python
 model covers the framing rules; the Windows gate, USB stacks and hardware
 are untested.
 
-The intended first stable release is repository tag `v1.0.0`, after the
-protocol is reviewed and frozen. That release will assign wire major/minor
-`(1,0)`. Patch-level release numbers are repository metadata and do not alter
-wire behavior. Any later wire-compatible or incompatible changes must follow
-the major/minor rules in the specification.
+OHBP v1 is now released as wire version `0x01`. A repository tag such as
+`v1.0.0` is release metadata and does not define or split the wire version.
+This historical design record does not establish v1 conformance evidence;
+see the [v1 conformance status](reference/openhidbus-conformance-scenarios.md).

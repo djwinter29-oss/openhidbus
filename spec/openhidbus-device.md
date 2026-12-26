@@ -1,7 +1,11 @@
 # OHBP device implementation reference
 
+> Historical companion for the pre-v1 design. This document is not a
+> requirement source for released OHBP v1; use the v1 protocol and device
+> references under `docs/reference/`.
+
 This document is the device-side companion to the
-[OpenHIDBus Protocol (OHBP) specification](openhidbus-protocol.md). It
+[OpenHIDBus Protocol (OHBP) specification](../docs/reference/openhidbus-protocol.md). It
 specifies how an adapter drives the I²C and SPI wires, cleans up after an
 abort or reset and schedules independent channels. Most of its rules are
 visible only on the bus, not in reports, so conformance needs electrical
@@ -13,7 +17,7 @@ report. Host obligations are in the
 [host implementation reference](openhidbus-host.md).
 
 Requirement levels and encoding follow
-[Reading the contract](openhidbus-protocol.md#reading-the-contract). The
+[Reading the contract](../docs/reference/openhidbus-protocol.md). The
 rules apply to any adapter, whatever its microcontroller, USB stack or
 operating system; no section depends on a particular controller.
 
@@ -34,7 +38,7 @@ buffer, are in the [device implementation guide](../docs/device/implementation-g
 ## I²C bus behaviour
 
 Apply the committed clock before START. Honour target clock stretching
-until the [abort cutoff](openhidbus-protocol.md#deadlines) or, if nonzero, until the
+until the [abort cutoff](../docs/reference/openhidbus-protocol.md) or, if nonzero, until the
 [stretch timer](#clock-stretch-timing) expires.
 
 ### Acquiring the bus
@@ -78,11 +82,11 @@ This section defines the stretch timer behind INFO `stretch_ms`.
   tolerance absorbs timer granularity and clock tolerance; it is not
   extra stretching that targets may rely on.
 * **Action.** On expiry, abort the transfer as for the
-  [abort cutoff](openhidbus-protocol.md#deadlines) and report as in [bus errors](#bus-errors).
+  [abort cutoff](../docs/reference/openhidbus-protocol.md) and report as in [bus errors](#bus-errors).
 * **No timer.** A device that cannot time continuous stretch periods
   MUST advertise `stretch_ms` 0; then only the abort cutoff bounds
   stretching.
-* **Earlier cutoff.** The [abort cutoff](openhidbus-protocol.md#deadlines) always applies and
+* **Earlier cutoff.** The [abort cutoff](../docs/reference/openhidbus-protocol.md) always applies and
   can end a stretch period shorter than `stretch_ms` with BUS_TIMEOUT.
 
 ### Bus errors
@@ -108,7 +112,7 @@ Apply this table to any timeout, failure or abort.
   abort. Report ADDRESS_NACK or DATA_NACK only for a confirmed phase.
 * If the controller cannot classify a failure, including a NACK of unknown
   phase, return BUS_ERROR with confirmed or unknown
-  [progress](openhidbus-protocol.md#progress-counts); never guess. Unsafe cleanup still takes
+  [progress](../docs/reference/openhidbus-protocol.md); never guess. Unsafe cleanup still takes
   precedence.
 * Never start the second phase after a failure.
 * The master ACKs all but the last received byte and NACKs the last
@@ -127,13 +131,13 @@ Apply this table to any timeout, failure or abort.
 * Establish inactive select levels before enabling outputs at startup and
   after reset. Keep all selects inactive while configuring mode, order and
   clock, and move SCK to the new CPOL idle level before asserting a
-  select, as required by [SPI wire settings](openhidbus-protocol.md#spi-wire-settings).
+  select, as required by [SPI wire settings](../docs/reference/openhidbus-protocol.md).
 * Assert only the requested select once, clock exactly `8*n` cycles full
   duplex in byte order on success, then deassert. With TX clear,
   transmit the request's single fill byte for every clocked byte; with RX clear,
   discard received bytes without storing them. Return one received byte
   per clocked byte only when RX is set; see
-  [directions](openhidbus-protocol.md#spi-data-report).
+  [directions](../docs/reference/openhidbus-protocol.md).
 * Gaps between bytes are allowed. There is no guaranteed cadence and no
   select hold across requests.
 * On failure or abort, apply the [abort sequence](#spi-abort-sequence)
@@ -141,8 +145,8 @@ Apply this table to any timeout, failure or abort.
 
 ### SPI abort sequence
 
-At the [abort cutoff](openhidbus-protocol.md#deadlines), on a controller failure and in a
-[channel reset](openhidbus-protocol.md#channel-reset), stop an exchange in this order:
+At the [abort cutoff](../docs/reference/openhidbus-protocol.md), on a controller failure and in a
+[channel reset](../docs/reference/openhidbus-protocol.md), stop an exchange in this order:
 
 1. Suppress further controller-generated SCK edges and data shifts, for
    example by halting the controller and its DMA.
@@ -166,11 +170,11 @@ INTERNAL and inhibit the channel.
 
 | Condition | Result |
 | --- | --- |
-| The exchange is incomplete at the [abort cutoff](openhidbus-protocol.md#deadlines), for example a stalled controller or DMA | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
+| The exchange is incomplete at the [abort cutoff](../docs/reference/openhidbus-protocol.md), for example a stalled controller or DMA | BUS_TIMEOUT if cleanup establishes a safe state; otherwise INTERNAL |
 | The controller reports a failure, for example an overrun or mode fault | BUS_ERROR if cleanup establishes a safe state; otherwise INTERNAL |
 
 The I²C-only statuses never occur on SPI
-([Results](openhidbus-protocol.md#results)): the adapter is the only
+([Results](../docs/reference/openhidbus-protocol.md)): the adapter is the only
 master and SPI has no acknowledgement. A target
 that does not drive valid data causes no detectable error; see
 [recovery limits](openhidbus-host.md#recovery-limits).
@@ -180,7 +184,7 @@ that does not drive valid data causes no detectable error; see
 Boards MUST document select setup, hold and minimum inactive
 timing, clock tolerance and any inter-byte gap guarantees. The wire
 profile provides no programmable delays or select hold across requests;
-see [SPI payload sizing](openhidbus-protocol.md#spi-payload-sizing).
+see [SPI payload sizing](../docs/reference/openhidbus-protocol.md).
 
 ## Safe resume
 
@@ -198,17 +202,17 @@ safe to resume only when:
   configured.
 
 If these conditions cannot be established, the channel is inhibited as
-described in [controller state](openhidbus-protocol.md#controller-state).
+described in [controller state](../docs/reference/openhidbus-protocol.md).
 
 ## Channel reset execution
 
-[Channel reset](openhidbus-protocol.md#channel-reset) defines what a reset guarantees and when
+[Channel reset](../docs/reference/openhidbus-protocol.md) defines what a reset guarantees and when
 its epoch is published. This section explains how a device meets that
 contract.
 
 **Bus work only.** After acceptance, a reset aborts and reinitializes
 the controller, bounded as in
-[reset timing](openhidbus-protocol.md#channel-reset): `operation_ms` from
+[reset timing](../docs/reference/openhidbus-protocol.md): `operation_ms` from
 the accepted reset write that started it; a joining reset never
 extends it. It never waits for USB. Publish the new `reset_epoch`
 as soon as that work finishes, in one atomic update with the resulting
@@ -238,7 +242,7 @@ this pause; the trace shows that the device stays correct even so:
 
 ## Scheduling independent channels
 
-[Independent channels](openhidbus-protocol.md#independent-channels)
+[Independent channels](../docs/reference/openhidbus-protocol.md)
 states what the device guarantees; this section adds how to schedule it.
 
 * Run each channel's bus work, deadlines and cleanup independently of
@@ -257,16 +261,16 @@ states what the device guarantees; this section adds how to schedule it.
   transfer before the completion of an earlier IN transfer, first
   process any IN completion the controller has already recorded, for
   example by checking the IN endpoint status, as
-  [request acceptance](openhidbus-protocol.md#request-acceptance)
+  [request acceptance](../docs/reference/openhidbus-protocol.md)
   requires. Discard the report as arriving during Respond only if the
   response is still undelivered.
-* The [abort cutoff](openhidbus-protocol.md#deadlines) is not a wire
+* The [abort cutoff](../docs/reference/openhidbus-protocol.md) is not a wire
   field. Fixtures MUST exercise the `operation_ms` boundary rather than
   assume a universal percentage or fixed reserve.
 
 ## Diagnostic counters
 
-[Channel diagnostics](openhidbus-protocol.md#channel-diagnostics)
+[Channel diagnostics](../docs/reference/openhidbus-protocol.md)
 defines what each counter means; this section adds how to keep them.
 
 * Keep the counters in RAM per channel and never write them to flash.
@@ -280,12 +284,12 @@ defines what each counter means; this section adds how to keep them.
   `reset_epoch`, so that no counter is read half-updated and the counters, state and
   epoch come from one instant.
 * `transactions` and `faults` are
-  [best-effort](openhidbus-protocol.md#channel-diagnostics): skip an
+  [best-effort](../docs/reference/openhidbus-protocol.md): skip an
   update rather than take a lock, wait or extend cleanup for it.
 
 ## Report transfers
 
-[Report framing](openhidbus-protocol.md#report-framing) defines how a
+[Report framing](../docs/reference/openhidbus-protocol.md) defines how a
 transfer ends and which transfers are discarded. To implement it:
 
 * Keep one Output assembly for the interface: the report ID, a byte count,
@@ -315,5 +319,5 @@ are separate evidence and never substitute for vectors.
 | `DEV-SPI-ABT` | [SPI abort sequence](#spi-abort-sequence) | Every trace row for CPOL 0 and 1, at the abort cutoff and in a reset |
 | `DEV-RST` | [Channel reset execution](#channel-reset-execution) | Expected trace: bus work and epoch publication within `operation_ms` while an old report is still armed; one epoch increment; a joining reset neither restarting nor extending cleanup; repeated reset writes do not delay bus work; pre-reset packets already in the OUT FIFO are drained and marked before epoch/state 0 publication, and packet arrivals during reset are discarded |
 | `DEV-SCHED` | [Scheduling independent channels](#scheduling-independent-channels) | Sibling execution and result-ready times unaffected by a held report, reset or inhibition; no starvation once polling resumes; a request sent right after its predecessor's IN completion is never discarded, including when the OUT completion is reported first |
-| `DEV-SUSP` | [USB reset and disconnect](openhidbus-protocol.md#usb-reset-and-disconnect) | Suspend during execution on a device that cannot sustain it: STOP or select deassertion before power is reduced, and the held result delivered after resume; state lost in suspend always followed by a new USB session |
+| `DEV-SUSP` | [USB reset and disconnect](../docs/reference/openhidbus-protocol.md) | Suspend during execution on a device that cannot sustain it: STOP or select deassertion before power is reduced, and the held result delivered after resume; state lost in suspend always followed by a new USB session |
 | `DEV-DIAG` | [Diagnostic counters](#diagnostic-counters) | No torn or mutually inconsistent counters in INFO read concurrently with maximum-rate transfers on every channel; result-ready times unchanged with counting active; reset and fault cleanup times unchanged by counting |

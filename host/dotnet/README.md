@@ -3,7 +3,7 @@
 ## Implemented: protocol codec
 
 `src/OpenHidBus.Protocol` (net10.0, nullable enabled, no dependencies) is
-a hardware-free [OHBP](../../spec/openhidbus-protocol.md) codec, written
+a hardware-free [OHBP](../../docs/reference/openhidbus-protocol.md) codec, written
 from the specification text rather than from the Python test models. It
 parses and checks Device Identity, I²C INFO and SPI INFO, decides which
 INFO writes a device accepts, evaluates I²C and SPI data requests in the

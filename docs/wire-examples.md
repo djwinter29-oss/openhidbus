@@ -1,7 +1,10 @@
 # OHBP wire examples
 
+> Historical examples for the pre-v1 wire design. They are not v1 vectors or
+> evidence of v1 conformance.
+
 These examples are informative. They illustrate the
-[OpenHIDBus Protocol (OHBP) specification](../spec/openhidbus-protocol.md),
+[OpenHIDBus Protocol (OHBP) specification](reference/openhidbus-protocol.md),
 which remains the authority for every layout, value and rule; if an
 example appears to conflict with it, the specification wins and the
 example is a defect to report.
@@ -75,7 +78,7 @@ offsets 16–19 gives the current 100 kHz setting (`a0 86 01 00`, 100,000 Hz).
 `topology` `01` is a single-master configuration, and `stretch_ms` is zero. The
 second read shows the reset in progress (`controller_state` 2); the third
 shows state 0 and `reset_epoch` changed from 0 to 1, so the reset is
-complete. The [diagnostic counters](../spec/openhidbus-protocol.md#channel-diagnostics)
+complete. The [diagnostic counters](reference/openhidbus-protocol.md)
 are still zero. No clock write is needed.
 
 Each transaction ID is `seq` then `epoch`, as described in

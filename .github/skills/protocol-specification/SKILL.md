@@ -92,6 +92,12 @@ the peer observes. Define each term once, avoid ambiguous words such as
 consistent with the prose. Aim for concise prose without omitting edge cases
 that change interoperable behavior.
 
+Write for human readers as well as implementers. Prefer active voice, familiar
+words, and short sentences that name the actor and outcome early. Avoid opaque
+negation patterns such as “X is not Y” when a direct description is clearer.
+Keep `MUST NOT` where the protocol requires a prohibition; state who must
+refrain from what action and, when useful, what happens instead.
+
 ## Verify and deliver
 
 - Check layouts and arithmetic: offsets, lengths, endianness, bit ranges,
@@ -118,11 +124,11 @@ that change interoperable behavior.
 
 ## OpenHIDBus context
 
-When working in OpenHIDBus, use `spec/openhidbus-protocol.md` as the governing
-contract and read `docs/architecture.md`. A document under `docs/reference/`
-may be a proposed replacement, not the current contract; preserve that
-distinction. Follow the governing specification's ownership map, and do not
-silently promote proposal-specific values into the current protocol.
+When working in OpenHIDBus, use `docs/reference/openhidbus-protocol.md` as the
+released v1 governing contract and read `docs/architecture.md`. The older
+`spec/` companion documents and 0.1-era vectors are historical material, not
+the current wire contract. Follow the v1 specification's ownership map, and
+do not silently promote proposal-specific values into the current protocol.
 
 Respect the approved revision's channel, report, transaction, capability,
 error, and safety semantics. Do not introduce a bus family or repurpose a

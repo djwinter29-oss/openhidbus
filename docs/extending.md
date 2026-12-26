@@ -1,7 +1,10 @@
 # Extending OHBP
 
+> Historical extension guidance for the pre-v1 design. It does not allocate
+> values or authorize extensions to released v1.
+
 This guide is informative. The normative allocation rules are in
-[Extending OHBP](../spec/openhidbus-protocol.md#extending-ohbp); if this
+[Extending OHBP](reference/openhidbus-protocol.md); if this
 guide appears to conflict with them, the specification wins.
 
 A new bus family needs an approved specification change before any
@@ -12,12 +15,12 @@ binding ships. A proposal should work through these steps:
    `0xf0`). A block holds at most 16 channels as Feature/data pairs;
    more channels require an explicit future revision, not overflow into
    another block. Specify the family as its own chapter of the protocol, like
-   the [I²C](../spec/openhidbus-protocol.md#i²c-channels) and
-   [SPI](../spec/openhidbus-protocol.md#spi-channels) ones. Assign a count in the Device Identity report's reserved
+   the [I²C](reference/openhidbus-protocol.md) and
+   [SPI](reference/openhidbus-protocol.md) ones. Assign a count in the Device Identity report's reserved
    bytes, and its version rules, before declaring any new report ID.
    Retain the shared interface, the Feature INFO report with controller
-   state and [channel reset](../spec/openhidbus-protocol.md#channel-reset), the flat
-   [data report](../spec/openhidbus-protocol.md#data-reports) with `id` and `cmd`, channel ownership and
+   state and [channel reset](reference/openhidbus-protocol.md), the flat
+   [data report](reference/openhidbus-protocol.md) with `id` and `cmd`, channel ownership and
    correlation. Do not repurpose existing report IDs or feature bits.
 2. Define the smallest complete operation with observable start and end
    conditions. For example, a proposed 1-Wire operation could encompass

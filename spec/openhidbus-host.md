@@ -1,7 +1,11 @@
 # OHBP host implementation reference
 
+> Historical companion for the pre-v1 design. This document is not a
+> requirement source for released OHBP v1; use the v1 protocol and host
+> references under `docs/reference/`.
+
 This document is the host-side companion to the
-[OpenHIDBus Protocol (OHBP) specification](openhidbus-protocol.md). It
+[OpenHIDBus Protocol (OHBP) specification](../docs/reference/openhidbus-protocol.md). It
 specifies what a host library or application MUST do to use an OHBP
 adapter safely: discovery, ownership, configuration, waits and recovery.
 The protocol specification remains the authority for every wire layout, numeric assignment, status meaning
@@ -11,7 +15,7 @@ defect to report. Device obligations are in the
 [device implementation reference](openhidbus-device.md).
 
 Requirement levels and encoding follow
-[Reading the contract](openhidbus-protocol.md#reading-the-contract).
+[Reading the contract](../docs/reference/openhidbus-protocol.md).
 
 ## Contents
 
@@ -41,18 +45,18 @@ it establishes every required property below. The fingerprint is:
    usage `0x4842`;
 2. Feature report `0x01` with usage `0x04` and 63 data bytes;
 3. I²C and SPI channel reports, when present, have the
-   [report ID allocation](openhidbus-protocol.md#report-id-allocation): contiguous pairs from
+   [report ID allocation](../docs/reference/openhidbus-protocol.md): contiguous pairs from
    channel 0 of each family, with Feature
    `0x20 + 2i` with usage `0x05` or `0x40 + 2i` with usage `0x06`, each
    with 63 data bytes, plus Output (usage `0x02`) and Input (usage `0x03`)
    for the paired data ID;
 4. one size `R`, the same for Output and Input, for all I²C and SPI data
-   reports, within the [report size](openhidbus-protocol.md#report-sizes)
+   reports, within the [report size](../docs/reference/openhidbus-protocol.md)
    bounds;
 5. no malformed known report pair and no report ID `0x00`.
 
 **Verified interface.** After a fingerprint match, read the
-[Device Identity report](openhidbus-protocol.md#device-identity-report-0x01) and
+[Device Identity report](../docs/reference/openhidbus-protocol.md) and
 require that `signature` and the channel counts agree with the
 fingerprint. For OHBP 0.1, also require that the descriptor contains no
 other report IDs and at least one I²C or SPI channel. For a supported
@@ -73,7 +77,7 @@ is permitted until the verified-interface checks pass.
 #### Validating the Device Identity report
 
 Read the report as described in
-[Accessing Feature reports](openhidbus-protocol.md#accessing-feature-reports),
+[Accessing Feature reports](../docs/reference/openhidbus-protocol.md),
 then apply these host rules:
 
 * Bound the read with a finite implementation-specific deadline. A failed,
@@ -89,7 +93,7 @@ then apply these host rules:
   version of a released major version (1 or later) the host implements.
 * Where the backend exposes the report descriptor, MUST verify every
   report required by the selected profile, including the reports implied
-  by the counts and the sizes in the [USB HID binding](openhidbus-protocol.md#usb-hid-binding).
+  by the counts and the sizes in the [USB HID binding](../docs/reference/openhidbus-protocol.md).
   OHBP 0.1 additionally requires exact report closure; a newer compatible
   minor may declare reports allocated by that minor.
 * MUST validate channel INFO before accessing a channel's bus.
@@ -109,7 +113,7 @@ then apply these host rules:
   reports, fail locally rather than guessing sizes or silently changing
   transfer paths.
 * Use only backends shown to have the
-  [required properties](openhidbus-protocol.md#host-backends) for the
+  [required properties](../docs/reference/openhidbus-protocol.md) for the
   advertised sizes.
 * An API may require a buffer longer than the report. Set the unused
   Output bytes to zero: they may reach the device, which ignores them only
@@ -124,17 +128,17 @@ target address or SPI chip select then selects the peripheral on that bus.
 1. Enumerate candidate HID interfaces and keep only those matching the
    [fingerprint](#identifying-an-ohbp-interface).
 2. Read and validate the
-   [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01),
+   [Device Identity report](../docs/reference/openhidbus-protocol.md),
    its protocol version and channel counts, and the report sizes declared
-   by the [report descriptor](openhidbus-protocol.md#report-descriptor).
+   by the [report descriptor](../docs/reference/openhidbus-protocol.md).
 3. Establish ownership of the channel and read its
-   [I²C INFO](openhidbus-protocol.md#i²c-info-capabilities) or
-   [SPI INFO](openhidbus-protocol.md#spi-info-capabilities) Feature
+   [I²C INFO](../docs/reference/openhidbus-protocol.md) or
+   [SPI INFO](../docs/reference/openhidbus-protocol.md) Feature
    report, then follow the
    [channel reset procedure](#channel-reset-procedure).
 4. Use the paired data report ID for the request and its reply. Verify
-   the [I²C clock](openhidbus-protocol.md#i²c-channel-configuration) or
-   [SPI clock](openhidbus-protocol.md#spi-channel-configuration). Put the I²C target address in
+   the [I²C clock](../docs/reference/openhidbus-protocol.md) or
+   [SPI clock](../docs/reference/openhidbus-protocol.md). Put the I²C target address in
    `address`, or the SPI select index in `cs`. Neither is a
    channel number.
 
@@ -159,10 +163,10 @@ an unsupported mode.
 
 * Host APIs differ in whether a report buffer includes the report ID.
   Normalize it exactly once, so the device receives the ID once.
-* Build every [channel Feature write](openhidbus-protocol.md#channel-feature-writes)
+* Build every [channel Feature write](../docs/reference/openhidbus-protocol.md)
   from zero with only its one field set. Never modify a report read
   earlier, whose read-only fields are nonzero.
-* Request an [address probe](openhidbus-protocol.md#operations) only on
+* Request an [address probe](../docs/reference/openhidbus-protocol.md) only on
   explicit caller intent, never during discovery or as a fallback: even
   an address phase can have side effects.
 
@@ -172,7 +176,7 @@ The host serializes operations on a channel; separate channels are
 independent. For I²C channel `i` the Feature report is `0x20 + 2i`; for
 SPI channel `i` it is `0x40 + 2i`.
 
-1. Read the [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01) and
+1. Read the [Device Identity report](../docs/reference/openhidbus-protocol.md) and
    check that `i` is below `i2c_count` or `spi_count`.
 2. Read the channel's INFO and [validate](#validating-info) it: for I²C
    the clock and topology, for SPI the modes, bit order, selects and their
@@ -198,7 +202,7 @@ command from the matching `id`.
 **Input assembly.** The host backend MUST provide complete 64-byte HID
 reports. The host routes each report by ID, validates its frame and
 reassembles a complete message before correlation as specified in
-[response correlation](openhidbus-protocol.md#data-reports). It MUST NOT
+[response correlation](../docs/reference/openhidbus-protocol.md). It MUST NOT
 infer a channel from a USB packet or treat API-only buffer bytes as OHBP
 data. It MUST NOT fill in missing report bytes. Invalid framing, including
 nonzero frame padding, follows the protocol's host-recovery rule.
@@ -218,7 +222,7 @@ Hosts MUST treat as an **invalid reply** an Input message with the
 outstanding `id`:
 
 * whose logical length does not match the status, counts and command;
-* whose other [echoed fields](openhidbus-protocol.md#data-reports)
+* whose other [echoed fields](../docs/reference/openhidbus-protocol.md)
   differ from the outstanding request;
 * with an unassigned status, or a status the family never returns;
 * with counts or a body impossible for that command and status, for
@@ -237,15 +241,15 @@ for the outstanding request.
 Read INFO with a finite deadline. Before any
 channel command, validate the descriptor, the length, every field, every
 reserved byte and bit, and every reserved value against the constraints
-of [I²C INFO](openhidbus-protocol.md#i²c-info-capabilities),
-[SPI INFO](openhidbus-protocol.md#spi-info-capabilities) and the
-[shared discovery rules](openhidbus-protocol.md#discovery-rules-for-both-families).
+of [I²C INFO](../docs/reference/openhidbus-protocol.md),
+[SPI INFO](../docs/reference/openhidbus-protocol.md) and the
+[shared discovery rules](../docs/reference/openhidbus-protocol.md).
 Fail discovery on any violation or failed read. Compare INFO `report_size`
 numerically with the descriptor-derived `R_i`; missing or differing
 evidence is fatal for that channel. Because the Input endpoint is shared,
 reject the interface if the backend cannot receive and demultiplex every
 advertised Input size. Newer minors follow the
-[layout extension policy](openhidbus-protocol.md#layout-extension-policy).
+[layout extension policy](../docs/reference/openhidbus-protocol.md).
 Complete this descriptor/INFO validation before the first clock write,
 channel reset or data request. A mismatched `report_size` is not deferred
 until a later transaction.
@@ -258,7 +262,7 @@ it before the first transfer on a general-purpose adapter.
 
 #### Reading diagnostics
 
-The [channel diagnostics](openhidbus-protocol.md#channel-diagnostics)
+The [channel diagnostics](../docs/reference/openhidbus-protocol.md)
 are for monitoring and troubleshooting, never for control decisions.
 
 * Report activity as the difference between two readings, modulo 2^32.
@@ -314,7 +318,7 @@ response on that channel.
   uncoordinated use of one channel is unsupported.
 * All writers MUST coordinate the shared OUT endpoint. When any report on
   the interface exceeds 64 bytes, the
-  [abandoned Output](openhidbus-protocol.md#abandoned-output) rules apply:
+  [abandoned Output](../docs/reference/openhidbus-protocol.md) rules apply:
   one Output submission in flight at a time, and
   [shared OUT recovery](#shared-out-recovery) after acquiring the
   interface and after any submission not confirmed as completely sent.
@@ -326,10 +330,10 @@ response on that channel.
 #### Choosing transaction IDs
 
 Build each `id` from the
-[transaction ID rules](openhidbus-protocol.md#transaction-ids):
+[transaction ID rules](../docs/reference/openhidbus-protocol.md):
 
 * `seq` 0 is reserved for the
-  [flush](openhidbus-protocol.md#abandoned-output) and never identifies a
+  [flush](../docs/reference/openhidbus-protocol.md) and never identifies a
   request.
 * Set `epoch` to the four-byte `reset_epoch` confirmed in step 5 of the
   [channel reset procedure](#channel-reset-procedure). Every session
@@ -345,7 +349,7 @@ A lost or uncertain response, and an ownership handoff, are followed by
 a reset that changes the epoch, so a new owner need not know earlier IDs.
 On DUPLICATE, report that the duplicate submission did not execute; an
 earlier result belongs only to its original logical request. Follow the
-[ID action table](openhidbus-protocol.md#transaction-ids) before reuse.
+[ID action table](../docs/reference/openhidbus-protocol.md) before reuse.
 
 #### Detecting a second client
 
@@ -408,7 +412,7 @@ ceiling that the application accepts. A stall does not identify the reason a wri
   documented margin and MUST bound waits.
 * Feature reads and writes use a finite, documented host deadline that
   is independent of INFO and no shorter than the USB 2.0 §9.2.6.4 limits
-  the [device should meet](openhidbus-protocol.md#accessing-feature-reports),
+  the [device should meet](../docs/reference/openhidbus-protocol.md),
   plus backend margin.
 * For commands, budget request delivery, `operation_ms` and response
   delivery separately. Derive delivery margins from the endpoint
@@ -438,7 +442,7 @@ sending INFO is **not** a recovery barrier.
   follow [shared OUT recovery](#shared-out-recovery), which includes the
   channel reset.
 * Otherwise use a
-  [channel reset](openhidbus-protocol.md#channel-reset), within the bounds of the
+  [channel reset](../docs/reference/openhidbus-protocol.md), within the bounds of the
   [recovery limits](#recovery-limits). When those are exhausted, report
   the condition and stop.
 * A USB device reset or reconnect is never automatic and is not a
@@ -451,7 +455,7 @@ sending INFO is **not** a recovery barrier.
 #### Shared OUT recovery
 
 This is how a host carries out the
-[abandoned Output](openhidbus-protocol.md#abandoned-output) sequence. It
+[abandoned Output](../docs/reference/openhidbus-protocol.md) sequence. It
 applies only when a report on the interface exceeds 64 bytes.
 
 1. Stop new Output submissions on every channel; sibling channels keep
@@ -473,7 +477,7 @@ started explicitly by the user as described above, clears it.
 
 #### After a USB reset or disconnect
 
-The [device events](openhidbus-protocol.md#usb-reset-and-disconnect)
+The [device events](../docs/reference/openhidbus-protocol.md)
 differ in what the adapter could still do, but a host often cannot tell
 them apart: many stacks report each as a removal followed by a new
 arrival, possibly with a new handle or path.
@@ -495,7 +499,7 @@ arrival, possibly with a new handle or path.
   Reapply settings kept for an adapter, such as target configuration or
   a channel assignment, only after the user or application confirms it
   is the same unit; a matching nonzero `device_uid` supports that
-  decision but, as [Device Identity](openhidbus-protocol.md#device-identity-report-0x01)
+  decision but, as [Device Identity](../docs/reference/openhidbus-protocol.md)
   notes, does not prove it alone.
 
 ### Channel reset procedure
@@ -507,12 +511,12 @@ arrival, possibly with a new handle or path.
   idle;
 * after completion unknown: a timeout, or a lost or invalid response;
 * after an IN endpoint clear, before that channel's next data request or
-  clock write; apply the [IN-clear recovery rule](openhidbus-protocol.md#endpoint-halt)
+  clock write; apply the [IN-clear recovery rule](../docs/reference/openhidbus-protocol.md)
   before the backend resumes Input delivery or accepts new Output or clock
   writes;
 * after an OUT endpoint clear, if the channel has an unresolved request or
   response, including a partially sent request; apply the
-  [OUT-clear recovery rule](openhidbus-protocol.md#endpoint-halt) before
+  [OUT-clear recovery rule](../docs/reference/openhidbus-protocol.md) before
   the backend resumes Input delivery or accepts new Output or clock writes;
 * to clear inhibition (`controller_state` 1).
 
@@ -520,7 +524,7 @@ A continuing session needs no reset between transfers unless recovery
 requires one.
 
 **Procedure.** The wire request and the device obligations are defined in
-[Channel reset](openhidbus-protocol.md#channel-reset). Only the channel
+[Channel reset](../docs/reference/openhidbus-protocol.md). Only the channel
 owner writes resets, and a host MUST make at most 8 reset writes per
 recovery, including retries. Each attempt starts from a settled baseline
 and expects exactly one epoch increment. At `0xffffffff`, reset is
@@ -583,7 +587,7 @@ promises that every failure is detected where the bus allows it and
 reported honestly: each request ends in a definitive result or
 *completion unknown*, and the channel's condition is visible in INFO.
 
-* Recovery is bounded to a [channel reset](openhidbus-protocol.md#channel-reset) and one further
+* Recovery is bounded to a [channel reset](../docs/reference/openhidbus-protocol.md) and one further
   reset after an inhibited result. Board firmware MAY provide other
   recovery outside OHBP, but an OHBP request MUST NOT trigger it.
 * A host MAY retry a BUS_BUSY result, which proves that no START was

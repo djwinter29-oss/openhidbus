@@ -1,18 +1,19 @@
-# Draft OpenHIDBus conformance scenarios
+# Draft OHBP v1 conformance scenarios
 
-These scenarios describe expected behavior for the
-[protocol reference](openhidbus-protocol.md). They are draft inputs for
-golden vectors, not evidence that an implementation has passed any test. No
-executable vectors or hardware results exist yet. The protocol reference takes
-precedence if the two differ.
+This document is an unapproved draft plan for v1 validation. Its scenarios
+have not been reconciled into an executable v1 vector corpus. The separate
+[`tests/conformance/` corpus](../../tests/conformance/README.md) represents an
+earlier 0.1-era design and does not establish v1 conformance. No v1 hardware
+results are recorded here. These scenarios are not normative; the
+[protocol reference](openhidbus-protocol.md) governs if they differ.
 
 They cover only behavior that the protocol defines. Implementation choices in
 the [host](openhidbus-host.md) and [device](openhidbus-device.md) references are
 not conformance requirements. IDs are stable within this draft: a removed ID is
 not reused, so the numbering has gaps.
 
-The choices listed under
-[Status](openhidbus-protocol.md#overview) still need maintainer approval.
+The released v1 contract is fixed by the protocol reference. Scenarios in
+this draft require review before they can become v1 conformance vectors.
 
 ## Conformance evidence
 
@@ -219,8 +220,8 @@ vector shows the same session in state 3 at a 1 MHz clock:
 | DI-004 | Device Identity signature or version is unsupported | Reject discovery and do not read or use channel INFO |
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
 | DI-006 | Identity firmware name or serial number differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
-| DI-007 | Adapter reports `OHB2` version `0x02`, but its descriptor omits report `0x02` or gives it another usage | Reject the interface |
-| DI-008 | Host that supports both protocols finds an `OHBP` adapter without report `0x02` | Select `OHBP` from `signature`; do not reject it for the missing report |
+| DI-007 | Adapter reports `OHB2` version `0x02` with an otherwise valid descriptor | Reject the unsupported protocol version |
+| DI-015 | Adapter reports `OHB2` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
 | DI-009 | Device Identity has a malformed `mcu_name` or `board_name` | Treat that name as unavailable without exposing raw bytes; do not reject an otherwise valid Identity report |
 | DI-010 | First INFO read of a channel in a new session, before any command | State is 3, or 1 if the channel is not safe to use; counters are zero |
 | DI-012 | Descriptor, signature, version or Identity validation fails | Reject the interface; write nothing to it |

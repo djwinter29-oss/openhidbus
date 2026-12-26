@@ -1,14 +1,18 @@
 # OHBP open design questions
 
+> Historical pre-v1 questions. These items do not describe unresolved choices
+> in the released v1 contract; consult the v1 reference and its conformance
+> status for the current design.
+
 This page is informative. It tracks questions about the
-[OpenHIDBus Protocol (OHBP) specification](../spec/openhidbus-protocol.md)
+[OpenHIDBus Protocol (OHBP) specification](reference/openhidbus-protocol.md)
 that remain open.
 
 Non-normative; changes need review and new vectors before adoption. The
 interface identification scheme is decided in
-[interface and endpoints](../spec/openhidbus-protocol.md#interface-and-endpoints).
+[interface and endpoints](reference/openhidbus-protocol.md).
 
-**Must be verified before freezing 0.1.** A failure here changes the
+**Historical 0.1 freeze gate.** A failure here changes the
 wire, so it cannot wait for a later minor.
 
 | Gate | Required evidence before freeze |
@@ -19,7 +23,7 @@ wire, so it cannot wait for a later minor.
 | USB and controller behavior | Firmware, USB captures, logic-analyser traces or another instrumented implementation confirm interrupt delivery, reset fencing and bus cleanup |
 | Windows mixed-size HIDClass | Pass the [Windows HIDClass gate](../spec/openhidbus-conformance.md#windows-hidclass-gate) with 63-, 271- and 1023-byte channels |
 
-The [report descriptor](../spec/openhidbus-protocol.md#report-descriptor)
+The [report descriptor](reference/openhidbus-protocol.md)
 declares every report under one top-level Application collection. The
 encoding is specified, but the platform evidence above is not yet
 available. If a platform fails, the fallback, such as one collection per
@@ -48,7 +52,7 @@ normative host or device rules, or a fallback path.
   disrupting timing?
 
 **Candidates for a later minor.** Each fits the
-[layout extension policy](../spec/openhidbus-protocol.md#layout-extension-policy) through feature bits,
+[layout extension policy](reference/openhidbus-protocol.md) through feature bits,
 reserved `flags` bits or the reserved INFO bytes (I²C 24..39 and 48..62,
 SPI 28..39 and 48..62, plus offset 15 in each), so none blocks 0.1.
 

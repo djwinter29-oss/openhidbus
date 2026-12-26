@@ -13,7 +13,7 @@ integration. There is no build or flashable firmware yet.
 
 Keep SDK types out of the middle three layers. Derive advertised settings
 from board wiring, achievable clocks, memory and driver guarantees. Keep
-an independent volatile [I²C configuration](../../spec/openhidbus-protocol.md#i²c-channel-configuration)
+an independent volatile [I²C configuration](../../docs/reference/openhidbus-protocol.md)
 per controller. Initialize its clock from board policy, not a host default;
 report payload capacity without exposing a resize operation. Keep
 selects inactive at startup; document pin assignments, voltage levels,

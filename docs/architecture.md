@@ -1,7 +1,7 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[OHBP specification](../spec/openhidbus-protocol.md) owns all field definitions, validation
+[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.
@@ -23,7 +23,7 @@ Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature
 report `0x20 + 2i` and data report `0x21 + 2i`, and SPI channel `i` uses
 `0x40 + 2i` and `0x41 + 2i` (see the
-[allocation table](../spec/openhidbus-protocol.md#report-id-allocation)).
+[allocation table](reference/openhidbus-protocol.md#report-ids)).
 Each channel has independent request state; sessions for independent
 controllers can execute bus operations concurrently. The diagram shows one
 channel's data path.
@@ -98,7 +98,7 @@ cannot preserve repeated START must not advertise combined transfers.
 Defer at most one validated operation per channel outside USB callbacks.
 Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as recovery:
-a [channel reset](../spec/openhidbus-protocol.md#channel-reset) recovers
+a [channel reset](reference/openhidbus-protocol.md#channel-reset) recovers
 just that I²C or SPI channel; discard its Input reports received before
 the reset completes. Some failures cannot be recovered from the host at
 all; the [recovery limits](../spec/openhidbus-host.md#recovery-limits)

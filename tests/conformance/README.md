@@ -1,4 +1,8 @@
-# OHBP conformance plan
+# Historical OHBP 0.1-era conformance corpus
+
+This runnable corpus does not target the released OHBP v1 contract and must
+not be cited as v1 conformance evidence. The v1 scenario plan is in
+[`docs/reference/openhidbus-conformance-scenarios.md`](../../docs/reference/openhidbus-conformance-scenarios.md).
 
 [Seed vectors](ohbp-development.json) follow this [format](../../schemas/README.md).
 Run `python3 -m unittest discover -s tests/conformance -p 'test_*.py'`
@@ -20,8 +24,7 @@ exercise proposed INFO offsets and best-effort counter bounds. Run
 `python3 -m unittest discover -s tests/conformance -p 'test_i2c_counter_draft.py'`.
 Each event sequence may span transactions; a valid sample is one permitted
 best-effort result, not a required exact count. The vectors use a small fake
-model, not firmware, and are not part of the existing development corpus or
-evidence of conformance to OHBP 0.2.
+model, not firmware, and are not part of the existing development corpus.
 
 ## Evidence levels
 
@@ -126,7 +129,7 @@ repository revision and vector names in failures.
 ### Report framing model
 
 [`test_framing.py`](test_framing.py) models the device side of
-[report framing](../../spec/openhidbus-protocol.md#report-framing) packet
+[report framing](../../docs/reference/openhidbus-protocol.md) packet
 by packet: transfer end, discards, zero bytes after a report, and recovery
 from an abandoned Output. It is a model of the rules, not evidence about a
 USB stack, host backend or board. These scenarios still need a

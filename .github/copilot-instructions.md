@@ -3,12 +3,12 @@
 ## Session write scope
 
 For this session, write or update files only under `docs/reference/`, with
-`spec/openhidbus-protocol.md` as the primary specification reference. Do not
+`docs/reference/openhidbus-protocol.md` as the primary specification reference. Do not
 modify other files unless the user explicitly expands the write scope.
 Do not implement functionality or write executable code during this session;
 limit changes to documentation, diagrams and protocol design.
 
-OpenHIDBus defines a proposed vendor-neutral USB HID protocol. Its current
+OpenHIDBus defines a vendor-neutral USB HID protocol. The released v1
 profile supports I²C and SPI master transactions; other interface families
 may be proposed for future revisions, but are not part of this profile. It
 is not an official USB standard. Distinguish implemented functionality from
@@ -18,8 +18,8 @@ or hardware validation evidence.
 
 ## Contract first
 
-* Read [OHBP](../spec/openhidbus-protocol.md) and the [architecture](../docs/architecture.md)
-  first. Follow the [ownership map](../spec/openhidbus-protocol.md#specification-and-ownership)
+* Read [OHBP](../docs/reference/openhidbus-protocol.md) and the [architecture](../docs/architecture.md)
+  first. Follow the [ownership map](../docs/reference/openhidbus-protocol.md)
   and avoid copying normative rules between sections. Specify observable
   changes before coding them. Update the spec,
   relevant conformance vectors, tests and examples in the same change.

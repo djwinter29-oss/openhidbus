@@ -2,7 +2,7 @@
 
 The [seed corpus](../tests/conformance/ohbp-development.json) uses plain JSON
 for portability. This is a test interchange convention, not another
-protocol definition. The [specification](../spec/openhidbus-protocol.md) takes precedence;
+protocol definition. The [specification](../docs/reference/openhidbus-protocol.md) takes precedence;
 resolve discrepancies before accepting new fixtures.
 [`ohbp-vectors.schema.json`](ohbp-vectors.schema.json) (JSON Schema 2020-12)
 checks the structure only; it cannot check wire semantics.
@@ -17,7 +17,7 @@ checks the structure only; it cannot check wire semantics.
   and `0x40`/`0x42` for SPI INFO on `spi`/`spi1`. Optional `newer_minor: true`
   means validate as a host reading a newer minor revision, which ignores
   bits and bytes defined later; see the
-  [layout extension policy](../spec/openhidbus-protocol.md#layout-extension-policy).
+  [layout extension policy](../docs/reference/openhidbus-protocol.md).
   Negative reports are malformed host inputs; do not generate them as valid
   device reports.
 * `feature_writes`: independent Feature `SET_REPORT` data for a channel

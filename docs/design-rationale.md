@@ -1,7 +1,7 @@
 # OHBP design rationale
 
 This page is informative. It explains why the
-[OpenHIDBus Protocol (OHBP) specification](../spec/openhidbus-protocol.md)
+[OpenHIDBus Protocol (OHBP) specification](reference/openhidbus-protocol.md)
 makes some of its choices. It adds no requirements; if it appears to
 conflict with the specification, the specification wins.
 
@@ -119,7 +119,7 @@ as the [identity-only
 candidate](../spec/openhidbus-host.md#identifying-an-ohbp-interface)
 allows. A foreign device would have to match all three by accident; a
 deliberate imitation is covered by [security
-considerations](../spec/openhidbus-protocol.md#security-considerations).
+considerations](reference/openhidbus-protocol.md).
 Adapters are told apart by the USB path, VID/PID and strings, and
 optionally `device_uid`, which privacy-sensitive products may report as
 zero.
@@ -137,8 +137,8 @@ bytes. The 64-byte baseline stays one packet for the widest host
 support. A transaction never spans
 reports: at most 51 bytes in each I²C direction and 53 SPI bytes at the
 baseline, and 1010 and 1012 at `R_i` = 1023; see [I²C payload
-sizing](../spec/openhidbus-protocol.md#i²c-payload-sizing) and [SPI
-payload sizing](../spec/openhidbus-protocol.md#spi-payload-sizing).
+sizing](reference/openhidbus-protocol.md) and [SPI
+payload sizing](reference/openhidbus-protocol.md).
 Neither devices nor host libraries split a transaction. An application
 may issue a larger target operation as several transactions only where
 the target accepts a STOP or a deselect between them, for example one

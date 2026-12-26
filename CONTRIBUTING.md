@@ -1,7 +1,7 @@
 # Contributing to OpenHIDBus
 
 The most useful early contributions are independent readings of the
-[specification](spec/openhidbus-protocol.md), concrete interoperability questions and
+[specification](docs/reference/openhidbus-protocol.md), concrete interoperability questions and
 [test vectors](tests/conformance/README.md). No board is required.
 Follow the [code of conduct](CODE_OF_CONDUCT.md). Report sensitive
 issues [privately](SECURITY.md), not in a public issue or pull request.
@@ -11,7 +11,7 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
 1. For a wire change, open a design discussion in a repository issue.
    Identify the affected specification section, a use case, alternatives and
    impact on existing peers, small controllers and host portability. Use the
-   [ownership map](spec/openhidbus-protocol.md#specification-and-ownership)
+   [ownership map](docs/reference/openhidbus-protocol.md)
    to find the authoritative section.
 2. Branch from the current default branch. Specify exact bytes, validation,
    failure behaviour and recovery before changing implementations.

@@ -43,7 +43,7 @@ Do not reset a shared adapter
 implicitly to recover a failed command. A channel reset on either family needs
 exclusive ownership of that channel and explicit user intent, for example
 a `--reset` option; follow the
-[reset procedure](../spec/openhidbus-protocol.md#channel-reset),
+[reset procedure](reference/openhidbus-protocol.md),
 including waiting for `reset_epoch` to change. Report a channel that stays
 inhibited after one further reset; do not loop.
 

@@ -2,7 +2,7 @@
 
 This guide is informative. It collects implementation techniques for
 adapters; it adds no requirement and does not override the
-[OpenHIDBus Protocol (OHBP) specification](../../spec/openhidbus-protocol.md)
+[OpenHIDBus Protocol (OHBP) specification](../reference/openhidbus-protocol.md)
 or the [device implementation reference](../../spec/openhidbus-device.md).
 
 ## Shared I²C payload buffer
