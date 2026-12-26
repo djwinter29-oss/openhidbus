@@ -691,8 +691,8 @@ cannot establish how a request ended.
 | `counter_resets` | Successful channel resets. Stops at `0xffffffff` |
 | `counter_controls` | Clock and reset commands that entered execution |
 | `counter_transactions` | I²C transfers that sent START, or SPI exchanges that entered execution, including controller setup |
-| `counter_tx_bytes` | Data bytes confirmed written, without I²C address or SPI `fill` bytes |
-| `counter_rx_bytes` | Data bytes received, without bytes that SPI throws away |
+| `counter_tx_bytes` | Confirmed write bytes reported in prepared transfer or exchange responses, excluding I²C address and SPI `fill` bytes |
+| `counter_rx_bytes` | Reliable read bytes reported in prepared transfer or exchange responses, excluding discarded SPI receive bytes |
 | `counter_faults` | Responses prepared with status `0x10` to `0x15`, even when USB fails to deliver them |
 | `counter_discards` | Output reports, frames and messages dropped on this channel |
 
@@ -778,7 +778,7 @@ the time-limit rules.
 
 The host requests an exact rate. On success, the adapter returns that rate.
 
-- Zero or greater than 1,000,000 Hz is `INVALID`.
+- A rate of 0 Hz or a rate exceeding 1,000,000 Hz is `INVALID`.
 - The adapter returns `UNSUPPORTED` for a rate it cannot produce, a rate that
   fails the check above, or a rate that cannot meet the
   [cutoff requirement](#time-limits).

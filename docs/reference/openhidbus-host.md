@@ -266,10 +266,12 @@ request is known to be unrelated, the rejected operation did not execute.
 tried to acquire the I²C bus but never sent START. In either case, no bus
 transaction began. The host may submit a new request with a new `seq`.
 
-After a transfer or clock command fails with a status from `0x10` to `0x14`, read
+After a transfer or clock command returns `BUS_TIMEOUT` or `BUS_ERROR`, read
 INFO before sending more work on that channel. The adapter
-[may have inhibited it](openhidbus-protocol.md#channel-states), and would then
-answer the next transfer with `CONTROLLER_INHIBITED`.
+[may have inhibited it](openhidbus-protocol.md#channel-states). After a NACK or
+`ARBITRATION_LOST` the read is optional. NACKs are common when scanning a bus or
+waiting for an EEPROM, and an inhibited channel answers the next transfer with
+`CONTROLLER_INHIBITED` without running it.
 
 After a valid `INTERNAL` response, a channel reset may recover the channel if
 it is safe to attempt. Use the channel again only after reset returns `OK` and

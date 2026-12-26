@@ -140,7 +140,7 @@ appear in more than one row.
 | [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042 to US-044, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060 |
 | [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, RC-035, RC-036, RC-038, RC-039, RC-044 |
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100 |
-| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056 |
+| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056, US-058 |
 | [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
@@ -317,6 +317,11 @@ or an SPI write of 50 bytes (`max_write >= 50` and `max_exchange >= 50`).
 The SPI request includes the mandatory `fill` byte. A channel limited to
 60 message bytes discards the initial START instead (TR-022).
 
+**TR-053 preconditions.** Before each run, the channel is ready with a
+committed clock, no outstanding request and no partial message. The request
+uses a nonzero `seq` different from the last answered sequence. The injected
+report is the only malformed traffic in the run.
+
 **TR-059 test method.** Use instrumentation or a controlled fake to cause the
 ordering failure without dropping a report to do it. The channel needs
 `max_message_size >= 61` to hold a partial message.
@@ -356,7 +361,7 @@ assuming the bytes are retained data.
 | LC-021 | Host detects an invalid status for a clock or reset command | Treat it as a transport failure; do not treat the invalid family status as a bus result |
 | LC-022 | I²C clock response contains `ADDRESS_NACK` or `DATA_NACK` | Reject as invalid status applicability |
 | LC-023 | SPI clock or reset response contains a bus-specific I²C status | Reject as invalid status applicability |
-| LC-024 | A transfer or clock request returns `INTERNAL` on a synchronized stream. Attempt a channel reset with no independent unsafe event or transport failure | Do not replay the original operation. Inhibit bus work throughout recovery. Check `1 → 2 → 0` on success with a clock set, `1 → 2 → 3` on success without one, and `1 → 2 → 1` on execution failure. A pre-execution rejection leaves state 1 without publishing state 2. For a new shared fault see LC-085 and LC-086 |
+| LC-024 | A transfer or clock request returns `INTERNAL` on a synchronized stream. Attempt a channel reset with no independent unsafe event or transport failure | Do not replay the original operation. Inhibit bus work throughout recovery. Check `1 → 2 → 0` on success with a clock set, `1 → 2 → 3` on success without one, and `1 → 2 → 1` on execution failure. A pre-execution rejection leaves state 1 without publishing state 2. For a new shared fault see LC-085, LC-086 and LC-100 |
 | LC-025 | Shared resource becomes unsafe while a request waits for it | Return `CONTROLLER_INHIBITED` with zero counts before bus setup |
 | LC-026 | Channel reset and existing counters | Keep every counter value; increment only for confirmed events |
 | LC-027 | An execution fault response is prepared but lost in transport, or transport fails without a fault response | Increment `counter_faults` once in the first case and not at all in the second; pre-execution rejections and `BUS_BUSY` also do not count |
@@ -409,7 +414,7 @@ assuming the bytes are retained data.
 | LC-084 | Shared hardware becomes unsafe after a reset completes, before its response is prepared | Channels stay in state 1; `OK` is still prepared and sent. See the steps below |
 | LC-085 | Shared hardware becomes unsafe during a reset, and the reset then recovers it | The reset returns `OK`; other dependent channels stay inhibited. See the steps below |
 | LC-086 | Shared hardware becomes unsafe during a reset, and the reset does not recover it before the cutoff | The reset fails; dependent channels stay inhibited. See the steps below |
-| LC-087 | On one ready channel, send valid transfers with `seq` 11, 10, 11 without contention or faults. Validate each response before sending the next request. Deliver the final request before firmware handles the IN-complete callback for 10 | The adapter checks the final 11 against 10 and executes it once. It neither drops it as busy nor returns `DUPLICATE` |
+| LC-087 | On one ready, clocked channel, send three valid bus writes with `seq` 11, 10, 11 without contention, faults or unrelated traffic. Initially no request is outstanding and 11 differs from the last answered sequence. Validate each response before sending the next request. Deliver the final request before firmware handles the IN-complete callback for 10 | Each write executes exactly once and gets one `OK` response. The final 11 is checked against 10, is not discarded as busy and does not receive `DUPLICATE`. Exactly three bus transactions occur, with no extras |
 | LC-088 | A new owner can exclude all stale traffic but cannot determine the preceding `seq` on a previously used channel | Send no trial request. Establish a new session and exclude old traffic before use, or leave the channel unused |
 | LC-089 | INFO reports state 0 or 3 while the host still awaits a reset response on that channel | Send no next request based on INFO alone. Follow the normal response deadline and check INFO again after `OK` |
 | LC-090 | Shared-controller routing verification fails before the cutoff. Cleanup reaches the cutoff but finishes within `operation_ms`; routing remains unconfirmed | With safe cleanup, return `BUS_ERROR` and zero counts, not `BUS_TIMEOUT`, with state 0 or 1 as in LC-044. If the safe state cannot be established, return `INTERNAL` and inhibit the channel. Compare LC-044 where the timeout occurs first |
@@ -422,6 +427,13 @@ assuming the bytes are retained data.
 | LC-097 | A transfer or exchange fails after receiving some bytes reliably, and a later byte is clocked but not reliably received. Safe cleanup succeeds | `counter_rx_bytes` increases by exactly the returned `read_count` |
 | LC-098 | An adapter-side transport failure occurs after a transfer or exchange has moved some data bytes. The session continues and the adapter prepares no response | INFO reports state 1. `counter_tx_bytes`, `counter_rx_bytes` and `counter_faults` do not change |
 | LC-100 | Shared hardware becomes unsafe during a reset, and the reset gives up before the cutoff | The reset fails with `BUS_ERROR` or `INTERNAL`; dependent channels stay inhibited. See the steps below |
+
+**LC-087 test method.** Use bus observation or a controlled fake to count
+transactions, and confirm that `counter_discards` does not increase. Observe
+that the final request arrives after the response for 10 is committed and
+received, but before its IN-complete callback is handled. If that ordering
+cannot be established, record the race check as inconclusive; an implementation
+without such a callback can still be checked for sequence history and execution.
 
 **LC-098 test method.** Use device-side instrumentation or a controlled fake to
 inject the failure and to confirm that no response was prepared. Firmware that
@@ -667,6 +679,7 @@ count.
 | US-055 | A complete request is accepted, retained unstarted, and USB suspends with 5 ms remaining | Preserve the request, channel busy state and 5 ms deadline; resume validation after resume without `BUS_TIMEOUT` solely from suspend |
 | US-056 | Suspend occurs after a partial Output message has been accepted and the session remains active | Preserve the assembly state, channel boundary and remaining reports until resume |
 | US-057 | Output has arrived but is unprocessed, and a response is partly sent, when the session ends | Send no old response and publish no old state, clock or counters in the new session; the first request in the new session gets only its own response |
+| US-058 | Suspend causes an executing clock or channel reset command to be aborted. No other failure occurred first. Test each command | Prepare `BUS_TIMEOUT` with zero counts if cleanup is safe, otherwise `INTERNAL`. `INTERNAL` leaves state 1. With `BUS_TIMEOUT`, a reset leaves state 1; a clock command keeps the previous committed clock and state, or MAY use state 1 if that clock or routing can't be confirmed |
 
 ### Clock and recovery
 
