@@ -779,8 +779,9 @@ the time-limit rules.
 The host requests an exact rate. On success, the adapter returns that rate.
 
 - A rate of 0 Hz or a rate exceeding 1,000,000 Hz is `INVALID`.
-- The adapter returns `UNSUPPORTED` for a rate it cannot produce, a rate that
-  fails the check above, or a rate that cannot meet the
+- For a rate from 1 to 1,000,000 Hz, the adapter returns `UNSUPPORTED` if it
+  cannot produce the rate, if a supported transfer would fail the
+  [timing inequality](#i²c-info) at that rate, or if the rate cannot meet the
   [cutoff requirement](#time-limits).
 
 INFO doesn't list the supported rates, but the current `clock_hz` always works.

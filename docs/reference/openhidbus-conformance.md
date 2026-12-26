@@ -554,7 +554,7 @@ cutoff; record the evidence.
 | --- | --- | --- |
 | I2-001 | I²C bus unavailable until cutoff, before START | Return `BUS_BUSY` with zero counts if cleanup is safe; otherwise return `INTERNAL` |
 | I2-002 | I²C `BUS_BUSY` before START followed by counter read | `counter_transactions` does not increment for the unsuccessful transfer |
-| I2-003 | I²C clock request is unsupported | Return `UNSUPPORTED`; preserve the previous `clock_hz` |
+| I2-003 | An I²C clock request is within 1 to 1,000,000 Hz but the adapter cannot produce it, a supported transfer fails the timing inequality at that rate, or the rate cannot meet the cutoff requirement. Test each condition separately | Return `UNSUPPORTED`; preserve the previous `clock_hz` |
 | I2-004 | I²C receives command `0x21` with a valid clock payload | Process it as the clock command |
 | I2-005 | I²C receives command `0x22` with an empty command payload | Process it as the reset command |
 | I2-006 | Successful I²C read of one or more bytes | ACK all preceding data bytes, then NACK the last byte before STOP |
@@ -589,7 +589,7 @@ cutoff; record the evidence.
 | I2-035 | A request has nonzero write and read counts, but feature bit 1 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
 | I2-036 | A request has zero write and read counts, but feature bit 2 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
 | I2-037 | `write_count` exceeds `max_write`, or `read_count` exceeds `max_read`, while the complete message fits `max_message_size` | Return `LIMIT` with zero counts and no bus activity |
-| I2-038 | I²C clock request asks for 0 Hz, or for a rate greater than 1,000,000 Hz | Return `INVALID`; preserve the previous `clock_hz` |
+| I2-038 | I²C clock request asks for 0 Hz, or for a rate greater than 1,000,000 Hz, including a rate the adapter cannot produce | Return `INVALID`; preserve the previous `clock_hz` |
 | I2-039 | I²C INFO advertises limits or a committed clock that fail the timing inequality | Reject INFO during host discovery; exclude that channel |
 | I2-040 | A target NACKs a data byte during an active write. The adapter detects the data NACK but cannot determine how many data bytes were ACKed. Cleanup succeeds | Return `DATA_NACK` with `write_count = 0xffff` and `read_count = 0`; add no bytes to `counter_tx_bytes` |
 | I2-041 | An I²C clock request asks for 100 kHz and receives an `OK` response reporting 200 kHz | Treat the response as a transport failure |
