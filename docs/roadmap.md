@@ -1,9 +1,12 @@
 # Development roadmap
 
-Experimental, without release dates or compatibility commitments.
-The current baseline is a written proposal and seed fixtures only.
+Development roadmap; it does not change the released OHBP v1 wire contract.
+There are no release dates or compatibility commitments for planned
+implementations. The pre-v1 baseline includes seed fixtures with a
+[structural schema](../schemas/ohbp-vectors.schema.json) and focused
+[hardware-free I²C and SPI checks](../tests/conformance/README.md).
 
-1. **Review the wire contract.** Hand-check the [draft](../spec/OHBP-0.1.md)
+1. **Review the wire contract.** Hand-check the [specification](reference/openhidbus-protocol.md)
    against the [examples](../examples/README.md). Extend vectors through
    discovery, malformed input and timing. Exit when independent reviewers
    can derive identical bytes and bus traces without consulting code.
@@ -22,5 +25,5 @@ The current baseline is a written proposal and seed fixtures only.
    baseline and alternate report sizes on the target host matrix.
 6. **Review for a candidate revision.** Publish reproducible results,
    outstanding limitations and migration notes. Resolve or explicitly
-   defer the [open questions](../spec/OHBP-0.1.md#open-design-questions)
-   before proposing stability. No automatic promotion from draft.
+   defer the [open questions](open-questions.md)
+   before declaring a stable release. No automatic release promotion.

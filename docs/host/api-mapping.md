@@ -1,14 +1,49 @@
-# Planned host API compatibility profile
+# OHBP host API mapping
 
-This document describes **host library APIs**, not OHBP wire requirements.
-All APIs here are planned; no implementation or compatibility test exists
-yet. The [OHBP protocol](OHBP-0.1.md) remains the authority for wire
-encoding and device behaviour.
+> Proposal only; this mapping has not been reviewed or validated against the
+> released v1 contract.
+
+This document describes the **planned** host library APIs. It is
+informative: it adds no wire requirement, cannot relax the
+[host reference](../reference/openhidbus-host.md)
+and does not override the
+[protocol specification](../reference/openhidbus-protocol.md). No
+implementation of these APIs or compatibility test exists yet. Where this
+document says MUST, it states the planned library contract, which a library adopts by
+claiming a profile; wire conformance does not depend on it.
 
 The planned host has two user-facing layers: these language-specific
 libraries, then a Python-first reference CLI that calls the Python library.
-The [CLI proposal](../docs/cli.md) defines the separate command-line
+The [CLI proposal](../cli.md) defines the separate command-line
 contract; CLI code MUST NOT duplicate protocol or transport logic.
+
+Each library enumerates one channel per `DeviceInfo` or selector;
+entries for channels of one adapter share its single HID interface, and
+the library demultiplexes Input reports by report ID to the owning
+channel session. Sessions for independent channels MUST be usable
+concurrently; each permits one outstanding request.
+
+Every library implements the required host behaviour unchanged. In API terms it:
+
+* exposes the adapter identifier, report ID, bus type, channel ID,
+  firmware version (or unavailable), selected protocol version, I²C
+  `topology` separately;
+* derives report IDs from the Device Identity counts, never from
+  enumeration order or the USB interface number, and rejects ambiguous
+  adapter matches;
+* caches validated identity and capabilities per open session and keeps
+  live clock and readiness per channel, following
+  [channel preparation](../reference/openhidbus-host.md#preparing-a-channel);
+* invalidates a session after uncertain completion, treats unknown prior
+  ownership as unclean and recovers with the
+  [recovery guidance](../reference/openhidbus-host.md#recovery) without disturbing
+  sibling sessions;
+* treats a DUPLICATE it did not knowingly cause as uncertain completion,
+  never a cue to resend;
+* reports STALE_EPOCH as an ownership error and resets before the next
+  request, without resubmitting;
+* reports the [recovery guidance](../reference/openhidbus-host.md#recovery) conditions as distinct
+  errors and never resets the USB device automatically.
 
 ## Python compatibility goal
 
@@ -34,6 +69,9 @@ current OS. For example, the route for `SMBus(1)` may identify one adapter
 by its USB serial string and select that adapter's I²C controller.
 `open_path` and path-valued `SMBus` selectors resolve through the same
 configuration; arbitrary OS device paths are not interpreted as HID paths.
+Each configured I²C or SPI selector resolves to one channel of an
+adapter. Applications may open independent channels and use them
+concurrently; calls sharing one channel remain serialized.
 
 If a selector is ambiguous, absent or unsupported, opening MUST fail rather
 than choosing the first discovered adapter. The route configuration format,
@@ -45,6 +83,17 @@ in the tested support matrix.
 
 ## I²C API
 
+All handles on a channel share one session, lock and verified clock
+cache, as [channel preparation](../reference/openhidbus-host.md#preparing-a-channel)
+requires. Write the requested frequency in Hz exactly; a frequency above
+1 MHz fails locally. Write the clock only when the cached
+value differs. Reject
+empty reads, writes and empty phases of combined APIs locally rather than
+turning them into probes or different transactions. Only an explicit probe
+API, such as `write_quick`, may submit two zero lengths, and only when
+feature bit 2 is advertised. An ADDRESS_NACK from a probe means no target
+acknowledged the address; it is a normal result, not a channel fault.
+
 ### Python: `smbus2`
 
 Module and names: `smbus2.SMBus`, `smbus2.i2c_msg`.
@@ -54,6 +103,7 @@ The intended common call signatures and results are:
 SMBus(bus=None, force=False)
 SMBus.open(bus)
 SMBus.close()
+SMBus.write_quick(i2c_addr, force=None) -> None
 SMBus.read_byte(i2c_addr, force=None) -> int
 SMBus.write_byte(i2c_addr, value, force=None) -> None
 SMBus.read_byte_data(i2c_addr, register, force=None) -> int
@@ -76,16 +126,18 @@ explicitly.
 
 | API operation | OHBP behaviour and support |
 | --- | --- |
+| `write_quick` | One [address probe](../reference/openhidbus-protocol.md) (`w=0`, `r=0`); only when feature bit 2 is advertised, otherwise unsupported without bus access |
 | `read_byte`, `write_byte` | One raw one-byte read or write |
 | `read_byte_data`, `write_byte_data` | Register byte followed by read, or register plus value write |
 | `read_word_data`, `write_word_data` | Register plus two data bytes; SMBus word byte order |
 | `read_i2c_block_data`, `write_i2c_block_data` | Register plus fixed-size block; bounded by OHBP capabilities and the target API's length rules |
-| `i2c_rdwr` with one write message | One `I2C_WRITE` |
-| `i2c_rdwr` with one read message | One `I2C_READ` |
-| `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_WRITE_READ` with repeated START |
+| `i2c_rdwr` with one write message | One `I2C_TRANSFER` with `r=0` |
+| `i2c_rdwr` with one read message | One `I2C_TRANSFER` with `w=0` |
+| `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_TRANSFER` with both counts positive and repeated START |
 | Other message sequences | Explicit unsupported-operation error unless a future OHBP command preserves their exact START/STOP semantics |
 
-SMBus PEC, quick commands, SMBus variable-length block operations, process
+SMBus PEC, `read_quick` (address-read with no data has no OHBP
+equivalent), SMBus variable-length block operations, process
 calls, block process calls and host-notify semantics are not supported by
 the initial OHBP commands. Their method names MAY be present for API shape,
 but calls MUST raise a documented unsupported-operation exception without
@@ -127,8 +179,9 @@ void I2cDevice.WriteRead(ReadOnlySpan<byte> writeBuffer, Span<byte> readBuffer);
 void I2cDevice.Dispose();
 ```
 
-Use the settings' logical bus selector, target address and supported
-frequency setting to select an advertised OHBP route. `WriteRead` MUST map
+Use the settings' logical bus selector to select the I²C channel, then
+validate the target address against the advertised address modes and
+apply the requested frequency exactly as an I²C clock write. `WriteRead` MUST map
 to one atomic OHBP combined transfer. Unsupported selector, address mode,
 speed or buffer length MUST raise a documented exception before bus access.
 The package may provide async OHBP-specific methods as an extension; the
@@ -168,7 +221,11 @@ I2cDevice::write_read(&mut self, write: &[u8], read: &mut [u8])
 
 The application selects a `DeviceInfo` from discovery through its own
 configuration or user choice; the library MUST NOT silently choose an
-arbitrary adapter. `speed_hz` MUST match an advertised I²C speed exactly.
+arbitrary interface. A `DeviceInfo` identifies one channel of an adapter;
+multiple entries may share one adapter identifier and one HID interface.
+Independent channels may run bus operations concurrently. `speed_hz` is
+written exactly as the I²C clock; a
+stalled write or mismatched read-back is an error, never rounded.
 Address variants validate against the advertised address modes. `write_read`
 maps to one atomic OHBP combined transfer. Errors MUST distinguish local
 invalid configuration, unsupported capability, device-reported bus status,
@@ -196,9 +253,16 @@ SpiDev.writebytes2(values) -> None
 
 Supported settings are `mode`, `max_speed_hz`, `bits_per_word`, `lsbfirst`
 and `cshigh`. The OHBP mapping supports modes 0-3 when advertised,
-advertised discrete clock rates, eight-bit words, and advertised bit order
-and chip-select polarity. Assigning `max_speed_hz` MUST select an exact
-advertised rate; the facade MUST NOT silently round. `bits_per_word` other
+eight-bit words, and advertised bit order and fixed chip-select polarity.
+`cshigh` must match the selected line's advertised polarity; it cannot
+reconfigure the line. `max_speed_hz` maps to the channel's
+[clock ceiling](../reference/openhidbus-protocol.md): the
+facade writes `max_speed_hz` as `clock_hz`, so the clock never exceeds
+the request, and exposes the committed `clock_hz`. A value above
+`2^32 - 1` is written as `2^32 - 1`. Zero, or a stalled write, MUST raise
+an error; the facade
+MUST NOT pick a faster rate. A nonzero per-transfer `speed_hz` is handled
+the same way before that exchange. `bits_per_word` other
 than 8 and settings such as `no_cs`, `threewire`, `loop`, `read0` and
 `mosi_idle_low` MUST fail explicitly.
 
@@ -210,9 +274,10 @@ For a transfer within the adapter's advertised maximum:
 * `xfer3`, `writebytes2` and any other arbitrary-length helper MUST reject
   data exceeding the advertised maximum. They MUST NOT split a logical
   transaction into multiple selects.
-* `readbytes(n)` clocks `n` zero-valued dummy bytes and returns received
-  bytes. `writebytes(values)` sends the values and discards received bytes.
-* Nonzero `delay_usec` is unsupported in 0.1. It MUST fail before transfer.
+* `readbytes(n)` maps to a read-only exchange with fill byte `00`.
+  `writebytes(values)` maps to a write-only exchange.
+* Nonzero `delay_usec` is unsupported in OHBP 0.1. It MUST fail before
+  transfer.
 
 Example:
 
@@ -249,12 +314,14 @@ void SpiDevice.Dispose();
 ```
 
 Map bus selector, chip-select line, mode, eight-bit data width and frequency
-to the configured OHBP route and advertised capabilities. Full-duplex calls
-MUST preserve one select interval for the complete transfer. Read operations
-clock zero-valued dummy bytes and discard writes' received data as the
-standard abstraction requires. Reject unequal read/write buffer lengths,
-unsupported widths, unmatched clock rates and transfers over the adapter
-limit before bus activity.
+to the configured SPI channel and its advertised capabilities.
+Each call MUST preserve one select interval for the complete transfer.
+`Read` maps to a read-only exchange with fill byte `00`, `Write` to a
+write-only exchange and `TransferFullDuplex` to a full-duplex one.
+Reject unequal read/write buffer lengths, unsupported widths and transfers over the adapter limit before bus
+activity. `ClockFrequency` is written as the channel's clock ceiling in
+Hz; a rejected ceiling fails before bus activity, and
+the produced rate is exposed through the OpenHIDBus-specific interface.
 
 Async APIs, discovery details and richer OHBP status/progress belong in
 additional OpenHIDBus-specific interfaces, not incompatible changes to
@@ -263,7 +330,8 @@ rollback; detailed APIs MUST expose uncertain completion.
 
 ### Rust: OpenHIDBus-native API
 
-The Rust SPI surface uses typed settings and explicit full-duplex buffers.
+The Rust SPI surface uses typed settings and explicit buffers for each
+[direction](../reference/openhidbus-protocol.md).
 It is a project API, not an attempt to mirror `spidev` or the .NET method
 names:
 
@@ -285,11 +353,16 @@ SpiDevice::transfer(&mut self, write: &[u8], read: &mut [u8])
     -> Result<(), Error>
 SpiDevice::transfer_in_place(&mut self, data: &mut [u8])
     -> Result<(), Error>
+SpiDevice::write(&mut self, data: &[u8]) -> Result<(), Error>
+SpiDevice::read(&mut self, fill: u8, read: &mut [u8])
+    -> Result<(), Error>
 ```
 
 `transfer` requires equal buffer lengths and maps to one `SPI_EXCHANGE`;
-`transfer_in_place` exchanges each byte in the same buffer. Both keep one
-select interval for that call. Speeds, modes, bit orders, polarity, and
+`transfer_in_place` exchanges each byte in the same buffer. `write` and
+`read` map to write-only and read-only exchanges. Each keeps one
+select interval for that call. `speed_hz` is a ceiling written in Hz,
+and the committed `clock_hz` is returned in device information. Modes, bit orders, polarity, and
 transfer lengths MUST be validated against discovered capabilities before
 submission. Unsupported delay or multi-operation sequences return an
 explicit error rather than being split or approximated.
@@ -297,22 +370,18 @@ explicit error rather than being split or approximated.
 The Rust crate MAY later provide optional adapters for `embedded-hal` 1.0
 traits. Such adapters are not the primary API and MUST reject trait
 operations whose transaction boundaries or delays cannot be represented
-by OHBP 0.1.
+by OHBP 0.1. For `I2c::transaction`, where adjacent
+operations of the same kind have no repeated START between them, map:
 
-## Conformance and compatibility tests
+| Operations | OHBP request |
+| --- | --- |
+| One or more writes | One write; data concatenated, within `max_write` |
+| One or more reads | One read; lengths summed, within `max_read` |
+| Writes, then reads | One write-read, if feature bit 1 is advertised |
+| Empty, a read followed by a write, or anything else | Unsupported-operation error without bus access |
 
-All bindings MUST implement the same wire semantics and pass shared golden
-vectors. Separately, the Python shim must be tested with unchanged upstream
-imports, constructors, supported call signatures, return values, exceptions,
-and recorded bus traces. C# adapters must be tested against the documented
-`System.Device` behavior and transaction traces. Passing protocol vectors
-alone does not establish source or behavioral compatibility.
-
-Before any compatibility release, pin the `smbus2`, `spidev` and
-`System.Device` package/API baselines, publish the complete supported-call
-matrix, and test at least representative unchanged applications. Unknown
-calls or behaviour outside that matrix are not covered by a
-drop-in-compatibility claim.
+`i2c_rdwr` messages are separated by repeated STARTs, so they are never
+merged; only the sequences listed for `smbus2` are supported.
 
 ## Upstream API references
 

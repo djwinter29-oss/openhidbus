@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="410"
+     viewBox="0 0 900 410" role="img" aria-labelledby="title description">
+  <title id="title">Framing a 130-byte message</title>
+  <desc id="description">Three 64-byte HID reports carry a 130-byte message. The first uses the channel report ID, START flag 01, index 00 and length 3c, followed by 60 message bytes. The second uses the same report ID, flags 00, index 01 and length 3c, followed by 60 message bytes. The third uses the same report ID, END flag 02, index 02 and length 0a, followed by 10 message bytes and 50 unused bytes whose values are ignored. Header cells are enlarged; fragment and unused area widths are proportional.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 17px; font-weight: 700; }
+    .column { font-size: 12px; font-weight: 600; text-anchor: middle; }
+    .cell { font-family: ui-monospace, monospace; font-size: 15px; font-weight: 700; text-anchor: middle; }
+    .payload { font-size: 15px; font-weight: 600; text-anchor: middle; }
+    .note { font-size: 14px; fill: #40596e; }
+  </style>
+  <rect width="900" height="410" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="37" class="title">Framing a 130-byte message</text>
+  <text x="30" y="61" class="subtitle">Header values are hexadecimal; the channel report ID is the same in all reports.</text>
+
+  <text x="30" y="91" class="heading">Frame 1: START</text>
+  <text x="57.5" y="113" class="column">Report ID</text>
+  <text x="112.5" y="113" class="column">Flags</text>
+  <text x="167.5" y="113" class="column">Index</text>
+  <text x="222.5" y="113" class="column">Length</text>
+  <text x="560" y="113" class="column">Fragment area</text>
+  <rect x="30" y="122" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="85" y="122" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="140" y="122" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="195" y="122" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="250" y="122" width="620" height="44" fill="#d8f2e9" stroke="#bce2d2"/>
+  <text x="57.5" y="149" class="cell">ID</text>
+  <text x="112.5" y="149" class="cell">01</text>
+  <text x="167.5" y="149" class="cell">00</text>
+  <text x="222.5" y="149" class="cell">3c</text>
+  <text x="560" y="149" class="payload">Message bytes (60)</text>
+
+  <text x="30" y="201" class="heading">Frame 2: continuation</text>
+  <rect x="30" y="210" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="85" y="210" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="140" y="210" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="195" y="210" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="250" y="210" width="620" height="44" fill="#d8f2e9" stroke="#bce2d2"/>
+  <text x="57.5" y="237" class="cell">ID</text>
+  <text x="112.5" y="237" class="cell">00</text>
+  <text x="167.5" y="237" class="cell">01</text>
+  <text x="222.5" y="237" class="cell">3c</text>
+  <text x="560" y="237" class="payload">Message bytes (60)</text>
+
+  <text x="30" y="289" class="heading">Frame 3: END</text>
+  <rect x="30" y="298" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="85" y="298" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="140" y="298" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="195" y="298" width="55" height="44" fill="#eef5ff" stroke="#bfd3eb"/>
+  <rect x="250" y="298" width="103.333" height="44" fill="#d8f2e9" stroke="#bce2d2"/>
+  <rect x="353.333" y="298" width="516.667" height="44" fill="#e9edf2" stroke="#cbd5df"/>
+  <text x="57.5" y="325" class="cell">ID</text>
+  <text x="112.5" y="325" class="cell">02</text>
+  <text x="167.5" y="325" class="cell">02</text>
+  <text x="222.5" y="325" class="cell">0a</text>
+  <text x="301.666" y="325" class="payload">Data (10)</text>
+  <text x="611.666" y="325" class="payload">Unused bytes (50)</text>
+
+  <text x="30" y="375" class="note">Each report is 64 bytes. Header cells are enlarged; fragment and unused area widths are proportional.</text>
+</svg>

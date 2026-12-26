@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="902" viewBox="0 0 900 902"
+     role="img" aria-labelledby="title description">
+  <title id="title">Request outcomes and what the host should do</title>
+  <desc id="description">The device can discard a request without a response, reject an accepted request before bus execution with an error response, or start a bus operation and produce a result response. A reset or session end can supersede a response. These device-side outcomes are not necessarily visible to the host. A host with a valid correlated response follows its status and the ID action table. If completion is uncertain, it does not replay the operation and resets the channel before reuse.</desc>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 25px; font-weight: 700; }
+    .subtitle { font-size: 16px; fill: #52677b; }
+    .section { font-size: 19px; font-weight: 700; }
+    .column { font-size: 15px; font-weight: 700; fill: #52677b; }
+    .label { font-size: 17px; font-weight: 700; }
+    .body { font-size: 16px; }
+    .detail { font-size: 15px; fill: #40596e; }
+  </style>
+  <rect width="900" height="902" rx="16" fill="#f7f9fc"/>
+  <text x="32" y="42" class="title">Request outcomes and recovery</text>
+  <text x="32" y="70" class="subtitle">One request on one channel. The protocol text defines the complete rules.</text>
+
+  <rect x="32" y="96" width="836" height="78" rx="10" fill="#e6f0ff" stroke="#a3bfdf"/>
+  <text x="52" y="126" class="label">Host sends a request</text>
+  <text x="52" y="151" class="detail">The adapter receives 64-byte Output frames and checks the request.</text>
+
+  <text x="32" y="216" class="section">1  What may happen on the adapter</text>
+  <text x="32" y="242" class="subtitle">These are device-side outcomes, not necessarily what the host observes.</text>
+  <rect x="32" y="263" width="836" height="37" rx="6" fill="#e7edf3"/>
+  <text x="50" y="287" class="column">OUTCOME</text>
+  <text x="340" y="287" class="column">BUS OPERATION</text>
+  <text x="606" y="287" class="column">RESPONSE</text>
+
+  <rect x="32" y="308" width="836" height="80" rx="8" fill="#fff" stroke="#d7e1ea"/>
+  <rect x="32" y="308" width="6" height="80" rx="3" fill="#8b9aaa"/>
+  <text x="50" y="339" class="label">Discarded</text>
+  <text x="50" y="364" class="detail">e.g. channel busy</text>
+  <text x="340" y="349" class="body">Not started</text>
+  <text x="606" y="349" class="body">None</text>
+
+  <rect x="32" y="396" width="836" height="80" rx="8" fill="#fff" stroke="#d7e1ea"/>
+  <rect x="32" y="396" width="6" height="80" rx="3" fill="#d39a2e"/>
+  <text x="50" y="427" class="label">Rejected before execution</text>
+  <text x="50" y="452" class="detail">e.g. stale epoch</text>
+  <text x="340" y="437" class="body">Not started</text>
+  <text x="606" y="437" class="body">Error response*</text>
+
+  <rect x="32" y="484" width="836" height="80" rx="8" fill="#fff" stroke="#d7e1ea"/>
+  <rect x="32" y="484" width="6" height="80" rx="3" fill="#399b7e"/>
+  <text x="50" y="515" class="label">Executed</text>
+  <text x="50" y="540" class="detail">I2C or SPI</text>
+  <text x="340" y="525" class="body">Started</text>
+  <text x="606" y="513" class="body">Result response*</text>
+  <text x="606" y="538" class="detail">Success or failure</text>
+  <text x="32" y="590" class="detail">* A channel reset or session end can supersede a response.</text>
+
+  <path d="M32 610H868" stroke="#d7e1ea"/>
+  <text x="32" y="646" class="section">2  What the host can establish</text>
+  <rect x="32" y="665" width="836" height="86" rx="10" fill="#e6f0ff" stroke="#a3bfdf"/>
+  <text x="52" y="695" class="label">Valid, correlated response</text>
+  <text x="52" y="722" class="body">Use the status and follow the ID action table; some statuses require reset.</text>
+  <rect x="32" y="763" width="836" height="105" rx="10" fill="#fff1e0" stroke="#dfbd82"/>
+  <text x="52" y="793" class="label">Completion uncertain - for example, timeout or lost response</text>
+  <text x="52" y="820" class="body">The host may not know whether the bus operation ran. Do not replay.</text>
+  <text x="52" y="845" class="body">Drop any partial response and reset the channel before reuse.</text>
+</svg>

@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="898" viewBox="0 0 900 898"
+     role="img" aria-labelledby="title description">
+  <title id="title">A successful I2C channel 1 exchange</title>
+  <desc id="description">Read down the diagram. First the host reads channel INFO. Next it requests a reset and reads INFO until the new reset epoch and operational state are confirmed. Finally it sends I2C transfer frames; the adapter reassembles, validates and executes the request and returns response frames. Arrows identify the report and direction of each exchange.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 25px; font-weight: 700; }
+    .subtitle { font-size: 16px; fill: #52677b; }
+    .column { font-size: 19px; font-weight: 700; text-anchor: middle; }
+    .step { font-size: 18px; font-weight: 700; }
+    .body { font-size: 16px; }
+    .detail { font-size: 15px; fill: #40596e; }
+    .wire { font-size: 14px; font-weight: 600; text-anchor: middle; fill: #334e68; }
+    .number { font-size: 16px; font-weight: 700; text-anchor: middle; fill: #fff; }
+    .arrow { stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="900" height="898" rx="16" fill="#f7f9fc"/>
+  <text x="32" y="42" class="title">I2C channel 1: a successful exchange</text>
+  <text x="32" y="70" class="subtitle">Read from top to bottom. Arrows show the direction of each message.</text>
+
+  <rect x="32" y="92" width="285" height="48" rx="9" fill="#dcecff"/>
+  <text x="174" y="122" class="column">HOST</text>
+  <rect x="583" y="92" width="285" height="48" rx="9" fill="#d8f2e9"/>
+  <text x="726" y="122" class="column">ADAPTER</text>
+
+  <rect x="24" y="158" width="852" height="160" rx="12" fill="#fff" stroke="#d7e1ea"/>
+  <circle cx="49" cy="183" r="15" fill="#285e92"/>
+  <text x="49" y="189" class="number">1</text>
+  <text x="76" y="190" class="step">Discover the channel</text>
+  <rect x="40" y="211" width="277" height="88" rx="8" fill="#eef5ff"/>
+  <text x="56" y="244" class="body">Read channel INFO</text>
+  <text x="56" y="291" class="detail">Check capabilities and state</text>
+  <rect x="583" y="211" width="277" height="88" rx="8" fill="#eaf8f3"/>
+  <text x="599" y="244" class="body">Return INFO snapshot</text>
+  <text x="599" y="270" class="detail">Capabilities and channel state</text>
+  <text x="450" y="226" class="wire">GET Feature 0x22</text>
+  <path d="M328 237H572" class="arrow"/>
+  <text x="450" y="265" class="wire">INFO</text>
+  <path d="M572 276H328" class="arrow"/>
+
+  <rect x="24" y="334" width="852" height="210" rx="12" fill="#fff" stroke="#d7e1ea"/>
+  <circle cx="49" cy="359" r="15" fill="#285e92"/>
+  <text x="49" y="365" class="number">2</text>
+  <text x="76" y="366" class="step">Reset and confirm before the first request</text>
+  <rect x="40" y="387" width="277" height="139" rx="8" fill="#eef5ff"/>
+  <text x="56" y="420" class="body">Request a reset</text>
+  <text x="56" y="450" class="body">Poll INFO for completion</text>
+  <text x="56" y="510" class="body">Confirm epoch and state</text>
+  <rect x="583" y="387" width="277" height="139" rx="8" fill="#eaf8f3"/>
+  <text x="599" y="420" class="body">Accept the reset request</text>
+  <text x="599" y="450" class="body">Reset asynchronously</text>
+  <text x="599" y="480" class="body">Publish the new epoch</text>
+  <text x="599" y="506" class="detail">and controller state</text>
+  <text x="450" y="402" class="wire">SET Feature 0x22</text>
+  <path d="M328 413H572" class="arrow"/>
+  <text x="450" y="442" class="wire">GET Feature 0x22</text>
+  <path d="M328 453H572" class="arrow"/>
+  <text x="450" y="482" class="wire">INFO snapshot</text>
+  <path d="M572 493H328" class="arrow"/>
+
+  <rect x="24" y="560" width="852" height="210" rx="12" fill="#fff" stroke="#d7e1ea"/>
+  <circle cx="49" cy="585" r="15" fill="#285e92"/>
+  <text x="49" y="591" class="number">3</text>
+  <text x="76" y="592" class="step">Send one request and receive its result</text>
+  <rect x="40" y="613" width="277" height="139" rx="8" fill="#eef5ff"/>
+  <text x="56" y="646" class="body">Send I2C_TRANSFER</text>
+  <text x="56" y="676" class="body">Wait for the response</text>
+  <text x="56" y="739" class="body">Reassemble and match ID</text>
+  <rect x="583" y="613" width="277" height="139" rx="8" fill="#eaf8f3"/>
+  <text x="599" y="646" class="body">Reassemble and validate</text>
+  <text x="599" y="676" class="body">Execute the I2C transaction</text>
+  <text x="599" y="706" class="body">Prepare the result</text>
+  <text x="450" y="643" class="wire">Output 0x23 frames</text>
+  <path d="M328 654H572" class="arrow"/>
+  <text x="450" y="707" class="wire">Input 0x23 frames</text>
+  <path d="M572 718H328" class="arrow"/>
+
+  <rect x="32" y="794" width="836" height="74" rx="10" fill="#fff4dd" stroke="#e1c47e"/>
+  <text x="52" y="823" class="body" style="font-weight:700">Lost or uncertain result?</text>
+  <text x="52" y="847" class="detail">Do not replay. Reset the channel before reuse; see the recovery rules.</text>
+</svg>

@@ -1,14 +1,18 @@
 # Rust plan
 
-No crates published here. Plan three boundaries around the [draft](../../spec/OHBP-0.1.md):
+> This plan predates released OHBP v1 and has not been reviewed against its
+> wire contract.
+
+No crates published here. Plan three boundaries around the [specification](../../docs/reference/openhidbus-protocol.md):
 
 * A `no_std` protocol crate: checked slice codecs and framing state using
   caller-owned storage, no required allocator, OS or USB dependency.
 * A `std` host crate: cross-platform HID backend behind a testable report
-  interface, exclusive sessions and typed errors retaining peer details.
+  interface, an adapter reader that demultiplexes Input reports by report
+  ID, exclusive per-channel sessions and typed errors retaining peer details.
   Its primary host API is OpenHIDBus-native and uses typed I²C/SPI settings,
   mutable device handles and `Result`; see the
-  [API profile](../../spec/host-api.md).
+  [API mapping](../../docs/host/api-mapping.md).
 * An embedded dispatcher using the same codec with abstract bus drivers,
   independent of the C reference board.
 

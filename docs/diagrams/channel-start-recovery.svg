@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="555"
+     viewBox="0 0 900 555" role="img" aria-labelledby="title description">
+  <title id="title">Recovery with Output START</title>
+  <desc id="description">On a busy channel, the sender settles earlier Output writes and sends START. Once the receiver accepts a valid Output START within capacity, it abandons any partial request and starts two activities concurrently: buffer the replacement message and request an abort of active work. The receiver delivers only complete messages. The replacement can execute only when the complete message is buffered, the old operation has stopped and the controller is safe. If safety cannot be established by the cleanup deadline, the receiver publishes inhibition and does not execute the replacement.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, -apple-system, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 16px; font-weight: 700; text-anchor: middle; }
+    .body { font-size: 14px; text-anchor: middle; }
+    .label { font-size: 13px; font-weight: 600; text-anchor: middle; }
+    .arrow { fill: none; stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+    .branch { fill: none; stroke: #334e68; stroke-width: 2; }
+  </style>
+  <rect width="900" height="555" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="37" class="title">Recovery with Output START</text>
+  <text x="30" y="61" class="subtitle">Superseding a request on a busy channel</text>
+
+  <rect x="45" y="90" width="340" height="85" rx="9" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="215" y="119" class="heading">1. Sender</text>
+  <text x="215" y="145" class="body">Stop and settle earlier Output</text>
+
+  <rect x="515" y="90" width="340" height="85" rx="9" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="685" y="119" class="heading">2. Receiver accepts START</text>
+  <text x="685" y="145" class="body">Valid Output START within capacity</text>
+  <text x="450" y="119" class="label">Send START</text>
+  <path d="M395 132H505" class="arrow"/>
+
+  <path d="M685 175V205H215V233" class="arrow"/>
+  <path d="M685 205V233" class="arrow"/>
+  <text x="450" y="226" class="label">In parallel</text>
+
+  <rect x="45" y="235" width="340" height="112" rx="9" fill="#fff" stroke="#d7e1ea"/>
+  <text x="215" y="266" class="heading">Buffer replacement</text>
+  <text x="215" y="291" class="body">Reassemble the complete message</text>
+  <text x="215" y="315" class="body">Do not deliver a partial message</text>
+
+  <rect x="515" y="235" width="340" height="112" rx="9" fill="#fff" stroke="#d7e1ea"/>
+  <text x="685" y="266" class="heading">Abort and clean up</text>
+  <text x="685" y="291" class="body">Request abort without waiting for END</text>
+  <text x="685" y="315" class="body">Stop old work; make controller safe</text>
+
+  <path d="M215 347V408" class="arrow"/>
+  <path d="M685 347V370H450V408" class="arrow"/>
+  <text x="555" y="364" class="label">Safe</text>
+  <path d="M855 291H880V380H735V408" class="arrow"/>
+  <text x="788" y="371" class="label">Not safe by deadline</text>
+
+  <rect x="45" y="410" width="480" height="115" rx="9" fill="#eaf8f3" stroke="#bce2d2"/>
+  <text x="285" y="440" class="heading">Execute only when BOTH are true</text>
+  <text x="285" y="466" class="body">The complete replacement is buffered</text>
+  <text x="285" y="490" class="body">The old operation stopped and the controller is safe</text>
+
+  <rect x="610" y="410" width="245" height="115" rx="9" fill="#fff1ed" stroke="#e9c6bc"/>
+  <text x="732.5" y="440" class="heading">Publish inhibition</text>
+  <text x="732.5" y="466" class="body">Do not execute</text>
+  <text x="732.5" y="490" class="body">the replacement</text>
+</svg>
