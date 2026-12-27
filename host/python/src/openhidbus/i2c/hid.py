@@ -3,13 +3,13 @@
 from collections.abc import Callable
 from typing import Protocol
 
-from ..errors import DeviceError, TransportError, UnsupportedOperationError
-from ..transport.channels import HidChannel
-from ..transport.protocol import DeviceIdentity
-from .channel import I2cChannel
-from .clock import I2cClock
-from .info import I2cInfo
-from .transfer import I2cTransfer, I2cTransferResult
+from openhidbus.errors import DeviceError, TransportError, UnsupportedOperationError
+from openhidbus.i2c.channel import I2cChannel
+from openhidbus.i2c.clock import I2cClock
+from openhidbus.i2c.info import I2cInfo
+from openhidbus.i2c.transfer import I2cTransfer, I2cTransferResult
+from openhidbus.transport.channels import HidChannel
+from openhidbus.transport.protocol import DeviceIdentity
 
 
 class I2cHidAdapter(Protocol):

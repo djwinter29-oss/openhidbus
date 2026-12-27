@@ -3,9 +3,9 @@
 import struct
 from dataclasses import dataclass
 
-from ..errors import SessionMismatchError
-from ..transport.protocol import DeviceIdentity
-from .capabilities import I2cCapabilities
+from openhidbus.errors import SessionMismatchError
+from openhidbus.i2c.capabilities import I2cCapabilities
+from openhidbus.transport.protocol import DeviceIdentity
 
 
 @dataclass(frozen=True)

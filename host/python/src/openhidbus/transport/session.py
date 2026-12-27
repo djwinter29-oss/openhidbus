@@ -6,12 +6,12 @@ from collections.abc import Iterable
 from importlib import import_module
 from typing import cast
 
-from ..errors import (
+from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from .backend import (
+from openhidbus.transport.backend import (
     Candidate,
     HidDevice,
     HidModule,
@@ -19,8 +19,8 @@ from .backend import (
     read_feature_report,
     select_candidate,
 )
-from .channels import HidChannel, HidChannels
-from .protocol import DeviceIdentity, _validate_reset_ready
+from openhidbus.transport.channels import HidChannel, HidChannels
+from openhidbus.transport.protocol import DeviceIdentity, _validate_reset_ready
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "
@@ -146,7 +146,7 @@ def open_session(
             raise UnsupportedOperationError(
                 "explicit USB-reset bus access is supported only on Linux"
             )
-        from .linux import open_direct_session
+        from openhidbus.transport.linux import open_direct_session
 
         return open_direct_session(hid_module, candidate)
     return _open_candidate(hid_module, candidate)
@@ -166,7 +166,12 @@ def _open_candidate(
         try:
             device.open_path(candidate.path)
         except OSError as exc:
-            raise TransportError("failed to open HID interface") from exc
+            message = "failed to open HID interface"
+            if sys.platform == "linux":
+                message += (
+                    "; verify access to the selected /dev/hidraw* node"
+                )
+            raise TransportError(message) from exc
         identity = _discover(device)
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)

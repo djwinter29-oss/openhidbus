@@ -72,6 +72,18 @@ def test_transport_does_not_import_bus_or_cli_layers():
             ), path
 
 
+def test_package_source_uses_absolute_imports():
+    package = Path(__file__).parents[1] / "src" / "openhidbus"
+    for path in package.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        relative = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.level
+        ]
+        assert not relative, path
+
+
 def test_cli_does_not_import_transport():
     cli = Path(__file__).parents[1] / "src" / "openhidbus" / "cli"
     for path in cli.glob("*.py"):

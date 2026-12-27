@@ -3,7 +3,7 @@
 import struct
 from dataclasses import dataclass
 
-from ..errors import OpenHidBusError, TransportError
+from openhidbus.errors import OpenHidBusError, TransportError
 
 _HEADER = struct.Struct("<HBBHHH")
 

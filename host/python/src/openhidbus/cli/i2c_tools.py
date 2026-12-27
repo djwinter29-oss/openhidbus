@@ -4,7 +4,7 @@ import argparse
 import re
 from dataclasses import dataclass
 
-from ..i2c import I2cMessage, SMBus
+from openhidbus.i2c import I2cMessage, SMBus
 
 
 @dataclass(frozen=True)

@@ -2,8 +2,8 @@
 
 from typing import Protocol
 
-from .capabilities import I2cCapabilities
-from .transfer import I2cTransferResult
+from openhidbus.i2c.capabilities import I2cCapabilities
+from openhidbus.i2c.transfer import I2cTransferResult
 
 
 class I2cChannel(Protocol):

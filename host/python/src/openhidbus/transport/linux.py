@@ -5,15 +5,15 @@ import os
 import time
 from pathlib import Path
 
-from ..errors import OpenHidBusError, TransportError, _cleanup_preserving_error
-from .backend import (
+from openhidbus.errors import OpenHidBusError, TransportError, _cleanup_preserving_error
+from openhidbus.transport.backend import (
     _LINUX_INTERFACE,
     _LINUX_USB_SYSFS,
     Candidate,
     HidModule,
     enumerate_candidates,
 )
-from .session import HidSession
+from openhidbus.transport.session import HidSession
 
 _USBDEVFS_RESET = 0x5514
 
@@ -65,7 +65,7 @@ def open_direct_session(
     """Reset once, then return an adapter reporting a changed session."""
     if not _LINUX_INTERFACE.fullmatch(candidate.path):
         raise OpenHidBusError("USB reset is supported only for Linux USB HID paths")
-    from .session import _open_candidate
+    from openhidbus.transport.session import _open_candidate
 
     with _open_candidate(hid_module, candidate) as previous_session:
         previous_session_id = previous_session.identity.session_id

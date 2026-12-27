@@ -1,6 +1,6 @@
 """Input validation shared by I²C operations and codecs."""
 
-from ..errors import UnsupportedOperationError
+from openhidbus.errors import UnsupportedOperationError
 
 
 def _address(value: int) -> int:

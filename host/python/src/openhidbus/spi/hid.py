@@ -2,14 +2,14 @@
 
 from typing import Protocol
 
-from ..errors import DeviceError, TransportError, UnsupportedOperationError
-from ..transport.channels import HidChannel
-from ..transport.protocol import DeviceIdentity
-from .channel import SpiChannel, SpiExchangeResult
-from .clock import SpiClock
-from .config import SpiConfiguration, verify_spidev_settings
-from .info import SpiInfo
-from .transfer import SpiExchange, SpiTransferResult
+from openhidbus.errors import DeviceError, TransportError, UnsupportedOperationError
+from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
+from openhidbus.spi.clock import SpiClock
+from openhidbus.spi.config import SpiConfiguration, verify_spidev_settings
+from openhidbus.spi.info import SpiInfo
+from openhidbus.spi.transfer import SpiExchange, SpiTransferResult
+from openhidbus.transport.channels import HidChannel
+from openhidbus.transport.protocol import DeviceIdentity
 
 
 class SpiHidAdapter(Protocol):

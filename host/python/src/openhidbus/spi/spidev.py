@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from concurrent.futures import CancelledError
 
-from ..errors import (
+from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     SessionMismatchError,
@@ -11,8 +11,8 @@ from ..errors import (
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
 )
-from .channel import SpiChannel, SpiExchangeResult
-from .validation import _data, _speed
+from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
+from openhidbus.spi.validation import _data, _speed
 
 
 class SpiDev:

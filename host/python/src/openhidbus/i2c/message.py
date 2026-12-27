@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 
-from .validation import _address, _byte, _length
+from openhidbus.i2c.validation import _address, _byte, _length
 
 
 class I2cMessage:

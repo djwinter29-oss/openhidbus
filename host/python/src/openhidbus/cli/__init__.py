@@ -1,5 +1,5 @@
 """Command-line entry point."""
 
-from .app import main
+from openhidbus.cli.app import main
 
 __all__ = ["main"]

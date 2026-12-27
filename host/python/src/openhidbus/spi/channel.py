@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from .capabilities import SpiCapabilities
+from openhidbus.spi.capabilities import SpiCapabilities
 
 
 @dataclass(frozen=True)

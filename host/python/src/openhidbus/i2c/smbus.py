@@ -3,7 +3,7 @@
 from concurrent.futures import CancelledError
 from typing import NoReturn, Sequence
 
-from ..errors import (
+from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     SessionMismatchError,
@@ -12,10 +12,10 @@ from ..errors import (
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
 )
-from .channel import I2cChannel
-from .message import I2cMessage
-from .transfer import I2cTransferResult
-from .validation import _address, _byte, _force, _length
+from openhidbus.i2c.channel import I2cChannel
+from openhidbus.i2c.message import I2cMessage
+from openhidbus.i2c.transfer import I2cTransferResult
+from openhidbus.i2c.validation import _address, _byte, _force, _length
 
 
 class SMBus:

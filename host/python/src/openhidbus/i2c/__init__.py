@@ -1,18 +1,18 @@
 """I²C channel abstractions and SMBus-style API."""
 
-from .capabilities import I2cCapabilities
-from .channel import I2cChannel
-from .clock import I2cClock
-from .hid import (
+from openhidbus.i2c.capabilities import I2cCapabilities
+from openhidbus.i2c.channel import I2cChannel
+from openhidbus.i2c.clock import I2cClock
+from openhidbus.i2c.hid import (
     HidI2cChannel,
     I2cHidAdapter,
     open_i2c_channel,
     read_i2c_info,
 )
-from .info import I2cInfo
-from .message import I2cMessage
-from .smbus import SMBus
-from .transfer import I2cTransfer, I2cTransferResult
+from openhidbus.i2c.info import I2cInfo
+from openhidbus.i2c.message import I2cMessage
+from openhidbus.i2c.smbus import SMBus
+from openhidbus.i2c.transfer import I2cTransfer, I2cTransferResult
 
 i2c_msg = I2cMessage
 

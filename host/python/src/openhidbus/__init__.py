@@ -1,6 +1,6 @@
 """Hardware-independent OpenHIDBus Python host foundations."""
 
-from .errors import (
+from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
@@ -9,7 +9,7 @@ from .errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from .i2c import (
+from openhidbus.i2c import (
     I2cCapabilities,
     I2cChannel,
     I2cClock,
@@ -19,7 +19,7 @@ from .i2c import (
     SMBus,
     i2c_msg,
 )
-from .spi import (
+from openhidbus.spi import (
     SpiCapabilities,
     SpiChannel,
     SpiClock,
@@ -30,7 +30,7 @@ from .spi import (
     SpiInfo,
     SpiTransferResult,
 )
-from .transport.protocol import DeviceIdentity
+from openhidbus.transport.protocol import DeviceIdentity
 
 __all__ = [
     "CompletionUnknownError",

@@ -6,11 +6,19 @@ from dataclasses import dataclass, field
 from threading import Event, Lock, RLock
 from typing import TYPE_CHECKING, Protocol
 
-from ..errors import CompletionUnknownError, SessionMismatchError, TransportError
-from .protocol import ResponseReassembler, StreamHeader, fragment_message
+from openhidbus.errors import (
+    CompletionUnknownError,
+    SessionMismatchError,
+    TransportError,
+)
+from openhidbus.transport.protocol import (
+    ResponseReassembler,
+    StreamHeader,
+    fragment_message,
+)
 
 if TYPE_CHECKING:
-    from .session import HidSession
+    from openhidbus.transport.session import HidSession
 
 
 _READ_SLICE_MS = 100

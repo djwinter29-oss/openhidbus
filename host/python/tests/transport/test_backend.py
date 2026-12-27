@@ -122,7 +122,7 @@ def test_failed_open_preserves_close_failure(monkeypatch):
 
     monkeypatch.setattr(module.handle, "open_path", fail_open)
     monkeypatch.setattr(module.handle, "close", fail_close)
-    with pytest.raises(TransportError, match="open") as caught:
+    with pytest.raises(TransportError, match=r"open.*hidraw") as caught:
         open_session()
     assert caught.value.__cause__ is failure
     close_error, = caught.value.cleanup_errors

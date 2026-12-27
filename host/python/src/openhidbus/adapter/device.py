@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 
-from ..errors import _cleanup_preserving_error
-from ..i2c import I2cInfo, read_i2c_info
-from ..spi import SpiInfo, read_spi_info
-from ..transport.backend import InvalidFeatureReportError
-from ..transport.channels import HidChannel
-from ..transport.protocol import DeviceIdentity
-from ..transport.session import HidSession, open_session
+from openhidbus.errors import _cleanup_preserving_error
+from openhidbus.i2c import I2cInfo, read_i2c_info
+from openhidbus.spi import SpiInfo, read_spi_info
+from openhidbus.transport.backend import InvalidFeatureReportError
+from openhidbus.transport.channels import HidChannel
+from openhidbus.transport.protocol import DeviceIdentity
+from openhidbus.transport.session import HidSession, open_session
 
 
 @dataclass(frozen=True)

@@ -4,19 +4,19 @@ import sys
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 
-from ..adapter import HidAdapter, open_adapter
-from ..errors import (
+from openhidbus.adapter import HidAdapter, open_adapter
+from openhidbus.cli.arguments import _parser
+from openhidbus.cli.i2c_tools import _execute, _prepare
+from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
     TransportError,
     _cleanup_preserving_error,
 )
-from ..i2c import SMBus, open_i2c_channel
-from ..spi import SpiDev, open_spi_channel
-from ..spi.channel import SpiChannel
-from .arguments import _parser
-from .i2c_tools import _execute, _prepare
+from openhidbus.i2c import SMBus, open_i2c_channel
+from openhidbus.spi import SpiDev, open_spi_channel
+from openhidbus.spi.channel import SpiChannel
 
 
 def _report_error(message: str, exc: BaseException) -> None:
