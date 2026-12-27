@@ -1,7 +1,11 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.protocol.framing import ResponseReassembler, fragment_message, normalize_report
+from openhidbus.protocol.hid import (
+    ResponseReassembler,
+    fragment_message,
+    normalize_report,
+)
 
 
 @pytest.mark.parametrize("size", [10, 60, 61, 120, 1022])
@@ -66,3 +70,15 @@ def test_normalization_does_not_double_prefix():
         normalize_report(canonical, 0x23)
     with pytest.raises(TransportError):
         normalize_report(bytes(62), 0x21)
+
+
+def test_legacy_framing_module_reexports_hid_helpers():
+    from openhidbus.protocol.framing import (
+        ResponseReassembler as LegacyReassembler,
+        fragment_message as legacy_fragment_message,
+        normalize_report as legacy_normalize_report,
+    )
+
+    assert LegacyReassembler is ResponseReassembler
+    assert legacy_fragment_message is fragment_message
+    assert legacy_normalize_report is normalize_report

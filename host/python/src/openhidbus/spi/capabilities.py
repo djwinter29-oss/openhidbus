@@ -28,7 +28,7 @@ class SpiCapabilities:
             raise ValueError("SPI capabilities must be integers")
         if not isinstance(self.lsb_first, bool):
             raise ValueError("invalid SPI bit-order capability")
-        if not 14 <= self.max_message_size <= 1022:
+        if not 15 <= self.max_message_size <= 1022:
             raise ValueError("invalid maximum message size")
         if not 1 <= self.max_exchange <= 0xFFFF:
             raise ValueError("invalid maximum exchange length")

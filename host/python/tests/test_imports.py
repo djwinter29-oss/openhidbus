@@ -3,8 +3,9 @@
 from openhidbus import DeviceIdentity, I2cCapabilities, I2cChannel, I2cInfo, I2cMessage, SMBus, SpiDev
 from openhidbus import i2c, spi
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
-from openhidbus.protocol.i2c import I2cInfo as LayeredI2cInfo
+from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.protocol.identity import DeviceIdentity as LayeredDeviceIdentity
+from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
 
 
 def test_public_package_exports():
@@ -14,4 +15,4 @@ def test_public_package_exports():
     assert I2cMessage is i2c.I2cMessage
     assert I2cInfo is LayeredI2cInfo
     assert DeviceIdentity is LayeredDeviceIdentity
-    assert SpiDev is spi.SpiDev
+    assert SpiDev is LayeredSpiDev is spi.SpiDev

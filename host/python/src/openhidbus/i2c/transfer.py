@@ -1,0 +1,148 @@
+"""Encode I²C requests and validate their correlated v1 responses."""
+
+from dataclasses import dataclass
+
+from ..errors import TransportError, UnsupportedOperationError
+from .capabilities import I2cCapabilities
+from .validation import _address
+from ..protocol.stream import StreamHeader
+
+_REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))
+_EXECUTION_ERRORS = frozenset((0x10, 0x11, 0x12, 0x13, 0x14, 0x15))
+_COUNT_ERROR = 0x16
+
+
+@dataclass(frozen=True)
+class I2cTransferResult:
+    """Peer status, confirmed write count and reliable read bytes.
+
+    A write count of 0xffff means the adapter could not determine progress.
+    """
+
+    status: int
+    write_count: int
+    read_data: bytes
+
+
+@dataclass(frozen=True)
+class I2cTransfer:
+    """A validated I²C request and its response-correlation context."""
+
+    seq: int
+    address: int
+    write: bytes
+    read_length: int
+    capabilities: I2cCapabilities
+    count_prefixed: bool = False
+    read_probe: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.seq, int) or isinstance(self.seq, bool) or not 1 <= self.seq <= 0xFFFF:
+            raise ValueError("sequence must be between 1 and 65535")
+        _address(self.address)
+        if not isinstance(self.write, bytes):
+            raise ValueError("write data must be bytes")
+        if not isinstance(self.read_length, int) or isinstance(self.read_length, bool) or self.read_length < 0:
+            raise ValueError("invalid read length")
+        if not isinstance(self.count_prefixed, bool) or not isinstance(self.read_probe, bool):
+            raise ValueError("transfer mode flags must be booleans")
+        if self.count_prefixed and self.read_probe:
+            raise ValueError("count-prefixed reads and read probes are exclusive")
+        if len(self.write) > self.capabilities.max_write:
+            raise ValueError("transfer exceeds channel limits")
+        if self.read_probe:
+            if self.write or self.read_length:
+                raise ValueError("read-direction probe has no payload or data count")
+            if not self.capabilities.read_direction_probe:
+                raise UnsupportedOperationError("read-direction probe is not supported")
+        elif self.count_prefixed:
+            if not 2 <= self.read_length <= min(256, self.capabilities.max_read):
+                raise ValueError("invalid count-prefixed response limit")
+            if not self.capabilities.count_prefixed_read:
+                raise UnsupportedOperationError("count-prefixed read is not supported")
+            if self.write and not self.capabilities.write_read:
+                raise UnsupportedOperationError("combined write-read is not supported")
+        else:
+            if self.read_length > self.capabilities.max_read:
+                raise ValueError("transfer exceeds channel limits")
+            if self.write and self.read_length and not self.capabilities.write_read:
+                raise UnsupportedOperationError("combined write-read is not supported")
+            if not self.write and not self.read_length and not self.capabilities.probe:
+                raise UnsupportedOperationError("address probe is not supported")
+
+    def encode(self) -> bytes:
+        """Return the unframed request message."""
+        write_count = 0xFFFF if self.read_probe else len(self.write)
+        read_count = 0xFFFF if self.count_prefixed else self.read_length
+        return StreamHeader(
+            self.seq, 0x20, 0, write_count, read_count, self.address
+        ).encode() + self.write
+
+    def parse_response(self, message: bytes) -> I2cTransferResult:
+        """Validate a response, retaining its raw status and partial progress.
+
+        A raised transport error requires the caller to invalidate the channel.
+        The caller must handle status-specific recovery and unknown completion.
+        """
+        header = StreamHeader.decode(message)
+        if (
+            header.seq != self.seq
+            or header.cmd != 0x20
+            or header.target != self.address
+        ):
+            raise TransportError("I2C transfer response does not match request")
+        status = header.status
+        written = header.write_count
+        read = header.read_count
+        if len(message) != 10 + read or read > self.read_length:
+            raise TransportError("invalid I2C response length or read count")
+        valid_statuses = _REJECTED | _EXECUTION_ERRORS | {0x00, 0x07}
+        if self.count_prefixed:
+            valid_statuses = valid_statuses | {_COUNT_ERROR}
+        if status not in valid_statuses:
+            raise TransportError("invalid I2C transfer status")
+        requested = len(self.write)
+        if written > requested and not (written == 0xFFFF and requested and status in _EXECUTION_ERRORS):
+            raise TransportError("invalid I2C response write count")
+        if self.read_probe and (written or read):
+            raise TransportError("read-direction probe reported data progress")
+        if status == 0:
+            if self.count_prefixed:
+                if (
+                    written != requested
+                    or read < 2
+                    or message[10] == 0
+                    or read != message[10] + 1
+                ):
+                    raise TransportError("invalid successful count-prefixed read")
+            elif written != requested or read != self.read_length:
+                raise TransportError("incomplete successful I2C response")
+        elif status in _REJECTED or status == 0x07:
+            if written or read:
+                raise TransportError("rejected I2C request reported progress")
+        elif status == _COUNT_ERROR:
+            count = message[10] if read == 1 else None
+            if (
+                not self.count_prefixed
+                or written != requested
+                or count is None
+                or count != 0 and count + 1 <= self.capabilities.max_read
+            ):
+                raise TransportError("invalid count-error response")
+        elif status == 0x10:
+            if read or (written != 0 and not (requested and self.read_length and written == requested)):
+                raise TransportError("invalid address NACK progress")
+        elif status == 0x11:
+            if not requested or read or (written != 0xFFFF and written >= requested):
+                raise TransportError("invalid data NACK progress")
+        if self.count_prefixed and status in _EXECUTION_ERRORS and read:
+            count = message[10]
+            if (
+                count == 0
+                or count + 1 > self.capabilities.max_read
+                or read > count + 1
+            ):
+                raise TransportError("invalid partial count-prefixed response")
+        if requested and self.read_length and read and written != requested:
+            raise TransportError("I2C read data without completed write")
+        return I2cTransferResult(status, written, message[10:])

@@ -1,9 +1,10 @@
-"""spidev-style SPI operations over a prepared channel."""
+"""spidev-style API operations over a prepared SPI channel."""
 
 from collections.abc import Sequence
 
 from ..errors import CompletionUnknownError, TransportError, UnsupportedOperationError
 from .channel import SpiChannel, SpiExchangeResult
+from .validation import _data, _speed
 
 
 class SpiDev:
@@ -160,21 +161,14 @@ class SpiDev:
 
     @max_speed_hz.setter
     def max_speed_hz(self, value: int) -> None:
-        self._speed_hz = self._validate_speed(value)
+        minimum_hz = self._require_channel().capabilities.min_hz
+        self._speed_hz = _speed(value, minimum_hz)
         self._committed_speed_hz = None
 
     @property
     def committed_speed_hz(self) -> int | None:
         """Clock used by the last successful exchange, or None before one."""
         return self._committed_speed_hz
-
-    def _validate_speed(self, value: int) -> int:
-        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
-            raise ValueError("SPI speed ceiling must be positive")
-        speed = min(value, 0xFFFFFFFF)
-        if speed < self._require_channel().capabilities.min_hz:
-            raise ValueError("SPI speed ceiling is below channel minimum")
-        return speed
 
     def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
         channel = self._require_channel()
@@ -191,7 +185,10 @@ class SpiDev:
             raise ValueError("empty SPI exchange")
         if len(write) > caps.max_write or read_length > caps.max_read or max(len(write), read_length) > caps.max_exchange:
             raise ValueError("SPI exchange exceeds channel limits")
-        speed = self._validate_speed(speed_hz if speed_hz else self._speed_hz)
+        speed = _speed(
+            speed_hz if speed_hz else self._speed_hz,
+            caps.min_hz,
+        )
         try:
             result = channel.exchange(
                 self._chip_select, self._mode, self._lsbfirst, self._cshigh,
@@ -220,15 +217,6 @@ class SpiDev:
         self._committed_speed_hz = result.clock_hz
         return result.data
 
-    def _data(self, values: Sequence[int]) -> bytes:
-        if not values:
-            raise ValueError("SPI data must not be empty")
-        if len(values) > self._require_channel().capabilities.max_write:
-            raise ValueError("SPI exchange exceeds channel limits")
-        if any(not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 255 for v in values):
-            raise ValueError("SPI values must be bytes")
-        return bytes(values)
-
     def xfer(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
         """Exchange bytes in one chip-select interval."""
         if not isinstance(speed_hz, int) or isinstance(speed_hz, bool) or speed_hz < 0:
@@ -237,7 +225,7 @@ class SpiDev:
             raise UnsupportedOperationError("SPI transfer delay is not supported")
         if bits_per_word not in (0, 8) or isinstance(bits_per_word, bool):
             raise UnsupportedOperationError("only 8-bit SPI words are supported")
-        data = self._data(values)
+        data = _data(values, self._require_channel().capabilities.max_write)
         return list(self._exchange(data, len(data), speed_hz))
 
     def xfer2(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
@@ -256,7 +244,10 @@ class SpiDev:
 
     def writebytes(self, values: Sequence[int]) -> None:
         """Write bytes in one chip-select interval."""
-        self._exchange(self._data(values), 0)
+        self._exchange(
+            _data(values, self._require_channel().capabilities.max_write),
+            0,
+        )
 
     def writebytes2(self, values: Sequence[int]) -> None:
         """Write bytes without splitting an oversized request."""

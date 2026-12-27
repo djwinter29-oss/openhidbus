@@ -2,7 +2,10 @@ import pytest
 
 from openhidbus import (
     CompletionUnknownError,
+    DeviceError,
     I2cMessage,
+    I2cTransferResult,
+    SMBusBlockLengthError,
     SMBus,
     UnsupportedOperationError,
     i2c_msg,
@@ -42,6 +45,74 @@ def test_raw_operations_and_probe_preserve_boundaries():
         (0x50, b"\x03", 2),
         (0x50, b"", 0),
     ]
+
+
+def test_smbus_variable_block_read_and_read_quick_use_v1_features():
+    channel = FakeI2cChannel(
+        count_prefixed_read=True, read_direction_probe=True
+    )
+    with SMBus(channel) as bus:
+        assert bus.read_block_data(0x50, 0x10) == [0x10, 0x20, 0x30]
+        assert bus.read_quick(0x50) is None
+    assert channel.calls == [
+        ("counted", 0x50, b"\x10", 32),
+        ("read_probe", 0x50),
+    ]
+
+
+def test_smbus_block_read_keeps_successful_oversize_result_on_error():
+    channel = FakeI2cChannel(count_prefixed_read=True, max_read=34)
+    channel.counted_response = I2cTransferResult(
+        0, 1, bytes([33]) + bytes(range(33))
+    )
+    with SMBus(channel) as bus:
+        with pytest.raises(SMBusBlockLengthError) as exc:
+            bus.read_block_data(0x50, 0x10)
+    assert exc.value.count == 33
+    assert exc.value.data == bytes(range(33))
+    assert channel.invalidated == 0
+
+
+@pytest.mark.parametrize(
+    "operation,capabilities",
+    [
+        (lambda bus: bus.read_block_data(0x50, 0x10), {}),
+        (lambda bus: bus.read_quick(0x50), {}),
+        (
+            lambda bus: bus.read_block_data(0x50, 0x10),
+            {"count_prefixed_read": True, "write_read": False},
+        ),
+    ],
+)
+def test_optional_smbus_operations_check_capabilities_before_io(
+    operation, capabilities
+):
+    channel = FakeI2cChannel(**capabilities)
+    with SMBus(channel) as bus:
+        with pytest.raises(UnsupportedOperationError):
+            operation(bus)
+    assert channel.calls == []
+
+
+def test_advertised_operation_missing_from_provider_fails_explicitly():
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    channel.transfer_counted = None
+    with SMBus(channel) as bus:
+        with pytest.raises(UnsupportedOperationError):
+            bus.read_block_data(0x50, 0x10)
+    assert channel.calls == []
+
+
+def test_smbus_count_error_is_a_peer_error_and_preserves_count():
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    channel.counted_response = I2cTransferResult(0x16, 1, b"\x00")
+    with SMBus(channel) as bus:
+        with pytest.raises(DeviceError) as exc:
+            bus.read_block_data(0x50, 0x10)
+    assert (exc.value.status, exc.value.write_count, exc.value.read_data) == (
+        0x16, 1, b"\x00"
+    )
+    assert channel.invalidated == 0
 
 
 def test_invalid_or_unsupported_requests_never_touch_bus():
@@ -123,9 +194,7 @@ def test_i2c_rdwr_keeps_read_buffer_on_failure():
 
 @pytest.mark.parametrize("operation", [
     lambda bus: bus.open(1),
-    lambda bus: bus.read_quick(0x50),
     lambda bus: bus.process_call(0x50, 0x10, 0x1234),
-    lambda bus: bus.read_block_data(0x50, 0x10),
     lambda bus: bus.write_block_data(0x50, 0x10, [1, 2]),
     lambda bus: bus.block_process_call(0x50, 0x10, [1, 2]),
     lambda bus: bus.enable_pec(),
@@ -144,6 +213,13 @@ def test_unimplemented_smbus_entry_points_fail_without_io_or_closing(operation):
         assert channel.closed == 0
         assert bus.read_byte(0x50) == 0
     assert len(channel.calls) == 1
+
+
+def test_unimplemented_operations_are_not_implemented_errors():
+    channel = FakeI2cChannel()
+    with SMBus(channel) as bus:
+        with pytest.raises(NotImplementedError):
+            bus.process_call(0x50, 0x10, 0x1234)
 
 
 def test_unbound_smbus_and_logical_selectors_fail_explicitly():

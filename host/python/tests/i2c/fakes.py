@@ -1,21 +1,50 @@
 """Hardware-free I²C channel test double."""
 
-from openhidbus import I2cCapabilities
+from openhidbus import I2cCapabilities, I2cTransferResult
 
 
 class FakeI2cChannel:
-    def __init__(self, *, write_read=True, probe=True):
-        self.capabilities = I2cCapabilities(32, 32, 42, write_read, probe)
+    def __init__(
+        self, *, write_read=True, probe=True, count_prefixed_read=False,
+        read_direction_probe=False, max_read=32,
+    ):
+        self.capabilities = I2cCapabilities(
+            32,
+            max_read,
+            10 + max(32, max_read),
+            write_read,
+            probe,
+            count_prefixed_read,
+            read_direction_probe,
+        )
         self.calls = []
         self.closed = 0
         self.invalidated = 0
         self.response = None
+        self.counted_response = None
+        self.read_probe_response = None
 
     def transfer(self, address, write, read_length):
         self.calls.append((address, write, read_length))
         if isinstance(self.response, Exception):
             raise self.response
         return bytes(range(read_length)) if self.response is None else self.response
+
+    def transfer_counted(self, address, write, max_read_count):
+        self.calls.append(("counted", address, write, max_read_count))
+        if isinstance(self.counted_response, Exception):
+            raise self.counted_response
+        if self.counted_response is not None:
+            return self.counted_response
+        return I2cTransferResult(0, len(write), b"\x03\x10\x20\x30")
+
+    def probe_read(self, address):
+        self.calls.append(("read_probe", address))
+        if isinstance(self.read_probe_response, Exception):
+            raise self.read_probe_response
+        if self.read_probe_response is not None:
+            return self.read_probe_response
+        return I2cTransferResult(0, 0, b"")
 
     def close(self):
         self.closed += 1

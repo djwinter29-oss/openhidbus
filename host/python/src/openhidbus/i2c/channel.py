@@ -3,6 +3,7 @@
 from typing import Protocol
 
 from .capabilities import I2cCapabilities
+from .transfer import I2cTransferResult
 
 
 class I2cChannel(Protocol):
@@ -16,6 +17,12 @@ class I2cChannel(Protocol):
     def capabilities(self) -> I2cCapabilities: ...
 
     def transfer(self, address: int, write: bytes, read_length: int) -> bytes: ...
+
+    def transfer_counted(
+        self, address: int, write: bytes, max_read_count: int
+    ) -> I2cTransferResult: ...
+
+    def probe_read(self, address: int) -> I2cTransferResult: ...
 
     def invalidate(self) -> None:
         """Stop all users of the channel after a transport failure."""

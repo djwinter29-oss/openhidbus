@@ -56,8 +56,11 @@ Linux support from a host-library test.
 
 [Count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
 [read-direction probes](openhidbus-protocol.md#read-direction-address-probe)
-need explicit library support. The current Python project does not implement
-them.
+need explicit library support. The Python SMBus facade implements
+`read_block_data` and `read_quick` through the corresponding channel-provider
+operations when INFO advertises the required features. A provider that cannot
+perform one of these optional operations must reject it explicitly; the
+facade must not substitute a different bus operation.
 
 **Count-prefixed reads.**
 

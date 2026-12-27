@@ -144,25 +144,21 @@ explicitly.
 | `read_block_data` | One command-byte write followed by a count-prefixed read (`read_count=0xffff`); feature bits 1 and 3 required |
 
 The [v1 transfer specification](../reference/openhidbus-protocol.md#i²c-transfer)
-defines optional count-prefixed reads and read-direction probes. A future
-facade implementing them can
-map `read_block_data` to a one-byte command write followed by a count-prefixed
-read, and `read_quick` to the explicit read-direction probe. It checks the
-corresponding capabilities and wire version first. The SMBus API retains its
-1-32-byte block limit and removes the wire Count from successful results;
-the general protocol allows larger count-prefixed blocks. A Count above 32
-can be a valid protocol result but must produce an explicit SMBus API error,
-preserving the received result. Neither operation is implemented by the
-current Python project. Arbitrary message sequences remain out of scope.
+defines optional count-prefixed reads and read-direction probes. The Python
+facade maps `read_block_data` to a one-byte command write followed by a
+count-prefixed read, and `read_quick` to the explicit read-direction probe.
+It checks the corresponding capabilities before submission. The SMBus API
+removes the wire Count from successful block results. A Count above 32 can be
+a valid protocol result but raises `SMBusBlockLengthError`, preserving Count
+and data because the bus operation already succeeded. Arbitrary message
+sequences remain out of scope.
 
-The current Python implementation still does not implement `read_quick` or
-variable-length SMBus block reads. SMBus PEC, process calls, block process
-calls, block writes and host-notify semantics are also unsupported by that
-implementation. Their method names MAY be present for API shape,
-but calls MUST raise a documented unsupported-operation exception without
-touching the bus. A variable-length SMBus block read MUST NOT be emulated
-as an arbitrary fixed-length raw I²C read. These restrictions describe the
-initial implementation, not the optional v1 encodings above.
+SMBus PEC, process calls, block process calls, block writes and host-notify
+semantics remain unsupported by the current Python implementation. Their
+method names MAY be present for API shape, but calls MUST raise a documented
+unsupported-operation exception without touching the bus. A variable-length
+SMBus block read MUST NOT be emulated as an arbitrary fixed-length raw I²C
+read.
 
 Example application code, unchanged between the upstream imports and the
 OpenHIDBus compatibility modules:

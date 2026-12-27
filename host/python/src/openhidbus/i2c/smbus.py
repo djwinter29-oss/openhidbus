@@ -2,10 +2,17 @@
 
 from typing import Sequence
 
-from ..errors import CompletionUnknownError, TransportError, UnsupportedOperationError
+from ..errors import (
+    CompletionUnknownError,
+    DeviceError,
+    SMBusBlockLengthError,
+    TransportError,
+    UnsupportedOperationError,
+)
 from .channel import I2cChannel
 from .message import I2cMessage
 from .validation import _address, _byte, _force, _length
+from .transfer import I2cTransferResult
 
 
 class SMBus:
@@ -106,21 +113,106 @@ class SMBus:
             raise CompletionUnknownError("invalid transfer response; channel cannot be reused")
         return result
 
+    def _special_transfer(self, method_name: str, *args: object) -> I2cTransferResult:
+        channel = self._require_channel()
+        method = getattr(channel, method_name, None)
+        if method is None:
+            raise UnsupportedOperationError(
+                f"I2C channel provider does not implement {method_name}"
+            )
+        try:
+            result = method(*args)
+        except TransportError:
+            self._failed = True
+            channel.invalidate()
+            raise
+        except OSError as exc:
+            self._failed = True
+            channel.invalidate()
+            raise CompletionUnknownError(
+                "channel I/O failed; completion is unknown"
+            ) from exc
+        if (
+            not isinstance(result, I2cTransferResult)
+            or not isinstance(result.status, int)
+            or isinstance(result.status, bool)
+            or not 0 <= result.status <= 0xFF
+            or not isinstance(result.write_count, int)
+            or isinstance(result.write_count, bool)
+            or not 0 <= result.write_count <= 0xFFFF
+            or not isinstance(result.read_data, bytes)
+        ):
+            self._invalidate_after_invalid_response(channel)
+            raise CompletionUnknownError("invalid I2C transfer result")
+        return result
+
+    def _invalidate_after_invalid_response(self, channel: I2cChannel) -> None:
+        self._failed = True
+        channel.invalidate()
+
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         _force(force)
         self._transfer(i2c_addr, b"", 0, probe=True)
 
     def read_quick(self, i2c_addr: int, force: bool | None = None) -> None:
-        """Address-read probes have no OHBP v1 equivalent."""
-        raise UnsupportedOperationError("SMBus read quick is not supported")
+        """Perform the explicitly requested OHBP read-direction address probe."""
+        _force(force)
+        channel = self._require_channel()
+        if self._failed:
+            raise CompletionUnknownError("channel cannot be reused after a transport failure")
+        _address(i2c_addr)
+        if not channel.capabilities.read_direction_probe:
+            raise UnsupportedOperationError("read-direction probe is not supported")
+        result = self._special_transfer("probe_read", i2c_addr)
+        if result.status:
+            raise DeviceError(result.status, result.write_count, result.read_data)
+        if result.write_count or result.read_data:
+            self._invalidate_after_invalid_response(channel)
+            raise CompletionUnknownError("invalid read-direction probe response")
 
     def process_call(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> int:
         """SMBus process calls are not implemented."""
         raise UnsupportedOperationError("SMBus process call is not supported")
 
-    def read_block_data(self, i2c_addr: int, register: int, force: bool | None = None) -> list[int]:
-        """Variable-length SMBus block reads are not implemented."""
-        raise UnsupportedOperationError("SMBus block read is not supported")
+    def read_block_data(
+        self, i2c_addr: int, register: int, force: bool | None = None
+    ) -> list[int]:
+        """Read a variable-length SMBus block using the OHBP Count form."""
+        _force(force)
+        channel = self._require_channel()
+        if self._failed:
+            raise CompletionUnknownError("channel cannot be reused after a transport failure")
+        _address(i2c_addr)
+        command = bytes([_byte(register)])
+        capabilities = channel.capabilities
+        if not capabilities.count_prefixed_read:
+            raise UnsupportedOperationError("count-prefixed reads are not supported")
+        if not capabilities.write_read:
+            raise UnsupportedOperationError(
+                "combined write-read is not supported for block reads"
+            )
+        if len(command) > capabilities.max_write:
+            raise ValueError("register command exceeds channel limits")
+        result = self._special_transfer(
+            "transfer_counted",
+            i2c_addr,
+            command,
+            min(256, capabilities.max_read),
+        )
+        if result.status:
+            raise DeviceError(result.status, result.write_count, result.read_data)
+        if (
+            result.write_count != len(command)
+            or len(result.read_data) < 2
+            or result.read_data[0] != len(result.read_data) - 1
+        ):
+            self._invalidate_after_invalid_response(channel)
+            raise CompletionUnknownError("invalid count-prefixed read response")
+        count = result.read_data[0]
+        data = result.read_data[1:]
+        if count > 32:
+            raise SMBusBlockLengthError(count, data)
+        return list(data)
 
     def write_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
         """SMBus block writes are not implemented."""
