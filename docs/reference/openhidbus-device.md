@@ -66,18 +66,18 @@ configuration changes.
 
 ## Running a request
 
-For the optional [count-prefixed read](openhidbus-protocol.md#count-prefixed-read),
-decode the request sentinel before calculating its length or checking numeric
-limits. Reserve storage from INFO limits, not `0xffff`. The controller must
-obtain Count and choose its ACK/NACK and data termination within the same
-transaction. If the controller cannot NACK an invalid Count without clocking
-data bytes, do not advertise this feature. Keep reliable Count and partial
-data in the response; include Count in the received-byte counter.
+For the optional [count-prefixed
+read](openhidbus-protocol.md#count-prefixed-read), decode the request sentinel
+before calculating lengths or checking limits, and reserve storage from INFO
+limits, not `0xffff`. The controller must read Count and choose its ACK or NACK
+within the same transaction. If it cannot NACK an invalid Count without clocking
+data bytes, do not advertise this feature.
 
 The [read-direction probe](openhidbus-protocol.md#read-direction-address-probe)
-has no payload or data clocks. Its request write sentinel is not a numeric
-write length, and its response counts are zero. These are specification
-requirements, not claims that reference firmware implements either operation.
+has no payload or data clocks, and its write sentinel is not a length. Check
+that STOP actually completed after ACK: the target may hold SDA low even
+after the controller releases it. Do not clock a byte to free the line.
+Neither feature is claimed to exist in reference firmware.
 
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the
 response when one is required and the session continues. Stop bus work early
@@ -223,11 +223,16 @@ After acquiring a shared controller:
    applicable, and request settings, and confirm them; and
 3. only then start I²C bus acquisition or the SPI exchange.
 
-If setup fails, nothing has happened on the bus. If cleanup cannot establish
-the safe state, return `INTERNAL` regardless of the first failure. Otherwise
-use the first failure to select the status. For example, if the cutoff stops
-setup and routing remains unconfirmed, return `BUS_TIMEOUT`. If routing
-verification failed first, return `BUS_ERROR` even if cleanup reaches the cutoff.
+Setup failure precedes I²C START and SPI data clocks. With automatic select
+disabled, record one alignment edge only if setup reached alignment and SCK
+differed from CPOL. Neither byte counter advances. SPI counts the exchange
+at execution entry; I²C counts nothing without START.
+
+If cleanup cannot establish the safe state, return `INTERNAL` regardless of the
+first failure. Otherwise use the first failure to select the status. For
+example, if the cutoff stops setup and routing remains unconfirmed, return
+`BUS_TIMEOUT`. If routing verification failed first, return `BUS_ERROR` even if
+cleanup reaches the cutoff.
 
 | Result of setup | Status | State |
 | --- | --- | ---: |
@@ -307,19 +312,16 @@ values, because one USB reset can be followed by several sessions. Wrap 65535 to
 
 ## Suspend
 
-Preserve a complete but unstarted request, its partial validation state, channel
-busy state and remaining deadline across suspend. Resume validation or
-processing after USB resumes; do not report `BUS_TIMEOUT` merely because
-execution has not begun.
+Keep a complete but unstarted request, its validation state, the channel's busy
+state and the remaining time across suspend, and continue after USB resumes.
+Keep a prepared response in memory that stays powered. Keep partial Output only
+while the session is active and the channel state is valid.
 
-Finish active work only if the USB suspend power budget allows it. Otherwise
-abort it and clean up before reducing power. Keep a prepared response in memory
-that stays powered. Preserve partial Output assembly only while the session
-remains active and its channel state is valid.
+Finish active work only if the USB suspend power budget allows it. Otherwise,
+abort it and clean up before reducing power.
 
-If any required request, response, channel state, partial assembly or callback
-generation is lost, detach and reattach rather than continuing from an
-incomplete session snapshot.
+If any required request, response, channel state, partial message or callback
+generation is lost, detach and reattach instead of continuing.
 
 ## Board documentation
 

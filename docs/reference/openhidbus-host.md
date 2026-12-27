@@ -205,7 +205,11 @@ is off, the adapter may drive a line that the peripheral is also driving.
 - Validate correlation, status, zero counts and target, and length: 15 bytes for
   `OK`, 10 for errors. `OK` must echo the five payload bytes.
 - After `OK`, check INFO's session, state, unchanged clock and all settings
-  before exchanging. State 3 still needs a clock command.
+  before the next request on that channel. In state 3, verify configuration
+  first, then set the clock and check INFO again before exchanging.
+- If valid same-session INFO contradicts the accepted settings, report the
+  discrepancy and block exchanges until the settings are confirmed. The
+  [post-reset restriction](#preparing-a-channel) does not apply to `SET_CONFIG`.
 - After a valid execution error, check retained settings and readiness in INFO.
   A synchronized inhibited channel may need a reset.
 - A lost or invalid response is a transport failure with unknown completion. Do
@@ -213,12 +217,15 @@ is off, the adapter may drive a line that the peripheral is also driving.
 
 **Automatic select.** Disable it only when the caller asks. Disabling it drives
 adapter-controlled selects inactive; it does not provide manual control, and
-target bit 11 must still match the committed polarity. An externally selected
-device can then see [an extra clock
-edge](openhidbus-protocol.md#chip-select-polarity-and-disable) when CPOL
-changes, or after an abort or reset. The library cannot control that select, so
-document this and report aborted exchanges and session changes clearly enough
-for callers to deselect the device.
+target bit 11 must still match the committed polarity.
+
+For an external select, check the [first-edge requirement](openhidbus-protocol.md#chip-select-polarity-and-disable)
+before submitting the exchange. If the peripheral needs a clean first edge,
+refuse unless SCK is known to stay at the requested CPOL until data starts
+or external hardware coordinates selection. INFO does not report SCK, and
+the exchange response comes too late to select the device. Do not send a
+dummy exchange to set CPOL. Notify the select owner of aborts, resets and
+session changes so it can deselect and recheck before resuming.
 
 **Three-wire mode.** Use board documentation to identify the shared pin, not an
 assumed MOSI/MISO connection. Reads release that pin instead of transmitting
@@ -363,7 +370,8 @@ or `BUS_ERROR`, read INFO before more work. The adapter
 waiting for an EEPROM, and an inhibited channel answers the next transfer with
 `CONTROLLER_INHIBITED` without running it.
 
-After a valid `INTERNAL` response, a channel reset may recover the channel if
+After `INTERNAL`, do not assume SPI clocks stopped, selects are inactive or
+the three-wire line is released. A channel reset may recover the channel if
 it is safe to attempt. Use the channel again only after reset returns `OK` and
 INFO passes the [post-reset checks](#preparing-a-channel), including retained
 settings on SPI. Reset does not reveal the original operation's outcome. If
@@ -378,7 +386,7 @@ For a System Reset, USB-stack removal does not guarantee that the application
 receives a removal notification.
 
 - Use reset and removal events where the platform has them.
-- Compare `session_id` whenever you read INFO: when opening or
+- Compare `session_id` only after validating INFO: when opening or
   resuming the adapter, and after every clock, reset or successful SPI
   configuration command. Compare it with Device Identity's adapter-wide ID;
   channel INFO fields are copies, not reset counters.
@@ -429,9 +437,16 @@ Options, simplest first:
 | Verified takeover | Taking over after a crash when sequence history is known and earlier traffic can be excluded |
 
 **Clean handover.** The earlier owner has valid responses to every request,
-no queued Output and no transport failure. Pass that evidence and channel
-sequence history through a trusted handover, such as a continuously held lock.
-An empty Input queue is insufficient.
+no queued Output and no transport failure. Pass that evidence, each channel's
+sequence history and whether a clock command succeeded on it this session
+through a trusted handover. An empty Input queue is insufficient.
+
+**Inhibited channels.** State 1 hides whether the clock was set. Even a
+successful clock command can leave `clock_hz` at the startup rate. Use trusted
+clock history to [verify a successful reset](#preparing-a-channel): expect
+state 0 if set, otherwise 3, absent a later fault. If that history is unknown,
+leave the inhibited channel unused or start a new session and exclude old
+traffic. Do not reset it to guess its history.
 
 **Verified takeover.** Under exclusive access, continue only if the backend
 excludes outstanding/arriving earlier requests and mistakable earlier Input
@@ -476,24 +491,20 @@ Suggested policy:
 
 - Try a channel reset up to three times if it returns `RESOURCE_BUSY`
   (*unmeasured*).
-- Before a reboot, let requests on healthy channels finish. If every channel is
-  affected, stop them all at once.
-- Reboot only when the user has asked for it or has agreed to it in advance as a
-  recovery policy, because it interrupts every channel.
-- For a recovery reboot with unresolved channel traffic, follow the
-  [ownership and reboot rules](openhidbus-protocol.md#usb-sessions): stop
-  channel Output, exclude earlier queued reboot writes, and fence old traffic
-  before using the new session. Unresolved requests remain completion unknown.
+- Reboot only when the user asks for it or agreed to it in advance, because it
+  interrupts every channel. First let requests on healthy channels finish; if
+  every channel is affected, stop them all at once. If channel traffic is
+  unresolved, follow the [ownership and reboot
+  rules](openhidbus-protocol.md#usb-sessions).
 - Wait up to 5000 ms for the adapter to return (*unmeasured*), and make this
   configurable. Start timing when the write completes or fails.
+- If the write is not confirmed and no usable new session appears, try one
+  authorized host-driven USB reset if the backend and operating system support
+  it. Otherwise, stop and require an authorized physical reconnect or power
+  cycle. Do not send another System Reset write while acceptance of the earlier
+  one is uncertain.
 - After a manual power reset, ask the operator to confirm that power was
-  removed. Enumeration alone does not show it. If the channel still fails, stop.
-- If the reboot write is not confirmed and no usable new session appears, try
-  one authorized host-driven USB reset if the backend and operating system can
-  establish one. Not every user-mode host API can reset a USB device. If the
-  API cannot reset it, stop and require an authorized physical disconnect and
-  reconnect or power cycle. Do not issue another System Reset write while
-  acceptance of the earlier write remains uncertain.
+  removed; enumeration alone does not show it. If the channel still fails, stop.
 
 What the reboot write tells the host:
 
@@ -503,15 +514,18 @@ What the reboot write tells the host:
 | Stalls | The control request did not complete successfully. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: no reboot is currently indicated; treat the write as rejected or unconfirmed according to what the backend can establish |
 | Times out or fails in another way | Wait for a new session without retrying. If none appears and the backend cannot force a new USB session, stop and require physical disconnect/reconnect or power cycling |
 
-Before using the returned device, establish that it is the intended adapter.
-The OHBP signature and protocol version establish compatibility, not identity.
-A unique serial string, when present, together with the USB topology or trusted
-host configuration can support selection of the intended adapter, but none of
-those fields authenticates the device. Security-sensitive operation requires
-explicit trusted configuration or user confirmation. If identity is unclear,
-ask the user, or stop if the system is unattended.
-A new session shows that communication is back, not that the adapter restarted:
-an ordinary USB reset starts one too.
+Before using the returned device, confirm that it is the intended adapter. The
+signature and version identify a candidate protocol layout or v1 draft, but
+they do not prove compatibility or identity. Earlier drafts may share these
+values while using incompatible layouts or encodings. Pin the specification
+revision used for implementation and interoperability testing. A unique serial
+string, with the USB topology or trusted host configuration, can help select
+the adapter, but none of these authenticates the device. Security-sensitive use
+needs explicit trusted configuration or user confirmation. If identity is
+unclear, ask the user, or stop if the system is unattended.
+
+A new session does not show that the adapter restarted: an ordinary USB reset
+starts one too.
 
 ## Access and logging
 

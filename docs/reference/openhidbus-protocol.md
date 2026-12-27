@@ -532,16 +532,19 @@ later event, command results have these effects:
 | Transfer or exchange: `0x10` to `0x14` | 0. MAY be 1 if the committed clock, SPI settings or pin routing can't be confirmed |
 | I²C count-prefixed read: `COUNT_ERROR` | 0. MAY be 1 if the committed clock or pin routing can't be confirmed |
 | Clock: `OK` | 0 |
-| Clock: `BUS_TIMEOUT` or `BUS_ERROR` | No change. MAY be 1 if the previous clock or pin routing can't be confirmed |
+| Clock: `BUS_TIMEOUT` or `BUS_ERROR` | No change. MAY be 1 if the previous clock, SPI settings or pin routing can't be confirmed |
 | SPI configuration: `OK` | No change |
 | SPI configuration: `BUS_TIMEOUT` or `BUS_ERROR` | No change. MAY be 1 if the previous settings or pin routing can't be confirmed |
 | Reset: `OK` | 0, or 3 if the clock hasn't been set in this session |
 | Reset: `BUS_TIMEOUT` or `BUS_ERROR` | 1 |
 
-After an `OK` clock or reset response, the host reads INFO before sending the
-next request on that channel. It checks:
+After `OK` for a clock command, channel reset or [`SET_CONFIG`](#spi-configuration),
+the host MUST read and check INFO before sending the next request on that
+channel. It checks:
 
-- the expected `session_id`, state and committed clock; and
+- the expected `session_id`, state and committed clock;
+- after `SET_CONFIG`, that every SPI setting matches the accepted configuration;
+  and
 - after an SPI reset, that every SPI setting matches the value INFO reported
   before the reset.
 
@@ -555,8 +558,7 @@ If the INFO read stalls, fails or times out, the command's `OK` still stands,
 and the failed read is not by itself a transport failure. The host may read
 again within a finite time limit, but sends no other request on that channel
 until a read succeeds. If INFO then shows state 1, it may still try a channel
-reset where that is safe. The same applies to the INFO check after
-[`SET_CONFIG`](#spi-configuration). A disconnect still ends the session.
+reset where that is safe. A disconnect still ends the session.
 
 Where the table says MAY, the adapter chooses. It starts bus work only when it
 can ensure the channel's committed clock, routing and SPI settings, including
@@ -624,14 +626,21 @@ and `read_count` to `counter_rx_bytes`. Bytes not returned do not count. A later
 delivery failure does not undo these increments. If no response is prepared,
 including after an adapter-side transport failure, neither byte counter changes.
 
-**Discards.** If an invalid frame takes a partial message with it,
-`counter_discards` counts both. It does not count a partial message replaced by
-a new START, a request answered with an error, or anything cleared when a
-session ends. A report with the wrong size counts if its ID is this channel's
-data report. A report with an unknown ID belongs to no channel, so no counter
-changes. After an [adapter-side transport failure](#transport-failures), each
-Output report that arrives on the channel counts once; a partial message cleared
-by the failure does not.
+**Discards.** For Output with this channel's data report ID, `counter_discards`
+adds one for:
+
+- each report dropped before reassembly because its size is wrong, the channel
+  is busy, or the channel had an [adapter-side transport
+  failure](#transport-failures);
+- each invalid frame during reassembly, plus one more if it also drops a partial
+  message; and
+- each reassembled request dropped for being shorter than 10 bytes or having
+  `seq` zero, however many frames carried it.
+
+A report with an unknown ID belongs to no channel and changes no counter. A
+partial message replaced by a valid START or cleared by a transport failure, a
+request answered with an error, and anything cleared when a session ends do not
+count.
 
 ## Reset
 
@@ -721,11 +730,13 @@ In every new session, before it writes anything, the host:
    channel counts exactly; and
 4. reads and checks INFO for each channel.
 
-If step 1, 2 or 3 fails, the host MUST NOT write to the interface. If a
-channel's INFO is invalid, the host skips that channel and may use the others.
+If step 1, 2 or 3 fails, the host MUST NOT write to the interface. In step 4,
+validate each INFO before comparing session IDs. If any field is invalid
+(including a zero `session_id`), skip that channel and ignore its session ID.
+Other channels remain eligible.
 
-If `session_id` differs between Device Identity and any channel INFO, or between
-channels, the session changed during discovery and the host starts again.
+If any valid INFO has a different `session_id` from Device Identity, the host
+MUST restart discovery before writing to the interface.
 Matching values do not replace the [old-traffic and ownership
 checks](#usb-sessions). Discovery has a finite time limit; if the host cannot
 establish a usable session in time, it stops.
@@ -884,12 +895,8 @@ length and count-limit checks; a sentinel is never an allocation size.
 | `0xffff` | `0` | Read-direction address probe, no payload | 10 |
 | `0xffff` | `1..0xffff` | Invalid combination, no payload | 10 |
 
-Numeric counts still must fit INFO; `0xfffe` is not a size guarantee.
-The validation order is unchanged: wrong length or reserved bits produce
-`MALFORMED` before an invalid combination produces `INVALID`; missing features
-produce `UNSUPPORTED` before a numeric count above INFO produces `LIMIT`.
-For a count-prefixed read, compare only the numeric `write_count` with
-`max_write`; the read sentinel is not above `max_read`.
+Numeric counts must still fit the INFO limits; `0xfffe` is not a size guarantee.
+For a count-prefixed read, only `write_count` is compared with a limit.
 
 Each request is one complete bus transaction. For ordinary counts:
 
@@ -915,8 +922,8 @@ These checks add to the [general validation order](#checking-a-request):
 | Ten-bit target, write-read or address probe needs a feature the adapter did not advertise | `UNSUPPORTED` |
 | `write_count` above `max_write`, or `read_count` above `max_read` | `LIMIT` |
 
-The limit row applies to numeric counts, not sentinels. The write and read
-share one target. Arbitrary message lists, separate addresses per phase and
+The limit row applies to numeric counts, not sentinels. A write and read share
+one target. Arbitrary message lists, separate addresses per phase and
 repeated START sequences beyond the defined transfer and ten-bit addressing
 forms are not supported.
 
@@ -924,7 +931,9 @@ forms are not supported.
 
 `read_count=0xffff` requests a count-prefixed read:
 
-- With `write_count=0`: S, address-read, Count, data, P.
+- With `write_count=0` and a seven-bit target: S, address-read, Count, data, P.
+- With `write_count=0` and a ten-bit target: S, write header, low address
+  byte, Sr, read header, Count, data, P. The address bytes are not write data.
 - With a positive numeric `write_count`: S, address-write, all supplied write
   bytes, Sr, address-read, Count, data, P.
 
@@ -982,6 +991,10 @@ Every response has zero counts and no data. `OK` means the target acknowledged
 and STOP completed; `ADDRESS_NACK` means it did not acknowledge. Other I²C
 transfer statuses keep their meanings, but `DATA_NACK` and `COUNT_ERROR` do not
 apply. A response with `write_count=0xffff` is invalid.
+
+After ACK, a target may hold SDA low for its first data bit and prevent STOP.
+Releasing the adapter's lines does not complete STOP in that case. Follow the
+[I²C error rules](#i²c-errors) without clocking data or attempting a bus clear.
 
 A host issues this probe only when the caller explicitly asks for it. It MUST
 NOT reinterpret an empty read as a probe or use a probe as an implicit scan or
@@ -1179,10 +1192,14 @@ state 3, but does not make the channel ready or bypass inhibition. The ordinary
 state, shared-hardware, deadline, suspend and transport-failure rules apply. It
 [counts](#counters) as one control command, not one per field.
 
-**Host checks.** Before exchanging, the host validates the echo and checks
-INFO's session, state, unchanged clock and all settings. Unsupported word delay
-is zero in the response but `0xff` in INFO. A lost response leaves completion
-unknown; the host MUST NOT retry automatically.
+**Host checks.** Validate the `OK` echo, then [check INFO](#channel-states).
+The clock and state stay unchanged absent a later event. Unsupported word
+delay is zero in the response but `0xff` in INFO. A lost response leaves
+completion unknown; the host MUST NOT retry automatically.
+
+This draft tightens host ordering: hosts that deferred verification until
+the next exchange must now check INFO even before an intervening clock
+command. The wire encoding is unchanged.
 
 **Draft compatibility.** In earlier drafts, `0x43` was an 11-byte polarity
 command, `0x44`–`0x46` were separate setters and SPI `max_message_size` could be
@@ -1218,8 +1235,9 @@ neither tri-states them nor offers manual control. Chip-select validation,
 including expected polarity, still applies. An externally controlled select is
 outside the adapter's cleanup guarantee.
 
-Every exchange ends with adapter-controlled selects inactive. No setting holds a
-select across requests.
+The adapter MUST deactivate its selects at the end of each exchange. If it
+cannot guarantee release, it MUST return [INTERNAL](#status-values). No
+setting holds a select across requests.
 
 **Clock edges with automatic select disabled.** An externally selected device
 sees every SCK edge. While automatic select is disabled, the adapter MUST NOT
@@ -1231,12 +1249,20 @@ its idle level:
 - after an aborted exchange or during a channel reset, when SCK stopped away
   from idle.
 
-Each case adds at most one edge. The adapter does not know whether a device is
-externally selected, so whoever controls that select needs to deselect the
-device before an exchange that changes CPOL, and to deselect and reselect it
-after an aborted exchange or a channel reset. A session change restores
-automatic select, so they also need to deselect the device until the host has
-restored its settings.
+Each case adds at most one edge. OHBP provides no pause or notification
+between idle alignment and data. If an externally selected peripheral needs
+the first edge it sees to be a data edge, the host MUST refuse the exchange
+unless either:
+
+- SCK is known to match the requested CPOL before selection and stays there
+  until data starts; or
+- external hardware keeps the peripheral deselected through any alignment
+  and selects it in time for the first data edge.
+
+This check applies even on the first exchange with unknown SCK or when CPOL
+changes. After an abort or channel reset, the external owner must deselect
+the peripheral and repeat the check before reselecting it. On a session
+change, keep it deselected until the host also restores the required settings.
 
 #### Three-wire mode
 
@@ -1257,7 +1283,8 @@ With both counts nonzero, the host MUST select half duplex. The adapter MUST NOT
 drive the shared line during the read phase. It generates no extra turnaround or
 dummy clocks, and there is no configurable turnaround delay; direction switching
 must still obey any configured word delay. On completion or failure, the adapter
-releases the line before preparing the response or accepting a later request.
+MUST release the line before preparing the response or accepting a later
+request. If it cannot guarantee release, it MUST return [INTERNAL](#status-values).
 The peripheral may still be driving it.
 
 #### SPI delays
@@ -1348,9 +1375,7 @@ received data.
 Bit 12 matters only when both counts are nonzero. In full duplex, the first
 returned byte is the one that arrived while the first byte was sent. Half duplex
 is about the order of the bytes, not 3-wire SPI.
-When three-wire mode is enabled, the read phases in the table release the
-shared line instead of transmitting `fill`; full duplex with both counts
-nonzero is invalid.
+[Three-wire mode](#three-wire-mode) changes the read phases.
 
 These checks add to the [general validation order](#checking-a-request):
 
@@ -1384,8 +1409,10 @@ clocking, release the select, then restore SCK to the CPOL level. If SCK
 stops away from idle, the adapter MUST NOT generate another edge while the
 select is active. If automatic select is disabled, it MUST stop clocking and
 then restore SCK to the CPOL level, which can add
-[one edge](#chip-select-polarity-and-disable). The
-[safe-state rules](#status-values) still apply.
+[one edge](#chip-select-polarity-and-disable). The adapter MUST attempt this
+cleanup even if it cannot guarantee the [safe state](#status-values). With
+`INTERNAL`, the host cannot assume that SCK stopped, selects are inactive
+or the three-wire line is released.
 
 These add to the [general count rules](#counts-in-a-transfer-response):
 

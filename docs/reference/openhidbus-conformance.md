@@ -96,7 +96,7 @@ setup packets.
 | `TR` | Set for each case | `wire`, plus `host` or `device` to match the side |
 | `LC` | Set for each case | `wire`, plus `host` or `device` to match the side; `integrated` for applicable shared-hardware, state, counter, timing and failure cases |
 | `DI` | Host, except `DI-001` and `DI-010`, which test the device | `wire`, plus `host` or `device` to match the side |
-| `I2`, `SP` | Device, except cases where the host checks INFO or a response; `both` for end-to-end cases | `wire`, plus `device` or `host` to match the side; `integrated` for applicable bus-operation, configuration, state, counter, timing and failure cases |
+| `I2`, `SP` | Device, except host checks of INFO, responses or request preconditions; `both` for end-to-end cases | `wire`, plus `device` or `host` to match the side; `integrated` for applicable bus-operation, configuration, state, counter, timing and failure cases |
 | `US`, `RC` | Set for each case | `wire` where a fake peer can exercise the case, plus `host` or `device` to match the side; `integrated` for USB reset, removal and reboot, and for applicable state, counter, timing and failure cases |
 
 **Integrated selection.** Require every applicable I²C and SPI transfer,
@@ -156,17 +156,17 @@ appear in more than one row.
 | [Checking a request](openhidbus-protocol.md#checking-a-request) | LC-004 to LC-007, LC-025, LC-038, LC-039, LC-091 to LC-094, LC-096, RC-038, RC-044, RC-054, SP-035 to SP-038, SP-049, SP-053, SP-059 |
 | [Status values](openhidbus-protocol.md#status-values) and [valid responses](openhidbus-protocol.md#valid-responses) | LC-019, LC-021, LC-055 to LC-058, LC-090, SP-035 to SP-043, SP-049, SP-050 |
 | [Sequence numbers](openhidbus-protocol.md#sequence-numbers) | LC-005, LC-007, LC-008, LC-029, LC-048, LC-053, LC-054, LC-076, LC-087, LC-088, US-053 |
-| [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011 to LC-013, LC-049, LC-060, LC-063, LC-066, SP-051 to SP-054, SP-057 |
+| [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011, LC-013, LC-049, LC-060, LC-063, LC-066, I2-001, SP-051 to SP-054, SP-057 |
 | [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, TR-059, LC-098, RC-006, RC-011, RC-023, SP-042 |
-| [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042, US-043, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060, SP-045, SP-063 to SP-066 |
-| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, LC-101, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044 |
+| [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026, US-027, US-034, US-042, US-043, US-046 to US-053, US-057, LC-037, RC-002, RC-056, RC-057, RC-059, RC-060, SP-045, SP-063 to SP-066 |
+| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050, LC-083 to LC-086, LC-100, LC-101, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044, US-053 |
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
-| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001, US-003 to US-005, US-012 to US-016, US-054 to US-056, US-058, US-059, SP-054 |
-| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044 |
+| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001, US-003 to US-005, US-012 to US-014, US-054 to US-056, US-058, US-059, SP-054 |
+| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-017, US-027, RC-029, RC-052 |
-| [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056 to RC-062 |
+| [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
 | [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
-| [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-011, TR-023, TR-049, TR-053 to TR-059, LC-004, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, LC-098, RC-001, RC-005, RC-007, RC-009, RC-054, RC-065, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, SP-058 |
+| [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-011, TR-023, TR-049, TR-053 to TR-059, LC-001, LC-004, LC-026, LC-027, LC-033, LC-044, LC-059, LC-073, LC-080, LC-082, LC-095, LC-097, LC-098, RC-001, RC-005, RC-007, RC-009, RC-054, RC-065, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, SP-058 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [I²C transfer forms](openhidbus-protocol.md#i²c-transfer) and [request validation](openhidbus-protocol.md#checking-a-request) | I2-035, I2-043 to I2-049, I2-069 |
 | [Count-prefixed read](openhidbus-protocol.md#count-prefixed-read) | I2-042 to I2-044, I2-046, I2-049 to I2-060, I2-064, I2-066 to I2-070 |
@@ -176,10 +176,10 @@ appear in more than one row.
 | [Transport failures](openhidbus-protocol.md#transport-failures), [USB sessions](openhidbus-protocol.md#usb-sessions) and [channel reset](openhidbus-protocol.md#channel-reset) | I2-056, I2-060, I2-067, I2-068 |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
 | [SPI configuration](openhidbus-protocol.md#spi-configuration) | SP-035 to SP-047, SP-054, SP-057 to SP-059 |
-| [Chip-select polarity and disable](openhidbus-protocol.md#chip-select-polarity-and-disable) | SP-021, SP-046, SP-047, SP-061, SP-062, SP-066 |
+| [Chip-select polarity and disable](openhidbus-protocol.md#chip-select-polarity-and-disable) | LC-033, LC-044, SP-021, SP-046, SP-047, SP-050, SP-061, SP-062, SP-066, SP-067 |
 | [Three-wire mode](openhidbus-protocol.md#three-wire-mode) | SP-048 to SP-050, SP-055 |
 | [SPI delays](openhidbus-protocol.md#spi-delays) | SP-038, SP-039, SP-051 to SP-054, SP-057, SP-060 |
-| [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
+| [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080 |
 
 ## Report and message examples
 
@@ -312,7 +312,8 @@ are zero; bytes exclude HID framing.
 | Earlier draft's 11-byte polarity request | `07 00 43 00 00 00 00 00 00 00 01` | `07 00 43 01 00 00 00 00 00 00` |
 | Earlier draft's individual select-disable command | `08 00 44 00 00 00 00 00 00 00 01` | `08 00 44 03 00 00 00 00 00 00` |
 
-The first four responses are `OK` and require subsequent INFO verification.
+The first four responses are `OK` and require INFO verification before the
+next request on that channel.
 The first six requests use `SET_CONFIG`, including every configuration field.
 The remaining responses are errors and change no setting. In separate cases,
 unsupported fields accept only their fixed values: the INFO polarity mask,
@@ -334,9 +335,17 @@ another scenario and are not reused:
 | LC-066 | LC-077 |
 | DI-004 | DI-007 |
 | US-055 | US-002, US-017, US-018 |
-| US-026 | US-044 |
+| US-026 | US-044, US-028, US-037 |
 | RC-010 | RC-055 |
 | RC-057 | RC-050 |
+| LC-050 | LC-051, LC-052 |
+| LC-080 | LC-081 |
+| I2-001 | LC-012 |
+| I2-004 | I2-005 |
+| SP-003 | SP-004 |
+| SP-019 | SP-024, SP-025, SP-026, SP-027 |
+| US-014 | US-015, US-016 |
+| RC-056 | RC-058 |
 
 ### Transport
 
@@ -437,16 +446,15 @@ assuming the bytes are retained data.
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
-| LC-001 | Output arrives while the request is executing or before its final response frame is committed to the IN endpoint | Discard it without response or later execution |
+| LC-001 | Output arrives while the request is executing or before its final response frame is committed to the IN endpoint | Discard it without response or later execution; each dropped report adds one to `counter_discards` |
 | LC-002 | Output arrives after the host validated the complete response, before firmware handles the IN-complete event | Accept it as the next request |
 | LC-003 | Complete channel-reset request arrives during an active bus transaction | Discard it without aborting the transaction or executing the reset later |
-| LC-004 | Complete request with a short header or zero `seq`, then a valid request after `operation_ms` in an adapter-side test | Discard the first request without execution or a response, and add one to `counter_discards`; process the second normally |
+| LC-004 | Complete request with a short header, or zero `seq` in one or more frames where supported, then a valid request after `operation_ms` in an adapter-side test | Discard the first request without execution or a response, and add one to `counter_discards`; process the second normally |
 | LC-005 | Remembered `seq` and malformed command data | Return `DUPLICATE` before command-specific validation |
 | LC-006 | Unknown command and otherwise malformed command data | Return `UNKNOWN_COMMAND` before command-specific validation |
 | LC-007 | A non-duplicate request receives a pre-execution rejection, then its `seq` is reused | Remember the rejected request's `seq`; return `DUPLICATE` for the reuse |
 | LC-008 | Host receives `DUPLICATE` for a request sequence used earlier | This copy did not execute; the earlier request may have |
 | LC-011 | Request waits for a shared resource until the adapter's cutoff | Return `RESOURCE_BUSY` with zero counts; do not start the command; leave INFO state unchanged and prepare the response within `operation_ms` |
-| LC-012 | I²C request is executing and waits for a free bus until the cutoff, before START | Return `BUS_BUSY` with zero progress if safe cleanup is established |
 | LC-013 | SPI request has entered execution but times out before attempting select assertion | Return `BUS_TIMEOUT` with zero progress if safe cleanup is established |
 | LC-014 | Clock or reset response uses a nonzero request `target` | Echo `target` unchanged in the response |
 | LC-015 | Request status field is nonzero | Ignore it for execution; a valid request executes normally |
@@ -463,23 +471,21 @@ assuming the bytes are retained data.
 | LC-030 | Channel shares an unsafe resource and is reset while another dependent channel is still unsafe | The reset does not succeed; every dependent channel remains inhibited |
 | LC-031 | Inhibited channel with intact stream receives a valid transfer or clock command | Return `CONTROLLER_INHIBITED` without execution |
 | LC-032 | Shared controller switches from channel A at 100 kHz to B at 400 kHz and back | A's next transfer uses its routing and 100 kHz; B's committed clock stays at 400 kHz |
-| LC-033 | Ready channel A's shared-controller setup fails because its committed clock, routing or SPI settings cannot be confirmed; cleanup is safe and shared hardware remains safe | No bus activity; return `BUS_ERROR` with zero progress. Publish state 0 or 1. If state 0, later bus work still uses the committed clock, correct routing and SPI settings. `counter_faults` increments; I²C `counter_transactions` does not |
+| LC-033 | Ready channel A's shared-controller setup fails because its committed clock, routing or SPI settings cannot be confirmed; cleanup is safe and shared hardware remains safe | Return `BUS_ERROR` with zero counts and state 0 or 1. Apply the setup checks below |
 | LC-034 | Shared SPI controller cannot verify selected mode while committed clock, routing and SPI settings remain verified | No select assertion; zero progress, state 0 and `BUS_ERROR` after safe cleanup, otherwise `INTERNAL` |
 | LC-035 | Shared controller setup is stopped at the adapter's cutoff or by suspend; safe state reached, committed clock, routing and any SPI settings confirmed | Return `BUS_TIMEOUT` with zero counts and state 0; prepare the response within `operation_ms` |
 | LC-037 | Routine clock command succeeds but its next INFO read shows a different `session_id` | Do not rely on the clock result for the new session; stop all channels, mark unresolved work unknown and restart discovery |
 | LC-038 | Request payload exceeds `max_write` and also pushes message length above `max_message_size` | Discard during reassembly without a response; `LIMIT` applies only when the message fits `max_message_size` |
 | LC-039 | Clock request has nonzero `write_count` and `0 Hz` parameter | Return `MALFORMED` before parameter validation |
 | LC-040 | Clock command fails and the previous rate is restored and verified | Return `BUS_TIMEOUT` or `BUS_ERROR`; leave INFO state (0 or 3) and the committed clock unchanged |
-| LC-041 | Clock command fails and the previous rate cannot be verified; no shared hardware has become unsafe | Return `BUS_TIMEOUT` or `BUS_ERROR` with state unchanged or 1; use `INTERNAL` and state 1 if safety cannot be established |
+| LC-041 | Clock command fails and the previous rate or, on SPI, the committed settings cannot be verified; no shared hardware has become unsafe | Return `BUS_TIMEOUT` or `BUS_ERROR` with state unchanged or 1; use `INTERNAL` and state 1 if safety cannot be established |
 | LC-042 | Transfer returns `BUS_TIMEOUT`, `BUS_ERROR` or an I²C bus status after safe cleanup with clock, routing and any SPI settings verified | INFO state is 0; the channel accepts the next request |
 | LC-043 | Ordinary numeric-count I²C transfer or SPI exchange returns `OK` with a short count, even though the message length matches its returned `read_count` | Reject the response as a transport failure, not a successful partial operation. Count-prefixed reads and read-direction probes use their own response-count rules |
-| LC-044 | Ready channel's shared-controller setup times out; cleanup is safe and shared hardware remains safe, but the committed clock, routing or SPI settings cannot be verified | Return `BUS_TIMEOUT` with zero counts and state 0 or 1. If state 1, the next otherwise valid transfer gets `CONTROLLER_INHIBITED`; if state 0, later bus work still uses the committed clock, correct routing and SPI settings |
+| LC-044 | Ready channel's shared-controller setup times out; cleanup is safe and shared hardware remains safe, but the committed clock, routing or SPI settings cannot be verified | Return `BUS_TIMEOUT` with zero counts and state 0 or 1. Apply the setup checks below |
 | LC-045 | A clock response has the correct length for `OK`, `BUS_TIMEOUT`, or `BUS_ERROR`, but one count is nonzero | Reject it as a transport failure |
 | LC-048 | An adapter answers three otherwise valid requests with sequences 10, 11, 10 in one session | The third request is not a duplicate of the first: only 11 is remembered |
 | LC-049 | A response-bearing request is interrupted by session end, accepted System Reset or an adapter-side transport failure that prevents its response before `operation_ms` | The old response need not be prepared or delivered |
-| LC-050 | A clock or reset returns `OK`, but INFO cannot confirm the expected session, ready state and committed clock, or the retained settings after an SPI reset | Do not start a transfer or exchange on that channel until it is recovered and confirmed. For example, `OK` for a reset does not override a following INFO read that reports state 1 |
-| LC-051 | A clock or reset returns `OK`, and INFO confirms the expected session, ready state and committed clock, plus the retained settings after an SPI reset | A transfer or exchange may proceed on that channel |
-| LC-052 | A clock or reset returns `OK` and the host wants to send another request on that channel | Read INFO and check the expected session, state and clock first, plus the retained settings after an SPI reset |
+| LC-050 | A clock or reset returns `OK`, and the host wants to send another request on that channel. INFO then confirms, or separately fails to confirm, the expected session, state and committed clock, plus the retained settings after an SPI reset | Read INFO before the next request. A transfer or exchange may proceed only if INFO confirms these values and a ready state; otherwise wait until the channel is recovered and confirmed. For example, `OK` for a reset does not override a following INFO read that reports state 1 |
 | LC-053 | A `DUPLICATE` response follows an earlier possible copy of the same operation whose outcome is unknown | The present copy did not execute; the operation remains completion unknown and is not replayed automatically |
 | LC-054 | A fake adapter injects a valid `DUPLICATE` response for a new owner's request after clean handover. The earlier operation is known to be unrelated | The new request did not execute; its outcome is not made unknown by the earlier request |
 | LC-055 | A response to an assigned command has status `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
@@ -496,8 +502,7 @@ assuming the bytes are retained data.
 | LC-071 | A counter update and a state transition occur while an INFO read is copying counters | The reader receives a consistent snapshot from some point during the read, including any valid intermediate snapshot if the events were published separately |
 | LC-073 | INFO read overlaps a wrapping counter commit. Test controls/faults/discards from `0xffff` to zero and transactions/TX/RX bytes from `0xffffffff` to zero | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation. No counter saturates |
 | LC-076 | In a defensive host test, inject a matching `DUPLICATE` response for the first outstanding request after handover | This request did not run. Preserve any earlier unknown outcome; do not replay it automatically. Use a different nonzero `seq` for the next request. This test does not authorize guessing the previous sequence |
-| LC-080 | Compare controlled I²C transfers with the same defined counter events but different payloads or supported device addresses, with no unrelated events | Counter deltas match the defined events and are the same across the pair. A counter coincidentally equal to a payload or address is not a failure; these cases alone do not prove privacy for all inputs |
-| LC-081 | Compare controlled SPI exchanges with the same defined counter events but different payloads or supported target settings, with no unrelated events | Counter deltas match the defined events and are the same across the pair. A counter coincidentally equal to a payload or target setting is not a failure; these cases alone do not prove privacy for all inputs |
+| LC-080 | Compare controlled I²C transfers, and separately SPI exchanges, with the same defined counter events but different payloads, supported device addresses or target settings, and no unrelated events | Counter deltas match the defined events and are the same across each pair. A counter coincidentally equal to a payload, address or target setting is not a failure; these cases alone do not prove privacy for all inputs |
 | LC-082 | A channel has a prepared response whose final frame has not been committed; one new Output report arrives on it, with no other discards | Drop the Output without a response, increment `counter_discards` once and preserve the prepared response. INFO reads remain consistent and can reflect the new counter value while the response is pending |
 | LC-083 | Shared hardware becomes unsafe after a reset prepares its `OK` response, before the first frame is sent | Channels go to state 1; the prepared `OK` is still sent. See the steps below |
 | LC-084 | Shared hardware becomes unsafe after a reset completes, before its response is prepared | Channels stay in state 1; `OK` is still prepared and sent. See the steps below |
@@ -517,6 +522,14 @@ assuming the bytes are retained data.
 | LC-098 | An adapter-side transport failure occurs after a transfer or exchange has moved some data bytes. The session continues and the adapter prepares no response | INFO reports state 1. `counter_tx_bytes`, `counter_rx_bytes` and `counter_faults` do not change |
 | LC-100 | Shared hardware becomes unsafe during a reset, and the reset gives up before the cutoff | The reset fails with `BUS_ERROR` or `INTERNAL`; dependent channels stay inhibited. See the steps below |
 | LC-101 | A clock, reset or `SET_CONFIG` command returns `OK`, then the following INFO read stalls or times out. Separately let a repeated read succeed, and let every read fail until the host's limit | Keep the `OK` result; do not resend the command or treat the failed read alone as a transport failure. Send no further request on the channel until a read succeeds. If that read shows state 1, send no bus work, but a channel reset is allowed where safe. At the limit, stop reading and leave the channel unused; other channels continue |
+
+**LC-033 and LC-044 setup checks.** Expect no I²C START or SPI data clocks.
+With automatic select disabled, inject each failure before and after SCK
+alignment. Expect one edge only if alignment was reached and SCK differed
+from CPOL; otherwise none. Count one SPI transaction at execution entry,
+no I²C transaction, no bytes and one fault at response preparation.
+In state 1 the next otherwise valid transfer gets `CONTROLLER_INHIBITED`;
+in state 0 later bus work uses the committed clock, routing and SPI settings.
 
 **LC-087 test method.** Use bus observation or a controlled fake to count
 transactions, and confirm that `counter_discards` does not increase. Observe
@@ -630,7 +643,7 @@ cutoff; record the evidence.
 | --- | --- | --- |
 | DI-001 | `SET_REPORT` to channel INFO | Stall the write without changing the channel or starting bus work |
 | DI-002 | I²C and SPI INFO `max_message_size` of 13, 14, 15, 1022 or 1023; test each family separately | Both reject 13 and 1023. I²C accepts 14, 15 and 1022 only if other limits are valid. SPI rejects 14; it accepts 15 and 1022 only if other limits are valid, so `SET_CONFIG` always fits |
-| DI-003 | INFO fails any check in its bus's validation list | Exclude that channel; other channels remain usable |
+| DI-003 | Fail each I²C and SPI INFO check separately. With Identity and valid channel A in session 42, give B session 0, session 43 with a nonzero reserved byte, then valid session 43 in independent runs | Invalid INFO excludes only B. Ignore its session ID even when nonzero. Only the valid mismatch restarts discovery before any write (US-027) |
 | DI-004 | Device Identity signature or version is unsupported, including `OHB1` version `0x02` with an otherwise valid descriptor | Reject discovery and do not read or use channel INFO |
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
 | DI-006 | `mcu_name`, `board_name`, firmware version or USB serial differs across candidates | Do not infer protocol compatibility; use signature, version and capabilities |
@@ -646,11 +659,10 @@ cutoff; record the evidence.
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
-| I2-001 | I²C bus unavailable until cutoff, before START | Return `BUS_BUSY` with zero counts if cleanup is safe; otherwise return `INTERNAL` |
+| I2-001 | An executing I²C request waits for a free bus until the cutoff, before START | Return `BUS_BUSY` with zero counts if cleanup is safe; otherwise return `INTERNAL` |
 | I2-002 | I²C `BUS_BUSY` before START followed by counter read | `counter_transactions` does not increment for the unsuccessful transfer |
 | I2-003 | An I²C clock request is within 1 to 1,000,000 Hz but the adapter cannot produce it, a supported transfer fails the timing inequality at that rate, or the rate cannot meet the cutoff requirement. Test each condition separately | Return `UNSUPPORTED`; preserve the previous `clock_hz` |
-| I2-004 | I²C receives command `0x21` with a valid clock payload | Process it as the clock command |
-| I2-005 | I²C receives command `0x22` with an empty command payload | Process it as the reset command |
+| I2-004 | I²C receives command `0x21` with a valid clock payload, and separately `0x22` with no payload | Process them as the clock and reset commands |
 | I2-006 | Successful I²C read of one or more bytes | ACK all preceding data bytes, then NACK the last byte before STOP |
 | I2-007 | Seven-bit write address is NACKed | Return `ADDRESS_NACK` with zero response write and read counts, whatever `write_count` was requested |
 | I2-008 | Ten-bit initial address is NACKed on its second byte | Return `ADDRESS_NACK` with zero write and read counts |
@@ -688,7 +700,7 @@ cutoff; record the evidence.
 | I2-040 | A target NACKs a data byte during an active write. The adapter detects the data NACK but cannot determine how many data bytes were ACKed. Cleanup succeeds | Return `DATA_NACK` with `write_count = 0xffff` and `read_count = 0`; add no bytes to `counter_tx_bytes` |
 | I2-041 | An I²C clock request asks for 100 kHz and receives an `OK` response reporting 200 kHz | Treat the response as a transport failure |
 | I2-042 | INFO sets feature bit 3 with `max_read=1`. Separately, valid INFO has bits 1 to 4 independently present or absent | Reject the first channel before bus activity. Accept the others: bits 3 and 4 do not require bit 1 or bit 2 |
-| I2-043 | Count-prefixed reads with zero, one and several write bytes; the target returns a valid Count | One transaction each. A positive write precedes one repeated START; a zero write starts with address-read. No intermediate STOP, second read, splitting or extra clocks |
+| I2-043 | Test seven-bit and supported ten-bit count-prefixed reads with zero, one and several write bytes and a valid Count | Zero write bytes: seven-bit uses START, read address, Count; ten-bit uses START, write header, low address byte, repeated START, read header, Count. With write data, send the full write address and all write bytes before one repeated START and the read address or header. In every case read exactly Count data bytes and end with one STOP, without splitting or extra clocks |
 | I2-044 | Standalone form without bit 3; positive-write form without bit 3, then without bit 1; ten-bit form without bit 0 | Return `UNSUPPORTED`. The standalone form does not need bit 1. With all required features, an otherwise valid request runs |
 | I2-045 | Seven-bit read-direction probe with bit 4 present or absent, while bits 2 and 3 vary | Only bit 4 enables the probe. Without it, return `UNSUPPORTED` |
 | I2-046 | A 10-byte transfer has `write_count=0xffff` and `read_count` in `1..0xfffe`, or `0xffff`, with features present and absent | Return `INVALID`, before any missing-feature check |
@@ -706,7 +718,7 @@ cutoff; record the evidence.
 | I2-058 | Check INFO and clocks for the largest count-prefixed reads and read-direction probes; instrument arithmetic and buffer bounds | Use `min(256,max_read)`, including Count, and numeric write counts. A read-direction probe has zero data counts, one address byte and two conditions. Never treat a sentinel as 65,535 bytes |
 | I2-059 | After START, the cutoff occurs before or during Count, during data, or during STOP of a count-prefixed read, with safe and unsafe cleanup | Prepare the response within `operation_ms`: `BUS_TIMEOUT` after safe cleanup, otherwise `INTERNAL`. An earlier Count error or other first failure takes priority over `BUS_TIMEOUT`. Return only reliable bytes |
 | I2-060 | USB suspends before or during a sentinel request, or with its response prepared | Keep an unstarted request and its remaining time. Executing work neither pauses nor gains time, and an abort follows the first-failure and safe-state rules. Keep a prepared response until resume unless the session ends |
-| I2-061 | A read-direction probe gets an address ACK or NACK; STOP is safe | Send START, the address with R/W=1 and STOP, with no data clocks. Return `OK` or `ADDRESS_NACK` with zero counts and no data |
+| I2-061 | A read-direction probe gets an address ACK or NACK and STOP completes. Separately, after ACK hold SDA low through the STOP attempt. Test an early STOP error, cutoff first and unconfirmed cleanup | With completed STOP return `OK` for ACK or `ADDRESS_NACK` for NACK. With blocked STOP and safe adapter release return `BUS_ERROR` for the early error or `BUS_TIMEOUT` for cutoff first. If adapter safety is unconfirmed return `INTERNAL` and state 1. Always zero counts and no data. No data clocks, fallback read or bus clear |
 | I2-062 | A read-direction probe waits for a busy bus until cutoff. Separately, it loses arbitration after START; cleanup is safe | First: `BUS_BUSY`, with no transaction counted. Second: `ARBITRATION_LOST`, with no STOP, extra clocks or bus clear. Both have zero counts and no data |
 | I2-063 | A caller asks the host for a read-direction probe, or for an empty ordinary read; separately, an operation fails or is unsupported | Send a probe only for an explicit request with advertised support. Never reinterpret an empty read, scan addresses, probe speculatively or fall back to a read |
 | I2-064 | A count-prefixed read prepares `OK`, safe `COUNT_ERROR` or another execution error. Overlap INFO reads, and separately prevent USB delivery | Add returned bytes, including Count, to RX only at preparation. `COUNT_ERROR` adds one fault and leaves state 0, or MAY leave state 1 if the clock or routing cannot be confirmed; unsafe shared hardware overrides this. Failed delivery does not undo counters |
@@ -748,8 +760,7 @@ count.
 | --- | --- | --- |
 | SP-001 | SPI INFO has `max_exchange = 1`, `max_write = 1`, `max_read = 1`, `min_hz = 1000`, `operation_ms = 1` | Reject INFO: one byte needs at least 8 ms of nominal clocking |
 | SP-002 | SPI INFO has `max_exchange = 1`, `max_write = 1`, `max_read = 1`, `min_hz = 1000`, `operation_ms = 8` | The nominal inequality passes; the adapter must still meet the cutoff and cleanup requirements |
-| SP-003 | SPI receives command `0x41` with a valid clock payload | Process it as the clock command |
-| SP-004 | SPI receives command `0x42` with an empty command payload | Process it as the reset command |
+| SP-003 | SPI receives command `0x41` with a valid clock payload, and separately `0x42` with no payload | Process them as the clock and reset commands |
 | SP-005 | SPI clock request and OK/error response lengths | Request and OK are 14 message bytes; error is 10 message bytes |
 | SP-006 | A valid SPI INFO advertises `max_hz`, and controller-rate discovery has established that the adapter supports `max_hz`; the clock ceiling reaches `max_hz`, but OK returns a lower rate | Reject the response because the adapter must select the highest supported rate at or below the ceiling. Test intermediate optimality separately against controller rates |
 | SP-007 | SPI reset request and response lengths | Request and response are exactly 10 message bytes |
@@ -764,15 +775,11 @@ count.
 | SP-016 | Four-wire SPI read-only exchange transmits fill | Do not increment `write_count`; retain only reliable received bytes. Three-wire reads release the shared line instead (SP-048) |
 | SP-017 | SPI request has both counts zero | Return `INVALID` before select assertion |
 | SP-018 | An otherwise valid half-duplex SPI request fits `max_message_size`. Both counts are nonzero and within their individual limits, but their sum exceeds `max_exchange` | Return `LIMIT` with zero counts and no select assertion. For oversized messages, see LC-038 |
-| SP-019 | SPI mode 0, 1, 2 or 3 | Use the specified idle level and sample edge; present MOSI on the opposite edge, except for the first CPHA-0 bit before the first edge; one byte has eight complete cycles |
+| SP-019 | SPI mode 0, 1, 2 or 3 | Use the specified idle level, with eight complete cycles per byte. MOSI is presented and sampled on these edges: mode 0 falling, rising; mode 1 rising, falling; mode 2 rising, falling; mode 3 falling, rising. In modes 0 and 2, the first bit is valid before the first edge |
 | SP-020 | SPI select setup, hold and inter-byte gaps vary by board while the advertised timing requirements are met | The host does not require continuous clocks. Board-specific timing remains subject to the cutoff and response-preparation deadline |
 | SP-021 | SPI target polarity bit does not match the selected line's bit in committed `cs_polarity_mask` | Return `UNSUPPORTED` before select assertion, including when automatic select is disabled |
 | SP-022 | SPI exchange times out; the clock has stopped and all selects are inactive, but the exchange may still resume | Return `INTERNAL` and inhibit the channel, not `BUS_TIMEOUT` |
 | SP-023 | A full-duplex request asks to write and read four bytes. A `BUS_TIMEOUT` response returns three reliable read bytes but reports only two bytes written | Reject as a transport failure: clocking the three read bytes also clocked three requested write bytes |
-| SP-024 | SPI mode 0 | First MOSI bit is valid before the first rising edge; later bits are presented on falling edges and sampled on rising edges |
-| SP-025 | SPI mode 1 | MOSI bits are presented on rising edges and sampled on falling edges |
-| SP-026 | SPI mode 2 | First MOSI bit is valid before the first falling edge; later bits are presented on rising edges and sampled on falling edges |
-| SP-027 | SPI mode 3 | MOSI bits are presented on falling edges and sampled on rising edges |
 | SP-028 | SPI clock ceiling equals `min_hz` | Accept the request and return `min_hz`; reject only ceilings below `min_hz` |
 | SP-029 | A supported one-byte SPI exchange uses `min_hz = 1000`, `operation_ms = 100` and a cutoff 4 ms after END; no contention, delay or failure occurs | Reject the adapter's timing configuration as nonconformant: clocking one byte alone requires 8 ms before cleanup and response preparation |
 | SP-030 | Abort mid-cycle with CPOL 0, SCK high and select active | Stop clocking and release select before SCK falls to idle. No further edge occurs while selected |
@@ -785,18 +792,18 @@ count.
 | SP-037 | `SET_CONFIG` changes board-fixed polarity without bit 0, sets an unsupported `settings` bit, or requests a positive unsupported delay. Vary each feature alone | Return `UNSUPPORTED`, not `UNKNOWN_COMMAND`, even if the timing budget is also exceeded |
 | SP-038 | `SET_CONFIG` runs with each feature independently present or absent, including none, and with board-fixed active-high polarity. Send the fixed polarity and zero for unsupported fields | Succeed if otherwise valid; supported fields change independently. Unsupported word delay is zero in the response and `0xff` in INFO |
 | SP-039 | `SET_CONFIG` changes all fields together, including nonzero to zero. Separately make any one field malformed, invalid, unsupported or over budget | Success replaces every field, and zero is an explicit value. A rejection changes none. INFO shows the old or new configuration, never a mixture; pins need not change simultaneously |
-| SP-040 | `SET_CONFIG` runs in state 3 before a clock command; separately on a synchronized inhibited channel | State 3 and the committed clock are kept, and a following exchange gets `CLOCK_NOT_SET`. The inhibited channel returns `CONTROLLER_INHIBITED` unless an earlier check rejects the request |
-| SP-041 | `SET_CONFIG` returns `OK`; overlap INFO reads with the commit and read again afterwards | INFO is one consistent snapshot and shows the new settings before the response. The host checks session, state, unchanged clock and all settings before exchanging |
+| SP-040 | `SET_CONFIG` runs in state 3 before a clock command; separately on a synchronized inhibited channel | State 3 and the committed clock are kept. After verifying INFO, inject an exchange before setting the clock in a device test: expect `CLOCK_NOT_SET`. The inhibited channel returns `CONTROLLER_INHIBITED` unless an earlier check rejects the request |
+| SP-041 | Overlap INFO reads with the `SET_CONFIG` commit. Test `OK` in states 0 and 3 without intervening faults | Each snapshot shows all old or all new settings. Publish the new settings before the response. After `OK`, the host verifies session, unchanged state and clock, and all accepted settings in a fresh INFO before any further request on that channel. In state 3: `SET_CONFIG` → `OK` → INFO (3) → set clock → `OK` → INFO (0, selected rate) → exchange |
 | SP-042 | A `SET_CONFIG` response is lost, malformed or mismatched, possibly after settings changed | Completion is unknown. Do not retry automatically or reuse the channel based on INFO; require a new session with old traffic excluded |
 | SP-043 | `SET_CONFIG` fails after execution begins | INFO keeps the previous settings. Return the first `BUS_TIMEOUT` or `BUS_ERROR` after safe cleanup, otherwise `INTERNAL`. Restore the previous settings before later bus work, and inhibit where required. The host verifies INFO before resuming |
-| SP-044 | An SPI reset follows nondefault settings, including an unsafe shared-hardware event during the reset. Separately inject INFO with a changed setting after the reset | Reset restores the clock and all committed settings, not session defaults, and does so again after an unsafe event. The host checks session, state, clock and every setting; a mismatch leaves the channel unused for the rest of the session, without a corrective `SET_CONFIG`. State 3 still needs a clock command, and other affected channels need their own reset |
+| SP-044 | Reset an SPI channel with nondefault settings. Repeat with a shared-hardware fault during reset. Separately inject a changed setting in same-session INFO after reset `OK` | Successful reset restores the committed clock and settings, including after the fault. Other affected channels need their own resets. The host checks session, state, clock and every setting. If a retained SPI setting differs in the same session, leave the channel unused for the rest of that session; do not send corrective `SET_CONFIG`. See the separate recovery cases below |
 | SP-045 | A new session follows nondefault SPI settings | Device Identity and INFO publish the same new session ID, and counters clear. Settings return to board polarity, automatic select enabled, three-wire disabled and zero delays, with `0xff` for unsupported word delay |
 | SP-046 | Change polarity while no exchange is active, then exchange on each select with matching target polarity | Levels follow `(~asserted_mask XOR cs_polarity_mask) AND valid_cs_mask`. The change generates no clocks or intentional selection; record observable level changes |
 | SP-047 | Disable automatic select, exchange, then enable it again. Separately use an invalid select or mismatched polarity while disabled | While disabled, every adapter-controlled select is driven inactive, not tristated; data and clock still run, and validation still applies. Normal behavior returns when enabled. No select is held across requests |
 | SP-048 | Three-wire write-only, read-only and half-duplex write-read with nonzero `fill`, in each advertised mode and bit order on a known shared pin | Drive the line for writes; release it before the first read edge and ignore `fill`. Write-read uses one select interval with no extra clocks. Return the reliable read prefix |
 | SP-049 | A three-wire exchange has both counts nonzero and full duplex selected; separately, its mode is also unsupported | Return `INVALID` before bus activity in both cases. Bit 12 is ignored when only one count is nonzero |
-| SP-050 | A three-wire exchange completes, fails or is aborted with controller or DMA work pending | Release the shared line before preparing the response. After an abort, stop clocking, release the select, then restore SCK to idle, with no further edge while selected. Return `INTERNAL` if the safe state cannot be guaranteed. External selects and target drive are not covered |
-| SP-051 | Word delay is zero or positive, for one-byte and multi-byte exchanges and a half-duplex write-to-read boundary | Every gap between words, including that boundary, meets the minimum with SCK at CPOL. No delay follows the final byte and no clocks are added. Select stays asserted unless disabled |
+| SP-050 | A three-wire exchange completes, fails or aborts with controller or DMA work pending. Separately inject loss of release confirmation for an adapter select or the shared line | Check shared-line release before response preparation. On abort, stop clocks, release the select, then restore idle SCK without another edge while selected. If safety cannot be confirmed, verify cleanup attempts, `INTERNAL` and state 1; the host assumes neither stopped clocks nor released pins. External selects and target drive are outside the guarantee |
+| SP-051 | Test zero and positive word delays with one byte, multiple bytes and a half-duplex write-to-read boundary. Also enable both delays together | Every inter-word gap, including that boundary, meets the minimum at CPOL. No word delay follows the last byte. On success the full configured post-transfer minimum still applies there (SP-052). No extra clocks; select stays asserted unless disabled |
 | SP-052 | Post-transfer delay is zero or positive, with automatic select enabled and disabled; separately abort during the wait | The wait follows the last byte with SCK at CPOL, before select release and `OK` preparation, even with automatic select disabled. An abort skips the remaining wait and cleans up within the deadline |
 | SP-053 | `SET_CONFIG` requests supported delays that fail the timing inequality, or pass it but cannot meet the cutoff with setup, scheduling and cleanup | Return `LIMIT`. Use non-wrapping arithmetic, `B=min(max_exchange,max_write+max_read)` and zero for unsupported word delay. Do not shorten delays or split exchanges |
 | SP-054 | USB suspends during an unstarted or executing `SET_CONFIG`, or during an exchange delay | Keep an unstarted request and its remaining time. Executing work neither pauses nor gains time, and an abort follows the first-failure and safe-state rules. Keep a prepared response until resume unless the session ends |
@@ -806,14 +813,15 @@ count.
 | SP-058 | `SET_CONFIG` changes several fields and is rejected, succeeds, or fails after execution begins; read counters before execution and around response preparation | Rejection changes no control, transaction or byte counter. Execution adds one control at entry for the whole command, and no transactions or bytes. A prepared `0x13`–`0x15` fault counts once even if delivery fails |
 | SP-059 | Earlier-draft commands `0x44`, `0x45` and `0x46` arrive; separately with the last answered sequence, or a wrong length within `max_message_size` | Return `UNKNOWN_COMMAND` before any length check, or `DUPLICATE` for the repeated sequence. No control, transaction or byte counter changes, and nothing is converted to `SET_CONFIG` |
 | SP-060 | Otherwise valid SPI INFO has `operation_ms = 1`, `min_hz = 1000000`, `max_write = max_read = max_exchange = 2` and both delay features. With `word_delay_us = 10`, test `post_transfer_delay_us` 973, 974 and 975. Then clear the word-delay feature, set `word_delay_us = 0xff` and test 984 and 985 | Host accepts 973 and 974, and rejects 975 as invalid INFO, even though the clock-only check passes. Without word delay, treat `0xff` as zero: accept 984 and reject 985. A rejected INFO excludes only that channel. Acceptance does not prove that the adapter meets its cutoff |
-| SP-061 | With automatic select disabled, abort an exchange mid-cycle. Test SCK stopped at idle and away from idle, for CPOL 0 and 1 | Stop clocking, then restore SCK to CPOL. This adds no edge if SCK was already idle, otherwise exactly one. Adapter-controlled selects stay inactive throughout |
-| SP-062 | With automatic select disabled, run two exchanges with the same CPOL, then one with the opposite CPOL. Between exchanges, send a clock command and a `SET_CONFIG` that keeps automatic select disabled | Same CPOL: the only SCK edges are data clocks. Opposite CPOL: exactly one extra edge, before the first data clock. The clock and configuration commands generate no SCK edges |
+| SP-061 | With automatic select disabled, abort before the exchange finishes, first between the leading and trailing edges of a cycle and separately between complete cycles. Test CPOL 0 and 1 with safe cleanup | Stop data clocks. Between edges, restore SCK to CPOL with exactly one edge. Between cycles, SCK is already at CPOL: no restoration edge. Adapter-controlled selects stay inactive throughout |
+| SP-062 | With automatic select disabled, measure SCK before successful one-byte exchanges. Test both starting levels against each supported CPOL, including the first exchange without mode history, repeated and changed modes. Between exchanges issue a clock command and `SET_CONFIG` keeping automatic select disabled | Starting SCK equals requested CPOL: 16 data edges only. Otherwise: one alignment edge followed by 16 data edges. Neither intervening command generates an edge |
 | SP-063 | A caller chose three-wire mode, automatic select off or delays; a new session starts and INFO shows the defaults | Before the first exchange, the host compares every setting, sends `SET_CONFIG` with the caller's settings and confirms them in INFO, or leaves the channel unused. Setting the clock alone is not enough |
 | SP-064 | A new owner takes over a clean channel in the same session; INFO shows settings from the earlier owner that differ from what its caller expects | Before the first exchange, the host sends `SET_CONFIG` with its caller's settings and confirms them, or leaves the channel unused |
 | SP-065 | Two peripherals on one channel need different settings, such as three-wire and four-wire mode, with a separate caller for each. Alternate exchanges between them, then repeat two exchanges to the same peripheral | The host sends and confirms `SET_CONFIG` before an exchange whenever the committed settings differ from what that caller expects. It need not resend it between two exchanges that need the same settings. Every `SET_CONFIG` keeps the same polarity mask. No other caller's request runs between a `SET_CONFIG` and the exchange that depends on it. If the settings cannot be confirmed, the exchange is not sent |
 | SP-066 | Select 0 has an active-low peripheral and select 1 an active-high one. INFO starts with polarity mask `0x00`. Callers then use select 0, select 1 and select 0 again, and one caller asks for a conflicting mask | Before any exchange, the host sets mask `0x02` and confirms it; it never switches the mask between callers and refuses the conflicting request. Select levels, with select 1 as the high bit, are `01` when idle, `00` during a select 0 exchange and `11` during a select 1 exchange. Only the addressed peripheral is ever selected after the mask is set |
+| SP-067 | A host requests a clean first edge with external selection. Test matching, opposite and unknown initial SCK, with and without hardware coordinating selection. Repeat after a CPOL change, abort, channel reset and session change | Without coordination, refuse before exchange Output unless SCK is known to remain at CPOL until data starts. With coordination, verify selection after any alignment and before data. After abort or reset, deselect and recheck; after session change also restore settings before selection |
 
-**SP-035 to SP-066 common conditions.** Unless a case says otherwise, use
+**SP-035 to SP-067 common conditions.** Unless a case says otherwise, use
 validated SPI INFO, a ready channel, an active and synchronized session, and one
 tracked request at a time. Requests fit `max_message_size`, are at least 10
 bytes, use an assigned command and a nonzero sequence different from the last
@@ -822,6 +830,19 @@ answered one, and are valid except for the fault under test. `MALFORMED`,
 pre-execution statuses must occur before execution, with zero counts and no
 payload, and change no setting or pin. A failed check does not authorize an
 exchange or a speculative probe.
+
+**SP-041 host variation.** Start in state 0 with three-wire support and
+four-wire mode active. Return a valid `SET_CONFIG` `OK` echo enabling
+three-wire mode, then supply well-formed INFO with the same session, state
+and clock but four-wire mode still active. The host reports the discrepancy
+and sends no exchange while the settings remain unconfirmed. The ban on
+corrective configuration in SP-044 applies only after a successful reset.
+
+**SP-044 recovery cases.** A changed session ID requires rediscovery.
+With unchanged settings, a later fault can leave INFO in state 1 despite
+reset `OK` (LC-083 and LC-084). Block bus work, but allow another reset
+if the stream is synchronized and recovery is safe. State 3 still needs a
+clock command before an exchange.
 
 **SPI configuration observation.** Use a separate case for each field, feature,
 boundary, mode, bit order and failure variation. Validate host handling against
@@ -855,14 +876,10 @@ representable; equality alone does not prove sufficient setup/cutoff margin.
 | US-011 | USB session end clears counters | Clear every counter, sequence history and partial frame; do not carry prepared work across the session |
 | US-012 | Repeated suspend occurs during an operation | Apply the same rule to each suspend; active work never pauses and never gains time from resume |
 | US-013 | Suspend occurs while waiting for a shared resource before execution | Preserve the request and remaining deadline; do not return `RESOURCE_BUSY` merely because suspend entered |
-| US-014 | Suspend occurs while an executing I²C request waits for a free bus, and the adapter aborts it | Prepare `BUS_BUSY` with zero counts if cleanup is safe, otherwise `INTERNAL` |
-| US-015 | Suspend causes an I²C transfer after START to be aborted | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
-| US-016 | Suspend causes SPI select setup or exchange to be aborted | Prepare `BUS_TIMEOUT` if safe cleanup succeeds |
-| US-026 | One USB reset while powered, followed by `SET_CONFIGURATION` and an INFO read | `session_id` differs from the preceding session; stop all channels and repeat discovery |
-| US-027 | Two channels report different nonzero `session_id` values during discovery | Repeat discovery; do not send Output |
-| US-028 | Powered adapter starts a new session | Every channel INFO reports one nonzero `session_id` that differs from the preceding session |
+| US-014 | The adapter aborts executing work because of suspend: an I²C request waiting for a free bus, an I²C transfer after START, or SPI select setup or exchange | If cleanup is safe, prepare `BUS_BUSY` with zero counts for the first and `BUS_TIMEOUT` for the others; otherwise `INTERNAL` |
+| US-026 | A powered adapter starts a new session for any reason. Test at least one USB reset followed by `SET_CONFIGURATION`, a repeated `SET_CONFIGURATION`, an accepted `SET_INTERFACE` and an unexpected restart | Device Identity and every channel INFO report one nonzero `session_id` that differs from the preceding session, with startup channel state. The host stops all channels and repeats discovery |
+| US-027 | During discovery a valid INFO differs from Identity, either as the only channel or alongside a matching channel | Restart discovery before any write. Ignore IDs from invalid INFO (DI-003) |
 | US-034 | `CLOCK_NOT_SET` after the host set the clock in its expected session | That request did not run; treat a session change as possible, stop all channels and repeat discovery |
-| US-037 | Adapter restarts unexpectedly while it remains powered | A new session begins with a different `session_id` and startup channel state |
 | US-042 | A transfer sent before a USB reset reaches a channel in state 3 after it | Return `CLOCK_NOT_SET` without bus activity |
 | US-043 | Two session changes occur between INFO reads and `session_id` is unchanged | The equal value does not prove that the session is the same |
 | US-046 | Session changes while old Input is buffered and a write is still queued | Do not use the channel until the write can no longer arrive; do not take the old Input for a new response |
@@ -872,13 +889,21 @@ representable; equality alone does not prove sufficient setup/cutoff margin.
 | US-050 | INFO shows unexpected state 3 after a clock was set in the host's expected session | Treat a session change as possible, stop all channels and repeat discovery |
 | US-051 | A new owner reopens the interface after a crash; the earlier request or response may still arrive, and INFO has the same `session_id` | Do not use the affected stream based on rediscovery or matching INFO; establish a new session with old traffic excluded, or refuse to use it |
 | US-052 | A host has exclusive ownership, establishes a new session, but cannot exclude an earlier queued write or buffered response | Do not use the affected stream until old traffic is excluded |
-| US-053 | A new owner has exclusive ownership, has excluded stale traffic and knows the last `seq` on a synchronized channel or knows it was unused this session | After discovery and any required recovery, the owner may continue in this session. Its first request, including any recovery command, uses a nonzero `seq` different from the preceding request's if there was one |
+| US-053 | A new owner has exclusive ownership, has excluded stale traffic and knows the last `seq` on a synchronized channel or knows it was unused this session. Include the inhibited-channel variations below | After discovery and any required recovery, the owner may continue in this session. Its first request, including any recovery command, uses a nonzero `seq` different from the preceding request's if there was one |
 | US-054 | An executing operation continues during suspend | Count its execution, including any wait for a free I²C bus, and its cleanup and response preparation time toward `operation_ms`; preserve any prepared response until resume |
 | US-055 | USB suspends with 5 ms remaining, after a complete request is accepted but before execution. Test before and during validation | Preserve the request, channel busy state and 5 ms deadline. Resume validation or processing after USB resumes; discard only if the normal validation rules require it. Do not report `BUS_TIMEOUT` solely from suspend. US-054 covers time that does count |
 | US-056 | Suspend occurs after a partial Output message has been accepted and the session remains active | Preserve the assembly state, channel boundary and remaining reports until resume |
 | US-057 | Output has arrived but is unprocessed, and a response is partly sent, when the session ends | Send no old response and publish no old state, clock or counters in the new session; the first request in the new session gets only its own response |
 | US-058 | Suspend causes an executing clock or channel reset command to be aborted. No other failure occurred first. Test each command | Prepare `BUS_TIMEOUT` with zero counts if cleanup is safe, otherwise `INTERNAL`. `INTERNAL` leaves state 1. With `BUS_TIMEOUT`, a reset leaves state 1; a clock command keeps the previous committed clock and state, or MAY use state 1 if that clock or routing can't be confirmed |
 | US-059 | During suspend, the adapter loses session, channel state or an unsent response that it must preserve | Detach and reattach instead of resuming the old session. The new session has cleared counters and sends no old response; if the adapter stayed powered, `session_id` differs |
+
+**US-053 inhibited-channel handover.** Give the new owner identical state-1
+INFO in two runs. Before inhibition, the previous owner successfully set the
+startup rate in one run and successfully reset an unclocked channel in the
+other. Both add one control. With trusted history, a safe, successful reset
+and no later fault, verify state 0 in the first run and 3 in the second.
+Withhold the history in a third run: the host leaves the channel unused or
+starts a new session and excludes old traffic, without a trial channel reset.
 
 ### Clock and recovery
 
@@ -922,9 +947,8 @@ representable; equality alone does not prove sufficient setup/cutoff margin.
 | RC-052 | Discovery keeps seeing inconsistent sessions, or the adapter does not return after reboot | Stop after the finite discovery time limit or reboot wait, respectively |
 | RC-053 | System Reset occurs while the USB host and path remain operational | The host USB stack registers removal of the pre-reboot device before enumerating the returning device; an application notification is not required |
 | RC-054 | A complete short-header or zero-`seq` request reaches the processing deadline | Discard it, send no response and count it once in `counter_discards`; a later valid request is processed normally |
-| RC-056 | An exclusively owning host is authorized to reboot after a channel response is lost, and no earlier System Reset write can still arrive or has uncertain acceptance in this session | Stop channel Output and permit System Reset; keep unresolved requests completion unknown and exclude old traffic before using the new session |
+| RC-056 | An exclusively owning host is authorized to reboot after a channel response is lost, or after a previous owner crashed with channel traffic uncertain. No earlier System Reset write can still arrive or has uncertain acceptance in this session | Stop channel Output and permit System Reset without using the affected stream; keep unresolved requests completion unknown and exclude old traffic before using the new session |
 | RC-057 | An earlier System Reset write may still arrive, or its acceptance or completion is uncertain in the current session | Do not repeat it or issue another System Reset write; wait for a new session or use another recovery method |
-| RC-058 | An exclusively owning new host is authorized to reboot after a previous owner crashed; earlier channel traffic is uncertain but no earlier System Reset write can still arrive or has uncertain acceptance in this session | Permit System Reset without using the affected stream; keep unresolved requests completion unknown and exclude old traffic before using the new session |
 | RC-059 | The host's own policy does not permit a recovery reboot | Do not issue System Reset; OHBP itself provides no host authorization |
 | RC-060 | A reboot write has uncertain acceptance and an independent USB reset starts a new session | Do not replay the write automatically. A new reboot requires rediscovery, exclusive ownership, policy authorization, stopped channel Output and confirmation that no earlier reboot write can arrive |
 | RC-061 | A valid System Reset data stage completes, but its USB status stage has not completed | The reboot is not accepted yet. Bus work and the session continue, and the adapter does not detach |
