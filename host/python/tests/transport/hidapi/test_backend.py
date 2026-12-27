@@ -29,6 +29,67 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
     assert not module.opened
 
 
+def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
+    from openhidbus.transport.hidapi import backend
+
+    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
+    module.enumerate = lambda vendor_id=0, product_id=0: [
+        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
+    ]
+    interface = tmp_path / "1-1:1.0" / "0003:2E8A:0000.0001"
+    interface.mkdir(parents=True)
+    descriptor = interface / "report_descriptor"
+    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 01 c0"))
+    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
+    monkeypatch.setattr(backend.sys, "platform", "linux")
+
+    with open_adapter() as adapter:
+        assert adapter.selector == f"path:{b'1-1:1.0'.hex()}"
+
+    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 00 c0"))
+    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+        open_adapter()
+
+
+@pytest.mark.parametrize(
+    "descriptor",
+    [
+        "06 4f ff 0a 42 48 a1 01",
+        "06 4f ff 0a 42 48 a1 01 c0 a1 01 c0",
+        "06 4f ff 0a 42",
+        "06 4f ff 0a 42 48 a1 01 c0 c0",
+    ],
+)
+def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
+    monkeypatch, tmp_path, descriptor
+):
+    from openhidbus.transport.hidapi import backend
+
+    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
+    module.enumerate = lambda vendor_id=0, product_id=0: [
+        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
+    ]
+    interface = tmp_path / "1-1:1.0" / "hid"
+    interface.mkdir(parents=True)
+    (interface / "report_descriptor").write_bytes(bytes.fromhex(descriptor))
+    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
+    monkeypatch.setattr(backend.sys, "platform", "linux")
+    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+        open_adapter()
+    assert not module.opened
+
+
+@pytest.mark.parametrize("path", [b"../1-1:1.0", b"/dev/hidraw0", b"1-1:1.0/extra"])
+def test_linux_zero_usage_rejects_non_interface_paths(monkeypatch, path):
+    module = install_fake_hid(monkeypatch, (path,))
+    module.enumerate = lambda vendor_id=0, product_id=0: [
+        {"path": path, "usage_page": 0, "usage": 0}
+    ]
+    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+        open_adapter()
+    assert not module.opened
+
+
 @pytest.mark.parametrize("stage", ["enumerate", "device", "open"])
 def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
     module = install_fake_hid(monkeypatch)

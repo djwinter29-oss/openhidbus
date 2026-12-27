@@ -2,7 +2,8 @@
 
 **Status: initial Python frontend and HIDAPI discovery are implemented.** The
 [Python project](../host/python/README.md) provides top-level
-`i2cget`/`i2cset`/`i2ctransfer` commands and a `spidev_test`-style subset.
+`i2cget`/`i2cset`/`i2ctransfer` commands, a `spidev_test`-style subset, and
+read-only `device info`.
 The CLI uses built-in HIDAPI selection, not an external provider factory.
 However, the current backend refuses all bus requests before writing because
 it cannot establish exclusive interface ownership or exclude stale traffic.
@@ -15,7 +16,7 @@ checks, transactions, response validation and errors. It MUST NOT duplicate
 the OHBP codec, HID framing, retry policy or bus transaction implementation.
 The first reference CLI will be Python and MUST use the Python host library.
 The current Python syntax and output are documented in the
-[Python README](../host/python/README.md). Discovery commands and any broader
+[Python README](../host/python/README.md). `device list` and any broader
 cross-language interface remain proposed. If language-specific front ends are
 later added, command names, arguments, output, exit behavior and safety rules
 MUST match.
@@ -28,7 +29,6 @@ open.
 | Purpose | Example |
 | --- | --- |
 | List discovered OHBP channels (no peripheral bus probing) | `ohbp device list` |
-| Inspect one selected channel and its capabilities | `ohbp device info --device <selector>` |
 | Read a register from an explicit I²C target | `ohbp i2cget --device path:<hex> -y 0 0x50 0x10` |
 | Write a register on an explicit I²C target | `ohbp i2cset --device path:<hex> -y 0 0x50 0x10 0xab` |
 | Perform one atomic I²C write-read | `ohbp i2ctransfer --device path:<hex> -y 0 w1@0x50 0x10 r2` |
@@ -80,7 +80,8 @@ clear warnings and device-specific safety guidance.
 
 ## Implementation and tests
 
-The Python package implements the command parsers and library facades. Its
+The Python package implements the command parsers, read-only `device info`,
+and library facades. Its
 HIDAPI backend currently performs read-only selection/discovery and refuses
 all bus requests before Output. Tests cover command parsing, fake-library
 behavior, protocol codecs and that fail-closed guard; they do not prove OS

@@ -33,6 +33,12 @@ def _spi_payload(value: str) -> bytes:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ohbp", description="OpenHIDBus I2C and SPI tools")
     commands = parser.add_subparsers(dest="family", required=True)
+    device = commands.add_parser("device", help="inspect an OHBP adapter")
+    device_commands = device.add_subparsers(dest="device_command", required=True)
+    info = device_commands.add_parser("info", help="read adapter identity and channel INFO")
+    info.add_argument(
+        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
     for name in ("i2cget", "i2cset", "i2ctransfer"):
         tool = commands.add_parser(name, help=f"{name}-style I2C operation")
         selection = tool.add_mutually_exclusive_group()

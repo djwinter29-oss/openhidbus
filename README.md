@@ -75,6 +75,7 @@ or programming language defines OHBP.
 | [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
+| [firmware/rp2350/](firmware/rp2350/README.md) | First-draft RP2350 Pico 2 OHBP HID firmware |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |
 
 ## Participate

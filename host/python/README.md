@@ -23,7 +23,7 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | i2c-tools-style I²C and spidev_test-style SPI commands; explicit local simulator support; physical HID bus operations fail closed |
+| CLI | Read-only `device info`, i2c-tools-style I²C and spidev_test-style SPI commands; explicit local simulator support; physical HID bus operations fail closed |
 | Protocol | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels and a separate simulator process; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
@@ -319,6 +319,16 @@ optional HID dependency with
 when exactly one OHBP interface is found. The `I2CBUS` positional argument
 selects an OHBP channel, not a Linux `/dev/i2c-*` device.
 
+Read adapter identity and available channel INFO without issuing bus commands:
+
+```sh
+ohbp device info
+```
+
+Use `--device path:<hex>` to select an adapter when discovery is ambiguous.
+The output is a discovery snapshot, not proof of descriptor conformance or a
+safe session for bus traffic.
+
 The `i2cget`, `i2cset`, and `i2ctransfer` subcommands use familiar
 positional arguments. They ask for confirmation before opening the adapter;
 `-y` skips the prompt and should be used only when the operation is intended.
@@ -391,6 +401,11 @@ INFO only; there is no peripheral scan, automatic reset, or implicit retry.
 The backend selects one interface by its OHBP Usage Page and Usage, then reads
 Device Identity and channel INFO. If multiple matches exist, select one with
 `--device path:<hex>`; selection does not use VID/PID or enumeration order.
+On Linux, if HIDAPI returns zero for both usage fields and exposes a USB
+interface path, discovery checks the kernel's report descriptor for the OHBP
+application collection. This identifies candidates only; it is not complete
+report-descriptor validation. Access to the HID device may require OS
+permissions.
 The portable API does not let this implementation prove exclusive ownership
 of the entire interface, exclude earlier requests and responses, validate the
 complete raw report descriptor consistently, or bound every synchronous HID

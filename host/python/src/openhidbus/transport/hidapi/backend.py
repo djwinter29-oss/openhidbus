@@ -2,7 +2,11 @@
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+import logging
 import os
+from pathlib import Path
+import re
+import sys
 from typing import Protocol
 
 from ...errors import TransportError
@@ -11,6 +15,9 @@ from ...protocol.hid import normalize_report
 _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842
 _REPORT_SIZE = 64
+_LINUX_USB_SYSFS = Path("/sys/bus/usb/devices")
+_LINUX_INTERFACE = re.compile(rb"[0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+\.[0-9]+")
+_logger = logging.getLogger(__name__)
 
 
 class InvalidFeatureReportError(TransportError):
@@ -52,6 +59,67 @@ def _candidate_path(value: object) -> bytes | None:
     return None
 
 
+def _has_ohbp_application(descriptor: bytes) -> bool:
+    page = 0
+    page_stack: list[int] = []
+    usage: tuple[int, int] | None = None
+    depth = 0
+    applications: list[tuple[int, int] | None] = []
+    offset = 0
+    while offset < len(descriptor):
+        prefix = descriptor[offset]
+        offset += 1
+        if prefix == 0xFE:
+            return False
+        size = (0, 1, 2, 4)[prefix & 3]
+        if offset + size > len(descriptor):
+            return False
+        value = int.from_bytes(descriptor[offset:offset + size], "little")
+        offset += size
+        item_type = (prefix >> 2) & 3
+        tag = prefix >> 4
+        if item_type == 1:
+            if tag == 0:
+                page = value
+            elif tag == 10:
+                page_stack.append(page)
+            elif tag == 11:
+                if not page_stack:
+                    return False
+                page = page_stack.pop()
+        elif item_type == 2 and tag == 0 and usage is None:
+            usage = (value >> 16, value & 0xFFFF) if size == 4 else (page, value)
+        elif item_type == 0:
+            if tag == 10:
+                if size == 0:
+                    return False
+                if value == 1:
+                    applications.append(usage)
+                depth += 1
+            elif tag == 12:
+                if depth == 0:
+                    return False
+                depth -= 1
+            usage = None
+    return depth == 0 and not page_stack and applications == [(_USAGE_PAGE, _USAGE)]
+
+
+def _linux_descriptor_matches(path: bytes) -> bool:
+    if sys.platform != "linux" or not _LINUX_INTERFACE.fullmatch(path):
+        return False
+    interface = _LINUX_USB_SYSFS / os.fsdecode(path)
+    try:
+        descriptors = list(interface.glob("*/report_descriptor"))
+        if len(descriptors) != 1:
+            return False
+        with descriptors[0].open("rb") as descriptor_file:
+            descriptor = descriptor_file.read(4097)
+    except OSError as exc:
+        _logger.warning("Cannot read HID descriptor for %s: %s", os.fsdecode(path), exc)
+        return False
+    return len(descriptor) <= 4096 and _has_ohbp_application(descriptor)
+
+
 def enumerate_candidates(hid_module: HidModule) -> list[Candidate]:
     candidates = []
     try:
@@ -59,10 +127,13 @@ def enumerate_candidates(hid_module: HidModule) -> list[Candidate]:
     except OSError as exc:
         raise TransportError("failed to enumerate HID interfaces") from exc
     for entry in entries:
-        if entry.get("usage_page") != _USAGE_PAGE or entry.get("usage") != _USAGE:
-            continue
         path = _candidate_path(entry.get("path"))
-        if path is not None:
+        if path is None:
+            continue
+        usage_page, usage = entry.get("usage_page"), entry.get("usage")
+        if (usage_page, usage) == (_USAGE_PAGE, _USAGE) or (
+            (usage_page, usage) == (0, 0) and _linux_descriptor_matches(path)
+        ):
             candidates.append(Candidate(path))
     return candidates
 
