@@ -1,5 +1,8 @@
 """Selection behavior through the public adapter entry point."""
 
+import os
+import sys
+
 import pytest
 
 from openhidbus.errors import TransportError
@@ -29,6 +32,7 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
     assert not module.opened
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
 def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
     from openhidbus.transport import backend
 
@@ -60,6 +64,7 @@ def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, t
         "06 4f ff 0a 42 48 a1 01 c0 c0",
     ],
 )
+@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
 def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
     monkeypatch, tmp_path, descriptor
 ):
@@ -122,7 +127,8 @@ def test_failed_open_preserves_close_failure(monkeypatch):
 
     monkeypatch.setattr(module.handle, "open_path", fail_open)
     monkeypatch.setattr(module.handle, "close", fail_close)
-    with pytest.raises(TransportError, match=r"open.*hidraw") as caught:
+    message = r"open.*hidraw" if sys.platform == "linux" else "failed to open HID interface"
+    with pytest.raises(TransportError, match=message) as caught:
         open_session()
     assert caught.value.__cause__ is failure
     close_error, = caught.value.cleanup_errors

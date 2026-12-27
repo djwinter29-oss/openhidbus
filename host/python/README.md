@@ -3,9 +3,10 @@
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only;
-on Linux, direct bus access requires `reset_usb_on_start=True` to explicitly
-reset USB and establish a fresh session. The package is pre-alpha and is not
-an `smbus2` / `spidev` drop-in replacement.
+Linux CLI bus commands require an explicit USB reset to establish a fresh
+session. Direct library callers must pass `reset_usb_on_start=True` to do so.
+The package is
+pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
 The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
@@ -289,10 +290,8 @@ Use `--device path:<hex>` to select an adapter when discovery is ambiguous.
 The output is a discovery snapshot, not proof of descriptor conformance or a
 safe session for bus traffic.
 
-The `i2cget`, `i2cset`, `i2ctransfer`, and `i2cdetect` subcommands use familiar
-positional arguments. They ask for confirmation before opening the adapter;
-`-y` skips the prompt and should be used only when the operation is intended.
-Accessing a peripheral can change its state, even for a read.
+On Linux, each bus command requires `--reset-usb-on-start`. It resets the
+adapter once and opens a fresh HID session directly.
 
 ```sh
 ohbp i2cget --reset-usb-on-start -y 0 0x50 0x10
@@ -301,9 +300,11 @@ ohbp i2ctransfer --reset-usb-on-start -y 0 w1@0x50 0x10 r2
 ohbp i2cdetect --reset-usb-on-start -y 0
 ```
 
-The tool name comes immediately after `ohbp`, like the corresponding
-`i2c-tools` command. `I2CBUS` is the OHBP I²C channel number, not a Linux
-`/dev/i2c-*` bus.
+`--device path:<hex>` is optional when exactly one OHBP adapter is present.
+`I2CBUS` is the OHBP I²C channel number, not a Linux
+`/dev/i2c-*` bus. I²C commands ask for confirmation before sending bus
+transactions; `-y` skips the prompt. Accessing a peripheral can change its
+state, even for a read.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
 (`w`), and fixed-length I²C block (`i`, length 1–32, default 32) reads.
@@ -365,10 +366,9 @@ operations are not retried.
 
 Parser errors exit 2; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
-channel INFO only; it does not reset or probe the adapter. Linux I²C/SPI
-commands require `--reset-usb-on-start`. Each command invocation issues
-exactly one adapter-wide USB reset, waits for a changed session ID, then
-performs its requested bus operation. It does not retry bus operations.
+channel INFO only; it does not reset or probe the adapter. Each bus command
+issues one adapter-wide USB reset and waits for a changed session ID. It does
+not retry bus operations.
 
 The Python API can keep one reset session open across multiple operations:
 
@@ -383,9 +383,9 @@ with open_adapter(reset_usb_on_start=True) as adapter:
 ```
 
 USB reset interrupts every interface on that adapter and can disrupt unrelated
-users; use it only when that effect is acceptable. The host library does not
-reserve the adapter or coordinate with other processes; callers must manage
-shared hardware access. Set
+users; use it only when that effect is acceptable. The CLI cannot prevent
+other HID programs from accessing the adapter; do not use other bus tools
+concurrently. Set
 `--spi-cs-polarity-mask` to the trusted board wiring when it is not the default
 `0x00` (all chip-selects active-low).
 
@@ -405,9 +405,9 @@ interface path, discovery checks the kernel's report descriptor for the OHBP
 application collection. This identifies candidates only; it is not complete
 report-descriptor validation.
 The adapter layer reads and decodes all advertised channel INFO reports into a
-single `AdapterStatus` snapshot. Default `open_adapter()`
-provides read-only discovery. On Linux, `reset_usb_on_start=True` performs one
-explicit USB reset and requires a changed session ID before enabling Output.
+single `AdapterStatus` snapshot. Default `open_adapter()` provides read-only discovery. On Linux,
+`reset_usb_on_start=True` performs one USB reset and requires a changed session
+ID before enabling Output. Each CLI bus command performs that bootstrap.
 The generic adapter serializes access to the shared HID stream and invalidates
 the session after transport failure; bus wrappers check clock/configuration
 results with fresh INFO. HIDAPI's synchronous calls are not independently

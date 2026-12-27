@@ -30,6 +30,10 @@ board schematic and peripheral wiring before connecting hardware.
 - Device Identity advertises one I²C and one SPI channel.
 - I²C uses `i2c0` on GP4/GP5; it supports seven-bit write, read and combined
   write-read transfers, with a 25 kHz–1 MHz selectable clock.
+- I²C address-only probes are not supported or advertised. Consequently the
+  host's `i2cdetect` scanner cannot scan using this firmware. The Pico SDK I²C
+  controller API does not provide zero-byte transfers; implementing probes
+  requires a separate address-only bus operation.
 - SPI uses `spi0` on GP16/GP18/GP19 and two chip selects on GP17/GP21. It
   supports modes 0–3, MSB-first transfers, full and half duplex, and
   20 kHz–1 MHz selectable clocks.

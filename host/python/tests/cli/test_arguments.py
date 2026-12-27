@@ -27,18 +27,35 @@ def test_i2c_tool_accepts_unique_adapter_default():
 
 
 @pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
-def test_bus_help_warns_usb_reset_affects_whole_adapter(command, capsys):
+def test_bus_help_explains_explicit_reset(command, capsys):
     with pytest.raises(SystemExit) as exc:
         main([command, "--help"])
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "reset the whole adapter" in help_text
-    assert "may interrupt other interfaces and users" in help_text
+    assert "explicit adapter-wide USB reset" in help_text
+    assert "--reset-usb-on-start" in help_text
+
+
+@pytest.mark.parametrize("arguments", [
+    ["i2cget", "-y", "0", "0x50"],
+    ["i2cset", "-y", "0", "0x50", "0x10"],
+    ["i2ctransfer", "-y", "0", "r1@0x50"],
+    ["i2cdetect", "-y", "0"],
+    ["spidev_test", "--channel", "0", "--cs", "0", "-s", "100000", "-p", "x"],
+])
+def test_bus_command_requires_explicit_reset_before_open(monkeypatch, capsys, arguments):
+    from openhidbus.cli import app
+
+    monkeypatch.setattr(
+        app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    )
+    assert main(arguments) == 1
+    assert "--reset-usb-on-start" in capsys.readouterr().err
 
 
 def test_i2cdetect_defaults_to_write_probes_and_legal_address_range():
-    args = _parser().parse_args(["i2cdetect", "--reset-usb-on-start", "0"])
+    args = _parser().parse_args(["i2cdetect", "0"])
     assert args.probe_mode == "write"
     assert args.start_address == 0x08
     assert args.end_address == 0x77

@@ -1,8 +1,8 @@
 """Command-line frontend; all bus operations use the host library."""
 
+import argparse
 import sys
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
 
 from openhidbus.adapter import HidAdapter, open_adapter
 from openhidbus.cli.arguments import _parser
@@ -40,6 +40,49 @@ def _report_scan(scan: _ScanState | None) -> None:
     else:
         print(f"Address scan ({scan.probe_mode}-direction probes):")
     print(_format_scan_table(scan))
+
+
+def _confirm_i2c(args: argparse.Namespace) -> bool:
+    if getattr(args, "yes"):
+        return True
+    if getattr(args, "family") == "i2cdetect":
+        mode_warning = (
+            " Read-direction probes can leave a target holding SDA low."
+            if getattr(args, "probe_mode") == "read"
+            else ""
+        )
+        warning = (
+            "WARNING: scanning sends one address probe to each selected I2C "
+            "address; targets may react, and ACK does not identify a device."
+            + mode_warning
+            + " USB reset interrupts every adapter interface. Continue? [y/N] "
+        )
+    else:
+        warning = (
+            "WARNING: USB reset interrupts every adapter interface; "
+            "this I2C operation may alter the selected device. "
+            "Continue? [y/N] "
+        )
+    print(warning, end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() in ("y", "yes"):
+        return True
+    print("Aborted.", file=sys.stderr)
+    return False
+
+
+def _validate_spi_options(args: argparse.Namespace) -> None:
+    if args.bpw != 8:
+        raise ValueError("only 8-bit SPI words are supported")
+    if args.delay != 0 or args.word_delay != 0:
+        raise ValueError("SPI delays are not supported")
+    if args.mode is not None and (args.cpha or args.cpol):
+        raise ValueError("--mode cannot be combined with --cpha or --cpol")
+    if args.mode is None:
+        args.mode = 2 * args.cpol + args.cpha
+    if not 0 <= args.mode <= 3:
+        raise ValueError("SPI mode must be between 0 and 3")
+    if not 0 <= args.spi_cs_polarity_mask <= 0xFF:
+        raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
 
 
 def _print_device_info(adapter: HidAdapter) -> None:
@@ -90,33 +133,18 @@ def _print_device_info(adapter: HidAdapter) -> None:
               f"operation_ms: {spi_info.operation_ms}")
 
 
-def main(
-    argv: Sequence[str] | None = None, *, _adapter: HidAdapter | None = None
-) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.family != "device" and not 0 <= args.channel <= 15:
+    bus_commands = ("i2cget", "i2cset", "i2ctransfer", "i2cdetect", "spidev_test")
+    if args.family in bus_commands and not 0 <= args.channel <= 15:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
     scan: _ScanState | None = None
 
-    def adapter_context(
-        selector: str | None,
-        *,
-        reset_usb_on_start: bool = False,
-    ) -> AbstractContextManager[HidAdapter]:
-        if _adapter is not None:
-            if selector is not None and selector != _adapter.selector:
-                raise ValueError("requested adapter does not match the opened adapter")
-            return nullcontext(_adapter)
-        return open_adapter(
-            selector,
-            reset_usb_on_start=reset_usb_on_start,
-        )
-
     try:
         if args.family == "device":
-            with adapter_context(args.device) as adapter:
+            with open_adapter(args.device) as adapter:
                 _print_device_info(adapter)
         elif args.family == "i2cdetect":
             if not 0x08 <= args.start_address <= 0x77:
@@ -126,30 +154,10 @@ def main(
             if args.start_address > args.end_address:
                 raise ValueError("start address must not exceed end address")
             if not args.reset_usb_on_start:
-                raise ValueError(
-                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
-                )
-            if not args.yes:
-                mode_warning = (
-                    " Read-direction probes can leave a target holding SDA low."
-                    if args.probe_mode == "read"
-                    else ""
-                )
-                print(
-                    "WARNING: scanning sends one address probe to each selected "
-                    "I2C address; targets may react, and ACK does not identify a "
-                    "device." + mode_warning +
-                    " USB reset interrupts every adapter interface. Continue? [y/N] ",
-                    end="",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                if sys.stdin.readline().strip().lower() not in ("y", "yes"):
-                    print("Aborted.", file=sys.stderr)
-                    return 1
-            with adapter_context(
-                args.device, reset_usb_on_start=True
-            ) as adapter:
+                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
+            if not args.yes and not _confirm_i2c(args):
+                return 1
+            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
                 i2c_channel = open_i2c_channel(adapter, args.channel)
                 with SMBus(i2c_channel) as bus:
                     supported = (
@@ -159,7 +167,8 @@ def main(
                     )
                     if not supported:
                         raise UnsupportedOperationError(
-                            f"{args.probe_mode}-direction address probes are not supported"
+                            f"adapter does not advertise {args.probe_mode}-direction "
+                            "address probes; inspect capabilities with `ohbp device info`"
                         )
                     scan = _ScanState(
                         args.start_address, args.end_address, args.probe_mode
@@ -171,48 +180,19 @@ def main(
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
             if not args.reset_usb_on_start:
-                raise ValueError(
-                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
-                )
-            if not args.yes:
-                print(
-                    "WARNING: USB reset interrupts every adapter interface; "
-                    "the operation may alter the selected I2C device. Continue? [y/N] ",
-                    end="",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                if sys.stdin.readline().strip().lower() not in ("y", "yes"):
-                    print("Aborted.", file=sys.stderr)
-                    return 1
-            with adapter_context(
-                args.device, reset_usb_on_start=True
-            ) as adapter:
+                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
+            if not args.yes and not _confirm_i2c(args):
+                return 1
+            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
                 with SMBus(open_i2c_channel(adapter, args.channel)) as bus:
                     output = _execute(request, bus)
                     if output is not None:
                         print(output)
         else:
-            if args.bpw != 8:
-                raise ValueError("only 8-bit SPI words are supported")
-            if args.delay != 0 or args.word_delay != 0:
-                raise ValueError("SPI delays are not supported")
-            if args.mode is not None and (args.cpha or args.cpol):
-                raise ValueError("--mode cannot be combined with --cpha or --cpol")
-            if args.mode is None:
-                args.mode = 2 * args.cpol + args.cpha
-            if not 0 <= args.mode <= 3:
-                raise ValueError("SPI mode must be between 0 and 3")
+            _validate_spi_options(args)
             if not args.reset_usb_on_start:
-                raise ValueError(
-                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
-                )
-            if not 0 <= args.spi_cs_polarity_mask <= 0xFF:
-                raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
-            with adapter_context(
-                args.device,
-                reset_usb_on_start=True,
-            ) as adapter:
+                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
+            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
                 channel: SpiChannel = open_spi_channel(
                     adapter, args.channel, args.spi_cs_polarity_mask
                 )

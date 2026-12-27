@@ -39,10 +39,9 @@ def main() -> None:
     app.open_i2c_channel = lambda selected, channel: selected.i2c_channel(channel)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        result = app.main([
-            "i2ctransfer", "--reset-usb-on-start", "-y", "0",
-            "w1@0x50", "0x10", "r2",
-        ])
+        result = app.main(
+            ["i2ctransfer", "--reset-usb-on-start", "-y", "0", "w1@0x50", "0x10", "r2"],
+        )
     if result != 0 or output.getvalue() != "0x00 0x01\n":
         raise AssertionError("installed I2C CLI failed")
     if i2c.calls != [(0x50, b"\x10", 2)] or i2c.closed != 1 or adapter.closed != 1:

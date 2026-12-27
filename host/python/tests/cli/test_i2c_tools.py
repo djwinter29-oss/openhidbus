@@ -28,7 +28,11 @@ def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
             raise DeviceError(0x10, 0)
 
     monkeypatch.setattr(SMBus, "write_quick", write_quick)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    opened = []
+    monkeypatch.setattr(
+        cli, "open_adapter",
+        lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
+    )
     args = command(
         "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
     )
@@ -36,6 +40,7 @@ def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
     assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert probes == [0x08, 0x09, 0x0A, 0x0B]
+    assert opened == [("adapter", {"reset_usb_on_start": True})]
     assert "Address scan (write-direction probes):" in output
     assert output.splitlines()[2].rstrip().endswith("08 -- 0a --")
     assert channel.calls == []
@@ -75,7 +80,9 @@ def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(
         "i2cdetect", "--probe-mode", "read", "--start-address", "0x08",
         "--end-address", "0x08",
     )) == 1
-    assert "not supported" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "does not advertise read-direction address probes" in error
+    assert "ohbp device info" in error
     assert channel.calls == []
     assert channel.closed == 1
 
@@ -103,7 +110,9 @@ def test_i2cdetect_requires_advertised_write_probe(monkeypatch, capsys):
     assert cli.main(command(
         "i2cdetect", "--start-address", "0x08", "--end-address", "0x08"
     )) == 1
-    assert "not supported" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "does not advertise write-direction address probes" in error
+    assert "ohbp device info" in error
     assert channel.calls == []
 
 
@@ -171,13 +180,14 @@ def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, ar
     adapter = FakeAdapter(i2c=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector, **kwargs: seen.append(selector) or adapter
+        cli, "open_adapter",
+        lambda selector, **kwargs: seen.append((selector, kwargs)) or adapter,
     )
     assert cli.main(command(tool, *arguments)) == 0
     captured = capsys.readouterr()
     assert captured.out == output
     assert captured.err == ""
-    assert seen == ["adapter"]
+    assert seen == [("adapter", {"reset_usb_on_start": True})]
     assert channel.calls == [call]
     assert channel.closed == 1
     assert adapter.closed == 1
@@ -244,7 +254,8 @@ def test_confirmation_accepted(monkeypatch, capsys):
     assert cli.main(args) == 0
     warning = capsys.readouterr().err
     assert "WARNING" in warning
-    assert "every adapter interface" in warning
+    assert "may alter the selected device" in warning
+    assert "USB reset interrupts every adapter interface" in warning
     assert channel.calls == [(0x50, b"\x10", 1)]
 
 

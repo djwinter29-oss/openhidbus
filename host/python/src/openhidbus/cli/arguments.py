@@ -40,17 +40,17 @@ def _parser() -> argparse.ArgumentParser:
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     for name in ("i2cget", "i2cset", "i2ctransfer"):
-        tool = commands.add_parser(name, help=f"{name}-style I2C operation")
+        tool = commands.add_parser(
+            name,
+            help=f"{name}-style I2C operation",
+            description="Bus I/O requires an explicit adapter-wide USB reset.",
+        )
         tool.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
         )
         tool.add_argument(
-            "--reset-usb-on-start",
-            action="store_true",
-            help=(
-                "reset the whole adapter before bus I/O; may interrupt other "
-                "interfaces and users"
-            ),
+            "--reset-usb-on-start", action="store_true",
+            help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -65,17 +65,17 @@ def _parser() -> argparse.ArgumentParser:
                 tool.add_argument("values", nargs="*", metavar="VALUE|MODE")
         else:
             tool.add_argument("descriptors", nargs="+", metavar="DESC|DATA")
-    detect = commands.add_parser("i2cdetect", help="scan I2C addresses with explicit probes")
+    detect = commands.add_parser(
+        "i2cdetect",
+        help="scan I2C addresses with explicit probes",
+        description="Bus I/O requires an explicit adapter-wide USB reset.",
+    )
     detect.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     detect.add_argument(
-        "--reset-usb-on-start",
-        action="store_true",
-        help=(
-            "reset the whole adapter before bus I/O; may interrupt other "
-            "interfaces and users"
-        ),
+        "--reset-usb-on-start", action="store_true",
+        help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
     )
     detect.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
     detect.add_argument(
@@ -91,17 +91,17 @@ def _parser() -> argparse.ArgumentParser:
         "--end-address", type=_number, default=0x77, help="last 7-bit address (default: 0x77)"
     )
     detect.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
-    spidev = commands.add_parser("spidev_test", help="spidev_test-style full-duplex exchange")
+    spidev = commands.add_parser(
+        "spidev_test",
+        help="spidev_test-style full-duplex exchange",
+        description="Bus I/O requires an explicit adapter-wide USB reset.",
+    )
     spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     spidev.add_argument(
-        "--reset-usb-on-start",
-        action="store_true",
-        help=(
-            "reset the whole adapter before bus I/O; may interrupt other "
-            "interfaces and users"
-        ),
+        "--reset-usb-on-start", action="store_true",
+        help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
     )
     spidev.add_argument(
         "--spi-cs-polarity-mask",

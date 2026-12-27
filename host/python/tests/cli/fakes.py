@@ -6,6 +6,7 @@ class FakeAdapter:
         self._i2c = i2c
         self._spi = spi
         self.closed = 0
+        self.selector = "adapter"
 
     def __enter__(self):
         return self

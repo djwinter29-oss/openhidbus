@@ -10,8 +10,8 @@ from tests.spi.fakes import FakeSpiChannel
 
 def command(*extra):
     return [
-        "spidev_test", "-D", "adapter", "--reset-usb-on-start",
-        "--channel", "0", "--cs", "0", "-s", "500000",
+        "spidev_test", "-D", "adapter", "--reset-usb-on-start", "--channel", "0", "--cs", "0",
+        "-s", "500000",
         "-p", r"\x9f\x00", *extra,
     ]
 
@@ -29,13 +29,14 @@ def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags
     adapter = FakeAdapter(spi=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector, **kwargs: seen.append(selector) or adapter
+        cli, "open_adapter",
+        lambda selector, **kwargs: seen.append((selector, kwargs)) or adapter,
     )
     assert cli.main(command(*flags)) == 0
     result = capsys.readouterr()
     assert result.out == "0001\n"
     assert result.err == "clock_hz: 500000\n"
-    assert seen == ["adapter"]
+    assert seen == [("adapter", {"reset_usb_on_start": True})]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
 
@@ -45,8 +46,7 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     adapter = FakeAdapter(spi=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     args = [
-        "spidev_test", "--device", "adapter",
-        "--reset-usb-on-start",
+        "spidev_test", "--device", "adapter", "--reset-usb-on-start",
         "--channel", "0", "--cs", "1", "--speed", "500000",
         "-p", r"A\x00\xff", "--cpha", "--cpol", "--lsb", "--cs-high",
         "--bpw", "8", "--delay", "0", "--word-delay", "0", "--verbose",
