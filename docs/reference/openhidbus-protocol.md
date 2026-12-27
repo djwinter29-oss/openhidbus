@@ -993,8 +993,16 @@ transfer statuses keep their meanings, but `DATA_NACK` and `COUNT_ERROR` do not
 apply. A response with `write_count=0xffff` is invalid.
 
 After ACK, a target may hold SDA low for its first data bit and prevent STOP.
-Releasing the adapter's lines does not complete STOP in that case. Follow the
-[I²C error rules](#i²c-errors) without clocking data or attempting a bus clear.
+If the address NACKs and the adapter reaches the safe state, return
+`ADDRESS_NACK`, even if STOP then fails. If the address ACKs but STOP does not
+complete before the cutoff, return `BUS_TIMEOUT` when the adapter reaches the
+safe state. If STOP fails before the cutoff and the adapter reaches the safe
+state, return `BUS_ERROR`. If the adapter cannot establish the safe state,
+return `INTERNAL`.
+
+Safe state here means the operation cannot resume and the adapter has released
+its SDA and SCL drives; the target may still hold a line low, so the physical
+bus need not be idle. Do not clock data or attempt a bus clear.
 
 A host issues this probe only when the caller explicitly asks for it. It MUST
 NOT reinterpret an empty read as a probe or use a probe as an implicit scan or
@@ -1058,7 +1066,7 @@ Read-only Feature report `0x40 + 2i`:
 | 4 | 2 | `session_id` | Copy of Device Identity's [adapter session ID](#usb-sessions); unchanged by channel reset |
 | 6 | 2 | `max_message_size` | Maximum reassembled message bytes, including the 10-byte header |
 | 8 | 4 | `clock_hz` | Committed bus clock, in Hz |
-| 12 | 4 | `min_hz` | Lowest supported bus clock, in Hz |
+| 12 | 4 | `min_hz` | Lowest supported and selectable bus clock, in Hz; the adapter MUST NOT select a lower rate |
 | 16 | 4 | `max_hz` | Highest supported bus clock, in Hz |
 | 20 | 2 | `max_write` | Maximum write-data count, in bytes; excludes `fill` |
 | 22 | 2 | `max_read` | Maximum returned-byte count |
@@ -1345,6 +1353,10 @@ rate at or below that limit and returns the selected rate on success.
 - Asking for the current `clock_hz` keeps it.
 
 INFO doesn't list the rates in between.
+
+`min_hz` is the lower bound on every rate the adapter may select. A clock
+command may lower the committed rate, but the selected rate MUST remain at
+least `min_hz`.
 
 ### SPI exchange
 

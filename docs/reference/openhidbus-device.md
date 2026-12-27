@@ -77,6 +77,10 @@ The [read-direction probe](openhidbus-protocol.md#read-direction-address-probe)
 has no payload or data clocks, and its write sentinel is not a length. Check
 that STOP actually completed after ACK: the target may hold SDA low even
 after the controller releases it. Do not clock a byte to free the line.
+Report `BUS_ERROR` if STOP fails before the cutoff but the adapter has stopped
+and released its line drives; use `BUS_TIMEOUT` if the cutoff stops the attempt,
+or `INTERNAL` if safe state cannot be established. A safe adapter state does
+not mean the target released the physical bus.
 Neither feature is claimed to exist in reference firmware.
 
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the

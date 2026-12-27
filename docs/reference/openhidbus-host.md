@@ -66,7 +66,10 @@ actual result, and do not claim that no bus activity occurred.
 **Read-direction probes.** Require feature 4 and an explicit request from the
 caller. Do not turn an empty read into a probe, discover devices by probing, or
 replace an unsupported probe with a one-byte read. Both response counts must be
-zero.
+zero. This is not a reliable universal device-detection method: an ACK does not
+identify a peripheral, some devices do not support address-only probes, and a
+target may prevent STOP after ACK. Do not interpret `BUS_ERROR` or
+`BUS_TIMEOUT` as proof that no device is present.
 
 ## Validating Feature reports
 
@@ -226,6 +229,11 @@ or external hardware coordinates selection. INFO does not report SCK, and
 the exchange response comes too late to select the device. Do not send a
 dummy exchange to set CPOL. Notify the select owner of aborts, resets and
 session changes so it can deselect and recheck before resuming.
+
+The host backend or caller must reliably establish the required SCK and
+selection conditions. Do not infer them from INFO, a prior mode request or a
+clock command. If neither the backend nor a coordinated external controller
+can establish them, reject the exchange before sending it.
 
 **Three-wire mode.** Use board documentation to identify the shared pin, not an
 assumed MOSI/MISO connection. Reads release that pin instead of transmitting
