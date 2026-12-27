@@ -37,6 +37,13 @@ has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
 package. SPI has its own INFO decoder and exchange codec. The bus APIs depend
 on small channel interfaces, while HID report and bus codecs remain separate.
 
+The CLI calls the bus APIs and the HIDAPI adapter; it does not implement the
+wire protocol. Within `transport/hidapi`, `backend.py` selects an interface
+and reads normalized Feature reports, `discovery.py` validates Identity and
+INFO snapshots, and `adapter.py` manages the open handle and public adapter.
+The existing `openhidbus.transport.hidapi` import exposes `HidAdapter` and
+`open_adapter`. The lower-level modules are implementation details.
+
 ```text
 host/python/
 ├── pyproject.toml              Package, test and CLI configuration
@@ -45,6 +52,7 @@ host/python/
 │   ├── i2c/
 │   │   ├── capabilities.py
 │   │   ├── channel.py
+│   │   ├── clock.py             I²C clock command codec
 │   │   ├── info.py              I²C INFO codec
 │   │   ├── message.py
 │   │   ├── smbus.py            SMBus API facade
@@ -53,17 +61,26 @@ host/python/
 │   ├── spi/
 │   │   ├── capabilities.py
 │   │   ├── channel.py
+│   │   ├── clock.py             SPI clock command codec
+│   │   ├── config.py            SPI configuration command codec
 │   │   ├── info.py              SPI INFO codec
 │   │   ├── transfer.py          SPI exchange codec
 │   │   ├── spidev.py           spidev-style API facade
 │   │   └── validation.py
 │   ├── protocol/
+│   │   ├── control.py           Shared control-response validation
 │   │   ├── hid.py              HID report normalization, framing and reassembly
 │   │   ├── stream.py           Shared channel-stream message header
 │   │   ├── identity.py         Device Identity codec
 │   │   └── framing.py          Compatibility re-export for older imports
 │   ├── cli/                    CLI parsing and execution
-│   ├── transport/              HIDAPI device selection and discovery
+│   ├── transport/
+│   │   ├── _requests.py        Internal request and response tracking
+│   │   └── hidapi/
+│   │       ├── __init__.py     Public adapter imports
+│   │       ├── adapter.py      Adapter lifetime and read-only interface
+│   │       ├── backend.py      HIDAPI selection and Feature report access
+│   │       └── discovery.py    Identity, INFO and reset-status validation
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
@@ -71,6 +88,7 @@ host/python/
     ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
     ├── protocol/               HID, stream and identity codec tests
     ├── cli/                    CLI tests
+    ├── transport/hidapi/       HIDAPI tests mirroring adapter, backend, discovery
     ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
     └── test_imports.py          Public import tests
 ```
@@ -92,6 +110,18 @@ The `hid` extra installs the `hidapi` binding. CI is configured for Python
 3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
 evidence of a successful run; HID behavior and hardware access remain unverified.
 
+To smoke-test an installed wheel or source distribution separately from the
+source tree, install it into an empty target directory, then run:
+
+```sh
+PYTHONPATH=/path/to/target python3 tests/installed_smoke.py /path/to/target
+```
+
+The check verifies the imported package location, typing marker, codecs, and
+fake-backed I²C and SPI CLI calls. It does not exercise HID or hardware. The
+default pytest suite builds and checks both distributions in temporary targets;
+the test extra includes the build tools needed for that check.
+
 Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
 snapshots from a different session with `SessionMismatchError`, which requires
@@ -102,6 +132,28 @@ in `openhidbus.protocol.hid`, the shared 10-byte channel message header in
 `openhidbus.i2c` and `openhidbus.spi`. `openhidbus.protocol.framing` remains as a
 compatibility re-export for the earlier HID framing import path.
 
+The hardware-independent `I2cClock`, `SpiClock`, and `SpiConfiguration`
+codecs encode control requests and validate their responses. They do not
+perform I/O, establish a session, or verify the required subsequent INFO
+report. The built-in HIDAPI adapter does not yet use them for bus operations.
+The `openhidbus.spi.verify_spidev_settings` helper checks a validated SPI INFO
+snapshot against a caller-supplied trusted board-wide polarity mask and the
+facade's automatic-select, four-wire, zero-delay settings. The caller must
+ensure the snapshot is current; the helper does not read or change the device.
+
+The internal request tracker reserves sequences per channel, reassembles
+interleaved Input reports and validates responses through the command codecs.
+It blocks another request after a successful control command until the caller
+confirms the required INFO check.
+It is not connected to HIDAPI and does not send reports, establish ownership
+or a clean session, enforce I/O deadlines, or perform post-command INFO reads.
+Its caller must provide trusted channel limits and sequence history, perform
+the INFO verification, and enforce those remaining obligations.
+If an INFO verification reports a session mismatch, the tracker invalidates all
+its channels. For that mismatch or an unidentifiable Input report,
+`affected_report_ids` lists known outstanding channels whose completion is
+unknown; the session owner must notify their waiters and stop Output.
+
 ## I²C library
 
 `SMBus` accepts an already-open `I2cChannel`; it owns that channel and closes
@@ -110,8 +162,10 @@ and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
 reads are single combined transfers, and word data uses SMBus little-endian
-order. An explicit `write_quick` is the only address
-probe. Seven-bit addresses outside `0x08..0x77`, unsupported combined
+order. When constructing `I2cMessage` directly, pass nonempty `bytes` of at
+most 1012 bytes and a boolean `reading` flag; channel limits also apply.
+Only explicit `write_quick` and `read_quick` calls issue address
+probes. Seven-bit addresses outside `0x08..0x77`, unsupported combined
 transfers and out-of-limit requests are rejected before submission. No
 operation is split or retried.
 
@@ -154,11 +208,31 @@ is unsupported. Fixed block lengths are limited to
 `0xffff` when unknown), and reliable partial read data. `TransportError` and
 `CompletionUnknownError` are distinct from local validation and device errors.
 A `COUNT_ERROR` is surfaced as `DeviceError` with the received Count byte.
+For `INTERNAL` (`0x15`), `DeviceError` reports that the outcome is unknown
+and a safe state was not established. This is a valid peer response, not a
+lost response; channel implementations must honor the inhibited state and
+the documented recovery rules. The library does not reset automatically.
 `UnsupportedOperationError` is also a built-in `NotImplementedError`, so
 callers may catch either the package-specific type or Python's standard
 not-implemented exception.
 A transport failure invalidates the channel: reopening a handle does not prove
 the prior operation was rolled back or that stale traffic is excluded.
+Once a channel operation is called, an unexpected exception is wrapped as
+`CompletionUnknownError`, preserving the original as its cause. Channel
+implementations must raise `UnsupportedOperationError` only when no bus
+transfer was submitted, and `DeviceError` only for a valid peer response;
+these exceptions remain distinct. Validation performed by the facade before
+the channel call is also distinct.
+An existing `CompletionUnknownError` is re-raised. If the call is interrupted
+or cancelled, the original interruption is re-raised, but completion may be
+unknown and the facade blocks further channel use. Neither case retries the
+operation.
+If cleanup or channel invalidation also fails, the original exception remains
+primary, and its `cleanup_errors` tuple contains the additional exceptions.
+The library logs the failure type without logging payloads. A failure during
+invalidation means other users of that channel may not have been stopped;
+discard the channel and prevent its reuse. A cleanup failure without an
+earlier exception is raised directly.
 
 ## SPI library
 
@@ -267,23 +341,9 @@ ready, multi-lane, repeated transfers and nonzero delays are unsupported.
 Requests exceeding advertised limits fail rather than being split, and failed
 operations are not retried.
 
-The original explicit-option I²C commands remain available, as does SPI:
-
-```sh
-ohbp i2c read --channel 0 --address 0x50 --length 2
-ohbp i2c write --channel 0 --address 0x50 --data 10ab
-ohbp i2c write-read --channel 0 --address 0x50 --data 10 --length 2
-ohbp spi transfer --channel 0 --cs 0 --mode 0 \
-  --max-speed 1000000 --tx 9f00
-```
-
-The original I²C commands and SPI transfer print lowercase hexadecimal bytes
-without prefixes to stdout; SPI also prints the committed `clock_hz` to
-stderr. `--lsb-first` and `--cs-high` select the corresponding advertised
-settings. Parser errors exit 2; device, transport, capability, validation,
-and declined-confirmation errors exit 1. Discovery reads HID identity and
-channel INFO only; there is no peripheral scan, automatic reset, or implicit
-retry.
+Parser errors exit 2; device, transport, capability, validation, and
+declined-confirmation errors exit 1. Discovery reads HID identity and channel
+INFO only; there is no peripheral scan, automatic reset, or implicit retry.
 
 ## HIDAPI backend status
 
@@ -293,9 +353,12 @@ Device Identity and channel INFO. If multiple matches exist, select one with
 The portable API does not let this implementation prove exclusive ownership
 of the entire interface, exclude earlier requests and responses, validate the
 complete raw report descriptor consistently, or bound every synchronous HID
-call. Matching identity and INFO reports do not establish a clean session.
-Therefore every channel request fails with `UnsupportedOperationError` before
-an Output report is sent. See the [OHBP USB session rules](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#usb-sessions)
+call. Discovery can therefore block in HIDAPI and does not yet meet the v1
+finite discovery deadline. Invalid channel INFO is skipped with a warning;
+an INFO read failure instead fails discovery with a transport error. Matching
+identity and INFO reports do not establish a clean session. Therefore every
+channel request fails with `UnsupportedOperationError` before an Output report
+is sent. See the [OHBP USB session rules](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#usb-sessions)
 and [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md).
 
 ## Channel implementation obligations

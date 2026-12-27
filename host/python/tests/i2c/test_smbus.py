@@ -1,3 +1,6 @@
+import asyncio
+from concurrent.futures import CancelledError
+
 import pytest
 
 from openhidbus import (
@@ -7,6 +10,7 @@ from openhidbus import (
     I2cTransferResult,
     SMBusBlockLengthError,
     SMBus,
+    TransportError,
     UnsupportedOperationError,
     i2c_msg,
 )
@@ -164,6 +168,167 @@ def test_uncertain_or_invalid_response_is_not_retried_and_invalidates_handle(res
     assert channel.invalidated == 1
 
 
+@pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
+def test_plain_transport_error_after_i2c_call_means_unknown_completion(operation):
+    channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
+    failure = TransportError("invalid response")
+    if operation == "transfer":
+        channel.response = failure
+    elif operation == "counted":
+        channel.counted_response = failure
+    else:
+        channel.read_probe_response = failure
+
+    def perform(bus):
+        if operation == "transfer":
+            return bus.read_byte(0x50)
+        if operation == "counted":
+            return bus.read_block_data(0x50, 0x10)
+        return bus.read_quick(0x50)
+
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError) as caught:
+            perform(bus)
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            perform(bus)
+    assert caught.value.__cause__ is failure
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
+@pytest.mark.parametrize("failure_type", [RuntimeError, ValueError])
+def test_unexpected_i2c_failure_invalidates_and_preserves_cause(operation, failure_type):
+    channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
+    failure = failure_type("unexpected channel failure")
+    if operation == "transfer":
+        channel.response = failure
+    elif operation == "counted":
+        channel.counted_response = failure
+    else:
+        channel.read_probe_response = failure
+
+    def perform(bus):
+        if operation == "transfer":
+            return bus.read_byte(0x50)
+        if operation == "counted":
+            return bus.read_block_data(0x50, 0x10)
+        return bus.read_quick(0x50)
+
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError) as caught:
+            perform(bus)
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            perform(bus)
+    assert caught.value.__cause__ is failure
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("failure", [
+    DeviceError(0x10, 0),
+    UnsupportedOperationError("not supported"),
+])
+def test_known_i2c_failure_keeps_type_and_does_not_invalidate(failure):
+    channel = FakeI2cChannel()
+    channel.response = failure
+    with SMBus(channel) as bus:
+        with pytest.raises(type(failure)) as caught:
+            bus.read_byte(0x50)
+    assert caught.value is failure
+    assert channel.invalidated == 0
+
+
+def test_i2c_internal_status_preserves_progress_and_reports_unknown_outcome():
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    channel.counted_response = I2cTransferResult(0x15, 1, b"\x00")
+    with SMBus(channel) as bus:
+        with pytest.raises(DeviceError, match="outcome unknown") as caught:
+            bus.read_block_data(0x50, 0x10)
+    assert (caught.value.status, caught.value.write_count, caught.value.read_data) == (
+        0x15, 1, b"\x00"
+    )
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
+@pytest.mark.parametrize(
+    "interruption_type", [KeyboardInterrupt, asyncio.CancelledError, CancelledError]
+)
+def test_interrupted_i2c_call_invalidates_and_blocks_reuse(
+    monkeypatch, operation, interruption_type
+):
+    channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
+    failure = interruption_type()
+    calls = []
+
+    def interrupt(*args):
+        calls.append(args)
+        raise failure
+
+    method = {"transfer": "transfer", "counted": "transfer_counted", "probe": "probe_read"}[operation]
+    monkeypatch.setattr(channel, method, interrupt)
+
+    def perform(bus):
+        if operation == "transfer":
+            return bus.read_byte(0x50)
+        if operation == "counted":
+            return bus.read_block_data(0x50, 0x10)
+        return bus.read_quick(0x50)
+
+    with SMBus(channel) as bus:
+        with pytest.raises(interruption_type) as caught:
+            perform(bus)
+        assert channel.invalidated == 1
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            perform(bus)
+    assert caught.value is failure
+    assert channel.invalidated == 1
+    assert len(calls) == 1
+
+
+def test_interrupted_i2c_call_preserves_invalidation_failure(monkeypatch, caplog):
+    channel = FakeI2cChannel()
+    interruption = KeyboardInterrupt()
+    invalidation_error = OSError("invalidation failed")
+
+    def interrupt(*args):
+        raise interruption
+
+    def fail_invalidate():
+        raise invalidation_error
+
+    monkeypatch.setattr(channel, "transfer", interrupt)
+    monkeypatch.setattr(channel, "invalidate", fail_invalidate)
+    with SMBus(channel) as bus:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            bus.read_byte(0x50)
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            bus.read_byte(0x50)
+    assert caught.value is interruption
+    assert caught.value.cleanup_errors == (invalidation_error,)
+    assert "completion is unknown" in caplog.text
+
+
+@pytest.mark.parametrize("failure", [TransportError("invalid response"), RuntimeError("unexpected")])
+def test_wrapped_channel_error_retains_prior_cleanup_failures(monkeypatch, failure):
+    channel = FakeI2cChannel()
+    prior = OSError("earlier cleanup failed")
+    failure.cleanup_errors = (prior,)
+    channel.response = failure
+    invalidation_error = OSError("invalidation failed")
+
+    def fail_invalidate():
+        raise invalidation_error
+
+    monkeypatch.setattr(channel, "invalidate", fail_invalidate)
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError) as caught:
+            bus.read_byte(0x50)
+    assert caught.value.__cause__ is failure
+    assert caught.value.cleanup_errors == (prior, invalidation_error)
+
+
 def test_close_is_idempotent_even_after_error():
     channel = FakeI2cChannel()
     bus = SMBus(channel)
@@ -176,6 +341,103 @@ def test_close_is_idempotent_even_after_error():
         bus.read_byte(0x50)
 
 
+def test_cleanup_failure_preserves_unknown_completion_and_original_cause(monkeypatch):
+    channel = FakeI2cChannel()
+    failure = OSError("read failed")
+    cleanup = OSError("close failed")
+    channel.response = failure
+
+    def fail_close():
+        raise cleanup
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    with pytest.raises(CompletionUnknownError) as caught:
+        with SMBus(channel) as bus:
+            bus.read_byte(0x50)
+    assert caught.value.__cause__ is failure
+    assert caught.value.cleanup_errors == (cleanup,)
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("special", [False, True])
+@pytest.mark.parametrize("kind", ["oserror", "unknown", "invalid"])
+def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
+    monkeypatch, caplog, special, kind
+):
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    failure = {
+        "oserror": OSError("lost"),
+        "unknown": CompletionUnknownError("timeout"),
+        "invalid": b"",
+    }[kind]
+    if special:
+        channel.counted_response = failure
+    else:
+        channel.response = failure
+
+    def operation(bus):
+        if special:
+            return bus.read_block_data(0x50, 0x10)
+        return bus.read_byte(0x50)
+
+    invalidate_error = OSError("sensitive failure detail")
+
+    def fail_invalidate():
+        raise invalidate_error
+
+    monkeypatch.setattr(channel, "invalidate", fail_invalidate)
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError) as caught:
+            operation(bus)
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            operation(bus)
+    assert caught.value.cleanup_errors == (invalidate_error,)
+    if isinstance(failure, CompletionUnknownError):
+        assert caught.value is failure
+    elif isinstance(failure, OSError):
+        assert caught.value.__cause__ is failure
+    assert "Channel invalidation failed" in caplog.text
+    assert "sensitive failure detail" not in caplog.text
+    assert len(channel.calls) == 1
+
+
+def test_close_failure_without_primary_error_is_raised(monkeypatch):
+    channel = FakeI2cChannel()
+    failure = OSError("close failed")
+
+    def fail_close():
+        raise failure
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    with pytest.raises(OSError) as caught:
+        with SMBus(channel):
+            pass
+    assert caught.value is failure
+
+
+def test_invalidation_and_close_failures_are_both_preserved(monkeypatch):
+    channel = FakeI2cChannel()
+    failure = CompletionUnknownError("timeout")
+    channel.response = failure
+    invalidation_error = OSError("invalidation failed")
+    close_error = OSError("close failed")
+
+    def fail_invalidate():
+        raise invalidation_error
+
+    def fail_close():
+        raise close_error
+
+    monkeypatch.setattr(channel, "invalidate", fail_invalidate)
+    monkeypatch.setattr(channel, "close", fail_close)
+    with pytest.raises(CompletionUnknownError) as caught:
+        with SMBus(channel) as bus:
+            bus.read_byte(0x50)
+    assert caught.value is failure
+    assert caught.value.cleanup_errors == (invalidation_error, close_error)
+    assert len(channel.calls) == 1
+
+
 def test_i2c_rdwr_preserves_combined_transaction_and_populates_read():
     channel = FakeI2cChannel()
     write = I2cMessage.write(0x50, [0x10])
@@ -184,6 +446,42 @@ def test_i2c_rdwr_preserves_combined_transaction_and_populates_read():
         bus.i2c_rdwr(write, read)
     assert channel.calls == [(0x50, b"\x10", 2)]
     assert list(read) == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "data,reading",
+    [
+        (b"\x10", "false"),
+        (b"\x10", 0),
+        ([0x10], False),
+        (bytearray(b"\x10"), False),
+        (b"", False),
+        (b"\x00" * 1013, True),
+    ],
+)
+def test_direct_i2c_message_rejects_invalid_input_before_io(data, reading):
+    channel = FakeI2cChannel()
+    with SMBus(channel) as bus:
+        with pytest.raises(ValueError):
+            message = I2cMessage(0x50, data, reading=reading)
+            bus.i2c_rdwr(message)
+    assert channel.calls == []
+
+
+def test_direct_i2c_message_validates_length_at_construction():
+    assert len(bytes(I2cMessage(0x50, b"\x00" * 1012, reading=True))) == 1012
+    with pytest.raises(ValueError):
+        I2cMessage(0x50, b"\x00" * 1013, reading=True)
+
+
+def test_direct_i2c_message_supports_valid_read_and_write():
+    channel = FakeI2cChannel()
+    with SMBus(channel) as bus:
+        bus.i2c_rdwr(I2cMessage(0x50, b"\x10", reading=False))
+        read = I2cMessage(0x50, b"\x00\x00", reading=True)
+        bus.i2c_rdwr(read)
+    assert channel.calls == [(0x50, b"\x10", 0), (0x50, b"", 2)]
+    assert bytes(read) == b"\x00\x01"
 
 
 def test_i2c_rdwr_rejects_unrepresentable_sequences_without_io():

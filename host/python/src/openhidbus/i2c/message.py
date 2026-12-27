@@ -6,12 +6,19 @@ from .validation import _address, _byte, _length
 
 
 class I2cMessage:
-    """A read or write phase for :meth:`SMBus.i2c_rdwr`."""
+    """A read or write phase for :meth:`SMBus.i2c_rdwr`.
+
+    Direct construction requires nonempty bytes of at most 1012 bytes and a
+    boolean direction. Channel-specific limits are checked before submission.
+    """
 
     def __init__(self, address: int, data: bytes, *, reading: bool):
         self._address = _address(address)
-        if not data:
-            raise ValueError("message must not be empty")
+        if not isinstance(data, bytes):
+            raise ValueError("message data must be bytes")
+        if not isinstance(reading, bool):
+            raise ValueError("reading must be a boolean")
+        _length(len(data), 1012)
         self._data = data
         self._reading = reading
 

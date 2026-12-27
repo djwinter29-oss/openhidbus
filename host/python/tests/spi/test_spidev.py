@@ -1,8 +1,11 @@
+import asyncio
+from concurrent.futures import CancelledError
+
 import pytest
 
 from openhidbus import (
     CompletionUnknownError, DeviceError, SpiCapabilities, SpiDev,
-    SpiExchangeResult, UnsupportedOperationError,
+    SpiExchangeResult, TransportError, UnsupportedOperationError,
 )
 from tests.spi.fakes import FakeSpiChannel
 
@@ -93,6 +96,74 @@ def test_invalid_or_uncertain_completion_invalidates_without_retry(response):
     assert channel.invalidated == 1 and channel.closed == 1
 
 
+def test_plain_transport_error_after_spi_call_means_unknown_completion():
+    channel = FakeSpiChannel()
+    failure = TransportError("invalid response")
+    channel.response = failure
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(CompletionUnknownError) as caught:
+            spi.xfer([1])
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            spi.xfer([1])
+    assert caught.value.__cause__ is failure
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("failure_type", [RuntimeError, ValueError])
+def test_unexpected_spi_failure_invalidates_and_preserves_cause(failure_type):
+    channel = FakeSpiChannel()
+    failure = failure_type("unexpected channel failure")
+    channel.response = failure
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(CompletionUnknownError) as caught:
+            spi.xfer([1])
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            spi.xfer([1])
+    assert caught.value.__cause__ is failure
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+def test_known_spi_unsupported_operation_keeps_type_and_does_not_invalidate():
+    channel = FakeSpiChannel()
+    failure = UnsupportedOperationError("not supported")
+    channel.response = failure
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(UnsupportedOperationError) as caught:
+            spi.xfer([1])
+    assert caught.value is failure
+    assert channel.invalidated == 0
+
+
+@pytest.mark.parametrize(
+    "interruption_type", [KeyboardInterrupt, asyncio.CancelledError, CancelledError]
+)
+def test_interrupted_spi_call_invalidates_and_blocks_reuse(monkeypatch, interruption_type):
+    channel = FakeSpiChannel()
+    failure = interruption_type()
+    calls = []
+
+    def interrupt(*args):
+        calls.append(args)
+        raise failure
+
+    monkeypatch.setattr(channel, "exchange", interrupt)
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(interruption_type) as caught:
+            spi.xfer([1])
+        assert channel.invalidated == 1
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            spi.xfer([1])
+    assert caught.value is failure
+    assert channel.invalidated == 1
+    assert len(calls) == 1
+
+
 def test_peer_error_preserves_status_and_progress():
     channel = FakeSpiChannel()
     channel.response = DeviceError(0x14, 1, b"\xff")
@@ -101,7 +172,71 @@ def test_peer_error_preserves_status_and_progress():
         with pytest.raises(DeviceError) as exc:
             spi.xfer([1, 2])
     assert (exc.value.status, exc.value.write_count, exc.value.read_data) == (0x14, 1, b"\xff")
+    assert "outcome unknown" not in str(exc.value)
+    assert channel.invalidated == 0
     assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("failure", [
+    CompletionUnknownError("timeout"),
+    DeviceError(0x14, 1, b"\xff"),
+])
+def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
+    channel = FakeSpiChannel()
+    channel.response = failure
+    cleanup = OSError("close failed")
+
+    def fail_close():
+        raise cleanup
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    with pytest.raises(type(failure)) as caught:
+        with SpiDev(channel, 0) as spi:
+            spi.max_speed_hz = 500_000
+            spi.xfer([1])
+    assert caught.value is failure
+    assert caught.value.cleanup_errors == (cleanup,)
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError("lost"), RuntimeError("unexpected"), CompletionUnknownError("timeout"), b""]
+)
+def test_invalidation_failure_preserves_spi_error_and_blocks_reuse(monkeypatch, failure):
+    channel = FakeSpiChannel()
+    channel.response = failure
+    invalidate_error = OSError("invalidation failed")
+
+    def fail_invalidate():
+        raise invalidate_error
+
+    monkeypatch.setattr(channel, "invalidate", fail_invalidate)
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(CompletionUnknownError) as caught:
+            spi.xfer([1])
+        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
+            spi.xfer([1])
+    assert caught.value.cleanup_errors == (invalidate_error,)
+    if isinstance(failure, CompletionUnknownError):
+        assert caught.value is failure
+    elif isinstance(failure, (OSError, RuntimeError)):
+        assert caught.value.__cause__ is failure
+    assert len(channel.calls) == 1
+
+
+def test_close_failure_without_primary_error_is_raised(monkeypatch):
+    channel = FakeSpiChannel()
+    failure = OSError("close failed")
+
+    def fail_close():
+        raise failure
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    with pytest.raises(OSError) as caught:
+        with SpiDev(channel, 0):
+            pass
+    assert caught.value is failure
 
 
 def test_capability_validation_and_invalid_chip_select():

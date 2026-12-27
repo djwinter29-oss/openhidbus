@@ -2,7 +2,7 @@ import io
 
 import pytest
 
-from openhidbus import CompletionUnknownError
+from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
@@ -24,6 +24,7 @@ def command(tool, *args):
     ("i2ctransfer", ["r2@0x50"], (0x50, b"", 2), "0x00 0x01\n"),
     ("i2ctransfer", ["w2@0x50", "0x10", "0xab"], (0x50, b"\x10\xab", 0), ""),
     ("i2ctransfer", ["w1@0x50", "0x10", "r2"], (0x50, b"\x10", 2), "0x00 0x01\n"),
+    ("i2ctransfer", ["w2@0x50", "0x10", "0xab", "r2"], (0x50, b"\x10\xab", 2), "0x00 0x01\n"),
     ("i2ctransfer", ["w1@0x50", "0x10", "r2@0x50"], (0x50, b"\x10", 2), "0x00 0x01\n"),
 ])
 def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, arguments, call, output):
@@ -124,6 +125,44 @@ def test_i2ctransfer_uncertain_completion_does_not_retry(monkeypatch, capsys):
     assert "completion unknown" in capsys.readouterr().err
     assert channel.calls == [(0x50, b"\x10", 2)]
     assert channel.invalidated == 1 and channel.closed == 1
+
+
+def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    channel.response = TransportError("invalid response")
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(i2c=channel))
+    assert cli.main(command("i2cget", "0x50")) == 1
+    assert "completion unknown" in capsys.readouterr().err
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 1
+
+
+def test_i2c_internal_status_reports_unknown_outcome(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    channel.response = DeviceError(0x15, 1, b"")
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(i2c=channel))
+    assert cli.main(command("i2cget", "0x50", "0x10")) == 1
+    error = capsys.readouterr().err
+    assert "device error" in error and "0x15" in error and "outcome unknown" in error
+    assert "write count 1" in error and "read count 0" in error
+    assert len(channel.calls) == 1
+
+
+def test_i2c_reports_unknown_completion_and_cleanup_failure(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    channel.response = CompletionUnknownError("timeout")
+    adapter = FakeAdapter(i2c=channel)
+
+    def fail_close():
+        raise OSError("close failed")
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    assert cli.main(command("i2ctransfer", "w1@0x50", "0x10", "r2")) == 1
+    error = capsys.readouterr().err
+    assert "completion unknown" in error
+    assert "cleanup failed (OSError)" in error
+    assert len(channel.calls) == 1
 
 
 @pytest.mark.parametrize(("tool", "option", "arguments"), [

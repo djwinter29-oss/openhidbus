@@ -1,8 +1,15 @@
 """spidev-style API operations over a prepared SPI channel."""
 
 from collections.abc import Sequence
+from concurrent.futures import CancelledError
 
-from ..errors import CompletionUnknownError, TransportError, UnsupportedOperationError
+from ..errors import (
+    CompletionUnknownError,
+    DeviceError,
+    UnsupportedOperationError,
+    _cleanup_preserving_error,
+    _invalidate_interrupted_channel,
+)
 from .channel import SpiChannel, SpiExchangeResult
 from .validation import _data, _speed
 
@@ -41,8 +48,10 @@ class SpiDev:
             raise ValueError("SPI device is closed")
         return self
 
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        self.close()
+    def __exit__(
+        self, exc_type: object, exc: BaseException | None, traceback: object
+    ) -> None:
+        _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
         if not self._closed:
@@ -194,14 +203,26 @@ class SpiDev:
                 self._chip_select, self._mode, self._lsbfirst, self._cshigh,
                 speed, write, read_length,
             )
-        except TransportError:
+        except CompletionUnknownError as exc:
             self._failed = True
-            channel.invalidate()
+            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise
-        except OSError as exc:
+        except (DeviceError, UnsupportedOperationError):
+            raise
+        except CancelledError as exc:
             self._failed = True
-            channel.invalidate()
-            raise CompletionUnknownError("channel I/O failed; completion is unknown") from exc
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
+        except Exception as exc:
+            self._failed = True
+            error = CompletionUnknownError("channel I/O failed; completion is unknown")
+            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
+            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            raise error from exc
+        except BaseException as exc:
+            self._failed = True
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
         if (
             not isinstance(result, SpiExchangeResult)
             or not isinstance(result.data, bytes)
@@ -212,8 +233,9 @@ class SpiDev:
             or (speed >= caps.max_hz and result.clock_hz != caps.max_hz)
         ):
             self._failed = True
-            channel.invalidate()
-            raise CompletionUnknownError("invalid SPI response; channel cannot be reused")
+            error = CompletionUnknownError("invalid SPI response; channel cannot be reused")
+            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            raise error
         self._committed_speed_hz = result.clock_hz
         return result.data
 

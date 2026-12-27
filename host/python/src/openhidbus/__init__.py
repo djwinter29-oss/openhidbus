@@ -12,6 +12,7 @@ from .errors import (
 from .i2c import (
     I2cCapabilities,
     I2cChannel,
+    I2cClock,
     I2cInfo,
     I2cMessage,
     I2cTransferResult,
@@ -22,12 +23,15 @@ from .protocol.identity import DeviceIdentity
 from .spi import (
     SpiCapabilities,
     SpiChannel,
+    SpiClock,
+    SpiConfiguration,
     SpiDev,
     SpiExchange,
     SpiExchangeResult,
     SpiInfo,
     SpiTransferResult,
 )
+from .transport.simulator import SimulatorAdapter, open_simulator
 
 __all__ = [
     "CompletionUnknownError",
@@ -35,6 +39,7 @@ __all__ = [
     "DeviceIdentity",
     "I2cCapabilities",
     "I2cChannel",
+    "I2cClock",
     "I2cMessage",
     "I2cInfo",
     "I2cTransferResult",
@@ -42,8 +47,11 @@ __all__ = [
     "SMBus",
     "SMBusBlockLengthError",
     "SessionMismatchError",
+    "SimulatorAdapter",
     "SpiCapabilities",
     "SpiChannel",
+    "SpiClock",
+    "SpiConfiguration",
     "SpiDev",
     "SpiExchange",
     "SpiExchangeResult",
@@ -52,4 +60,5 @@ __all__ = [
     "TransportError",
     "UnsupportedOperationError",
     "i2c_msg",
+    "open_simulator",
 ]

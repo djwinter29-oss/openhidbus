@@ -11,7 +11,9 @@ class I2cChannel(Protocol):
 
     Implementations must serialize shared-channel operations, validate and
     correlate responses, invalidate unsafe sessions and never retry uncertain
-    operations.
+    operations. Raise DeviceError only for a valid peer response and
+    UnsupportedOperationError only if no bus transfer was submitted. Honor
+    peer-reported inhibited states before allowing subsequent operations.
     """
 
     @property

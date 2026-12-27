@@ -25,6 +25,16 @@ class SpiChannel(Protocol):
     confirm INFO, session and readiness. Empty write means a read-only exchange
     with fill byte zero; zero read length means write-only. With both directions,
     it must use full duplex. It must not split or retry an exchange.
+    Before each exchange, confirm automatic select is enabled, four-wire mode
+    is active, and both requested delays are zero; an unsupported word-delay
+    field is reported as 0xff in INFO. Verify the complete polarity mask against
+    trusted board wiring, not just the selected line. If these conditions cannot
+    be established, refuse the exchange before bus activity. The
+    :func:`verify_spidev_settings` helper checks one validated INFO snapshot.
+
+    Raise DeviceError only for a valid peer response and UnsupportedOperationError
+    only if no bus exchange was submitted. Honor peer-reported inhibited
+    states before allowing subsequent operations.
     """
 
     @property

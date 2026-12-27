@@ -1,0 +1,1 @@
+"""HIDAPI adapter tests."""

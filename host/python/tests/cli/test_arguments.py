@@ -4,13 +4,10 @@ from openhidbus.cli.app import main
 from openhidbus.cli.arguments import _parser
 
 
-@pytest.mark.parametrize("data", ["a", "xx", ""])
-def test_cli_rejects_bad_hex_before_open(data):
+@pytest.mark.parametrize("family", ["i2c", "spi"])
+def test_cli_rejects_removed_legacy_commands(family):
     with pytest.raises(SystemExit) as exc:
-        main([
-            "i2c", "write", "--device", "adapter",
-            "--channel", "0", "--address", "0x50", "--data", data,
-        ])
+        main([family, "--help"])
     assert exc.value.code == 2
 
 

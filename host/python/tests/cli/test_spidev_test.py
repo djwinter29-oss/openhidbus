@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 
-from openhidbus import CompletionUnknownError, DeviceError
+from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from tests.cli.fakes import FakeAdapter
 from tests.spi.fakes import FakeSpiChannel
@@ -117,6 +117,35 @@ def test_unsupported_capability_closes_without_exchange(monkeypatch, capsys):
     assert not channel.calls and channel.closed == 1
 
 
+def test_invalid_select_closes_channel(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    args = command()
+    args[args.index("--cs") + 1] = "3"
+    assert cli.main(args) == 1
+    assert "chip select" in capsys.readouterr().err
+    assert not channel.calls and channel.closed == 1
+
+
+def test_invalid_select_and_close_failure_are_both_reported(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    adapter = FakeAdapter(spi=channel)
+
+    def fail_close():
+        raise OSError("close failed")
+
+    monkeypatch.setattr(channel, "close", fail_close)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    args = command()
+    args[args.index("--cs") + 1] = "3"
+    assert cli.main(args) == 1
+    error = capsys.readouterr().err
+    assert "chip select" in error
+    assert "cleanup failed (OSError)" in error
+    assert not channel.calls
+
+
 def test_oversized_payload_is_not_split(monkeypatch, capsys):
     channel = FakeSpiChannel()
     adapter = FakeAdapter(spi=channel)
@@ -142,3 +171,24 @@ def test_failures_are_reported_without_retry(monkeypatch, capsys, response):
     assert ("completion unknown" if isinstance(response, CompletionUnknownError) else "device error") in result.err
     assert result.out == ""
     assert len(channel.calls) == 1 and channel.closed == 1
+
+
+def test_spi_transport_failure_reports_unknown_completion(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    channel.response = TransportError("invalid response")
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(spi=channel))
+    assert cli.main(command()) == 1
+    assert "completion unknown" in capsys.readouterr().err
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 1
+
+
+def test_spi_internal_status_reports_unknown_outcome(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    channel.response = DeviceError(0x15, 1, b"\xff")
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(spi=channel))
+    assert cli.main(command()) == 1
+    error = capsys.readouterr().err
+    assert "device error" in error and "0x15" in error and "outcome unknown" in error
+    assert "write count 1" in error and "read count 1" in error
+    assert len(channel.calls) == 1

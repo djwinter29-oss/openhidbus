@@ -1,13 +1,15 @@
 """SMBus-style operations over a prepared I²C channel."""
 
-from typing import Sequence
+from concurrent.futures import CancelledError
+from typing import NoReturn, Sequence
 
 from ..errors import (
     CompletionUnknownError,
     DeviceError,
     SMBusBlockLengthError,
-    TransportError,
     UnsupportedOperationError,
+    _cleanup_preserving_error,
+    _invalidate_interrupted_channel,
 )
 from .channel import I2cChannel
 from .message import I2cMessage
@@ -44,8 +46,10 @@ class SMBus:
             raise ValueError("bus is closed")
         return self
 
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        self.close()
+    def __exit__(
+        self, exc_type: object, exc: BaseException | None, traceback: object
+    ) -> None:
+        _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
         if not self._closed:
@@ -99,18 +103,30 @@ class SMBus:
             raise UnsupportedOperationError("combined write-read is not supported")
         try:
             result = channel.transfer(address, write, read_length)
-        except TransportError:
+        except CompletionUnknownError as exc:
             self._failed = True
-            channel.invalidate()
+            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise
-        except OSError as exc:
+        except (DeviceError, UnsupportedOperationError):
+            raise
+        except CancelledError as exc:
             self._failed = True
-            channel.invalidate()
-            raise CompletionUnknownError("channel I/O failed; completion is unknown") from exc
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
+        except Exception as exc:
+            self._failed = True
+            error = CompletionUnknownError("channel I/O failed; completion is unknown")
+            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
+            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            raise error from exc
+        except BaseException as exc:
+            self._failed = True
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
         if not isinstance(result, bytes) or len(result) != read_length:
-            self._failed = True
-            channel.invalidate()
-            raise CompletionUnknownError("invalid transfer response; channel cannot be reused")
+            self._invalidate_after_invalid_response(
+                channel, "invalid transfer response; channel cannot be reused"
+            )
         return result
 
     def _special_transfer(self, method_name: str, *args: object) -> I2cTransferResult:
@@ -122,16 +138,26 @@ class SMBus:
             )
         try:
             result = method(*args)
-        except TransportError:
+        except CompletionUnknownError as exc:
             self._failed = True
-            channel.invalidate()
+            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise
-        except OSError as exc:
+        except (DeviceError, UnsupportedOperationError):
+            raise
+        except CancelledError as exc:
             self._failed = True
-            channel.invalidate()
-            raise CompletionUnknownError(
-                "channel I/O failed; completion is unknown"
-            ) from exc
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
+        except Exception as exc:
+            self._failed = True
+            error = CompletionUnknownError("channel I/O failed; completion is unknown")
+            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
+            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            raise error from exc
+        except BaseException as exc:
+            self._failed = True
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
         if (
             not isinstance(result, I2cTransferResult)
             or not isinstance(result.status, int)
@@ -142,13 +168,16 @@ class SMBus:
             or not 0 <= result.write_count <= 0xFFFF
             or not isinstance(result.read_data, bytes)
         ):
-            self._invalidate_after_invalid_response(channel)
-            raise CompletionUnknownError("invalid I2C transfer result")
+            self._invalidate_after_invalid_response(channel, "invalid I2C transfer result")
         return result
 
-    def _invalidate_after_invalid_response(self, channel: I2cChannel) -> None:
+    def _invalidate_after_invalid_response(
+        self, channel: I2cChannel, message: str
+    ) -> NoReturn:
         self._failed = True
-        channel.invalidate()
+        error = CompletionUnknownError(message)
+        _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+        raise error
 
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         _force(force)
@@ -167,8 +196,9 @@ class SMBus:
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
-            self._invalidate_after_invalid_response(channel)
-            raise CompletionUnknownError("invalid read-direction probe response")
+            self._invalidate_after_invalid_response(
+                channel, "invalid read-direction probe response"
+            )
 
     def process_call(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> int:
         """SMBus process calls are not implemented."""
@@ -200,8 +230,9 @@ class SMBus:
             min(256, capabilities.max_read),
         )
         if len(result.read_data) > min(256, capabilities.max_read):
-            self._invalidate_after_invalid_response(channel)
-            raise CompletionUnknownError("count-prefixed response exceeds channel limits")
+            self._invalidate_after_invalid_response(
+                channel, "count-prefixed response exceeds channel limits"
+            )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if (
@@ -209,8 +240,9 @@ class SMBus:
             or len(result.read_data) < 2
             or result.read_data[0] != len(result.read_data) - 1
         ):
-            self._invalidate_after_invalid_response(channel)
-            raise CompletionUnknownError("invalid count-prefixed read response")
+            self._invalidate_after_invalid_response(
+                channel, "invalid count-prefixed read response"
+            )
         count = result.read_data[0]
         data = result.read_data[1:]
         if count > 32:

@@ -11,16 +11,6 @@ def _number(value: str) -> int:
         raise argparse.ArgumentTypeError("expected an integer, e.g. 0x50") from exc
 
 
-def _hex_bytes(value: str) -> bytes:
-    try:
-        data = bytes.fromhex(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected hexadecimal bytes") from exc
-    if not data:
-        raise argparse.ArgumentTypeError("data must not be empty")
-    return data
-
-
 def _spi_payload(value: str) -> bytes:
     source = os.fsencode(value)
     result = bytearray()
@@ -45,8 +35,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="family", required=True)
     for name in ("i2cget", "i2cset", "i2ctransfer"):
         tool = commands.add_parser(name, help=f"{name}-style I2C operation")
-        tool.add_argument(
+        selection = tool.add_mutually_exclusive_group()
+        selection.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        )
+        selection.add_argument(
+            "--simulator", type=_number, metavar="PORT", help="connect to a local simulator"
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -61,22 +55,13 @@ def _parser() -> argparse.ArgumentParser:
                 tool.add_argument("values", nargs="*", metavar="VALUE|MODE")
         else:
             tool.add_argument("descriptors", nargs="+", metavar="DESC|DATA")
-    i2c = commands.add_parser("i2c")
-    operations = i2c.add_subparsers(dest="operation", required=True)
-    for operation in ("read", "write", "write-read"):
-        command = operations.add_parser(operation)
-        command.add_argument(
-            "--device", help="HID path selector; omit only when one OHBP adapter is present"
-        )
-        command.add_argument("--channel", type=_number, required=True, help="I2C channel number")
-        command.add_argument("--address", type=_number, required=True, help="7-bit target address")
-        if operation != "write":
-            command.add_argument("--length", type=_number, required=True)
-        if operation != "read":
-            command.add_argument("--data", type=_hex_bytes, required=True, help="hexadecimal bytes")
     spidev = commands.add_parser("spidev_test", help="spidev_test-style full-duplex exchange")
-    spidev.add_argument(
+    selection = spidev.add_mutually_exclusive_group()
+    selection.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
+    selection.add_argument(
+        "--simulator", type=_number, metavar="PORT", help="connect to a local simulator"
     )
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")
@@ -91,17 +76,4 @@ def _parser() -> argparse.ArgumentParser:
     spidev.add_argument("-d", "--delay", type=_number, default=0, help="delay in microseconds (only 0 supported)")
     spidev.add_argument("-w", "--word-delay", type=_number, default=0, help="word delay in microseconds (only 0 supported)")
     spidev.add_argument("-v", "--verbose", action="store_true", help="show transmitted and received bytes")
-    spi = commands.add_parser("spi")
-    spi_operations = spi.add_subparsers(dest="operation", required=True)
-    transfer = spi_operations.add_parser("transfer", help="full-duplex SPI exchange")
-    transfer.add_argument(
-        "--device", help="HID path selector; omit only when one OHBP adapter is present"
-    )
-    transfer.add_argument("--channel", type=_number, required=True, help="SPI channel number")
-    transfer.add_argument("--cs", type=_number, required=True, help="chip-select number")
-    transfer.add_argument("--mode", type=_number, required=True, help="SPI mode 0 to 3")
-    transfer.add_argument("--max-speed", type=_number, required=True, help="clock ceiling in Hz")
-    transfer.add_argument("--tx", type=_hex_bytes, required=True, help="hexadecimal bytes to exchange")
-    transfer.add_argument("--lsb-first", action="store_true", help="transmit least-significant bit first")
-    transfer.add_argument("--cs-high", action="store_true", help="expect active-high chip select")
     return parser

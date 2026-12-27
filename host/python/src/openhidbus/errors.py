@@ -1,8 +1,39 @@
 """Errors exposed by the host API and its transport layer."""
 
+import logging
+from collections.abc import Callable
+
+_logger = logging.getLogger(__name__)
+
 
 class OpenHidBusError(Exception):
     """Base class for OpenHIDBus errors."""
+
+    cleanup_errors: tuple[Exception, ...] = ()
+
+
+def _cleanup_preserving_error(
+    cleanup: Callable[[], None], primary: BaseException | None, *, action: str = "Cleanup"
+) -> None:
+    try:
+        cleanup()
+    except Exception as error:
+        if primary is None:
+            raise
+        previous = getattr(primary, "cleanup_errors", ())
+        setattr(primary, "cleanup_errors", (*previous, error))
+        _logger.error(
+            "%s failed (%s); the original exception is preserved",
+            action,
+            type(error).__name__,
+        )
+
+
+def _invalidate_interrupted_channel(
+    invalidate: Callable[[], None], interruption: BaseException
+) -> None:
+    _cleanup_preserving_error(invalidate, interruption, action="Channel invalidation")
+    _logger.warning("Channel operation interrupted; completion is unknown")
 
 
 class UnsupportedOperationError(OpenHidBusError, NotImplementedError):
@@ -25,15 +56,29 @@ class TransportError(OpenHidBusError):
 
 
 class SessionMismatchError(OpenHidBusError):
-    """Channel INFO belongs to a different session than Device Identity."""
+    """Channel INFO belongs to a different session than Device Identity.
+
+    ``affected_report_ids`` identifies known outstanding channels, if tracked.
+    """
+
+    affected_report_ids: tuple[int, ...] = ()
 
 
 class CompletionUnknownError(TransportError):
-    """A submitted operation may have executed and must not be retried blindly."""
+    """A submitted operation may have executed and must not be retried blindly.
+
+    ``affected_report_ids`` identifies known outstanding channels, if tracked.
+    """
+
+    affected_report_ids: tuple[int, ...] = ()
 
 
 class DeviceError(OpenHidBusError):
-    """A peer reported a failure, including its raw status and progress."""
+    """A peer reported a failure, including its raw status and progress.
+
+    Status 0x15 means the adapter did not establish a safe state and the
+    operation's outcome is unknown. This is distinct from a lost response.
+    """
 
     def __init__(
         self, status: int, write_count: int, read_data: bytes = b""
@@ -41,4 +86,7 @@ class DeviceError(OpenHidBusError):
         self.status = status
         self.write_count = write_count
         self.read_data = read_data
-        super().__init__(f"adapter returned status 0x{status:02x}")
+        message = f"adapter returned status 0x{status:02x}"
+        if status == 0x15:
+            message += " (outcome unknown; safe state not established)"
+        super().__init__(message)

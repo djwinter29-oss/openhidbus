@@ -41,6 +41,26 @@
       "read_data": "03aabbcc"
     },
     {
+      "name": "count-prefixed-internal-invalid-count",
+      "seq": 1,
+      "address": 80,
+      "write": "10",
+      "read_length": 8,
+      "count_prefixed": true,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_message_size": 18,
+        "write_read": true,
+        "count_prefixed_read": true
+      },
+      "request": "010020000100ffff500010",
+      "response": "0100201501000100500000",
+      "status": 21,
+      "write_count": 1,
+      "read_data": "00"
+    },
+    {
       "name": "read-direction-probe",
       "seq": 7,
       "address": 80,
@@ -177,6 +197,18 @@
     }
   ],
   "invalid_responses": [
+    {
+      "bus": "i2c",
+      "based_on": "count-prefixed-read",
+      "name": "invalid-count-internal-with-data",
+      "response": "0100201501000200500000aa"
+    },
+    {
+      "bus": "i2c",
+      "based_on": "count-prefixed-read",
+      "name": "invalid-count-non-internal",
+      "response": "0100201301000100500000"
+    },
     {
       "bus": "i2c",
       "based_on": "combined-write-read",
