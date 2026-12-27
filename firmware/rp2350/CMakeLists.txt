@@ -15,10 +15,18 @@ project(openhidbus_rp2350 C CXX ASM)
 
 pico_sdk_init()
 
+option(OHBP_EXPERIMENTAL_GPIO_PROBE "Enable unvalidated GPIO I2C address probes" OFF)
+
 add_executable(openhidbus_rp2350
     src/main.c
+    src/hid_output.c
+    src/i2c_probe.c
     src/usb_descriptors.c
 )
+
+if(OHBP_EXPERIMENTAL_GPIO_PROBE)
+    target_compile_definitions(openhidbus_rp2350 PRIVATE OHBP_EXPERIMENTAL_GPIO_PROBE=1)
+endif()
 
 target_include_directories(openhidbus_rp2350 PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src

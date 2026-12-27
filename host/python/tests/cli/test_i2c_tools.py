@@ -41,8 +41,7 @@ def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
     output = capsys.readouterr().out
     assert probes == [0x08, 0x09, 0x0A, 0x0B]
     assert opened == [("adapter", {"reset_usb_on_start": True})]
-    assert "Address scan (write-direction probes):" in output
-    assert output.splitlines()[2].rstrip().endswith("08 -- 0a --")
+    assert output.splitlines()[1].rstrip().endswith("08 -- 0a --")
     assert channel.calls == []
     assert channel.closed == 1
     assert adapter.closed == 1
@@ -66,8 +65,72 @@ def test_i2cdetect_read_mode_uses_read_probes(monkeypatch, capsys):
     )) == 0
     output = capsys.readouterr().out
     assert probes == [0x08, 0x09, 0x0A]
-    assert "Address scan (read-direction probes):" in output
-    assert output.splitlines()[2].rstrip().endswith("-- 09 --")
+    assert output.splitlines()[1].rstrip().endswith("-- 09 --")
+
+
+def test_i2cdetect_column_headings_align_with_addresses(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    monkeypatch.setattr(SMBus, "write_quick", lambda bus, address, force=None: None)
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x10", "--end-address", "0x1f"
+    )) == 0
+    header, _, row = capsys.readouterr().out.splitlines()[:3]
+    for address in range(0x10, 0x20):
+        assert header.index(f"{address & 0x0f:x}") == row.index(f" {address:02x}") + 2
+
+
+def test_i2cdetect_flushes_each_result_before_the_next_probe(monkeypatch):
+    class FlushedOutput(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.flushed = ""
+
+        def flush(self):
+            self.flushed = self.getvalue()
+            super().flush()
+
+    output = FlushedOutput()
+    snapshots = []
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+
+    def write_quick(bus, address, force=None):
+        snapshots.append(output.flushed)
+        if address == 0x09:
+            raise DeviceError(0x10, 0)
+        if address == 0x0A:
+            raise CompletionUnknownError("response timed out")
+
+    monkeypatch.setattr(cli.sys, "stdout", output)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
+    )) == 1
+    assert snapshots[0].startswith("     0  1  2")
+    assert snapshots[0].rstrip().endswith("00:")
+    assert snapshots[1].rstrip().endswith("08")
+    assert snapshots[2].rstrip().endswith("08 --")
+    assert output.getvalue().splitlines()[1].rstrip().endswith("08 -- ?? ??")
+
+
+def test_i2cdetect_streams_across_row_boundary(monkeypatch):
+    output = io.StringIO()
+    snapshots = []
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+
+    def write_quick(bus, address, force=None):
+        snapshots.append(output.getvalue())
+
+    monkeypatch.setattr(cli.sys, "stdout", output)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x0f", "--end-address", "0x10"
+    )) == 0
+    assert snapshots[0].rstrip().endswith("00:")
+    assert snapshots[1].endswith("0f\n10:")
+    assert output.getvalue().splitlines()[2].rstrip().endswith("10")
 
 
 def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(

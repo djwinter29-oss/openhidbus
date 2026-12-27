@@ -322,9 +322,10 @@ printed as a single `0x`-prefixed value.
 write-direction address probe per address. `--start-address` and
 `--end-address` narrow the range. `--probe-mode read` explicitly selects
 read-direction probes instead; some targets may hold SDA low after ACK and
-block the bus. A hexadecimal table cell indicates ACK, `--` indicates
-ADDRESS_NACK, and `??` indicates an address not tested because the scan stopped
-on another error. The scanner never substitutes a probe mode or retries.
+block the bus. Results appear one address at a time. A hexadecimal table cell
+indicates ACK, `--` indicates ADDRESS_NACK, and `??` indicates an address
+without a confirmed result when the scan stops; the interrupted probe may have
+executed. The scanner never substitutes a probe mode or retries.
 Only scan buses whose attached peripherals are known to tolerate the selected
 probe. An ACK does not identify a device.
 

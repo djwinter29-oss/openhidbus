@@ -8,7 +8,6 @@ from openhidbus.adapter import HidAdapter, open_adapter
 from openhidbus.cli.arguments import _parser
 from openhidbus.cli.i2c_tools import (
     _execute,
-    _format_scan_table,
     _prepare,
     _scan_addresses,
     _ScanState,
@@ -32,14 +31,49 @@ def _report_error(message: str, exc: BaseException) -> None:
         print(f"ohbp: cleanup failed ({type(error).__name__})", file=sys.stderr)
 
 
-def _report_scan(scan: _ScanState | None) -> None:
-    if scan is None:
-        return
-    if not scan.complete:
-        print("ohbp: scan incomplete; ?? marks addresses not tested", file=sys.stderr)
-    else:
-        print(f"Address scan ({scan.probe_mode}-direction probes):")
-    print(_format_scan_table(scan))
+class _ScanOutput:
+    def __init__(self, scan: _ScanState) -> None:
+        self.scan = scan
+        self.next_address = 0
+        self.row_started = False
+        print("     " + "  ".join(f"{column:x}" for column in range(16)), flush=True)
+        self._write_until(scan.start_address)
+        self._start_row()
+
+    def _start_row(self) -> None:
+        if self.next_address < 0x80 and not self.row_started:
+            print(f"{self.next_address:02x}:", end="", flush=True)
+            self.row_started = True
+
+    def _write_until(self, end: int) -> None:
+        while self.next_address < end:
+            address = self.next_address
+            self._start_row()
+            if not self.scan.start_address <= address <= self.scan.end_address:
+                cell = "  "
+            elif address not in self.scan.checked:
+                cell = "??"
+            elif address in self.scan.found:
+                cell = f"{address:02x}"
+            else:
+                cell = "--"
+            print(f" {cell}", end="", flush=True)
+            self.next_address += 1
+            if self.next_address % 16 == 0:
+                print(flush=True)
+                self.row_started = False
+
+    def result(self, address: int) -> None:
+        self._write_until(address + 1)
+        self._start_row()
+
+    def finish(self) -> None:
+        self._write_until(0x80)
+        if not self.scan.complete:
+            print(
+                "ohbp: scan incomplete; ?? marks addresses without a confirmed result",
+                file=sys.stderr,
+            )
 
 
 def _confirm_i2c(args: argparse.Namespace) -> bool:
@@ -141,6 +175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
     scan: _ScanState | None = None
+    scan_output: _ScanOutput | None = None
 
     try:
         if args.family == "device":
@@ -157,6 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
             if not args.yes and not _confirm_i2c(args):
                 return 1
+            print("ohbp: opening adapter and resetting USB...", file=sys.stderr, flush=True)
             with open_adapter(args.device, reset_usb_on_start=True) as adapter:
                 i2c_channel = open_i2c_channel(adapter, args.channel)
                 with SMBus(i2c_channel) as bus:
@@ -173,10 +209,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     scan = _ScanState(
                         args.start_address, args.end_address, args.probe_mode
                     )
-                    _scan_addresses(bus, scan)
+                    scan_output = _ScanOutput(scan)
+                    _scan_addresses(bus, scan, scan_output.result)
                     scan.complete = True
-            _report_scan(scan)
-            scan = None
+            scan_output.finish()
+            scan_output = None
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
             if not args.reset_usb_on_start:
@@ -214,11 +251,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                         print(bytes(received).hex())
                     print(f"clock_hz: {spi.committed_speed_hz}", file=sys.stderr)
     except CompletionUnknownError as exc:
-        _report_scan(scan)
+        if scan_output is not None:
+            scan_output.finish()
         _report_error(f"completion unknown: {exc}", exc)
         return 1
     except DeviceError as exc:
-        _report_scan(scan)
+        if scan_output is not None:
+            scan_output.finish()
         _report_error(
             f"device error: {exc} (write count {exc.write_count}, "
             f"read count {len(exc.read_data)})",
@@ -226,11 +265,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 1
     except TransportError as exc:
-        _report_scan(scan)
+        if scan_output is not None:
+            scan_output.finish()
         _report_error(f"transport error: {exc}", exc)
         return 1
     except (OpenHidBusError, ValueError, OSError) as exc:
-        _report_scan(scan)
+        if scan_output is not None:
+            scan_output.finish()
         _report_error(str(exc), exc)
         return 1
     return 0

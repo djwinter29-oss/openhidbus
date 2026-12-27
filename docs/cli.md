@@ -58,12 +58,15 @@ cannot be included. `--probe-mode write` is the default and issues one
 write-direction address probe per address. `--probe-mode read` explicitly
 selects read-direction probes; a target can hold SDA low after acknowledging
 one, blocking the bus. The command never falls back between probe types or
-retries. `--` means no ACK, a hexadecimal cell means ACK, and `??` marks
-addresses not yet tested when a scan stops on an error. An ACK does not identify
+retries. The table appears as the scan progresses, one address at a time.
+`--` means no ACK, a hexadecimal cell means ACK, and `??` marks
+addresses without a confirmed result when a scan stops on an error; the
+interrupted probe may have executed. An ACK does not identify
 a device.
 Use `ohbp device info` to inspect `probe` and `read_direction_probe`; a scan
-requires the corresponding feature. The RP2350 reference firmware currently
-advertises neither and cannot run this scan.
+requires the corresponding feature. The default RP2350 reference firmware
+advertises neither; an opt-in experimental write-probe build is described in
+the [firmware README](../firmware/rp2350/README.md).
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.

@@ -2,6 +2,7 @@
 
 import argparse
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -153,7 +154,7 @@ def _execute(request: _Request, bus: SMBus) -> str | None:
     return None
 
 
-def _scan_addresses(bus: SMBus, state: _ScanState) -> None:
+def _scan_addresses(bus: SMBus, state: _ScanState, on_result: Callable[[int], None]) -> None:
     probe = bus.write_quick if state.probe_mode == "write" else bus.read_quick
     for address in range(state.start_address, state.end_address + 1):
         try:
@@ -164,20 +165,4 @@ def _scan_addresses(bus: SMBus, state: _ScanState) -> None:
         else:
             state.found.add(address)
         state.checked.add(address)
-
-
-def _format_scan_table(state: _ScanState) -> str:
-    lines = ["     " + " ".join(f"{column:x}" for column in range(16))]
-    for row in range(0, 0x80, 0x10):
-        cells: list[str] = []
-        for address in range(row, row + 0x10):
-            if not state.start_address <= address <= state.end_address:
-                cells.append("  ")
-            elif address not in state.checked:
-                cells.append("??")
-            elif address in state.found:
-                cells.append(f"{address:02x}")
-            else:
-                cells.append("--")
-        lines.append(f"{row:02x}: " + " ".join(cells))
-    return "\n".join(lines)
+        on_result(address)

@@ -30,10 +30,10 @@ board schematic and peripheral wiring before connecting hardware.
 - Device Identity advertises one I²C and one SPI channel.
 - I²C uses `i2c0` on GP4/GP5; it supports seven-bit write, read and combined
   write-read transfers, with a 25 kHz–1 MHz selectable clock.
-- I²C address-only probes are not supported or advertised. Consequently the
-  host's `i2cdetect` scanner cannot scan using this firmware. The Pico SDK I²C
-  controller API does not provide zero-byte transfers; implementing probes
-  requires a separate address-only bus operation.
+- The default build does not advertise address-only probes. An experimental
+  GPIO-driven write-direction probe can be enabled for validation; read-direction
+  probes remain unsupported. The Pico SDK I²C controller API cannot send a
+  zero-byte transfer.
 - SPI uses `spi0` on GP16/GP18/GP19 and two chip selects on GP17/GP21. It
   supports modes 0–3, MSB-first transfers, full and half duplex, and
   20 kHz–1 MHz selectable clocks.
@@ -59,6 +59,25 @@ PICO_SDK_PATH=/path/to/pico-sdk cmake -S firmware/rp2350 \
   -B firmware/rp2350/build -DPICO_BOARD=pico2 -G Ninja
 cmake --build firmware/rp2350/build
 ```
+
+For experimental `i2cdetect` validation, add
+`-DOHBP_EXPERIMENTAL_GPIO_PROBE=ON` to the configure command. This advertises
+write-direction probes, but the waveform, timing, clock stretching, fault
+handling and safe cleanup have not been verified on hardware. Use only a
+known-safe test bus and a logic analyzer; do not treat it as production-ready.
+
+Run the host-native probe simulation tests separately:
+
+```sh
+cmake -S firmware/rp2350/tests -B /tmp/openhidbus-probe-tests
+cmake --build /tmp/openhidbus-probe-tests
+ctest --test-dir /tmp/openhidbus-probe-tests --output-on-failure
+```
+
+For each known ACK and NACK address, verify on the analyzer that exactly one
+START, eight address/direction bits, one ACK/NACK bit and one STOP occur, with
+no data byte. Also verify the actual SCL rate, clock stretching and line release
+on timeout. Do not scan devices that may react to address probes.
 
 ## Flash over USB
 

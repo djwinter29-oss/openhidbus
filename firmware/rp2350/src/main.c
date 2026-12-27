@@ -1,9 +1,12 @@
+#include "hardware/clocks.h"
 #include "hardware/i2c.h"
 #include "hardware/spi.h"
 #include "hardware/watchdog.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
 #include "tusb.h"
+#include "hid_output.h"
+#include "i2c_probe.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -49,6 +52,9 @@ static uint8_t expected_fragment_index;
 static bool partial_started;
 static bool channel_busy;
 static bool i2c_request_ready;
+#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
+static uint64_t i2c_request_cutoff;
+#endif
 
 static uint8_t response[OHBP_MAX_MESSAGE];
 static uint16_t response_length;
@@ -170,7 +176,10 @@ static void build_i2c_info(uint8_t report[64])
 {
     memset(report, 0, 63);
     report[0] = i2c_channel.state;
-    report[1] = 0x02; /* write-read support; no 10-bit/count/probe features */
+    report[1] = 0x02; /* write-read */
+#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
+    report[1] |= 0x04; /* experimental write-direction probe */
+#endif
     report[2] = 1;
     write_u16(&report[3], i2c_channel.session_id);
     write_u16(&report[5], OHBP_MAX_MESSAGE);
@@ -236,6 +245,79 @@ static void queue_status(const uint8_t *request, uint8_t status)
 {
     prepare_response(request, status, 0, 0, read_u16(&request[8]), NULL, 0);
 }
+
+#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
+typedef struct {
+    uint64_t cutoff;
+    uint32_t half_cycles;
+} probe_context_t;
+
+static void probe_sda_low(void *context, bool low)
+{
+    (void)context;
+    gpio_set_dir(OHBP_I2C_SDA_PIN, low);
+}
+
+static void probe_scl_low(void *context, bool low)
+{
+    (void)context;
+    gpio_set_dir(OHBP_I2C_SCL_PIN, low);
+}
+
+static bool probe_sda_high(void *context)
+{
+    (void)context;
+    return gpio_get(OHBP_I2C_SDA_PIN);
+}
+
+static bool probe_scl_high(void *context)
+{
+    (void)context;
+    return gpio_get(OHBP_I2C_SCL_PIN);
+}
+
+static bool probe_expired(void *context)
+{
+    probe_context_t *probe = context;
+    return time_us_64() >= probe->cutoff;
+}
+
+static void probe_half_period(void *context)
+{
+    probe_context_t *probe = context;
+    busy_wait_at_least_cycles(probe->half_cycles);
+}
+
+static i2c_probe_result_t execute_write_probe(uint8_t target)
+{
+    while (i2c_get_hw(i2c0)->status & I2C_IC_STATUS_ACTIVITY_BITS) {
+        if (time_us_64() >= i2c_request_cutoff) {
+            return (i2c_probe_result_t){0x09, false};
+        }
+        tight_loop_contents();
+    }
+    probe_context_t context = {
+        i2c_request_cutoff,
+        (clock_get_hz(clk_sys) + 2u * i2c_channel.clock_hz - 1u) /
+            (2u * i2c_channel.clock_hz),
+    };
+    const i2c_probe_io_t io = {
+        &context, probe_sda_low, probe_scl_low, probe_sda_high,
+        probe_scl_high, probe_expired, probe_half_period,
+    };
+
+    gpio_put(OHBP_I2C_SDA_PIN, 0);
+    gpio_put(OHBP_I2C_SCL_PIN, 0);
+    gpio_set_dir(OHBP_I2C_SDA_PIN, GPIO_IN);
+    gpio_set_dir(OHBP_I2C_SCL_PIN, GPIO_IN);
+    gpio_set_function(OHBP_I2C_SDA_PIN, GPIO_FUNC_SIO);
+    gpio_set_function(OHBP_I2C_SCL_PIN, GPIO_FUNC_SIO);
+    i2c_probe_result_t result = i2c_probe_write(&io, target);
+    gpio_set_function(OHBP_I2C_SDA_PIN, GPIO_FUNC_I2C);
+    gpio_set_function(OHBP_I2C_SCL_PIN, GPIO_FUNC_I2C);
+    return result;
+}
+#endif
 
 static void execute_i2c_request(const uint8_t *request, uint16_t length)
 {
@@ -318,16 +400,24 @@ static void execute_i2c_request(const uint8_t *request, uint16_t length)
         queue_status(request, 0x04);
         return;
     }
-    if (write_count == 0u && read_count == 0u) {
-        queue_status(request, 0x05);
-        return;
-    }
     if (length != 10u + write_count) {
         queue_status(request, 0x01);
         return;
     }
     if (write_count > 54u || read_count > 54u || 10u + write_count > length) {
         queue_status(request, 0x06);
+        return;
+    }
+
+    if (write_count == 0u && read_count == 0u) {
+#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
+        i2c_probe_result_t result = execute_write_probe((uint8_t)target);
+        if (result.started) i2c_channel.transactions++;
+        if (result.status >= 0x10u) i2c_channel.faults++;
+        prepare_response(request, result.status, 0, 0, target, NULL, 0);
+#else
+        queue_status(request, 0x04);
+#endif
         return;
     }
 
@@ -584,6 +674,9 @@ static void process_complete_message(void)
         return;
     }
     channel_busy = true;
+#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
+    i2c_request_cutoff = time_us_64() + (OHBP_OPERATION_MS - 5u) * 1000u;
+#endif
     i2c_request_ready = true;
     partial_started = false;
 }
@@ -762,17 +855,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     (void)instance;
     if (report_type == HID_REPORT_TYPE_OUTPUT) {
         uint8_t report[64] = {0};
-        if (bufsize != 63) {
-            if (report_id == OHBP_REPORT_I2C_DATA) i2c_channel.discards++;
-            if (report_id == OHBP_REPORT_SPI_DATA) spi_channel.discards++;
+        if (!decode_hid_output(report_id, buffer, bufsize, report)) {
+            uint8_t id = report_id ? report_id : (bufsize ? buffer[0] : 0);
+            if (id == OHBP_REPORT_I2C_DATA) i2c_channel.discards++;
+            if (id == OHBP_REPORT_SPI_DATA) spi_channel.discards++;
             return;
         }
-        report[0] = report_id;
-        memcpy(&report[1], buffer, 63);
-        if (report_id == OHBP_REPORT_I2C_DATA) {
+        if (report[0] == OHBP_REPORT_I2C_DATA) {
             if (!channel_busy && !rebooting) receive_report(report);
             else i2c_channel.discards++;
-        } else if (report_id == OHBP_REPORT_SPI_DATA) {
+        } else if (report[0] == OHBP_REPORT_SPI_DATA) {
             if (!spi_channel_busy && !rebooting) receive_spi_report(report);
             else spi_channel.discards++;
         }
