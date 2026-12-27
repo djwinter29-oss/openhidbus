@@ -67,10 +67,24 @@ adapter MUST stall `GET_REPORT(Input)` and `SET_REPORT(Output)`. It MAY stall
 `SET_IDLE`, `GET_IDLE`, `SET_PROTOCOL` and `GET_PROTOCOL`, which never change
 OHBP state.
 
-Stalling `GET_REPORT(Input)` is a deliberate limit on HID class support. HID 1.11
-section 7.2 requires every device to support `GET_REPORT`; OHBP supports it for
-Feature reports only. A response read over the control endpoint could be
-duplicated or arrive out of order with interrupt IN.
+Stalling `GET_REPORT(Input)` is a deliberate deviation from
+[HID 1.11 section 7.2](https://www.usb.org/sites/default/files/hid1_11.pdf),
+which requires devices to support `GET_REPORT`. An OHBP v1 adapter does not
+conform to that HID requirement. OHBP supports `GET_REPORT` for Feature reports
+only. Channel responses use interrupt IN so a control read cannot duplicate or
+reorder a response. This binding is intended for host software that uses the
+interrupt endpoints for channel traffic; it makes no guarantee that every HID
+class client will avoid requesting Input reports.
+
+Platform behavior is not uniform or guaranteed by this specification.
+[Microsoft's HID report guidance](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/obtaining-hid-reports)
+warns that some devices do not support `HidD_GetInputReport` and may become
+unresponsive if it is used. Linux
+[hidraw](https://www.kernel.org/doc/html/latest/hid/hidraw.html) exposes
+`HIDIOCGINPUT` as a control-endpoint request, while `read()` receives reports
+from interrupt IN. Implementations must test and report compatibility for each
+OS and backend; neither Windows nor Linux compatibility follows from OHBP
+conformance.
 
 The adapter handles each channel's Output reports in the order they arrive. It
 MUST NOT halt an endpoint because of what a report contains or how long it is.
@@ -408,6 +422,10 @@ total time it waits for each response, including suspended time. This limit MUST
 be longer than the host deadline. Reaching it without a valid response is also a
 [transport failure](#transport-failures). The host chooses the value.
 
+A host that cannot detect USB suspend MAY use the total wait limit alone, without
+a separate host deadline. The limit MUST still allow at least `operation_ms` plus
+expected USB delivery time.
+
 ### Valid responses
 
 A response must match the outstanding request's channel, `seq`, `cmd` and
@@ -420,7 +438,8 @@ its [status](#status-values) does not apply to the requested command.
 A transport failure means the host and adapter may be out of sync. It occurs
 when:
 
-- no valid response arrives before the host deadline or total wait limit;
+- no valid response arrives before the host deadline, if used, or the total wait
+  limit;
 - an Input frame or response is invalid, or nobody asked for it; or
 - an interrupt endpoint halts.
 
@@ -486,8 +505,8 @@ the new owner MUST establish that the channel is eligible for that request
 and complete any outstanding check against the original expected values.
 In particular, a mismatch already found after an SPI reset bars use for the
 rest of the session, even if a later INFO shows state 0. If the necessary
-history is unavailable, leave the channel unused or start a new session and
-exclude old traffic.
+history is unavailable, the new owner MUST leave the channel unused, or start a
+new session and exclude old traffic.
 
 Rediscovery and matching IDs are not enough. If the host cannot establish a
 clean channel, it MUST start a new session and exclude old traffic, or refuse
@@ -731,8 +750,8 @@ not a unique adapter identifier and does not authenticate the adapter.
 identifies the wire protocol. The version is one unsigned byte: `0x00` is
 reserved, `0x01` is this version, and `0x02..0xff` are reserved for future
 versions. There is no major/minor split or negotiation. Hosts MUST accept only
-versions they implement. Once a version is released, any incompatible change requires a new version,
-and a higher number does not imply compatibility.
+versions they implement. Once a version is released, any incompatible change
+requires a new version, and a higher number does not imply compatibility.
 
 **Other fields.**
 
@@ -758,12 +777,13 @@ In every new session, before it writes anything, the host:
    `Ready`.
 
 If step 1, 2 or 3 fails, the host MUST NOT write to the interface. In step 4,
-validate each INFO before comparing session IDs. If any field is invalid
-(including a zero `session_id`), skip that channel and ignore its session ID.
+the host validates each INFO before comparing session IDs. If any field is invalid
+(including a zero `session_id`), it skips that channel and ignores its session ID.
 Other channels remain eligible.
 
 If any valid INFO has a different `session_id` from Device Identity, the host
 MUST restart discovery before writing to the interface.
+
 If step 5 returns `Rebooting`, a reboot is in progress and the adapter is dropping
 Output. The host MUST NOT send channel Output. It waits for the adapter to return,
 then restarts discovery. If the read fails or the report is invalid, the host MUST
@@ -879,6 +899,9 @@ operation_ms * clock_hz >=
 
 This is a minimum. Clock stretching and other delays can still cause a timeout.
 
+Arithmetic in this check MUST NOT wrap: `operation_ms * clock_hz` can exceed 32
+bits. Unsigned 64-bit arithmetic is sufficient.
+
 For a count-prefixed read, use `min(256, max_read)`, including Count, as the
 read count, never the sentinel. For a read-direction probe, both data counts are
 zero, `address_bytes=1` and `conditions=2`. The inequality and the cutoff
@@ -887,9 +910,9 @@ guarantee apply to these worst cases too.
 **Features.** Bits 3 and 4 are independent of each other and of bit 2.
 Every [count-prefixed read](#count-prefixed-read) requires bit 3. Ten-bit
 addressing also requires bit 0. Bit 1 is required only for a positive numeric
-`write_count`; the ten-bit write header is not write data. Advertise either
-sentinel feature only if the adapter can preserve its exact bus behavior
-and failure cleanup.
+`write_count`; the ten-bit write header is not write data. The adapter advertises
+either sentinel feature only if it can preserve its exact bus behavior and
+failure cleanup.
 
 **Bus acquisition.** Before the initial START, a low SCL or SDA keeps the bus
 busy. If the adapter is still waiting for a free bus at the cutoff, it follows
@@ -932,7 +955,7 @@ INFO doesn't list the supported rates, but the current `clock_hz` always works.
 ### I²C transfer
 
 A response is `10 + response.read_count` bytes. Request counts use `0xffff`
-as a sentinel for the two forms below. Decode sentinels before ordinary
+as a sentinel for the two forms below. The adapter decodes sentinels before ordinary
 length and count-limit checks; a sentinel is never an allocation size.
 
 | `write_count` | `read_count` | Form | Request length |
@@ -985,8 +1008,8 @@ forms are not supported.
   bytes, Sr, address-read, Count, data, P.
 
 Any numeric write length allowed by INFO is valid, including zero, not just 1.
-Feature 3 is required, plus feature 1 for a preceding write and feature 0 for
-ten-bit addressing, which follows the sequence below.
+Feature bit 3 is required, plus bit 1 for a preceding write and bit 0 for
+[ten-bit addressing](#target-address).
 
 Count is the target's unsigned 8-bit length `N`, 1–255, with
 `N+1 <= max_read` including Count. The maximum data block is
@@ -1040,12 +1063,17 @@ transfer statuses keep their meanings, but `DATA_NACK` and `COUNT_ERROR` do not
 apply. A response with `write_count=0xffff` is invalid.
 
 After ACK, a target may hold SDA low for its first data bit and prevent STOP.
-If the address NACKs and the adapter reaches the safe state, return
-`ADDRESS_NACK`, even if STOP then fails. If the address ACKs but STOP does not
-complete before the cutoff, return `BUS_TIMEOUT` when the adapter reaches the
-safe state. If STOP fails before the cutoff and the adapter reaches the safe
-state, return `BUS_ERROR`. If the adapter cannot establish the safe state,
-return `INTERNAL`.
+Once the address has been ACKed or NACKed, the adapter returns:
+
+| Address | STOP | Status if the adapter reaches the safe state |
+| --- | --- | --- |
+| ACK | Completes | `OK` |
+| ACK | Fails before the cutoff | `BUS_ERROR` |
+| ACK | Not complete at the cutoff, or stopped by a suspend abort | `BUS_TIMEOUT` |
+| NACK | Completes or fails | `ADDRESS_NACK` |
+
+If the adapter cannot establish the safe state, it returns `INTERNAL` in every
+case.
 
 Safe state here means the operation cannot resume and the adapter has released
 its SDA and SCL drives; the target may still hold a line low, so the physical
@@ -1179,7 +1207,8 @@ operation_ms * 1000 * min_hz
        + (post_transfer_delay_us + (B - 1) * W) * min_hz
 ```
 
-Arithmetic must not wrap. A host applies this check to the committed delays in
+Arithmetic in both checks MUST NOT wrap. Unsigned 64-bit arithmetic is
+sufficient. A host applies this check to the committed delays in
 INFO, and the adapter applies it to the delays in a `SET_CONFIG` request. As
 with I²C, the timing checks are minimums: setup, scheduling, cleanup and
 response preparation also need time.
@@ -1255,7 +1284,7 @@ state 3, but does not make the channel ready or bypass inhibition. The ordinary
 state, shared-hardware, deadline, suspend and transport-failure rules apply. It
 [counts](#counters) as one control command, not one per field.
 
-**Host checks.** Validate the `OK` echo, then [check INFO](#channel-states).
+**Host checks.** The host validates the `OK` echo, then [checks INFO](#channel-states).
 The clock and state stay unchanged absent a later event. Unsupported word
 delay is zero in the response but `0xff` in INFO. A lost response leaves
 completion unknown; the host MUST NOT retry automatically.
@@ -1276,8 +1305,8 @@ and without intentionally asserting a select under the new polarity, but an
 attached peripheral can still see the change as selection. The host MUST request
 polarity changes explicitly, not as an implicit probe or recovery action.
 Applying the polarity configured for the channel, or restoring settings that the
-caller already chose, is an explicit request. Advertise configurable polarity
-only if the board and controller can apply it to every advertised select.
+caller already chose, is an explicit request. The adapter advertises configurable
+polarity only if the board and controller can apply it to every advertised select.
 
 Each session starts with the board's default polarity. Until the host corrects
 it, a peripheral with a different active level may already be selected.
@@ -1320,8 +1349,8 @@ change, keep it deselected until the host also restores the required settings.
 #### Three-wire mode
 
 The board defines and documents which pin is the shared bidirectional data line.
-The host MUST NOT assume that three-wire mode connects MOSI and MISO. Advertise
-support only if the controller can switch direction safely for every advertised
+The host MUST NOT assume that three-wire mode connects MOSI and MISO. The adapter
+advertises support only if the controller can switch direction safely for every advertised
 SPI mode and bit order. Enabling or disabling the mode happens with selects
 inactive and without SPI clocks.
 
@@ -1382,7 +1411,8 @@ budget.
 
 The conformance plan has the
 [full set](openhidbus-conformance.md#spi-configuration-message-examples),
-including single-setting changes, reserved bits and legacy command encodings.
+including single-setting changes, reserved bits, a wrong length and an unassigned
+command.
 
 If word delay is unsupported, zero can succeed (response zero, INFO byte 31
 `ff`), `1..254` gives `UNSUPPORTED`, and `0xff` gives `INVALID`.
@@ -1471,9 +1501,9 @@ cleanup even if it cannot guarantee the [safe state](#status-values). With
 `INTERNAL`, the host cannot assume that SCK stopped, selects are inactive
 or the three-wire line is released.
 
-**Progress on abort.** Count a confirmed write byte and return a reliably
-received byte in the requested prefix at the byte's eighth data sampling
-edge (edge 15 for CPHA 0, edge 16 for CPHA 1), not before.
+**Progress on abort.** The adapter counts a confirmed write byte, and returns a
+reliably received byte in the requested prefix, from that byte's eighth data
+sampling edge (edge 15 for CPHA 0, edge 16 for CPHA 1), not before.
 An edge used only to restore SCK to idle never advances either count.
 With CPHA 0, an abort between edges 15 and 16 of a one-byte full-duplex
 exchange can report `write_count=1` and `read_count=1` without completing

@@ -7,8 +7,7 @@ protocol revision. The goal is for an application to switch between
 independently built adapters without learning a new vendor command set.
 
 **Protocol status:** [OpenHIDBus Protocol v1](docs/reference/openhidbus-protocol.md)
-is the normative wire specification for OHBP v1. OHBP is not an official USB standard. See
-[project status](docs/status.md) for implementation maturity and evidence.
+is the released, normative wire specification. OHBP is not an official USB standard.
 This repository does not claim a released host package, reference firmware,
 or verified hardware/OS compatibility. Its existing conformance corpus is
 for an earlier 0.1-era design, not v1.
@@ -43,10 +42,13 @@ commands, examples and current limitations.
 2. Select the channel's report IDs: Feature `0x20 + 2i` and data
    `0x21 + 2i` for I²C channel `i`, `0x40 + 2i` and `0x41 + 2i` for SPI;
    the [report ID table](docs/reference/openhidbus-protocol.md#report-ids)
-   lists them. Reset the channel, then read its INFO Feature report
+   lists them. Read the channel's INFO Feature report
    ([I²C](docs/reference/openhidbus-protocol.md#i²c-info),
    [SPI](docs/reference/openhidbus-protocol.md#spi-info)) for
-   capabilities, the current clock and controller state.
+   capabilities, the current clock and controller state. Check that
+   [System Reset](docs/reference/openhidbus-protocol.md#system-reset-report-0x02)
+   reports `Ready`, then set the channel's clock. The full order is in
+   [Discovery](docs/reference/openhidbus-protocol.md#discovery).
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.
 4. Check the correlated result. A missing reply does not mean it is safe to retry.
@@ -62,27 +64,24 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [Protocol reference](docs/reference/openhidbus-protocol.md) | Unreleased normative OHBP v1 wire specification |
+| [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP v1 wire specification |
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the v1 contract |
-| [Conformance plan](docs/reference/openhidbus-conformance.md) | Draft v1 validation plan; not an executed conformance suite |
-| [Wire examples](docs/wire-examples.md) | Informative byte-level discovery, I²C and SPI exchanges |
+| [Conformance plan](docs/reference/openhidbus-conformance.md) | v1 test scenarios and how to record results; not an executed conformance suite |
 | [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
-| [Project status](docs/status.md) | Implementation maturity and version/release policy |
 | [Host API mapping](docs/host/api-mapping.md) | Planned Python compatibility facades, .NET mapping and Rust-native API (informative) |
 | [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
-| [docs/](docs/architecture.md) | Layer boundaries, [design rationale](docs/design-rationale.md), trade-offs and [roadmap](docs/roadmap.md) |
+| [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
-| [examples/](examples/README.md) | Worked protocol exchanges, not executable drivers |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |
 
 ## Participate
 
-Start with the [open questions](docs/open-questions.md)
-or the [process for extending OHBP](docs/extending.md).
-Independent decoder reviews and counterexamples are particularly useful.
+Start with the [protocol reference](docs/reference/openhidbus-protocol.md) and the
+[conformance plan](docs/reference/openhidbus-conformance.md). Independent decoder
+reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).
 

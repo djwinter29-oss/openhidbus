@@ -43,6 +43,15 @@ Numbers marked *unmeasured* are starting points, not test results.
 - Do not rely on a USB serial string to be present or unique. If several
   adapters match, ask the user to choose.
 
+Use interrupt IN and OUT for channel responses and requests. Do not use a
+backend operation that requests an Input report over the control endpoint, such
+as Windows `HidD_GetInputReport` or Linux hidraw `HIDIOCGINPUT`; either can
+conflict with the interrupt response stream, and the adapter stalls that
+request. Read-only Feature reports use the control endpoint as specified.
+Because HID class clients may differ in how they handle the stall, record the
+OS and backend for compatibility results and do not infer general Windows or
+Linux support from a host-library test.
+
 ## I2C sentinel transfers
 
 [Count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
@@ -67,7 +76,7 @@ facade enforces 1–32 itself and removes Count only at that boundary. If a targ
 returns a valid block longer than 32, report an SMBus API error that keeps the
 actual result, and do not claim that no bus activity occurred.
 
-**Read-direction probes.** Require feature 4 and an explicit request from the
+**Read-direction probes.** Require feature bit 4 and an explicit request from the
 caller. Do not turn an empty read into a probe, discover devices by probing, or
 replace an unsupported probe with a one-byte read. Both response counts must be
 zero. This is not a reliable universal device-detection method: an ACK does not
@@ -292,10 +301,16 @@ outstanding request's timer and resume it with its remaining time, not a
 fresh budget. Count each interval only once. A sleeping computer or a
 backend timeout alone does not establish when USB was suspended.
 
-If the backend cannot establish these intervals, report that it cannot
-guarantee correct deadline accounting during USB suspend. Do not claim
-support for that use or silently substitute elapsed wall time. Keep backend
-I/O waits bounded even during suspend.
+If the backend cannot establish these intervals, do one of the following:
+
+- prevent USB suspend while a request is outstanding, if the backend can
+  guarantee it; or
+- use the [total wait limit alone](openhidbus-protocol.md#time-limits), instead of
+  declaring a failure at a response deadline measured in elapsed time.
+
+The second option is safe but slower: a lost response is reported only at the
+total wait limit. Document which option the backend uses. Keep backend I/O waits
+bounded even during suspend.
 
 **Staying resumed.** The [host resumes USB](openhidbus-protocol.md#suspend-and-resume),
 not the adapter. Where the backend allows it, prevent selective suspend while any

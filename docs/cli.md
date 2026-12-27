@@ -42,18 +42,21 @@ Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.
 `device info` also shows firmware as major.minor.patch (or unavailable),
 the separate wire version, limits and applicable select polarities. For
-I²C it shows the current clock, guaranteed standard clocks, topology,
-clock-stretch limit, controller state and sampled line state, for
-example "SDA low"; for SPI the committed `clock_hz`, `min_hz` and `max_hz`,
-supported modes and bit orders, and controller state. `--max-speed` sets
-the SPI ceiling in Hz; display the committed rate.
-Do not reset a shared adapter
-implicitly to recover a failed command. A channel reset on either family needs
-exclusive ownership of that channel and explicit user intent, for example
-a `--reset` option; follow the
-[reset procedure](reference/openhidbus-protocol.md),
-including waiting for `reset_epoch` to change. Report a channel that stays
-inhibited after one further reset; do not loop.
+I²C it shows the committed `clock_hz`, supported features, topology,
+clock-stretch limit and channel state. For SPI it shows the committed
+`clock_hz`, `min_hz` and `max_hz`, supported modes and bit orders, committed
+settings and channel state. `--max-speed` sets the SPI ceiling in Hz; display
+the committed rate.
+
+Do not reset a shared adapter implicitly to recover a failed command. A channel
+reset on either family needs exclusive ownership of that channel and explicit
+user intent, for example a `--reset` option. After the reset returns `OK`, the
+host library reads INFO and
+[checks it](reference/openhidbus-protocol.md#channel-states) before the next
+request. A channel reset cannot recover a
+[transport failure](reference/openhidbus-protocol.md#transport-failures), which
+needs a new USB session. Report a channel that stays inhibited after one further
+reset; do not loop.
 
 Every bus operation MUST identify its adapter, channel and target explicitly or
 through an unambiguous user configuration. Validate advertised settings and
