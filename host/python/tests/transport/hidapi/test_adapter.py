@@ -32,21 +32,21 @@ def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):
             adapter.spi_info(-1)
 
 
-def test_i2c_bus_io_fails_closed_without_stale_traffic_proof(monkeypatch):
+def test_i2c_bus_io_requires_explicit_fresh_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(
-            UnsupportedOperationError, match="exclusive interface ownership"
+            UnsupportedOperationError, match="reset_usb_on_start=True"
         ):
             adapter.i2c_channel(0)
     assert module.handle.output == []
 
 
-def test_spi_bus_io_fails_closed_without_stale_traffic_proof(monkeypatch):
+def test_spi_bus_io_requires_explicit_fresh_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(
-            UnsupportedOperationError, match="exclusive interface ownership"
+            UnsupportedOperationError, match="reset_usb_on_start=True"
         ):
             adapter.spi_channel(0)
     assert module.handle.output == []
@@ -65,7 +65,7 @@ def test_no_bus_output_is_sent_before_safe_session_is_established(monkeypatch):
 def test_cli_reports_fail_closed_without_sending_output(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     assert main(["i2cget", "-y", "0", "0x50", "0x10"]) == 1
-    assert "HIDAPI discovery is read-only" in capsys.readouterr().err
+    assert "--reset-usb-on-start" in capsys.readouterr().err
     assert module.handle.output == []
 
 

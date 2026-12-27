@@ -1,7 +1,11 @@
-"""Opened read-only HIDAPI adapter and its lifetime."""
+"""Opened HIDAPI adapter and its lifetime."""
 
 from importlib import import_module
-from typing import NoReturn, cast
+import os
+import sys
+import time
+from collections.abc import Iterable
+from typing import cast
 
 from ...errors import (
     OpenHidBusError,
@@ -10,15 +14,25 @@ from ...errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
+from ...i2c.channel import I2cChannel
 from ...i2c.info import I2cInfo
 from ...protocol.identity import DeviceIdentity
+from ...spi.channel import SpiChannel
 from ...spi.info import SpiInfo
-from .backend import HidDevice, HidModule, enumerate_candidates, select_candidate
+from .backend import (
+    HidDevice,
+    HidModule,
+    Candidate,
+    enumerate_candidates,
+    read_feature_report,
+    select_candidate,
+)
+from .channels import HidChannels
 from .discovery import discover
 
 _BUS_IO_LIMITATION = (
-    "HIDAPI discovery is read-only: this backend cannot establish exclusive "
-    "interface ownership or exclude stale traffic required before bus I/O"
+    "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "
+    "to establish a fresh bus session"
 )
 
 
@@ -30,7 +44,7 @@ def _close_device(device: HidDevice) -> None:
 
 
 class HidAdapter:
-    """Opened interface with validated, read-only discovery results."""
+    """Opened HID interface with validated identity and channel snapshots."""
 
     def __init__(
         self,
@@ -39,6 +53,10 @@ class HidAdapter:
         i2c_infos: dict[int, I2cInfo],
         spi_infos: dict[int, SpiInfo],
         path: bytes,
+        *,
+        bus_io: bool = False,
+        expected_spi_cs_high: int = 0,
+        ownership_fd: int | None = None,
     ) -> None:
         self._device = device
         self.identity = identity
@@ -46,6 +64,13 @@ class HidAdapter:
         self._spi_infos = dict(spi_infos)
         self._path = path
         self._closed = False
+        self._session_failed = False
+        self._ownership_fd = ownership_fd
+        self._channels = (
+            HidChannels(self, i2c_infos, spi_infos, expected_spi_cs_high)
+            if bus_io
+            else None
+        )
 
     def __enter__(self) -> "HidAdapter":
         if self._closed:
@@ -83,23 +108,111 @@ class HidAdapter:
                 "SPI channel is not advertised or has invalid INFO"
             ) from exc
 
-    def i2c_channel(self, channel: int) -> NoReturn:
-        self.i2c_info(channel)
-        raise UnsupportedOperationError(_BUS_IO_LIMITATION)
+    def i2c_channel(self, channel: int) -> I2cChannel:
+        info = self.i2c_info(channel)
+        if self._channels is None:
+            raise UnsupportedOperationError(_BUS_IO_LIMITATION)
+        if info.state not in (0, 3):
+            raise UnsupportedOperationError("I2C channel is inhibited or resetting")
+        return self._channels.i2c_channel(channel)
 
-    def spi_channel(self, channel: int) -> NoReturn:
-        self.spi_info(channel)
-        raise UnsupportedOperationError(_BUS_IO_LIMITATION)
+    def spi_channel(self, channel: int) -> SpiChannel:
+        info = self.spi_info(channel)
+        if self._channels is None:
+            raise UnsupportedOperationError(_BUS_IO_LIMITATION)
+        if info.state not in (0, 3):
+            raise UnsupportedOperationError("SPI channel is inhibited or resetting")
+        return self._channels.spi_channel(channel)
+
+    def _write_report(self, report: bytes) -> int:
+        if self._closed:
+            raise OSError("HID interface is closed")
+        if len(report) != 64 or report[0] not in self._data_report_ids():
+            raise ValueError("invalid HID Output report")
+        return self._device.write(report)
+
+    def _read_report(self, size: int, timeout_ms: int) -> Iterable[int]:
+        if self._closed:
+            raise OSError("HID interface is closed")
+        return self._device.read(size, timeout_ms)
+
+    def _read_i2c_or_spi_info(
+        self, family: str, channel: int
+    ) -> I2cInfo | SpiInfo:
+        if family == "i2c":
+            report_id = 0x20 + 2 * channel
+            i2c_info = I2cInfo.from_report(
+                self.identity, channel, self._read_feature(report_id)
+            )
+            self._i2c_infos[channel] = i2c_info
+            return i2c_info
+        if family == "spi":
+            report_id = 0x40 + 2 * channel
+            spi_info = SpiInfo.from_report(
+                self.identity, channel, self._read_feature(report_id)
+            )
+            self._spi_infos[channel] = spi_info
+            return spi_info
+        raise ValueError("invalid channel family")
+
+    def _read_feature(self, report_id: int) -> bytes:
+        return read_feature_report(self._device, report_id)
+
+    def _data_report_ids(self) -> frozenset[int]:
+        return frozenset(
+            [data_id for _, data_id in self.identity.i2c_report_ids()]
+            + [data_id for _, data_id in self.identity.spi_report_ids()]
+        )
+
+    @staticmethod
+    def _boottime() -> float:
+        clock = getattr(time, "CLOCK_BOOTTIME", None)
+        if clock is None:
+            return time.monotonic()
+        return time.clock_gettime(clock)
 
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
-        _close_device(self._device)
+        try:
+            _close_device(self._device)
+        except Exception as exc:
+            _cleanup_preserving_error(self._release_ownership_lock, exc)
+            raise
+        self._release_ownership_lock()
+
+    def _release_ownership_lock(self) -> None:
+        if self._ownership_fd is None:
+            return
+        descriptor = self._ownership_fd
+        self._ownership_fd = None
+        try:
+            os.close(descriptor)
+        except OSError as exc:
+            raise TransportError("failed to release adapter ownership lock") from exc
+
+    def _take_ownership_lock(self, descriptor: int) -> None:
+        if self._ownership_fd is not None:
+            raise ValueError("adapter already owns an ownership lock")
+        self._ownership_fd = descriptor
 
 
-def open_adapter(selector: str | None = None) -> HidAdapter:
-    """Open one OHBP HID interface and read its validated identity and INFO."""
+def open_adapter(
+    selector: str | None = None,
+    *,
+    reset_usb_on_start: bool = False,
+    spi_cs_polarity_mask: int = 0,
+) -> HidAdapter:
+    """Open read-only, or explicitly reset and open a live Linux bus session."""
+    if not isinstance(reset_usb_on_start, bool):
+        raise ValueError("reset_usb_on_start must be a boolean")
+    if (
+        not isinstance(spi_cs_polarity_mask, int)
+        or isinstance(spi_cs_polarity_mask, bool)
+        or not 0 <= spi_cs_polarity_mask <= 0xFF
+    ):
+        raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
     try:
         hid_module = cast(HidModule, import_module("hid"))
     except ImportError as exc:
@@ -109,6 +222,26 @@ def open_adapter(selector: str | None = None) -> HidAdapter:
         ) from exc
 
     candidate = select_candidate(enumerate_candidates(hid_module), selector)
+    if reset_usb_on_start:
+        if sys.platform != "linux":
+            raise UnsupportedOperationError(
+                "explicit USB-reset bus access is supported only on Linux"
+            )
+        from .linux import open_direct_adapter
+
+        return open_direct_adapter(
+            hid_module, candidate, spi_cs_polarity_mask
+        )
+    return _open_candidate(hid_module, candidate)
+
+
+def _open_candidate(
+    hid_module: HidModule,
+    candidate: Candidate,
+    *,
+    bus_io: bool = False,
+    expected_spi_cs_high: int = 0,
+) -> HidAdapter:
     try:
         device = hid_module.device()
     except OSError as exc:
@@ -130,4 +263,16 @@ def open_adapter(selector: str | None = None) -> HidAdapter:
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)
         raise
-    return HidAdapter(device, identity, i2c_infos, spi_infos, candidate.path)
+    try:
+        return HidAdapter(
+            device,
+            identity,
+            i2c_infos,
+            spi_infos,
+            candidate.path,
+            bus_io=bus_io,
+            expected_spi_cs_high=expected_spi_cs_high,
+        )
+    except BaseException as exc:
+        _cleanup_preserving_error(lambda: _close_device(device), exc)
+        raise

@@ -31,7 +31,6 @@ from .spi import (
     SpiInfo,
     SpiTransferResult,
 )
-from .transport.simulator import SimulatorAdapter, open_simulator
 
 __all__ = [
     "CompletionUnknownError",
@@ -47,7 +46,6 @@ __all__ = [
     "SMBus",
     "SMBusBlockLengthError",
     "SessionMismatchError",
-    "SimulatorAdapter",
     "SpiCapabilities",
     "SpiChannel",
     "SpiClock",
@@ -60,5 +58,4 @@ __all__ = [
     "TransportError",
     "UnsupportedOperationError",
     "i2c_msg",
-    "open_simulator",
 ]

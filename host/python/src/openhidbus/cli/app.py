@@ -1,6 +1,7 @@
 """Command-line frontend; all bus operations use the host library."""
 
 import sys
+from contextlib import AbstractContextManager, nullcontext
 from collections.abc import Sequence
 
 from ..errors import (
@@ -14,7 +15,6 @@ from ..i2c import SMBus
 from ..spi import SpiDev
 from ..spi.channel import SpiChannel
 from ..transport.hidapi import HidAdapter, open_adapter
-from ..transport.simulator import open_simulator
 from .arguments import _parser
 from .i2c_tools import _execute, _prepare
 
@@ -73,25 +73,48 @@ def _print_device_info(adapter: HidAdapter) -> None:
               f"operation_ms: {spi_info.operation_ms}")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(
+    argv: Sequence[str] | None = None, *, _adapter: HidAdapter | None = None
+) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     if args.family != "device" and not 0 <= args.channel <= 15:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
+    def adapter_context(
+        selector: str | None,
+        *,
+        reset_usb_on_start: bool = False,
+        spi_cs_polarity_mask: int = 0,
+    ) -> AbstractContextManager[HidAdapter]:
+        if _adapter is not None:
+            if selector is not None and selector != _adapter.selector:
+                raise ValueError("requested adapter does not match the opened adapter")
+            return nullcontext(_adapter)
+        return open_adapter(
+            selector,
+            reset_usb_on_start=reset_usb_on_start,
+            spi_cs_polarity_mask=spi_cs_polarity_mask,
+        )
+
     try:
         if args.family == "device":
-            with open_adapter(args.device) as adapter:
+            with adapter_context(args.device) as adapter:
                 _print_device_info(adapter)
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
+            if not args.reset_usb_on_start:
+                raise ValueError(
+                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
+                )
             if not args.yes:
                 print("WARNING: This operation may alter the selected I2C device. Continue? [y/N] ", end="", file=sys.stderr, flush=True)
                 if sys.stdin.readline().strip().lower() not in ("y", "yes"):
                     print("Aborted.", file=sys.stderr)
                     return 1
-            with (open_simulator(args.simulator) if args.simulator is not None
-                  else open_adapter(args.device)) as adapter:
+            with adapter_context(
+                args.device, reset_usb_on_start=True
+            ) as adapter:
                 with SMBus(adapter.i2c_channel(args.channel)) as bus:
                     output = _execute(request, bus)
                     if output is not None:
@@ -107,8 +130,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.mode = 2 * args.cpol + args.cpha
             if not 0 <= args.mode <= 3:
                 raise ValueError("SPI mode must be between 0 and 3")
-            with (open_simulator(args.simulator) if args.simulator is not None
-                  else open_adapter(args.device)) as adapter:
+            if not args.reset_usb_on_start:
+                raise ValueError(
+                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
+                )
+            if not 0 <= args.spi_cs_polarity_mask <= 0xFF:
+                raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
+            with adapter_context(
+                args.device,
+                reset_usb_on_start=True,
+                spi_cs_polarity_mask=args.spi_cs_polarity_mask,
+            ) as adapter:
                 channel: SpiChannel = adapter.spi_channel(args.channel)
                 try:
                     spi = SpiDev(channel, args.cs)

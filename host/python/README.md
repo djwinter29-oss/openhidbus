@@ -1,13 +1,12 @@
 # OpenHIDBus Python host (pre-alpha)
 
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
-command-line frontend, OHBP v1 codecs, built-in HIDAPI device discovery, and
-an explicitly selected local simulator client.
-The optional `hidapi` dependency provides cross-platform HID access, but this
-backend currently refuses bus operations: it cannot prove exclusive interface
-ownership or exclude stale traffic as required by the host reference. It sends
-no Output reports. The package is pre-alpha and is not an `smbus2` / `spidev`
-drop-in replacement.
+command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
+The optional `hidapi` dependency provides HID access. Discovery is read-only;
+on Linux, direct bus access requires `reset_usb_on_start=True` to acquire a
+cooperative per-adapter lock, explicitly reset USB, and establish a fresh
+session. The package is pre-alpha and is not an `smbus2` / `spidev` drop-in
+replacement.
 
 The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
@@ -23,15 +22,14 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | Read-only `device info`, i2c-tools-style I²C and spidev_test-style SPI commands; explicit local simulator support; physical HID bus operations fail closed |
+| CLI | `device info` and I²C/SPI commands; physical bus operations require an explicit reset flag |
 | Protocol | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
-| Tests | pytest tests using fake channels and a separate simulator process; no USB device or native HID library is required |
+| Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
 protocol codecs remain usable without HIDAPI. HIDAPI handles device selection
-and read-only discovery; the separate simulator transport submits simulated
-reports over loopback TCP.
+and discovery; a direct client owns and serializes its opened session.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
@@ -43,6 +41,9 @@ The CLI calls the bus APIs and the selected adapter; it does not implement the
 wire protocol. Within `transport/hidapi`, `backend.py` selects an interface
 and reads normalized Feature reports, `discovery.py` validates Identity and
 INFO snapshots, and `adapter.py` manages the open handle and public adapter.
+`channels.py` implements the serialized request/response path; `linux.py`
+acquires a cooperative lock and performs the explicit USB reset used to
+establish a fresh session.
 The existing `openhidbus.transport.hidapi` import exposes `HidAdapter` and
 `open_adapter`. The lower-level modules are implementation details.
 
@@ -78,12 +79,13 @@ host/python/
 │   ├── cli/                    CLI parsing and execution
 │   ├── transport/
 │   │   ├── _requests.py        Internal request and response tracking
-│   │   ├── simulator/          Explicit local simulator client
 │   │   └── hidapi/
 │   │       ├── __init__.py     Public adapter imports
-│   │       ├── adapter.py      Adapter lifetime and read-only interface
+│   │       ├── adapter.py      Adapter lifetime and discovery
 │   │       ├── backend.py      HIDAPI selection and Feature report access
-│   │       └── discovery.py    Identity, INFO and reset-status validation
+│   │       ├── discovery.py    Identity, INFO and reset-status validation
+│   │       ├── channels.py     Serialized I2C/SPI report operations
+│   │       └── linux.py        Linux reset and cooperative client lock
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
@@ -92,7 +94,6 @@ host/python/
     ├── protocol/               HID, stream and identity codec tests
     ├── cli/                    CLI tests
     ├── transport/hidapi/       HIDAPI tests mirroring adapter, backend, discovery
-    ├── transport/simulator/    Simulator and end-to-end tests
     ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
     └── test_imports.py          Public import tests
 ```
@@ -112,7 +113,9 @@ python3 -m build
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
 The `hid` extra installs the `hidapi` binding. CI is configured for Python
 3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
-evidence of a successful run; HID behavior and hardware access remain unverified.
+evidence of a successful CI run. A reference Pico 2 was discovered after an
+explicit USB reset; no peripheral I²C/SPI transaction has been tested on
+hardware.
 
 To smoke-test an installed wheel or source distribution separately from the
 source tree, install it into an empty target directory, then run:
@@ -124,8 +127,8 @@ PYTHONPATH=/path/to/target python3 tests/installed_smoke.py /path/to/target
 The check verifies the imported package location, typing marker, codecs, and
 fake-backed I²C and SPI CLI calls. The default pytest suite also builds both
 distributions in temporary targets and exercises the installed library and
-CLI against a separate simulator process from the checkout. These checks do
-not exercise HID or hardware. The test extra includes the build tools.
+CLI with fake channels. These checks do not exercise HID or hardware. The test
+extra includes the build tools.
 
 Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
@@ -138,9 +141,8 @@ in `openhidbus.protocol.hid`, the shared 10-byte channel message header in
 compatibility re-export for the earlier HID framing import path.
 
 The hardware-independent `I2cClock`, `SpiClock`, and `SpiConfiguration`
-codecs encode control requests and validate their responses. They do not
-perform I/O, establish a session, or verify the required subsequent INFO
-report. The built-in HIDAPI adapter does not yet use them for bus operations.
+codecs encode control requests and validate their responses. HIDAPI channels
+perform the corresponding I/O and verify subsequent INFO reports.
 The `openhidbus.spi.verify_spidev_settings` helper checks a validated SPI INFO
 snapshot against a caller-supplied trusted board-wide polarity mask and the
 facade's automatic-select, four-wire, zero-delay settings. The caller must
@@ -148,50 +150,12 @@ ensure the snapshot is current; the helper does not read or change the device.
 
 The internal request tracker reserves sequences per channel, reassembles
 interleaved Input reports and validates responses through the command codecs.
-It blocks another request after a successful control command until the caller
-confirms the required INFO check.
-It is not connected to HIDAPI and does not send reports, establish ownership
-or a clean session, enforce I/O deadlines, or perform post-command INFO reads.
-Its caller must provide trusted channel limits and sequence history, perform
-the INFO verification, and enforce those remaining obligations.
-If an INFO verification reports a session mismatch, the tracker invalidates all
-its channels. For that mismatch or an unidentifiable Input report,
-`affected_report_ids` lists known outstanding channels whose completion is
-unknown; the session owner must notify their waiters and stop Output.
-
-## Local simulator
-
-Start the separate [simulator](https://github.com/djwinter29-oss/openhidbus/blob/main/host/simulator/README.md) from a repository
-checkout, note its printed port, and substitute it below. The package includes
-the client but not the simulator process.
-
-```python
-from openhidbus import SMBus, SpiDev, open_simulator
-
-with open_simulator(12345) as adapter:
-    with SMBus(adapter.i2c_channel(0)) as bus:
-        bus.write_byte_data(0x50, 0x10, 0xAB)
-        assert bus.read_byte_data(0x50, 0x10) == 0xAB
-    with SpiDev(adapter.spi_channel(0), 0) as spi:
-        spi.max_speed_hz = 500_000
-        assert spi.xfer2([0x9F, 0x00]) == [0x9F, 0x00]
-```
-
-The same explicit selection works in the CLI:
-
-```sh
-ohbp i2cget --simulator 12345 -y 0 0x50 0x10
-ohbp spidev_test --simulator 12345 --channel 0 --cs 0 -s 500000 -p '\x9f\x00'
-```
-
-Every connection has independent memory, so a write from one CLI invocation
-does not persist to another. The client uses finite socket and response
-deadlines, validates reset readiness and post-clock INFO, and never retries a
-potentially executed request. A simulated bus fault conservatively disables
-that channel for the session. Identifiable malformed responses disable their
-channel; an unidentifiable response or connection failure invalidates the
-session. This does not establish safety or availability
-for real HID devices. The simulator's local endpoint is unauthenticated.
+Direct adapters allow one outstanding request at a time, verify control-command
+INFO, and treat malformed or lost responses as unknown completion. The Linux
+file lock coordinates only cooperating clients running under the same Linux
+account; it cannot prevent other software or privileged users from opening
+HID directly. Do not share an adapter with any other process while a live
+session is open.
 
 ## I²C library
 
@@ -218,7 +182,8 @@ def read_register(channel: I2cChannel) -> int:
 ```
 
 The function accepts an implementation of the channel interface. The built-in
-HIDAPI adapter currently does not provide an operational channel.
+HIDAPI adapter provides operational channels only when opened with
+`reset_usb_on_start=True`; default `open_adapter()` remains read-only.
 
 `read_block_data` maps one command-byte write to an OHBP count-prefixed read;
 it returns the data bytes without Count. It raises
@@ -311,9 +276,8 @@ similar API, not source compatibility with upstream.
 ## CLI
 
 The CLI calls the same library and defaults to the built-in HIDAPI adapter; it
-has no external module/factory option. Use `--simulator PORT` for the
-separate local simulator, mutually exclusive with `--device`. Install the
-optional HID dependency with
+has no external module/factory option. Install the optional HID dependency
+with
 `python3 -m pip install 'openhidbus[hid]'`. `--device` accepts a
 `path:<hex>` selector shown in the ambiguity error, and may be omitted only
 when exactly one OHBP interface is found. The `I2CBUS` positional argument
@@ -335,9 +299,9 @@ positional arguments. They ask for confirmation before opening the adapter;
 Accessing a peripheral can change its state, even for a read.
 
 ```sh
-ohbp i2cget -y 0 0x50 0x10
-ohbp i2cset -y 0 0x50 0x10 0xab
-ohbp i2ctransfer -y 0 w1@0x50 0x10 r2
+ohbp i2cget --reset-usb-on-start -y 0 0x50 0x10
+ohbp i2cset --reset-usb-on-start -y 0 0x50 0x10 0xab
+ohbp i2ctransfer --reset-usb-on-start -y 0 w1@0x50 0x10 r2
 ```
 
 The tool name comes immediately after `ohbp`, like the corresponding
@@ -366,7 +330,8 @@ is split or retried.
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
 ```sh
-ohbp spidev_test --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'
+ohbp spidev_test --reset-usb-on-start --channel 0 --cs 0 \
+  -s 1000000 -p '\x9f\x00'
 ```
 
 `-D` selects an adapter path, **not** a Linux spidev device node. `--channel`
@@ -393,8 +358,38 @@ Requests exceeding advertised limits fail rather than being split, and failed
 operations are not retried.
 
 Parser errors exit 2; device, transport, capability, validation, and
-declined-confirmation errors exit 1. Discovery reads HID identity and channel
-INFO only; there is no peripheral scan, automatic reset, or implicit retry.
+declined-confirmation errors exit 1. `device info` reads HID identity and
+channel INFO only; it does not reset or probe the adapter. Linux I²C/SPI
+commands require `--reset-usb-on-start`. Each command invocation acquires the
+cooperative per-adapter lock, issues exactly one adapter-wide USB reset, waits
+for a changed session ID, then performs its requested bus operation. It does
+not retry bus operations.
+
+The Python API can keep one reset session open across multiple operations:
+
+```python
+from openhidbus import SMBus
+from openhidbus.transport.hidapi import open_adapter
+
+with open_adapter(reset_usb_on_start=True) as adapter:
+    with SMBus(adapter.i2c_channel(0)) as bus:
+        value = bus.read_byte(0x50)
+```
+
+USB reset interrupts every interface on that adapter and can disrupt unrelated
+users; use it only when that effect is acceptable. The Linux lock is advisory
+and coordinates only cooperating OpenHIDBus clients running under the same
+Linux account. It does not prevent unrelated applications or privileged users
+from opening HID directly, so do not use the adapter concurrently from another
+process. Set
+`--spi-cs-polarity-mask` to the trusted board wiring when it is not the default
+`0x00` (all chip-selects active-low).
+
+I²C/SPI operations are single transactions, are not split or retried, and
+unknown completion is reported explicitly. Never use quick/probe operations
+unless a known peripheral is connected and its behavior is understood.
+Physical transaction behavior remains unverified until tested with identified
+peripherals; basic adapter discovery does not prove peripheral compatibility.
 
 ## HIDAPI backend status
 
@@ -406,16 +401,19 @@ interface path, discovery checks the kernel's report descriptor for the OHBP
 application collection. This identifies candidates only; it is not complete
 report-descriptor validation. Access to the HID device may require OS
 permissions.
-The portable API does not let this implementation prove exclusive ownership
-of the entire interface, exclude earlier requests and responses, validate the
-complete raw report descriptor consistently, or bound every synchronous HID
-call. Discovery can therefore block in HIDAPI and does not yet meet the v1
-finite discovery deadline. Invalid channel INFO is skipped with a warning;
-an INFO read failure instead fails discovery with a transport error. Matching
-identity and INFO reports do not establish a clean session. Therefore every
-channel request fails with `UnsupportedOperationError` before an Output report
-is sent. See the [OHBP USB session rules](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#usb-sessions)
-and [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md).
+Invalid channel INFO is skipped with a warning; an INFO read failure instead
+fails discovery with a transport error. Default `open_adapter()` provides
+read-only discovery. On Linux, `reset_usb_on_start=True` acquires a cooperative
+per-adapter file lock, performs one explicit USB reset, and requires a changed
+session ID before enabling Output. It serializes requests on the shared HID
+stream, checks clock/configuration results with INFO, and invalidates the
+session after transport failure. The lock coordinates clients under the same
+Linux account; it does not enforce OS-level exclusive access against other
+clients. HIDAPI's synchronous calls are not independently cancellable, so
+deadlines bound channel response waiting but cannot guarantee a timeout for a
+blocked native call. Other operating systems remain read-only.
+See the [OHBP USB session rules](../../docs/reference/openhidbus-protocol.md#usb-sessions)
+and [host reference](../../docs/reference/openhidbus-host.md).
 
 ## Channel implementation obligations
 
@@ -475,8 +473,8 @@ part of its typed interface. It must not advertise either capability unless
 it implements the corresponding v1 operation. Unsupported operations must
 raise `UnsupportedOperationError` rather than emulate a different transaction.
 
-Tests use fakes and the simulator; they do not establish HID, OS, firmware,
-hardware, or full v1 conformance. The focused
+Tests use fakes; they do not establish HID, OS, firmware, hardware, or full v1
+conformance. The focused
 [v1 transfer vectors](tests/vectors/ohbp-v1-transfer.json) exercise exact
 I²C/SPI request and response bytes, including malformed correlation, status,
 length and progress cases; they are vector-level codec evidence only. The

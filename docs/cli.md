@@ -1,13 +1,16 @@
 # Host command-line tools
 
-**Status: initial Python frontend and HIDAPI discovery are implemented.** The
+**Status: initial Python frontend and direct Linux HIDAPI access are implemented.** The
 [Python project](../host/python/README.md) provides top-level
 `i2cget`/`i2cset`/`i2ctransfer` commands, a `spidev_test`-style subset, and
 read-only `device info`.
 The CLI uses built-in HIDAPI selection, not an external provider factory.
-However, the current backend refuses all bus requests before writing because
-it cannot establish exclusive interface ownership or exclude stale traffic.
-Other commands and full Linux-tool compatibility remain proposals.
+Linux physical bus operations require the explicit `--reset-usb-on-start`
+policy. Each bus-command invocation resets the adapter and begins a fresh
+session. A cooperative lock serializes OpenHIDBus clients, but does not prevent
+other software from opening HID directly; it coordinates clients running under
+the same Linux account only and is not OS-enforced exclusive ownership. Other
+commands and full Linux-tool compatibility remain proposals.
 
 ## Boundary
 
@@ -38,8 +41,9 @@ The Python commands do not accept `--backend`. `--device` or `-D` selects a
 HID path using `path:<hex>`; it may be omitted only when exactly one OHBP
 interface is found. The positional `I2CBUS` value is the OHBP channel number,
 not a Linux `/dev/i2c-*` bus. Linux-specific flags and device-node semantics
-are not implied. The command syntax documents the intended interface, but
-actual bus operations currently fail closed as described above.
+are not implied. Add `--reset-usb-on-start` to every I²C/SPI command that
+performs bus I/O; `device info` remains read-only and does not reset. Actual
+bus operations should only be used with identified peripherals.
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.
@@ -80,11 +84,9 @@ clear warnings and device-specific safety guidance.
 
 ## Implementation and tests
 
-The Python package implements the command parsers, read-only `device info`,
-and library facades. Its
-HIDAPI backend currently performs read-only selection/discovery and refuses
-all bus requests before Output. Tests cover command parsing, fake-library
-behavior, protocol codecs and that fail-closed guard; they do not prove OS
+The Python package implements the command parsers, library facades and direct
+Linux HIDAPI access. Tests cover command parsing, fake-library behavior,
+Linux USB path handling and protocol codecs; they do not prove exclusive
 ownership, HIDAPI deadlines, hardware behavior or full v1 conformance.
 Hardware checks remain separate and opt-in. If other language front ends are
 later added, run the same CLI contract tests against them.

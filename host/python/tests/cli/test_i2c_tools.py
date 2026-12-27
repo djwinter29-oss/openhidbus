@@ -9,7 +9,9 @@ from tests.i2c.fakes import FakeI2cChannel
 
 
 def command(tool, *args):
-    return [tool, "--device", "adapter", "-y", "0", *args]
+    return [
+        tool, "--device", "adapter", "--reset-usb-on-start", "-y", "0", *args
+    ]
 
 
 @pytest.mark.parametrize(("tool", "arguments", "call", "output"), [
@@ -32,7 +34,7 @@ def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, ar
     adapter = FakeAdapter(i2c=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector: seen.append(selector) or adapter
+        cli, "open_adapter", lambda selector, **kwargs: seen.append(selector) or adapter
     )
     assert cli.main(command(tool, *arguments)) == 0
     captured = capsys.readouterr()
@@ -49,9 +51,9 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
     adapter = FakeAdapter(i2c=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector: seen.append(selector) or adapter
+        cli, "open_adapter", lambda selector, **kwargs: seen.append(selector) or adapter
     )
-    args = ["i2cget", "-y", "0", "0x50"]
+    args = ["i2cget", "--reset-usb-on-start", "-y", "0", "0x50"]
     assert cli.main(args) == 0
     assert capsys.readouterr().out == "0x00\n"
     assert seen == [None]
@@ -77,7 +79,7 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
 ])
 def test_invalid_or_unrepresentable_requests_never_open(monkeypatch, capsys, tool, arguments):
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector: pytest.fail("invalid request opened HID")
+        cli, "open_adapter", lambda selector, **kwargs: pytest.fail("invalid request opened HID")
     )
     assert cli.main(command(tool, *arguments)) == 1
     assert capsys.readouterr().err
@@ -87,7 +89,7 @@ def test_invalid_or_unrepresentable_requests_never_open(monkeypatch, capsys, too
 def test_confirmation_declined_before_open(monkeypatch, capsys, answer):
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO(answer))
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector: pytest.fail("declined operation opened HID")
+        cli, "open_adapter", lambda selector, **kwargs: pytest.fail("declined operation opened HID")
     )
     args = command("i2cget", "0x50", "0x10")
     args.remove("-y")
@@ -99,7 +101,7 @@ def test_confirmation_accepted(monkeypatch, capsys):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO("y\n"))
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     args = command("i2cget", "0x50", "0x10")
     args.remove("-y")
     assert cli.main(args) == 0
@@ -110,7 +112,7 @@ def test_confirmation_accepted(monkeypatch, capsys):
 def test_unsupported_combined_transfer_fails_without_io(monkeypatch, capsys):
     channel = FakeI2cChannel(write_read=False)
     adapter = FakeAdapter(i2c=channel)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     assert cli.main(command("i2ctransfer", "w1@0x50", "0x10", "r2")) == 1
     assert "not supported" in capsys.readouterr().err
     assert channel.calls == [] and channel.closed == 1
@@ -120,7 +122,7 @@ def test_i2ctransfer_uncertain_completion_does_not_retry(monkeypatch, capsys):
     channel = FakeI2cChannel()
     channel.response = CompletionUnknownError("timeout")
     adapter = FakeAdapter(i2c=channel)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     assert cli.main(command("i2ctransfer", "w1@0x50", "0x10", "r2")) == 1
     assert "completion unknown" in capsys.readouterr().err
     assert channel.calls == [(0x50, b"\x10", 2)]
@@ -130,7 +132,7 @@ def test_i2ctransfer_uncertain_completion_does_not_retry(monkeypatch, capsys):
 def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):
     channel = FakeI2cChannel()
     channel.response = TransportError("invalid response")
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(i2c=channel))
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
     assert cli.main(command("i2cget", "0x50")) == 1
     assert "completion unknown" in capsys.readouterr().err
     assert len(channel.calls) == 1
@@ -140,7 +142,7 @@ def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):
 def test_i2c_internal_status_reports_unknown_outcome(monkeypatch, capsys):
     channel = FakeI2cChannel()
     channel.response = DeviceError(0x15, 1, b"")
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: FakeAdapter(i2c=channel))
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
     assert cli.main(command("i2cget", "0x50", "0x10")) == 1
     error = capsys.readouterr().err
     assert "device error" in error and "0x15" in error and "outcome unknown" in error
@@ -157,7 +159,7 @@ def test_i2c_reports_unknown_completion_and_cleanup_failure(monkeypatch, capsys)
         raise OSError("close failed")
 
     monkeypatch.setattr(channel, "close", fail_close)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     assert cli.main(command("i2ctransfer", "w1@0x50", "0x10", "r2")) == 1
     error = capsys.readouterr().err
     assert "completion unknown" in error
@@ -174,7 +176,7 @@ def test_i2c_reports_unknown_completion_and_cleanup_failure(monkeypatch, capsys)
 ])
 def test_unsupported_options_are_rejected(monkeypatch, tool, option, arguments):
     monkeypatch.setattr(
-        cli, "open_adapter", lambda selector: pytest.fail("unsupported option opened HID")
+        cli, "open_adapter", lambda selector, **kwargs: pytest.fail("unsupported option opened HID")
     )
     args = command(tool, *arguments)
     args.insert(args.index("-y"), option)
@@ -186,7 +188,7 @@ def test_unsupported_options_are_rejected(monkeypatch, tool, option, arguments):
 def test_i2ctransfer_advertised_limit_is_enforced(monkeypatch, capsys):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     assert cli.main(command("i2ctransfer", "r33@0x50")) == 1
     assert "limit" in capsys.readouterr().err
     assert not channel.calls and channel.closed == 1

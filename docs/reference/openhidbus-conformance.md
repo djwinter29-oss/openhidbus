@@ -119,11 +119,11 @@ including sentinels. Reset-only or fake-peer runs cannot establish this profile.
 Trace USB and the bus on the actual combination, and instrument events that a
 trace cannot show.
 
-**Wire selection for `US` and `RC`.** A fake peer can exercise a case when
-reports, control transfers, simulated session events and virtual time decide the
-result, as in RC-014, RC-038 and US-042. Mark `wire` `not_applicable`, with the
-reason, only when the case depends on a real USB stack, operating system or
-physical detach, as in RC-053.
+**Wire selection for `US` and `RC`.** A controlled fake peer can exercise a
+case when reports, control transfers, modeled session events and virtual time
+decide the result, as in RC-014, RC-038 and US-042. Mark `wire`
+`not_applicable`, with the reason, only when the case depends on a real USB
+stack, operating system or physical detach, as in RC-053.
 
 **Per variation.** Assign profiles to each variation, not each scenario. A
 host-only variation with fabricated INFO or responses may be `not_applicable` to
@@ -1085,7 +1085,7 @@ cannot accept that reconfiguration before detach (for example, immediate
 detach on acceptance) permits `not_applicable` for that variation only.
 Record the evidence. If the rig misses the window, record `skip`; if the
 event order cannot be established, record `inconclusive`. Neither exempts
-the independent simulated host test, which remains required.
+the independent host-side test against a controlled peer, which remains required.
 
 **RC-065 test method.** Repeat with `OK` and a pre-execution rejection such as
 `RESOURCE_BUSY` as controls. Neither changes `counter_faults`. Use device-side

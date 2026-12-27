@@ -41,12 +41,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     for name in ("i2cget", "i2cset", "i2ctransfer"):
         tool = commands.add_parser(name, help=f"{name}-style I2C operation")
-        selection = tool.add_mutually_exclusive_group()
-        selection.add_argument(
+        tool.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
         )
-        selection.add_argument(
-            "--simulator", type=_number, metavar="PORT", help="connect to a local simulator"
+        tool.add_argument(
+            "--reset-usb-on-start",
+            action="store_true",
+            help="explicitly reset the adapter before starting a fresh bus session",
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -62,12 +63,19 @@ def _parser() -> argparse.ArgumentParser:
         else:
             tool.add_argument("descriptors", nargs="+", metavar="DESC|DATA")
     spidev = commands.add_parser("spidev_test", help="spidev_test-style full-duplex exchange")
-    selection = spidev.add_mutually_exclusive_group()
-    selection.add_argument(
+    spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
-    selection.add_argument(
-        "--simulator", type=_number, metavar="PORT", help="connect to a local simulator"
+    spidev.add_argument(
+        "--reset-usb-on-start",
+        action="store_true",
+        help="explicitly reset the adapter before starting a fresh bus session",
+    )
+    spidev.add_argument(
+        "--spi-cs-polarity-mask",
+        type=_number,
+        default=0,
+        help="trusted board-wide active-high select mask (default: all active-low)",
     )
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")

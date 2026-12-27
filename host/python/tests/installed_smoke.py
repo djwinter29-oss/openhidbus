@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 import openhidbus
-from openhidbus import I2cClock, SMBus, SpiClock, SpiDev, open_simulator
+from openhidbus import I2cClock, SpiClock
 from openhidbus.cli import app
 
 from cli.fakes import FakeAdapter
@@ -15,8 +15,8 @@ from spi.fakes import FakeSpiChannel
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3):
-        raise SystemExit("usage: installed_smoke.py INSTALLED_TARGET [SIMULATOR_PORT]")
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: installed_smoke.py INSTALLED_TARGET")
     target = Path(sys.argv[1]).resolve()
     package = Path(openhidbus.__file__).resolve()
     if not package.is_relative_to(target):
@@ -35,32 +35,29 @@ def main() -> None:
 
     i2c = FakeI2cChannel()
     adapter = FakeAdapter(i2c=i2c)
-    app.open_adapter = lambda selector: adapter
+    app.open_adapter = lambda selector, **kwargs: adapter
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
-        result = app.main(["i2ctransfer", "-y", "0", "w1@0x50", "0x10", "r2"])
+        result = app.main([
+            "i2ctransfer", "--reset-usb-on-start", "-y", "0",
+            "w1@0x50", "0x10", "r2",
+        ])
     if result != 0 or output.getvalue() != "0x00 0x01\n":
         raise AssertionError("installed I2C CLI failed")
     if i2c.calls != [(0x50, b"\x10", 2)] or i2c.closed != 1 or adapter.closed != 1:
         raise AssertionError("installed I2C CLI did not perform one combined transfer")
 
-    i2c = FakeI2cChannel()
-    adapter = FakeAdapter(i2c=i2c)
-    ports = []
-    app.open_simulator = lambda port: ports.append(port) or adapter
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        result = app.main(["i2cget", "--simulator", "12345", "-y", "0", "0x50", "0x10"])
-    if result != 0 or output.getvalue() != "0x00\n" or ports != [12345]:
-        raise AssertionError("installed simulator selection failed")
-
     spi = FakeSpiChannel()
     adapter = FakeAdapter(spi=spi)
-    app.open_adapter = lambda selector: adapter
+    app.open_adapter = lambda selector, **kwargs: adapter
     output, errors = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         result = app.main(
-            ["spidev_test", "--channel", "0", "--cs", "0", "-s", "500000", "-p", r"\x9f\x00"]
+            [
+                "spidev_test", "--reset-usb-on-start",
+                "--channel", "0", "--cs", "0", "-s", "500000",
+                "-p", r"\x9f\x00",
+            ]
         )
     if result != 0 or output.getvalue() != "0001\n" or "clock_hz: 500000" not in errors.getvalue():
         raise AssertionError("installed SPI CLI failed")
@@ -68,17 +65,6 @@ def main() -> None:
         raise AssertionError("installed SPI CLI did not perform one exchange")
     if spi.closed != 1 or adapter.closed != 1:
         raise AssertionError("installed SPI CLI did not close its resources")
-
-    if len(sys.argv) == 3:
-        with open_simulator(int(sys.argv[2])) as simulator:
-            with SMBus(simulator.i2c_channel(0)) as bus:
-                bus.write_byte_data(0x50, 0x10, 0xAB)
-                if bus.read_byte_data(0x50, 0x10) != 0xAB:
-                    raise AssertionError("installed simulator I2C transaction failed")
-            with SpiDev(simulator.spi_channel(0), 0) as device:
-                device.max_speed_hz = 500_000
-                if device.xfer2([0x9F, 0]) != [0x9F, 0]:
-                    raise AssertionError("installed simulator SPI transaction failed")
 
 
 if __name__ == "__main__":
