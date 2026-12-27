@@ -1,7 +1,7 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[unreleased OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
+[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.

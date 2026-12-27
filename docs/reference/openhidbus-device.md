@@ -132,7 +132,7 @@ preparation.
 | `counter_controls` | When the control command begins execution |
 | `counter_transactions` | At START for I²C; when execution begins for SPI |
 | `counter_tx_bytes`, `counter_rx_bytes`, `counter_faults` | In the commit that marks the response prepared |
-| `counter_discards` | When the report, frame or message is dropped |
+| `counter_discards` | When the report, frame or message is dropped, but not after accepting a System Reset |
 
 Hold a transfer's byte counts privately until its response is final. Publishing
 them earlier would leave a total that cannot be taken back. If no response is
@@ -336,6 +336,9 @@ abort it and clean up before reducing power.
 
 If any required request, response, channel state, partial message or callback
 generation is lost, detach and reattach instead of continuing.
+
+Do not rely on remote wakeup to deliver a prepared response. Hold the response
+until the [host resumes USB](openhidbus-protocol.md#suspend-and-resume).
 
 ## Board documentation
 

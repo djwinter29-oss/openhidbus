@@ -3,8 +3,8 @@
 This informative plan maps [v1 requirements](openhidbus-protocol.md) to scenarios
 and explains test construction and reporting. The protocol governs any conflict.
 
-Everything here is a planned scenario or an illustrative example, not an
-executable test, an approved suite or evidence. For conformance evidence,
+This document defines the v1 conformance scenarios and illustrative examples.
+They are not an executable suite or evidence by themselves. For conformance evidence,
 complete [case construction and independent review](#writing-a-test-case), then
 [record required results](#recording-a-run) for the claimed
 [profile](#what-a-result-shows).
@@ -163,10 +163,10 @@ appear in more than one row.
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
 | [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | TR-036, US-001, US-003 to US-005, US-012 to US-014, US-054 to US-056, US-058, US-059, SP-015, SP-054 |
 | [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
-| [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-019, US-027, RC-029, RC-052 |
-| [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
+| [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-020, US-027, RC-029, RC-052 |
+| [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | DI-020, RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
 | [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, DI-018, DI-019, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
-| [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-011, TR-023, TR-049, TR-053 to TR-059, LC-001, LC-004, LC-026, LC-027, LC-033, LC-044, LC-059, LC-073, LC-080, LC-082, LC-095, LC-097, LC-098, RC-001, RC-005, RC-007, RC-009, RC-054, RC-065, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, SP-058, DI-018 |
+| [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-011, TR-023, TR-049, TR-053 to TR-059, LC-001, LC-004, LC-026, LC-027, LC-033, LC-044, LC-059, LC-073, LC-080, LC-082, LC-095, LC-097, LC-098, RC-001, RC-005, RC-007, RC-009, RC-049, RC-054, RC-065, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, SP-058, DI-018 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [I²C transfer forms](openhidbus-protocol.md#i²c-transfer) and [request validation](openhidbus-protocol.md#checking-a-request) | I2-035, I2-043 to I2-049, I2-069 |
 | [Count-prefixed read](openhidbus-protocol.md#count-prefixed-read) | I2-042 to I2-044, I2-046, I2-049 to I2-060, I2-064, I2-066 to I2-070 |
@@ -310,8 +310,8 @@ are zero; bytes exclude HID framing.
 | Active-high, automatic select disabled, three-wire enabled, post-transfer 1000 microseconds and word 10 microseconds; budget permits | `04 00 43 00 00 00 00 00 00 00 01 03 e8 03 0a` | `04 00 43 00 00 00 00 00 00 00 01 03 e8 03 0a` |
 | Invalid word-delay sentinel | `05 00 43 00 00 00 00 00 00 00 00 00 00 00 ff` | `05 00 43 05 00 00 00 00 00 00` |
 | Reserved settings bit | `06 00 43 00 00 00 00 00 00 00 00 04 00 00 00` | `06 00 43 01 00 00 00 00 00 00` |
-| Earlier draft's 11-byte polarity request | `07 00 43 00 00 00 00 00 00 00 01` | `07 00 43 01 00 00 00 00 00 00` |
-| Earlier draft's individual select-disable command | `08 00 44 00 00 00 00 00 00 00 01` | `08 00 44 03 00 00 00 00 00 00` |
+| Legacy 11-byte polarity request | `07 00 43 00 00 00 00 00 00 00 01` | `07 00 43 01 00 00 00 00 00 00` |
+| Legacy individual select-disable command | `08 00 44 00 00 00 00 00 00 00 01` | `08 00 44 03 00 00 00 00 00 00` |
 
 The first four responses are `OK` and require INFO verification before the
 next request on that channel.
@@ -438,6 +438,10 @@ Use virtual time for `wire` and verified USB events for `host`.
 - In a separate run, withhold the response. The host reports a transport
   failure after the remaining 5 ms of active time, not during suspend or
   after a fresh full budget. Completion is unknown; do not replay.
+- In a third run, never resume USB. The response deadline stays paused. At the
+  host's documented total wait limit, the host reports a transport failure with
+  completion unknown and does not replay. Set a short limit for this run. Do not
+  count on remote wakeup, even if the adapter supports it.
 
 **TR-054 to TR-057 test method.** Make each injected frame valid apart from the
 fault under test. Run each case twice, with and without a partial message, and
@@ -682,7 +686,8 @@ cutoff; record the evidence.
 | DI-016 | A Feature report has the right length and ID but a malformed reserved field, range or arithmetic relation | Reject it before using any dependent field: reject Identity, exclude the affected INFO channel, or treat reset status as unconfirmed |
 | DI-017 | An otherwise valid descriptor declares a reserved report ID, skips a channel number, or gives a channel report the wrong type, usage or size. Test each separately | Reject the interface before any Output or Feature write |
 | DI-018 | Current-layout 64-byte Device Identity, I²C INFO and SPI INFO vectors use valid, distinguishable values wherever fields permit, including nonzero session IDs and mixed-width counter values (`0x1234`, `0x5678`, `0x12345678`, `0x23456789`, `0x3456789a`, `0x6789`) | Device emits each value at the current table offset with little-endian multi-byte encoding and zero reserved bytes. Host decodes each field exactly; it does not truncate 32-bit counters or combine adjacent 16-bit counters |
-| DI-019 | Use valid earlier-draft report fixtures generated from repository revision `87f34c89df94e4e91d4d9f487e1ba29b42fb717f`: Identity has names before version (use a printable MCU name); I²C INFO has features before state (set the old address-probe bit); SPI INFO has features before state (advertise mode 0); both INFO layouts use seven `u32` counters. Separately test each INFO parser with a current valid Identity | Reject the old Identity during discovery before reading INFO; independently reject each old INFO under current layout validation before any bus write. Record exact 64-byte fixtures and provenance; do not treat the historical 0.1 corpus as these draft vectors |
+| DI-019 | Use valid legacy report fixtures generated from repository revision `87f34c89df94e4e91d4d9f487e1ba29b42fb717f`: Identity has names before version (use a printable MCU name); I²C INFO has features before state (set the old address-probe bit); SPI INFO has features before state (advertise mode 0); both INFO layouts use seven `u32` counters. Separately test each INFO parser with a current valid Identity | Reject the legacy Identity during discovery before reading INFO; independently reject each legacy INFO under current layout validation before any bus write. Record exact 64-byte fixtures and provenance; do not treat the historical 0.1 corpus as these legacy vectors |
+| DI-020 | Discovery is otherwise valid, but report `0x02` returns `Rebooting`. Separately, the read stalls, or returns a reserved status or a nonzero reserved byte, and a later read returns a valid `Ready` | Send no channel Output in either case. For `Rebooting`, wait a finite time for the adapter to return, then restart discovery. For a failed or invalid read, continue only after a valid `Ready`, and stop at the discovery time limit |
 
 ### I²C
 
@@ -841,7 +846,7 @@ count.
 | SP-056 | INFO has reserved configuration bits, unsupported active settings, polarity bits outside `cs_count`, an inconsistent word-delay sentinel or a nonzero unsupported post-transfer delay | Reject that channel's INFO before using it; other channels remain usable |
 | SP-057 | `SET_CONFIG` requests post-transfer delays 0 and 65535 and supported word delays 0 and 254; separately `0xff` or an over-budget value | Boundary values succeed when the timing guarantee permits them, without rounding down. `0xff` is `INVALID`; an over-budget value is `LIMIT` |
 | SP-058 | `SET_CONFIG` changes several fields and is rejected, succeeds, or fails after execution begins; read counters before execution and around response preparation | Rejection changes no control, transaction or byte counter. Execution adds one control at entry for the whole command, and no transactions or bytes. A prepared `0x13`–`0x15` fault counts once even if delivery fails |
-| SP-059 | Earlier-draft commands `0x44`, `0x45` and `0x46` arrive; separately with the last answered sequence, or a wrong length within `max_message_size` | Return `UNKNOWN_COMMAND` before any length check, or `DUPLICATE` for the repeated sequence. No control, transaction or byte counter changes, and nothing is converted to `SET_CONFIG` |
+| SP-059 | Legacy commands `0x44`, `0x45` and `0x46` arrive; separately with the last answered sequence, or a wrong length within `max_message_size` | Return `UNKNOWN_COMMAND` before any length check, or `DUPLICATE` for the repeated sequence. No control, transaction or byte counter changes, and nothing is converted to `SET_CONFIG` |
 | SP-060 | Otherwise valid SPI INFO has `operation_ms = 1`, `min_hz = 1000000`, `max_write = max_read = max_exchange = 2` and both delay features. With `word_delay_us = 10`, test `post_transfer_delay_us` 973, 974 and 975. Then clear the word-delay feature, set `word_delay_us = 0xff` and test 984 and 985 | Host accepts 973 and 974, and rejects 975 as invalid INFO, even though the clock-only check passes. Without word delay, treat `0xff` as zero: accept 984 and reject 985. A rejected INFO excludes only that channel. Acceptance does not prove that the adapter meets its cutoff |
 | SP-061 | With automatic select disabled, abort before the exchange finishes, first between the leading and trailing edges of a cycle and separately between complete cycles. Test CPOL 0 and 1 with safe cleanup | Stop data clocks. Between edges, restore SCK to CPOL with exactly one edge. Between cycles, SCK is already at CPOL: no restoration edge. Adapter-controlled selects stay inactive throughout |
 | SP-062 | With automatic select disabled, measure SCK before successful one-byte exchanges. Test both starting levels against each supported CPOL, including the first exchange without mode history, repeated and changed modes. Between exchanges issue a clock command and `SET_CONFIG` keeping automatic select disabled | Starting SCK equals requested CPOL: 16 data edges only. Otherwise: one alignment edge followed by 16 data edges. Neither intervening command generates an edge |
@@ -1040,10 +1045,12 @@ reattachment in order.
 - Device: verify the intervening session ID changes. While configured, read
   `Rebooting`, check that a further reboot write stalls and inject a valid
   clock request. Expect no execution, no Input and no restart of the teardown
-  deadline. Verify one reboot and `Ready` after restart and reattachment.
+  deadline. Read INFO before and after the dropped clock request, and repeat
+  with a malformed Output report: `counter_discards` does not change. Verify one
+  reboot and `Ready` after restart and reattachment.
 - Host: present a changed session ID with `Rebooting` before detach. Expect
   no channel Output, repeated reboot or success claim. Test both confirmed
-  return of the intended adapter and expiry of the original wait deadline
+  return of the intended adapter, shown by a valid `Ready`, and expiry of the original wait deadline
   without confirmation. On expiry, the host stops and reports uncertainty.
 
 **RC-049 applicability.** Do not delay detach to create a test window.

@@ -8,7 +8,7 @@ discovery, session management, or built-in channel provider. It is not a
 released package or an `smbus2` / `spidev` drop-in replacement. The API may
 change before release.
 
-The [unreleased v1 specification](../../docs/reference/openhidbus-protocol.md#i²c-transfer)
+The [OHBP v1 specification](../../docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. This Python
 project does not implement those operations; `read_block_data` and `read_quick`
 remain explicit unsupported-operation placeholders.

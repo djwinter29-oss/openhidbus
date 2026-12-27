@@ -4,9 +4,9 @@ OpenHIDBus Protocol (OHBP) is a vendor-neutral protocol for carrying I²C and
 SPI transactions over USB HID. A host sends requests to an adapter, which
 performs the transactions and returns the results.
 
-This document defines the unreleased version 1 specification. It is not a
-release, implementation or conformance claim. The [host](openhidbus-host.md)
-and [device](openhidbus-device.md) guides offer practical implementation advice.
+This document defines the released version 1 specification. The
+[host](openhidbus-host.md) and [device](openhidbus-device.md) guides offer
+practical implementation advice.
 
 ## Contents
 
@@ -22,7 +22,6 @@ and [device](openhidbus-device.md) guides offer practical implementation advice.
 - [I²C](#i²c), including [I²C INFO](#i²c-info)
 - [SPI](#spi), including [SPI INFO](#spi-info) and [SET_CONFIG](#spi-configuration)
 - [Security](#security)
-- [Changes from earlier drafts](#changes-from-earlier-drafts)
 
 ## Overview
 
@@ -403,6 +402,12 @@ treats it as a [transport failure](#transport-failures), even if delivery
 remains possible. Expiry does not prove that the adapter missed `operation_ms`
 or that the response will never arrive.
 
+**Total wait limit.** Because the host deadline excludes USB suspend, it might
+never expire if USB stays suspended. The host MUST also set a finite limit on the
+total time it waits for each response, including suspended time. This limit MUST
+be longer than the host deadline. Reaching it without a valid response is also a
+[transport failure](#transport-failures). The host chooses the value.
+
 ### Valid responses
 
 A response must match the outstanding request's channel, `seq`, `cmd` and
@@ -415,7 +420,7 @@ its [status](#status-values) does not apply to the requested command.
 A transport failure means the host and adapter may be out of sync. It occurs
 when:
 
-- no valid response arrives in time;
+- no valid response arrives before the host deadline or total wait limit;
 - an Input frame or response is invalid, or nobody asked for it; or
 - an interrupt endpoint halts.
 
@@ -619,6 +624,11 @@ operation, and never pauses one. Time spent executing, cleaning up or preparing
 the response during suspend counts toward `operation_ms`. Other suspended time
 does not.
 
+**Resuming USB.** The host is responsible for resuming USB. While a request is
+outstanding, it SHOULD keep USB active, or resume it to receive the response.
+Version 1 does not rely on USB remote wakeup. An adapter MAY support it, but the
+host and adapter MUST NOT depend on it to deliver a response.
+
 ### Counters
 
 Every channel INFO has six unsigned counters. They aid debugging; they do not
@@ -659,7 +669,9 @@ adds one for:
 A report with an unknown ID belongs to no channel and changes no counter. A
 partial message replaced by a valid START or cleared by a transport failure, a
 request answered with an error, and anything cleared when a session ends do not
-count.
+count. Output dropped after the adapter accepts a
+[System Reset](#system-reset-report-0x02) does not count either, whatever it
+contains.
 
 ## Reset
 
@@ -719,9 +731,8 @@ not a unique adapter identifier and does not authenticate the adapter.
 identifies the wire protocol. The version is one unsigned byte: `0x00` is
 reserved, `0x01` is this version, and `0x02..0xff` are reserved for future
 versions. There is no major/minor split or negotiation. Hosts MUST accept only
-versions they implement. Once a version is frozen for release, any incompatible
-change requires a new version, and a higher number does not imply compatibility.
-Unreleased drafts [share version `0x01`](#changes-from-earlier-drafts).
+versions they implement. Once a version is released, any incompatible change requires a new version,
+and a higher number does not imply compatibility.
 
 **Other fields.**
 
@@ -741,8 +752,10 @@ In every new session, before it writes anything, the host:
 2. reads Device Identity and checks `signature`, then `protocol_version`, then
    the rest;
 3. checks that the declared reports match the [Report IDs](#report-ids) and
-   channel counts exactly; and
-4. reads and checks INFO for each channel.
+   channel counts exactly;
+4. reads and checks INFO for each channel; and
+5. reads [System Reset](#system-reset-report-0x02) and checks that its status is
+   `Ready`.
 
 If step 1, 2 or 3 fails, the host MUST NOT write to the interface. In step 4,
 validate each INFO before comparing session IDs. If any field is invalid
@@ -751,7 +764,12 @@ Other channels remain eligible.
 
 If any valid INFO has a different `session_id` from Device Identity, the host
 MUST restart discovery before writing to the interface.
-Matching values do not replace the [old-traffic and ownership
+If step 5 returns `Rebooting`, a reboot is in progress and the adapter is dropping
+Output. The host MUST NOT send channel Output. It waits for the adapter to return,
+then restarts discovery. If the read fails or the report is invalid, the host MUST
+NOT send channel Output until a later read returns a valid `Ready`.
+
+Matching session IDs do not replace the [old-traffic and ownership
 checks](#usb-sessions). Discovery has a finite time limit; if the host cannot
 establish a usable session in time, it stops.
 
@@ -791,6 +809,11 @@ The session after restart and reattachment starts in `Ready`. A completed
 write confirms acceptance, not completion. The host waits a finite time for
 the adapter to return. It MUST NOT resume channel traffic or infer reboot
 completion solely from a new session or a changed `session_id`.
+
+**Confirming completion.** After the write completes, a valid `Ready` read from
+the same adapter proves that it has restarted, because every read between
+acceptance and detach returns `Rebooting`. If acceptance is uncertain, `Ready`
+proves nothing about that write: the adapter might never have accepted it.
 
 If acceptance is uncertain, the host MUST NOT repeat the write in the same
 session or replay it automatically in a later one. A new reboot request requires
@@ -1359,7 +1382,7 @@ budget.
 
 The conformance plan has the
 [full set](openhidbus-conformance.md#spi-configuration-message-examples),
-including single-setting changes, reserved bits and earlier-draft commands.
+including single-setting changes, reserved bits and legacy command encodings.
 
 If word delay is unsupported, zero can succeed (response zero, INFO byte 31
 `ff`), `1..254` gives `UNSUPPORTED`, and `0xff` gives `INVALID`.
@@ -1479,21 +1502,3 @@ payload data or device addresses. With the same starting values and counted
 events, changing the payload or address MUST NOT change the counter values.
 Counters can still reveal traffic patterns. For example, a target that NACKs a
 write can change the number of confirmed bytes.
-
-## Changes from earlier drafts
-
-This section is informative and will be removed when version 1 is released. It
-adds no requirements.
-
-Unreleased v1 drafts all use signature `OHB1` and version `0x01`, but may be
-incompatible with each other. There is no fallback or negotiation between them.
-
-| Area | Earlier drafts | This draft |
-| --- | --- | --- |
-| Device Identity, I²C INFO and SPI INFO | Different field offsets and counter widths | The layouts in this document. Earlier-draft bytes are not evidence for them |
-| Command `0x43` | 11-byte polarity command | 15-byte [`SET_CONFIG`](#spi-configuration). An 11-byte request gets `MALFORMED` |
-| Commands `0x44` to `0x46` | Separate SPI setters | Unassigned, so they get `UNKNOWN_COMMAND` |
-| SPI `max_message_size` | Could be 14 | At least 15 |
-| INFO check after `SET_CONFIG` | Could wait until the next exchange | Required [before the next request](#channel-states), including a clock command |
-
-The statuses above apply unless an [earlier check](#checking-a-request) matches.

@@ -1,6 +1,6 @@
 # Historical OHBP 0.1-era conformance corpus
 
-This runnable corpus does not target the unreleased OHBP v1 specification and must
+This runnable corpus targets the historical OHBP 0.1 protocol and must
 not be cited as v1 conformance evidence. The v1 scenario plan is in
 [`docs/reference/openhidbus-conformance.md`](../../docs/reference/openhidbus-conformance.md).
 
@@ -17,10 +17,10 @@ real firmware. All language implementations must pass the same golden
 corpus for the roles they implement. Independently review expected bytes;
 do not regenerate expectations from the codec under test.
 
-## Unassigned-profile byte-counter draft
+## Unassigned-profile byte-counter vectors
 
-The separate [I²C byte-counter draft vectors](ohbp-i2c-counters-draft.json)
-exercise proposed INFO offsets and best-effort counter bounds. Run
+The separate [I²C byte-counter vectors](ohbp-i2c-counters-draft.json)
+exercise historical INFO offsets and best-effort counter bounds. Run
 `python3 -m unittest discover -s tests/conformance -p 'test_i2c_counter_draft.py'`.
 Each event sequence may span transactions; a valid sample is one permitted
 best-effort result, not a required exact count. The vectors use a small fake
@@ -28,8 +28,8 @@ model, not firmware, and are not part of the existing development corpus.
 
 ## I2C sentinel coverage
 
-The unreleased v1 specification includes count-prefixed reads and
-read-direction probes. Their scenarios and illustrative message bytes are
+The OHBP v1 specification includes count-prefixed reads and read-direction
+probes. Their scenarios and illustrative message bytes are
 documented in the [v1 conformance plan](../../docs/reference/openhidbus-conformance.md#i2c-sentinel-coverage).
 There are no executable vectors for these operations yet. The historical
 corpus is unchanged and must not be presented as testing them.
@@ -76,7 +76,7 @@ ordering; they are not measurements of USB or host latency.
 * Host waits MUST add documented delivery and scheduling margin to
   `operation_ms`; they must not assume universal HID polling intervals.
 
-The vectors and checks follow the current draft: five-byte transaction
+The historical vectors and checks use five-byte transaction
 IDs (`seq` and 32-bit `epoch`, STALE_EPOCH, `seq` wrap without epoch
 wrap), the commands `0x20` and `0x40`, SPI directions and payload, the
 INFO layouts with `report_size`, `clock_hz` at offset 16 and two

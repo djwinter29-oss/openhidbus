@@ -2,12 +2,12 @@
 
 OpenHIDBus defines a vendor-neutral USB HID protocol for hardware-independent
 I²C and SPI master communication. These are the supported interface families
-in the unreleased version 1 specification. Other families require an explicit future
+in version 1 of the specification. Other families require an explicit future
 protocol revision. The goal is for an application to switch between
 independently built adapters without learning a new vendor command set.
 
 **Protocol status:** [OpenHIDBus Protocol v1](docs/reference/openhidbus-protocol.md)
-is the unreleased normative wire specification. OHBP is not an official USB standard. See
+is the normative wire specification for OHBP v1. OHBP is not an official USB standard. See
 [project status](docs/status.md) for implementation maturity and evidence.
 This repository does not claim a released host package, reference firmware,
 or verified hardware/OS compatibility. Its existing conformance corpus is

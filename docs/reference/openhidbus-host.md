@@ -35,6 +35,9 @@ Numbers marked *unmeasured* are starting points, not test results.
 - Report why a candidate was rejected. A rejected candidate may be an unrelated
   device, so do not reset or reboot it. A USB reset is reasonable only for an
   adapter you already know that has stopped responding.
+- Read report `0x02` last and require `Ready` before any channel Output.
+  `Rebooting` usually means that another program requested a reboot just before
+  this one opened the adapter.
 - If channels keep showing different `session_id` values, stop after a few
   attempts. Discovery attempts must be bounded.
 - Do not rely on a USB serial string to be present or unique. If several
@@ -268,11 +271,12 @@ for example incrementing and wrapping from `0xffff` to 1. The
 this check. Preserve history across [handover](#sharing-and-handover);
 recovery does not resolve a timed-out operation.
 
-**Wait time.** Keep three deadlines separate:
+**Wait time.** Keep four limits separate:
 
 ```text
 adapter preparation limit = operation_ms
 host response deadline    = operation_ms + backend USB-delivery allowance
+total wait limit          = longer than the response deadline; includes USB suspend
 backend I/O deadline      = the backend operation's own bounded wait
 ```
 
@@ -293,8 +297,19 @@ guarantee correct deadline accounting during USB suspend. Do not claim
 support for that use or silently substitute elapsed wall time. Keep backend
 I/O waits bounded even during suspend.
 
+**Staying resumed.** The [host resumes USB](openhidbus-protocol.md#suspend-and-resume),
+not the adapter. Where the backend allows it, prevent selective suspend while any
+request is outstanding, and allow it again when none are. Before the computer
+sleeps, let outstanding requests finish if possible.
+
+The total wait limit is the backstop if USB never resumes. Start with 30 seconds
+beyond the response deadline (*unmeasured*), and make it configurable. Measure it
+with a clock that keeps running during USB suspend, and document whether that
+clock also runs while the computer sleeps. When the limit is reached, report
+completion unknown, as for any other transport failure.
+
 A backend timeout ends one read or write call, not the OHBP wait. Keep making
-bounded calls until a response arrives or the host deadline expires; then
+bounded calls until a response arrives or either host limit expires; then
 declare a transport failure, even if delivery remains possible.
 
 If the device disconnects or the handle becomes invalid, stop waiting at once.
@@ -558,22 +573,20 @@ What the reboot write tells the host:
 | Times out or fails in another way | Wait for a new session without retrying. A session change alone does not resolve acceptance or prove restart. If no usable session appears and the backend cannot force one, stop and require physical disconnect/reconnect or power cycling |
 
 Before using the returned device, confirm that it is the intended adapter. The
-signature and version identify a candidate protocol layout or v1 draft, but
-they do not prove compatibility or identity. Earlier drafts may share these
-values while using [incompatible layouts or
-encodings](openhidbus-protocol.md#changes-from-earlier-drafts). Pin the specification
-revision used for implementation and interoperability testing. A unique serial
+signature and version identify a candidate protocol layout, but they do not
+prove compatibility or identity. Pin the specification revision used for
+implementation and interoperability testing. A unique serial
 string, with the USB topology or trusted host configuration, can help select
 the adapter, but none of these authenticates the device. Security-sensitive use
 needs explicit trusted configuration or user confirmation. If identity is
 unclear, ask the user, or stop if the system is unattended.
 
-After an [accepted reboot](openhidbus-protocol.md#system-reset-report-0x02)
-or an observation of `Rebooting`,
-USB reconfiguration can change `session_id` before detach. Keep the original
-deadline and do not resend the reboot. On the rediscovered adapter, check
-report `0x02` for `Ready` before resuming channel traffic. `Rebooting` means
-keep waiting; an unreadable or invalid report does not confirm readiness.
+After an [accepted reboot](openhidbus-protocol.md#system-reset-report-0x02) or an
+observation of `Rebooting`, USB reconfiguration can change `session_id` before
+detach. Keep the original deadline and do not resend the reboot. Once the write
+has completed or `Rebooting` has been seen, a later valid `Ready` from the same
+adapter confirms the restart. `Rebooting` means keep waiting; an unreadable or
+invalid report confirms nothing. Repeat discovery before resuming channel traffic.
 If the adapter's return cannot be confirmed in time, stop and report that
 reboot completion is unconfirmed.
 

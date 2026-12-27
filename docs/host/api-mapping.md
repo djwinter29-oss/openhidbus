@@ -1,7 +1,7 @@
 # OHBP host API mapping
 
-> Proposal only; this mapping has not been reviewed or validated against the
-> unreleased v1 specification.
+> Proposal only; this mapping has not been reviewed or validated against
+> the released v1 specification.
 
 This document describes the **planned** host library APIs. It is
 informative: it adds no wire requirement, cannot relax the
