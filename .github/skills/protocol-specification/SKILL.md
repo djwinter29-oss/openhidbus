@@ -127,9 +127,20 @@ refrain from what action and, when useful, what happens instead.
 When working in OpenHIDBus, use `docs/reference/openhidbus-protocol.md` as the
 released v1 governing contract and read `docs/architecture.md`. The older
 pre-v1 implementation material and 0.1-era vectors are historical, not the
-current wire contract. Keep each wire rule in the protocol reference;
-companion references remain informative. Do not silently promote
-proposal-specific values into the current protocol.
+current wire contract. Keep each wire rule in the protocol reference.
+The host and device references derive implementation guidance from that
+contract and remain informative; they must not redefine wire behavior.
+
+The conformance reference is an informative verification map across the
+protocol, host, and device references. It maps requirements to scenarios and
+explains how to construct and report evidence; it does not define protocol
+behavior or establish results merely by listing tests. Keep test IDs, run
+status, and platform- or board-specific verification evidence in the
+conformance or implementation references, not in the protocol. Have the
+conformance reference link to the requirements it verifies, and resolve any
+conflict in favor of the protocol contract.
+
+Do not silently promote proposal-specific values into the current protocol.
 
 Respect the approved revision's channel, report, transaction, capability,
 error, and safety semantics. Do not introduce a bus family or repurpose a

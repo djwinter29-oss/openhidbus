@@ -54,6 +54,20 @@ System Reset removal claims also name controller/hubs and the removal observatio
 Tests derived only from the implementation under test are not independent
 evidence. Have someone else write or review the expected results.
 
+**Current v1 evidence status.** This document is a scenario catalog, not a run
+record. The repository's runnable corpus targets historical OHBP 0.1 and does
+not establish v1 conformance. This document reports no completed v1 profile
+pass; make no such claim until an approved executable suite has been run and
+its results recorded.
+
+**HID compatibility claims.** None of the four profiles establishes HID 1.11
+class compliance: v1 deliberately stalls `GET_REPORT(Input)`. A host or
+integrated compatibility claim names the tested OS version and backend and
+covers discovery, Feature reports, and interrupt channel traffic. Record any
+OS-issued or deliberately probed `GET_REPORT(Input)`, its result, and whether
+normal traffic continues. Do not generalize that result to another OS or
+backend.
+
 ## Writing a test case
 
 | Field | Content |
@@ -159,10 +173,10 @@ appear in more than one row.
 | [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011, LC-013, LC-049, LC-060, LC-063, LC-066, I2-001, SP-051 to SP-054, SP-057 |
 | [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, TR-059, LC-098, RC-006, RC-011, RC-023, SP-042 |
 | [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026, US-027, US-034, US-042, US-043, US-046 to US-053, US-057, LC-037, RC-002, RC-049, RC-056, RC-057, RC-059, RC-060, SP-045, SP-063 to SP-066 |
-| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050, LC-083 to LC-086, LC-100, LC-101, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044, US-053 |
-| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
+| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050, LC-083 to LC-086, LC-100, LC-101, LC-103, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044, US-053 |
+| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, LC-103, SP-044, SP-055 |
 | [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | TR-036, US-001, US-003 to US-005, US-012 to US-014, US-054 to US-056, US-058, US-059, SP-015, SP-054 |
-| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
+| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, LC-103, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-020, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | DI-020, RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
 | [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, DI-018, DI-019, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
@@ -560,6 +574,7 @@ assuming the bytes are retained data.
 | LC-100 | Shared hardware becomes unsafe during a reset, and the reset gives up before the cutoff | The reset fails with `BUS_ERROR` or `INTERNAL`; dependent channels stay inhibited. See the steps below |
 | LC-101 | A clock, reset or `SET_CONFIG` command returns `OK`, then the following INFO read stalls or times out. Separately let a repeated read succeed, and let every read fail until the host's limit | Keep the `OK` result; do not resend the command or treat the failed read alone as a transport failure. Send no further request on the channel until a read succeeds. If that read shows state 1, send no bus work, but a channel reset is allowed where safe. At the limit, stop reading and leave the channel unused; other channels continue |
 | LC-102 | A transfer or exchange response, otherwise valid with zero counts and no data, has a status that does not apply to that form. Test separately: `COUNT_ERROR` on an I²C write, read, write-read and write-direction probe; `DATA_NACK` and `COUNT_ERROR` on a read-direction probe; and `BUS_BUSY`, `ADDRESS_NACK`, `DATA_NACK`, `ARBITRATION_LOST` and `COUNT_ERROR` on an SPI exchange | Treat each as a transport failure with unknown completion, not a bus result; do not retry. For `DATA_NACK` on an ordinary read, see I2-021 |
+| LC-103 | On a synchronized state-1 channel, request reset under each board-documented condition for safe attempt, unsafe attempt, and safe-but-occupied shared hardware | If safe to attempt, begin reset and publish state 2. If the board's safety condition prevents starting recovery, return `CONTROLLER_INHIBITED` without execution, control-counter increment or state change. If recovery is safe but shared hardware remains occupied through the cutoff, return `RESOURCE_BUSY` without execution or state change. Record the board, controller and observations supporting each condition |
 
 **LC-033 and LC-044 setup checks.** Expect no I²C START or SPI data clocks.
 With automatic select disabled, inject each failure before and after SCK

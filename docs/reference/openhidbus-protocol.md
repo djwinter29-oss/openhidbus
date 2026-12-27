@@ -46,9 +46,6 @@ peripherals need, and begins transferring data.
 BCP 14 (RFC 2119 and RFC 8174). Layouts, assigned values and statements of
 observable host or adapter behavior are also normative.
 
-**Conformance.** Conformance is a separate claim for each implementation. The
-[conformance plan](openhidbus-conformance.md) lists test scenarios.
-
 ## USB HID binding
 
 ### Interface and endpoints
@@ -67,24 +64,16 @@ adapter MUST stall `GET_REPORT(Input)` and `SET_REPORT(Output)`. It MAY stall
 `SET_IDLE`, `GET_IDLE`, `SET_PROTOCOL` and `GET_PROTOCOL`, which never change
 OHBP state.
 
-Stalling `GET_REPORT(Input)` is a deliberate deviation from
-[HID 1.11 section 7.2](https://www.usb.org/sites/default/files/hid1_11.pdf),
-which requires devices to support `GET_REPORT`. An OHBP v1 adapter does not
-conform to that HID requirement. OHBP supports `GET_REPORT` for Feature reports
-only. Channel responses use interrupt IN so a control read cannot duplicate or
-reorder a response. This binding is intended for host software that uses the
-interrupt endpoints for channel traffic; it makes no guarantee that every HID
-class client will avoid requesting Input reports.
-
-Platform behavior is not uniform or guaranteed by this specification.
-[Microsoft's HID report guidance](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/obtaining-hid-reports)
-warns that some devices do not support `HidD_GetInputReport` and may become
-unresponsive if it is used. Linux
-[hidraw](https://www.kernel.org/doc/html/latest/hid/hidraw.html) exposes
-`HIDIOCGINPUT` as a control-endpoint request, while `read()` receives reports
-from interrupt IN. Implementations must test and report compatibility for each
-OS and backend; neither Windows nor Linux compatibility follows from OHBP
-conformance.
+HID 1.11 section 7.2 requires devices to support
+[`GET_REPORT`](https://www.usb.org/sites/default/files/hid1_11.pdf), but OHBP
+v1 requires the adapter to stall `GET_REPORT(Input)`. An OHBP v1 adapter
+therefore does not meet that HID requirement. This stall is part of v1, not an
+implementation choice. OHBP supports `GET_REPORT` for Feature reports only.
+OHBP v1 has no control-endpoint path for channel responses; they are delivered
+only through interrupt IN. Keeping one response path prevents control reads
+from duplicating or reordering frames. This binding is intended for host
+software that uses the interrupt endpoints for channel traffic; it does not
+guarantee that every HID class client will avoid requesting Input reports.
 
 The adapter handles each channel's Output reports in the order they arrive. It
 MUST NOT halt an endpoint because of what a report contains or how long it is.
@@ -563,6 +552,16 @@ state from the failure alone. It MUST NOT try to recover that channel with a
 channel reset; the state-1 entry in the table applies only while the stream is
 synchronized. [Transport failures](#transport-failures) covers adapter-side
 failures.
+
+For a synchronized state-1 channel, whether reset is safe to attempt depends on
+the adapter's current hardware condition; INFO does not report that condition.
+The adapter MUST NOT treat state 1 alone as proof that reset is safe, or return
+`CONTROLLER_INHIBITED` solely because the channel is in state 1. It may return
+that status before execution only when a board-specific safety condition
+prevents it from starting recovery. If recovery is safe to attempt but shared
+hardware is occupied, the adapter applies the normal
+[`RESOURCE_BUSY`](#time-limits) rules. The host handles either pre-execution
+result without inferring that the underlying bus is safe.
 
 The adapter updates INFO before it sends the response. In the absence of a
 later event, command results have these effects:
@@ -1408,11 +1407,6 @@ budget.
 - Request the invalid word-delay sentinel:
   `05 00 43 00 00 00 00 00 00 00 00 00 00 00 ff`. The response is
   `05 00 43 05 00 00 00 00 00 00`, and no setting changes.
-
-The conformance plan has the
-[full set](openhidbus-conformance.md#spi-configuration-message-examples),
-including single-setting changes, reserved bits, a wrong length and an unassigned
-command.
 
 If word delay is unsupported, zero can succeed (response zero, INFO byte 31
 `ff`), `1..254` gives `UNSUPPORTED`, and `0xff` gives `INVALID`.

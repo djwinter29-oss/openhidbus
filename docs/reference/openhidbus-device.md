@@ -349,6 +349,9 @@ State the following for each board:
 - default SPI select polarity, the three-wire shared pin, supported
   configuration features and measured delay behavior;
 - which channels share hardware;
+- the board-specific conditions under which an inhibited channel reset can be
+  attempted safely, and the conditions that cause `CONTROLLER_INHIBITED` or
+  `RESOURCE_BUSY`;
 - the measured reboot detach interval and the host OS, controller and hubs
   tested;
 - the longest measured time from accepting a reboot to a readable Device
