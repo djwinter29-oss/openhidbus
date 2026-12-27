@@ -49,8 +49,9 @@ them.
 
 **Count-prefixed reads.**
 
-- Check feature 3, feature 1 if a write precedes the read, and the numeric write
-  limit.
+- Before sending, check feature bit 3 and the numeric write limit. Require
+  bit 0 for a ten-bit target and bit 1 only when the caller supplies write
+  data. The ten-bit address header does not count as a write.
 - Reserve response capacity for `min(256, max_read)` bytes plus the common
   header, not `0xffff` bytes.
 - Validate Count and the actual response counts before exposing data. Keep Count
@@ -70,6 +71,12 @@ zero. This is not a reliable universal device-detection method: an ACK does not
 identify a peripheral, some devices do not support address-only probes, and a
 target may prevent STOP after ACK. Do not interpret `BUS_ERROR` or
 `BUS_TIMEOUT` as proof that no device is present.
+
+Warn callers that a probe can [leave the bus
+stuck](openhidbus-protocol.md#read-direction-address-probe). A target whose first
+data bit is 0 may hold SDA low after its ACK, which blocks every device on that
+bus, not only the one probed. INFO can still show state 0. If later transfers
+keep returning `BUS_BUSY`, do not probe again; follow [Recovery](#recovery).
 
 ## Validating Feature reports
 
@@ -229,6 +236,13 @@ or external hardware coordinates selection. INFO does not report SCK, and
 the exchange response comes too late to select the device. Do not send a
 dummy exchange to set CPOL. Notify the select owner of aborts, resets and
 session changes so it can deselect and recheck before resuming.
+
+On abort, the peripheral may see a cleanup edge before the host can notify
+the select owner. For example, with CPHA 1, an abort after 15 data edges
+can leave the peripheral selected as SCK returns to idle. It may sample
+the eighth bit on that edge, but [OHBP progress counts](openhidbus-protocol.md#spi-errors)
+exclude it. Zero counts do not prove the peripheral ignored the byte or
+that replay is safe.
 
 The host backend or caller must reliably establish the required SCK and
 selection conditions. Do not infer them from INFO, a prior mode request or a
@@ -427,7 +441,8 @@ time. A new owner can continue in the current session only if:
 - no Input from an earlier owner can be mistaken for its own;
 - for each channel it will use, it knows the previous request's `seq` or can
   establish that no request has been sent in this session; and
-- the channels it uses have had no transport failure.
+- the channels it uses have had no transport failure and it can establish
+  their [eligibility and pending INFO checks](openhidbus-protocol.md#usb-sessions).
 
 It then checks each channel's state and clock and, on SPI, its
 [settings](#spi-configuration), which an earlier owner may have changed. If
@@ -445,9 +460,18 @@ Options, simplest first:
 | Verified takeover | Taking over after a crash when sequence history is known and earlier traffic can be excluded |
 
 **Clean handover.** The earlier owner has valid responses to every request,
-no queued Output and no transport failure. Pass that evidence, each channel's
-sequence history and whether a clock command succeeded on it this session
-through a trusted handover. An empty Input queue is insufficient.
+no queued Output and no transport failure. Pass that evidence through a
+trusted handover, together with each channel's sequence history, whether a
+clock command succeeded this session, any session-long restriction and any
+pending [INFO verification](openhidbus-protocol.md#channel-states).
+
+For a pending check, pass the command and expected session, state and clock.
+Include the accepted settings for `SET_CONFIG` or the verified pre-reset
+settings for an SPI reset. Compare fresh INFO against those values before
+the next channel request. A known SPI reset mismatch still bars use for the
+rest of the session; do not send corrective `SET_CONFIG`. For either handover
+or crash recovery, if the history needed to establish eligibility is missing,
+leave the channel unused or start a new session and exclude old traffic.
 
 **Inhibited channels.** State 1 hides whether the clock was set. Even a
 successful clock command can leave `clock_hz` at the startup rate. Use trusted
@@ -486,7 +510,7 @@ Use the narrowest recovery boundary that applies:
 | Channel reset returns `INTERNAL` | Leave the channel inhibited; consider authorized broader recovery if it is needed |
 | Transport failure | A new session, for example through a System Reset |
 | Adapter doesn't respond or doesn't come back | USB reset, then a manual power reset |
-| I²C keeps returning `BUS_BUSY` | A device may be holding the bus. No reset here is guaranteed to free it |
+| I²C keeps returning `BUS_BUSY` | A device may be holding the bus, for example after a read-direction probe. No OHBP or USB reset is guaranteed to free it. Reset or power-cycle that device, using a board-specific method, then try again |
 
 **Example.** An SPI write times out at the host. Even if INFO shows state 1,
 leave the channel alone and report completion unknown. An authorized USB
@@ -518,22 +542,29 @@ What the reboot write tells the host:
 
 | Result of the write | Next step |
 | --- | --- |
-| Completes | The reboot was accepted; wait for a new session |
-| Stalls | The control request did not complete successfully. Read report `0x02`. `Rebooting` or a disconnect: wait for a new session. `Ready`: no reboot is currently indicated; treat the write as rejected or unconfirmed according to what the backend can establish |
-| Times out or fails in another way | Wait for a new session without retrying. If none appears and the backend cannot force a new USB session, stop and require physical disconnect/reconnect or power cycling |
+| Completes | The reboot was accepted. Keep channel traffic stopped and wait for the adapter to return after restart |
+| Stalls | The control request did not complete successfully. Read report `0x02`. `Rebooting` or a disconnect: wait for the adapter to return. `Ready`: no reboot is currently indicated; treat the write as rejected or unconfirmed according to what the backend can establish |
+| Times out or fails in another way | Wait for a new session without retrying. A session change alone does not resolve acceptance or prove restart. If no usable session appears and the backend cannot force one, stop and require physical disconnect/reconnect or power cycling |
 
 Before using the returned device, confirm that it is the intended adapter. The
 signature and version identify a candidate protocol layout or v1 draft, but
 they do not prove compatibility or identity. Earlier drafts may share these
-values while using incompatible layouts or encodings. Pin the specification
+values while using [incompatible layouts or
+encodings](openhidbus-protocol.md#changes-from-earlier-drafts). Pin the specification
 revision used for implementation and interoperability testing. A unique serial
 string, with the USB topology or trusted host configuration, can help select
 the adapter, but none of these authenticates the device. Security-sensitive use
 needs explicit trusted configuration or user confirmation. If identity is
 unclear, ask the user, or stop if the system is unattended.
 
-A new session does not show that the adapter restarted: an ordinary USB reset
-starts one too.
+After an [accepted reboot](openhidbus-protocol.md#system-reset-report-0x02)
+or an observation of `Rebooting`,
+USB reconfiguration can change `session_id` before detach. Keep the original
+deadline and do not resend the reboot. On the rediscovered adapter, check
+report `0x02` for `Ready` before resuming channel traffic. `Rebooting` means
+keep waiting; an unreadable or invalid report does not confirm readiness.
+If the adapter's return cannot be confirmed in time, stop and report that
+reboot completion is unconfirmed.
 
 ## Access and logging
 

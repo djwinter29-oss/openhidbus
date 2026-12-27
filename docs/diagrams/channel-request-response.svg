@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="420"
      viewBox="0 0 900 420" role="img" aria-labelledby="title description">
   <title id="title">Normal channel request and response</title>
-  <desc id="description">Read from top to bottom. The host sends an Output request with a sequence, command and target. The adapter reassembles, validates and executes it, then sends an Input response echoing the sequence, command and target and reporting a status. Both directions use the same channel data report ID. The host reassembles and validates the response before sending the next request.</desc>
+  <desc id="description">Read from top to bottom. The host sends an Output request with a sequence, command and target. The adapter reassembles, validates and executes it, then sends an Input response echoing the sequence, command and target and reporting a status. Both directions use the same channel data report ID. The host reassembles and validates the response. After a successful clock, channel reset or SET_CONFIG, it also reads and checks fresh INFO before the next request on that channel.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
@@ -38,6 +38,7 @@
   <rect x="62" y="298" width="230" height="58" rx="8" fill="#eef5ff" stroke="#bfd3eb"/>
   <text x="177" y="321" class="detail">Reassemble and validate</text>
   <text x="177" y="342" class="detail">Match channel, seq, cmd, target</text>
-  <text x="450" y="377" class="detail">Next request may follow</text>
+  <text x="450" y="377" class="detail">Clock, channel reset or SET_CONFIG OK? Check fresh INFO first.</text>
+  <text x="450" y="408" class="detail">Next request</text>
   <path d="M177 389H723" class="arrow"/>
 </svg>

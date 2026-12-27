@@ -80,7 +80,12 @@ after the controller releases it. Do not clock a byte to free the line.
 Report `BUS_ERROR` if STOP fails before the cutoff but the adapter has stopped
 and released its line drives; use `BUS_TIMEOUT` if the cutoff stops the attempt,
 or `INTERNAL` if safe state cannot be established. A safe adapter state does
-not mean the target released the physical bus.
+not mean the target released the physical bus. For later transfers, report
+`BUS_BUSY` only if the cutoff or suspend abort stops bus acquisition before
+START and cleanup is safe. Distinguish [waiting for shared hardware and
+unsafe cleanup](openhidbus-protocol.md#time-limits). Consider this risk before
+advertising the feature, and document any board-level way to reset or
+power-cycle targets.
 Neither feature is claimed to exist in reference firmware.
 
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the
@@ -271,8 +276,9 @@ cannot affect a newer request.
 
 For SPI, stop both controller and DMA clock generation. Check that disabling
 the controller won't force SCK back to idle while the peripheral is still
-selected. Follow the [abort sequence](openhidbus-protocol.md#spi-errors). If the
-adapter cannot establish the safe state required by the protocol, report
+selected. Record [progress at the sampling edge](openhidbus-protocol.md#spi-errors),
+not from a queued DMA byte or an idle-restoration edge. Follow the abort
+sequence. If the adapter cannot establish the required safe state, report
 `INTERNAL` and inhibit the affected channel.
 
 ## Sessions
@@ -300,12 +306,16 @@ values, because one USB reset can be followed by several sessions. Wrap 65535 to
    tagging queued work with a session number;
 3. restore each channel's startup state and SPI defaults, and publish matching
    session IDs in Device Identity and INFO; and
-4. only then accept Output.
+4. only then accept Output, unless an accepted System Reset is in progress.
 
 ## Reboot and watchdog
 
 - Start the reboot from the status-stage-complete callback, not when the data
   arrives. Otherwise the host may see its write fail.
+- Keep [accepted reboot state](openhidbus-protocol.md#system-reset-report-0x02)
+  separate from per-session state. Unlike a pending control transfer, it
+  survives USB reset and reconfiguration before detach. Do not reopen the
+  channel paths, clear `Rebooting` or restart teardown timers in those callbacks.
 - Give bus cleanup, endpoint/DMA fencing and reset preparation separate finite
   bounds. When a cleanup bound expires, continue teardown and reboot; a stuck
   bus must not extend or prevent the accepted reboot.

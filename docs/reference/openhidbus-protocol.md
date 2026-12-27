@@ -22,6 +22,7 @@ and [device](openhidbus-device.md) guides offer practical implementation advice.
 - [I²C](#i²c), including [I²C INFO](#i²c-info)
 - [SPI](#spi), including [SPI INFO](#spi-info) and [SET_CONFIG](#spi-configuration)
 - [Security](#security)
+- [Changes from earlier drafts](#changes-from-earlier-drafts)
 
 ## Overview
 
@@ -39,7 +40,7 @@ share a controller or another resource that cannot safely support concurrent use
 MUST be serialized.
 
 To start, the host reads Device Identity and each channel's INFO, sets the clock
-on the channels it wants, changes any [SPI settings](#usb-sessions) its
+on the channels it wants, changes any [SPI settings](#spi-configuration) its
 peripherals need, and begins transferring data.
 
 **Wording.** Uppercase MUST, MUST NOT, SHOULD, SHOULD NOT and MAY follow
@@ -66,6 +67,11 @@ Requests travel only on interrupt OUT, and responses only on interrupt IN. The
 adapter MUST stall `GET_REPORT(Input)` and `SET_REPORT(Output)`. It MAY stall
 `SET_IDLE`, `GET_IDLE`, `SET_PROTOCOL` and `GET_PROTOCOL`, which never change
 OHBP state.
+
+Stalling `GET_REPORT(Input)` is a deliberate limit on HID class support. HID 1.11
+section 7.2 requires every device to support `GET_REPORT`; OHBP supports it for
+Feature reports only. A response read over the control endpoint could be
+duplicated or arrive out of order with interrupt IN.
 
 The adapter handles each channel's Output reports in the order they arrive. It
 MUST NOT halt an endpoint because of what a report contains or how long it is.
@@ -243,7 +249,7 @@ startup rate chosen by the adapter. Rates are nominal.
 
 ## Requests and responses
 
-![Normal channel request and response: the host sends an Output request, the adapter processes it and returns an Input response, and the host validates it before sending the next request.](../diagrams/channel-request-response.svg)
+![Normal channel request and response: the host validates the Input response to its Output request. After clock, channel reset or SET_CONFIG succeeds, it also reads and checks fresh INFO before the next request on that channel.](../diagrams/channel-request-response.svg)
 
 Each channel handles one request at a time. During a session, the host MUST wait
 for a valid response before sending the next request. The only exception is a
@@ -263,7 +269,7 @@ passed every [check](#checking-a-request), including controller setup. Checking
 a request and waiting for shared hardware come before execution; waiting for a
 free I²C bus is part of it.
 
-![Channel stream lifecycle: a complete request is discarded, rejected or executed; the host checks any response before sending another request.](../diagrams/channel-stream-lifecycle.svg)
+![Channel stream lifecycle: a complete request is discarded, rejected or executed. The host validates the response and, after a successful clock, channel reset or SET_CONFIG, checks fresh INFO before the next request on that channel.](../diagrams/channel-stream-lifecycle.svg)
 
 ### Checking a request
 
@@ -428,11 +434,14 @@ work.
 ### USB sessions
 
 A session starts when the interface becomes configured. It ends on USB reset,
-disconnect, power loss, adapter restart, or an accepted `SET_CONFIGURATION` or
-`SET_INTERFACE` for this interface, even one that selects the current setting.
-The initial `SET_CONFIGURATION` starts a session without also ending it. After a
-session ends, a new one starts immediately if the interface remains configured,
-or when it is configured again.
+disconnect, power loss, adapter restart, or an accepted device-level
+`SET_CONFIGURATION` request, including one that selects the current
+configuration. An accepted `SET_INTERFACE` request for this interface also
+ends the session, including one that selects the current alternate setting.
+The initial `SET_CONFIGURATION` starts a session without also ending one. After
+a session ends, a new one starts immediately if the interface remains
+configured, or when it is configured again. A session change does not
+cancel an [accepted System Reset](#system-reset-report-0x02).
 
 Every session starts with:
 
@@ -454,9 +463,10 @@ example when a counter wraps from 65535 to 1, so equal values do not prove that
 the session is the same. Nothing need survive power loss, and the next power-up
 may start at 1.
 
-**Old traffic and ownership.** The adapter MUST stop old work and MUST NOT send
-old responses in a new session. Messages carry no `session_id`, so the adapter
-processes a stale request that arrives in the new session like any other.
+**Old traffic and ownership.** The adapter MUST stop old channel work and MUST
+NOT send old responses in a new session. Messages carry no `session_id`, so
+the adapter applies the new session's normal checks to a stale request unless
+an accepted System Reset still requires it to drop Output.
 
 Before writing, the host MUST exclusively own the interface. Before using a
 channel, at session start or after taking over from another owner, it MUST
@@ -464,6 +474,15 @@ exclude:
 
 - earlier requests that could still arrive or execute; and
 - earlier responses that it could mistake for its own.
+
+Changing owners does not clear [channel restrictions or pending INFO
+checks](#channel-states). Before sending the next request in the same session,
+the new owner MUST establish that the channel is eligible for that request
+and complete any outstanding check against the original expected values.
+In particular, a mismatch already found after an SPI reset bars use for the
+rest of the session, even if a later INFO shows state 0. If the necessary
+history is unavailable, leave the channel unused or start a new session and
+exclude old traffic.
 
 Rediscovery and matching IDs are not enough. If the host cannot establish a
 clean channel, it MUST start a new session and exclude old traffic, or refuse
@@ -690,11 +709,6 @@ Read-only Feature report:
 The layout has no padding. The signature is a byte sequence, not a native `u32`.
 Multi-byte numbers are little-endian.
 
-**Draft layouts.** The Device Identity, I²C INFO and SPI INFO layouts in this
-document keep `OHB1` and version `0x01`, but replace incompatible earlier-draft
-offsets and counter widths. Consumers, examples and vectors must use these
-layouts; earlier-draft bytes are not evidence for them.
-
 **Session ID.** Reading `session_id` changes nothing. For example, in session
 42, Device Identity and every channel INFO report 42. A channel reset leaves
 them all at 42 and adds one to that channel's `counter_controls`. A new USB
@@ -707,7 +721,7 @@ reserved, `0x01` is this version, and `0x02..0xff` are reserved for future
 versions. There is no major/minor split or negotiation. Hosts MUST accept only
 versions they implement. Once a version is frozen for release, any incompatible
 change requires a new version, and a higher number does not imply compatibility.
-Unreleased v1 drafts all use `0x01` and may be incompatible with each other.
+Unreleased drafts [share version `0x01`](#changes-from-earlier-drafts).
 
 **Other fields.**
 
@@ -760,15 +774,23 @@ before that, nothing happens. It then:
 2. detaches from USB, restarts and reattaches, even if stopping the bus work
    failed.
 
+**Reconfiguration before detach.** Once accepted, the reboot takes precedence
+over normal channel processing. A USB reset, `SET_CONFIGURATION` or
+`SET_INTERFACE` still has its usual [session effects](#usb-sessions), but
+cannot cancel, restart or delay the reboot. Until detach, even in an
+intervening session, the adapter continues to drop Output and send no Input.
+While report `0x02` is accessible, reads return `Rebooting` and writes stall.
+
 If the host and USB path are operational, the adapter MUST stay detached long
 enough for the USB stack to register removal of the old device before the
 adapter enumerates again. The interval depends on the host and hub, so the
 protocol sets no fixed duration. It does not require applications to be
 notified.
 
-The new session starts in `Ready`. A completed write confirms that the adapter
-accepted the reboot, not that the reboot has finished. The host waits a finite
-time for the adapter to return.
+The session after restart and reattachment starts in `Ready`. A completed
+write confirms acceptance, not completion. The host waits a finite time for
+the adapter to return. It MUST NOT resume channel traffic or infer reboot
+completion solely from a new session or a changed `session_id`.
 
 If acceptance is uncertain, the host MUST NOT repeat the write in the same
 session or replay it automatically in a later one. A new reboot request requires
@@ -839,10 +861,12 @@ read count, never the sentinel. For a read-direction probe, both data counts are
 zero, `address_bytes=1` and `conditions=2`. The inequality and the cutoff
 guarantee apply to these worst cases too.
 
-**Features.** Bits 3 and 4 are independent of each other and of bit 2. A
-standalone count-prefixed read needs only bit 3; one that follows a write needs
-bits 1 and 3. Advertise either feature only if the adapter can preserve its
-exact bus behavior and failure cleanup.
+**Features.** Bits 3 and 4 are independent of each other and of bit 2.
+Every [count-prefixed read](#count-prefixed-read) requires bit 3. Ten-bit
+addressing also requires bit 0. Bit 1 is required only for a positive numeric
+`write_count`; the ten-bit write header is not write data. Advertise either
+sentinel feature only if the adapter can preserve its exact bus behavior
+and failure cleanup.
 
 **Bus acquisition.** Before the initial START, a low SCL or SDA keeps the bus
 busy. If the adapter is still waiting for a free bus at the cutoff, it follows
@@ -1002,7 +1026,15 @@ return `INTERNAL`.
 
 Safe state here means the operation cannot resume and the adapter has released
 its SDA and SCL drives; the target may still hold a line low, so the physical
-bus need not be idle. Do not clock data or attempt a bus clear.
+bus need not be idle. The adapter MUST NOT clock data or attempt a bus clear.
+
+**Stuck bus.** A target holding SDA low can block access to every target on
+the bus even while INFO shows state 0. A later transfer returns `BUS_BUSY`
+if the cutoff or a suspend abort stops it while waiting for a free bus before
+START and cleanup is safe. The [usual time-limit rules](#time-limits) still
+apply: a cutoff while waiting for shared hardware gives `RESOURCE_BUSY`, and
+failure to establish safe state after execution begins gives `INTERNAL`.
+No OHBP command or reset is guaranteed to free the bus.
 
 A host issues this probe only when the caller explicitly asks for it. It MUST
 NOT reinterpret an empty read as a probe or use a probe as an implicit scan or
@@ -1204,16 +1236,6 @@ state, shared-hardware, deadline, suspend and transport-failure rules apply. It
 The clock and state stay unchanged absent a later event. Unsupported word
 delay is zero in the response but `0xff` in INFO. A lost response leaves
 completion unknown; the host MUST NOT retry automatically.
-
-This draft tightens host ordering: hosts that deferred verification until
-the next exchange must now check INFO even before an intervening clock
-command. The wire encoding is unchanged.
-
-**Draft compatibility.** In earlier drafts, `0x43` was an 11-byte polarity
-command, `0x44`–`0x46` were separate setters and SPI `max_message_size` could be
-14. An 11-byte `0x43` request now gets `MALFORMED`, and `0x44`–`0x46` get
-`UNKNOWN_COMMAND`, unless an earlier validation check matches. There is no
-fallback, negotiation or compatibility with those encodings.
 
 #### Chip-select polarity and disable
 
@@ -1426,6 +1448,14 @@ cleanup even if it cannot guarantee the [safe state](#status-values). With
 `INTERNAL`, the host cannot assume that SCK stopped, selects are inactive
 or the three-wire line is released.
 
+**Progress on abort.** Count a confirmed write byte and return a reliably
+received byte in the requested prefix at the byte's eighth data sampling
+edge (edge 15 for CPHA 0, edge 16 for CPHA 1), not before.
+An edge used only to restore SCK to idle never advances either count.
+With CPHA 0, an abort between edges 15 and 16 of a one-byte full-duplex
+exchange can report `write_count=1` and `read_count=1` without completing
+the eighth cycle. Full counts do not imply `OK`.
+
 These add to the [general count rules](#counts-in-a-transfer-response):
 
 - `write_count` counts write data only, not `fill`.
@@ -1449,3 +1479,21 @@ payload data or device addresses. With the same starting values and counted
 events, changing the payload or address MUST NOT change the counter values.
 Counters can still reveal traffic patterns. For example, a target that NACKs a
 write can change the number of confirmed bytes.
+
+## Changes from earlier drafts
+
+This section is informative and will be removed when version 1 is released. It
+adds no requirements.
+
+Unreleased v1 drafts all use signature `OHB1` and version `0x01`, but may be
+incompatible with each other. There is no fallback or negotiation between them.
+
+| Area | Earlier drafts | This draft |
+| --- | --- | --- |
+| Device Identity, I²C INFO and SPI INFO | Different field offsets and counter widths | The layouts in this document. Earlier-draft bytes are not evidence for them |
+| Command `0x43` | 11-byte polarity command | 15-byte [`SET_CONFIG`](#spi-configuration). An 11-byte request gets `MALFORMED` |
+| Commands `0x44` to `0x46` | Separate SPI setters | Unassigned, so they get `UNKNOWN_COMMAND` |
+| SPI `max_message_size` | Could be 14 | At least 15 |
+| INFO check after `SET_CONFIG` | Could wait until the next exchange | Required [before the next request](#channel-states), including a clock command |
+
+The statuses above apply unless an [earlier check](#checking-a-request) matches.
