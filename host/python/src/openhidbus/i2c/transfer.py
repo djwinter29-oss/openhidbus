@@ -56,8 +56,11 @@ class I2cTransfer:
             if not self.capabilities.read_direction_probe:
                 raise UnsupportedOperationError("read-direction probe is not supported")
         elif self.count_prefixed:
-            if not 2 <= self.read_length <= min(256, self.capabilities.max_read):
-                raise ValueError("invalid count-prefixed response limit")
+            if self.read_length != min(256, self.capabilities.max_read):
+                raise ValueError(
+                    "count-prefixed response capacity must equal "
+                    "min(256, max_read)"
+                )
             if not self.capabilities.count_prefixed_read:
                 raise UnsupportedOperationError("count-prefixed read is not supported")
             if self.write and not self.capabilities.write_read:
@@ -137,11 +140,10 @@ class I2cTransfer:
                 raise TransportError("invalid data NACK progress")
         if self.count_prefixed and status in _EXECUTION_ERRORS and read:
             count = message[10]
-            if (
-                count == 0
-                or count + 1 > self.capabilities.max_read
-                or read > count + 1
-            ):
+            invalid_count = count == 0 or count + 1 > self.capabilities.max_read
+            if invalid_count and (status != 0x15 or read != 1):
+                raise TransportError("invalid partial count-prefixed response")
+            if not invalid_count and read > count + 1:
                 raise TransportError("invalid partial count-prefixed response")
         if requested and self.read_length and read and written != requested:
             raise TransportError("I2C read data without completed write")

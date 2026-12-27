@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "openhidbus"
 version = "0.1.0.dev0"
-description = "Python host foundations for OpenHIDBus"
+description = "Python host library and HIDAPI-backed CLI for OpenHIDBus (pre-alpha)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -18,7 +18,9 @@ classifiers = [
 Repository = "https://github.com/djwinter29-oss/openhidbus"
 
 [project.optional-dependencies]
+hid = ["hidapi>=0.16"]
 test = ["pytest>=7"]
+quality = ["mypy>=1.10", "ruff>=0.11"]
 
 [project.scripts]
 ohbp = "openhidbus.cli:main"
@@ -29,3 +31,12 @@ openhidbus = ["py.typed"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.10"

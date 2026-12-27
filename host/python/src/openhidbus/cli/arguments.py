@@ -42,14 +42,12 @@ def _spi_payload(value: str) -> bytes:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ohbp", description="OpenHIDBus I2C and SPI tools")
-    parser.add_argument(
-        "--backend", required=True, metavar="MODULE:FACTORY",
-        help="trusted Python channel provider (no USB backend is bundled)",
-    )
     commands = parser.add_subparsers(dest="family", required=True)
     for name in ("i2cget", "i2cset", "i2ctransfer"):
         tool = commands.add_parser(name, help=f"{name}-style I2C operation")
-        tool.add_argument("--device", required=True, help="provider-specific adapter selector")
+        tool.add_argument(
+            "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
         if name != "i2ctransfer":
@@ -67,7 +65,9 @@ def _parser() -> argparse.ArgumentParser:
     operations = i2c.add_subparsers(dest="operation", required=True)
     for operation in ("read", "write", "write-read"):
         command = operations.add_parser(operation)
-        command.add_argument("--device", required=True, help="provider-specific adapter selector")
+        command.add_argument(
+            "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        )
         command.add_argument("--channel", type=_number, required=True, help="I2C channel number")
         command.add_argument("--address", type=_number, required=True, help="7-bit target address")
         if operation != "write":
@@ -75,7 +75,9 @@ def _parser() -> argparse.ArgumentParser:
         if operation != "read":
             command.add_argument("--data", type=_hex_bytes, required=True, help="hexadecimal bytes")
     spidev = commands.add_parser("spidev_test", help="spidev_test-style full-duplex exchange")
-    spidev.add_argument("-D", "--device", required=True, help="provider-specific adapter selector")
+    spidev.add_argument(
+        "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")
     spidev.add_argument("-s", "--speed", dest="max_speed", type=_number, required=True, help="clock ceiling in Hz")
@@ -92,7 +94,9 @@ def _parser() -> argparse.ArgumentParser:
     spi = commands.add_parser("spi")
     spi_operations = spi.add_subparsers(dest="operation", required=True)
     transfer = spi_operations.add_parser("transfer", help="full-duplex SPI exchange")
-    transfer.add_argument("--device", required=True, help="provider-specific adapter selector")
+    transfer.add_argument(
+        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
     transfer.add_argument("--channel", type=_number, required=True, help="SPI channel number")
     transfer.add_argument("--cs", type=_number, required=True, help="chip-select number")
     transfer.add_argument("--mode", type=_number, required=True, help="SPI mode 0 to 3")

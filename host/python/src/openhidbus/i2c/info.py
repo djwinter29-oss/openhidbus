@@ -4,6 +4,7 @@ import struct
 from dataclasses import dataclass
 
 from .capabilities import I2cCapabilities
+from ..errors import SessionMismatchError
 from ..protocol.identity import DeviceIdentity
 
 
@@ -90,6 +91,10 @@ class I2cInfo:
                 )
         if operation_ms * clock_hz < 1000 * max(costs):
             raise ValueError("I2C INFO limits cannot fit within operation time")
+        if session_id != identity.session_id:
+            raise SessionMismatchError(
+                "I2C INFO session does not match Device Identity"
+            )
         return cls(
             channel, ten_bit, state, limits, clock_hz, stretch_ms,
             operation_ms, counters, session_id,

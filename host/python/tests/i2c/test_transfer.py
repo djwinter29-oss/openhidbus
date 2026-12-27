@@ -87,6 +87,24 @@ def test_count_prefixed_read_uses_sentinel_and_validates_count():
     )
 
 
+def test_count_prefixed_read_requires_full_unadvertised_response_capacity():
+    capabilities = I2cCapabilities(
+        8, 8, 18, write_read=True, count_prefixed_read=True
+    )
+    with pytest.raises(ValueError, match="response capacity"):
+        I2cTransfer(
+            1, 0x50, b"\x10", 2, capabilities, count_prefixed=True
+        )
+
+    transfer = I2cTransfer(
+        1, 0x50, b"\x10", 8, capabilities, count_prefixed=True
+    )
+    result = transfer.parse_response(
+        response(seq=1, written=1, read=4, data=b"\x03\xaa\xbb\xcc")
+    )
+    assert result.read_data == b"\x03\xaa\xbb\xcc"
+
+
 @pytest.mark.parametrize(
     "message",
     [
@@ -119,6 +137,41 @@ def test_count_prefixed_read_preserves_reliable_partial_data():
         response(status=0x13, written=2, read=2, data=b"\x03\x10")
     )
     assert result.read_data == b"\x03\x10"
+
+
+@pytest.mark.parametrize("count", [0, 8, 255])
+def test_internal_count_failure_preserves_invalid_count(count):
+    capabilities = I2cCapabilities(
+        8, 8, 18, write_read=True, count_prefixed_read=True
+    )
+    transfer = I2cTransfer(
+        0x1234, 0x50, b"\xaa\xbb", 8, capabilities, count_prefixed=True
+    )
+    result = transfer.parse_response(
+        response(status=0x15, written=2, read=1, data=bytes([count]))
+    )
+    assert (result.status, result.write_count, result.read_data) == (
+        0x15, 2, bytes([count])
+    )
+
+
+@pytest.mark.parametrize("status,data", [
+    (0x15, b"\x00\xaa"),
+    (0x15, b"\x08\xaa"),
+    (0x13, b"\x00"),
+    (0x13, b"\x08"),
+])
+def test_invalid_count_partial_responses_are_rejected(status, data):
+    capabilities = I2cCapabilities(
+        8, 8, 18, write_read=True, count_prefixed_read=True
+    )
+    transfer = I2cTransfer(
+        0x1234, 0x50, b"\xaa\xbb", 8, capabilities, count_prefixed=True
+    )
+    with pytest.raises(TransportError):
+        transfer.parse_response(
+            response(status=status, written=2, read=len(data), data=data)
+        )
 
 
 def test_read_direction_probe_uses_write_sentinel():

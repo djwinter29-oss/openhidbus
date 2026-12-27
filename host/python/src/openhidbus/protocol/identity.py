@@ -19,6 +19,7 @@ class DeviceIdentity:
     firmware_version: tuple[int, int, int] | None
     i2c_count: int
     spi_count: int
+    session_id: int
 
     @classmethod
     def from_report(cls, report: bytes) -> "DeviceIdentity":
@@ -26,20 +27,24 @@ class DeviceIdentity:
             raise ValueError("invalid Device Identity report length or ID")
         if report[1:5] != b"OHB1":
             raise ValueError("invalid Device Identity signature")
-        if report[21] != 1:
+        if report[5] != 1:
             raise ValueError("unsupported OHBP version")
-        i2c_count, spi_count = report[25], report[26]
+        session_id = int.from_bytes(report[6:8], "little")
+        if not session_id:
+            raise ValueError("invalid Device Identity session ID")
+        i2c_count, spi_count = report[27], report[28]
         if i2c_count > 16 or spi_count > 16 or not (i2c_count or spi_count):
             raise ValueError("invalid channel counts")
-        if any(report[27:]):
+        if any(report[29:]):
             raise ValueError("nonzero reserved Device Identity fields")
-        version = (report[22], report[23], report[24])
+        version = (report[24], report[25], report[26])
         return cls(
-            _name(report[5:13]),
-            _name(report[13:21]),
+            _name(report[16:24]),
+            _name(report[8:16]),
             version if any(version) else None,
             i2c_count,
             spi_count,
+            session_id,
         )
 
     def i2c_report_ids(self) -> tuple[tuple[int, int], ...]:

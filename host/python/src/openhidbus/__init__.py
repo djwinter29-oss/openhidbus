@@ -5,6 +5,7 @@ from .errors import (
     DeviceError,
     OpenHidBusError,
     SMBusBlockLengthError,
+    SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
 )
@@ -18,7 +19,15 @@ from .i2c import (
     i2c_msg,
 )
 from .protocol.identity import DeviceIdentity
-from .spi import SpiCapabilities, SpiChannel, SpiDev, SpiExchangeResult, SpiInfo
+from .spi import (
+    SpiCapabilities,
+    SpiChannel,
+    SpiDev,
+    SpiExchange,
+    SpiExchangeResult,
+    SpiInfo,
+    SpiTransferResult,
+)
 
 __all__ = [
     "CompletionUnknownError",
@@ -32,11 +41,14 @@ __all__ = [
     "OpenHidBusError",
     "SMBus",
     "SMBusBlockLengthError",
+    "SessionMismatchError",
     "SpiCapabilities",
     "SpiChannel",
     "SpiDev",
+    "SpiExchange",
     "SpiExchangeResult",
     "SpiInfo",
+    "SpiTransferResult",
     "TransportError",
     "UnsupportedOperationError",
     "i2c_msg",

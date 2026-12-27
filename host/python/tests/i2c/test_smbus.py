@@ -73,6 +73,21 @@ def test_smbus_block_read_keeps_successful_oversize_result_on_error():
     assert channel.invalidated == 0
 
 
+@pytest.mark.parametrize("status", [0, 0x13])
+def test_counted_response_exceeding_channel_limit_invalidates(status):
+    channel = FakeI2cChannel(count_prefixed_read=True, max_read=8)
+    channel.counted_response = I2cTransferResult(
+        status, 1, b"\x09" + b"abcdefghi"
+    )
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError):
+            bus.read_block_data(0x50, 0x10)
+        with pytest.raises(CompletionUnknownError):
+            bus.read_block_data(0x50, 0x10)
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 1
+
+
 @pytest.mark.parametrize(
     "operation,capabilities",
     [
@@ -94,7 +109,7 @@ def test_optional_smbus_operations_check_capabilities_before_io(
     assert channel.calls == []
 
 
-def test_advertised_operation_missing_from_provider_fails_explicitly():
+def test_advertised_operation_missing_from_channel_fails_explicitly():
     channel = FakeI2cChannel(count_prefixed_read=True)
     channel.transfer_counted = None
     with SMBus(channel) as bus:

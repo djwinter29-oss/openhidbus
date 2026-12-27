@@ -1,0 +1,241 @@
+{
+  "profile": "OHBP v1 transfer golden vectors",
+  "note": "Golden bytes are independent fixtures; they are not generated from the codecs under test.",
+  "i2c": [
+    {
+      "name": "combined-write-read",
+      "seq": 4660,
+      "address": 80,
+      "write": "aabb",
+      "read_length": 2,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_message_size": 18,
+        "write_read": true
+      },
+      "request": "34122000020002005000aabb",
+      "response": "341220000200020050001020",
+      "status": 0,
+      "write_count": 2,
+      "read_data": "1020"
+    },
+    {
+      "name": "count-prefixed-read",
+      "seq": 1,
+      "address": 80,
+      "write": "10",
+      "read_length": 8,
+      "count_prefixed": true,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_message_size": 18,
+        "write_read": true,
+        "count_prefixed_read": true
+      },
+      "request": "010020000100ffff500010",
+      "response": "0100200001000400500003aabbcc",
+      "status": 0,
+      "write_count": 1,
+      "read_data": "03aabbcc"
+    },
+    {
+      "name": "read-direction-probe",
+      "seq": 7,
+      "address": 80,
+      "write": "",
+      "read_length": 0,
+      "read_probe": true,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_message_size": 18,
+        "read_direction_probe": true
+      },
+      "request": "07002000ffff00005000",
+      "response": "07002000000000005000",
+      "status": 0,
+      "write_count": 0,
+      "read_data": ""
+    }
+  ],
+  "spi": [
+    {
+      "name": "full-duplex",
+      "seq": 4660,
+      "chip_select": 1,
+      "mode": 3,
+      "lsb_first": true,
+      "cs_high": true,
+      "half_duplex": false,
+      "fill": 0,
+      "write": "9f",
+      "read_length": 2,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_exchange": 8,
+        "max_message_size": 19,
+        "min_hz": 100000,
+        "max_hz": 1000000,
+        "modes": 15,
+        "cs_count": 2,
+        "cs_high": 2,
+        "lsb_first": true
+      },
+      "request": "3412400001000200010f009f",
+      "response": "3412400001000200010f0102",
+      "status": 0,
+      "write_count": 1,
+      "read_data": "0102"
+    },
+    {
+      "name": "half-duplex",
+      "seq": 513,
+      "chip_select": 0,
+      "mode": 0,
+      "lsb_first": false,
+      "cs_high": false,
+      "half_duplex": true,
+      "fill": 255,
+      "write": "aabb",
+      "read_length": 2,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_exchange": 8,
+        "max_message_size": 19,
+        "min_hz": 100000,
+        "max_hz": 1000000,
+        "modes": 1,
+        "cs_count": 1,
+        "cs_high": 0
+      },
+      "request": "01024000020002000010ffaabb",
+      "response": "01024000020002000010ccdd",
+      "status": 0,
+      "write_count": 2,
+      "read_data": "ccdd"
+    },
+    {
+      "name": "half-duplex-partial-write-error",
+      "seq": 513,
+      "chip_select": 0,
+      "mode": 0,
+      "lsb_first": false,
+      "cs_high": false,
+      "half_duplex": true,
+      "fill": 255,
+      "write": "aabb",
+      "read_length": 2,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_exchange": 8,
+        "max_message_size": 19,
+        "min_hz": 100000,
+        "max_hz": 1000000,
+        "modes": 1,
+        "cs_count": 1,
+        "cs_high": 0
+      },
+      "request": "01024000020002000010ffaabb",
+      "response": "01024014010000000010",
+      "status": 20,
+      "write_count": 1,
+      "read_data": ""
+    },
+    {
+      "name": "full-duplex-unknown-write-progress",
+      "seq": 4660,
+      "chip_select": 1,
+      "mode": 3,
+      "lsb_first": true,
+      "cs_high": true,
+      "half_duplex": false,
+      "fill": 0,
+      "write": "9f",
+      "read_length": 2,
+      "capabilities": {
+        "max_write": 8,
+        "max_read": 8,
+        "max_exchange": 8,
+        "max_message_size": 19,
+        "min_hz": 100000,
+        "max_hz": 1000000,
+        "modes": 15,
+        "cs_count": 2,
+        "cs_high": 2,
+        "lsb_first": true
+      },
+      "request": "3412400001000200010f009f",
+      "response": "34124015ffff0100010f01",
+      "status": 21,
+      "write_count": 65535,
+      "read_data": "01"
+    }
+  ],
+  "invalid_responses": [
+    {
+      "bus": "i2c",
+      "based_on": "combined-write-read",
+      "name": "reserved-status",
+      "response": "34122002000000005000"
+    },
+    {
+      "bus": "i2c",
+      "based_on": "combined-write-read",
+      "name": "mismatched-sequence",
+      "response": "351220000200020050001020"
+    },
+    {
+      "bus": "i2c",
+      "based_on": "combined-write-read",
+      "name": "rejection-with-progress",
+      "response": "34120101000000005000"
+    },
+    {
+      "bus": "i2c",
+      "based_on": "combined-write-read",
+      "name": "short-success",
+      "response": "3412200002000100500010"
+    },
+    {
+      "bus": "i2c",
+      "based_on": "combined-write-read",
+      "name": "read-count-exceeds-request",
+      "response": "34122000020003005000102030"
+    },
+    {
+      "bus": "spi",
+      "based_on": "full-duplex",
+      "name": "reserved-status",
+      "response": "3412400200000000010f"
+    },
+    {
+      "bus": "spi",
+      "based_on": "full-duplex",
+      "name": "rejection-with-progress",
+      "response": "3412400101000000010f"
+    },
+    {
+      "bus": "spi",
+      "based_on": "full-duplex",
+      "name": "mismatched-target",
+      "response": "3412400001000200020f0102"
+    },
+    {
+      "bus": "spi",
+      "based_on": "full-duplex",
+      "name": "read-count-length-mismatch",
+      "response": "3412400001000300010f0102"
+    },
+    {
+      "bus": "spi",
+      "based_on": "full-duplex",
+      "name": "inconsistent-full-duplex-progress",
+      "response": "3412401500000200010f0102"
+    }
+  ]
+}

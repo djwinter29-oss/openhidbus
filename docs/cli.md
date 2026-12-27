@@ -1,16 +1,12 @@
 # Host command-line tools
 
-**Status: proposed, with an initial Python frontend.** The
-[Python project](../host/python/README.md) implements I²C read, write,
-write-read, and a subset of i2cget/i2cset/i2ctransfer-style commands, as well
-as an SPI transfer command and a spidev_test-style subset over explicitly
-supplied channel providers; it does not
-include a HID backend or implement all commands proposed below. OpenHIDBus
-plans two host-facing layers: language
-libraries provide the APIs, and command-line tools use those libraries to
-let users and scripts perform common operations. The tools should feel
-familiar to `i2c-tools` users without claiming to be a drop-in replacement
-for every command or option.
+**Status: initial Python frontend and HIDAPI discovery are implemented.** The
+[Python project](../host/python/README.md) provides top-level
+`i2cget`/`i2cset`/`i2ctransfer` commands and a `spidev_test`-style subset.
+The CLI uses built-in HIDAPI selection, not an external provider factory.
+However, the current backend refuses all bus requests before writing because
+it cannot establish exclusive interface ownership or exclude stale traffic.
+Other commands and full Linux-tool compatibility remain proposals.
 
 ## Boundary
 
@@ -19,8 +15,8 @@ checks, transactions, response validation and errors. It MUST NOT duplicate
 the OHBP codec, HID framing, retry policy or bus transaction implementation.
 The first reference CLI will be Python and MUST use the Python host library.
 The current Python syntax and output are documented in the
-[Python README](../host/python/README.md); the broader proposed interface
-is not yet fixed. If language-specific front ends are
+[Python README](../host/python/README.md). Discovery commands and any broader
+cross-language interface remain proposed. If language-specific front ends are
 later added, command names, arguments, output, exit behavior and safety rules
 MUST match.
 
@@ -33,10 +29,17 @@ open.
 | --- | --- |
 | List discovered OHBP channels (no peripheral bus probing) | `ohbp device list` |
 | Inspect one selected channel and its capabilities | `ohbp device info --device <selector>` |
-| Read a byte count from an explicit I²C target | `ohbp i2c read --device <selector> --address 0x50 --length 2` |
-| Write explicit bytes to an I²C target | `ohbp i2c write --device <selector> --address 0x50 --data 10ab` |
-| Perform one atomic I²C write-read | `ohbp i2c write-read --device <selector> --address 0x50 --write 10 --read-length 2` |
-| Perform one SPI full-duplex exchange | `ohbp spi transfer --device <selector> --cs 0 --mode 0 --max-speed 1000000 --tx 9f00` |
+| Read a register from an explicit I²C target | `ohbp i2cget --device path:<hex> -y 0 0x50 0x10` |
+| Write a register on an explicit I²C target | `ohbp i2cset --device path:<hex> -y 0 0x50 0x10 0xab` |
+| Perform one atomic I²C write-read | `ohbp i2ctransfer --device path:<hex> -y 0 w1@0x50 0x10 r2` |
+| Perform one SPI full-duplex exchange | `ohbp spidev_test -D path:<hex> --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'` |
+
+The Python commands do not accept `--backend`. `--device` or `-D` selects a
+HID path using `path:<hex>`; it may be omitted only when exactly one OHBP
+interface is found. The positional `I2CBUS` value is the OHBP channel number,
+not a Linux `/dev/i2c-*` bus. Linux-specific flags and device-node semantics
+are not implied. The command syntax documents the intended interface, but
+actual bus operations currently fail closed as described above.
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.
@@ -77,9 +80,10 @@ clear warnings and device-specific safety guidance.
 
 ## Implementation and tests
 
-Implement the Python host library first, then build the reference CLI on
-that library. Run CLI-level contract tests for command parsing, capability
-errors, output, exit status, timeouts and absence of implicit retries.
-Hardware-free tests should use a fake library/device; hardware checks remain
-separate and opt-in. If other language front ends are later added, run the
-same contract tests against them.
+The Python package implements the command parsers and library facades. Its
+HIDAPI backend currently performs read-only selection/discovery and refuses
+all bus requests before Output. Tests cover command parsing, fake-library
+behavior, protocol codecs and that fail-closed guard; they do not prove OS
+ownership, HIDAPI deadlines, hardware behavior or full v1 conformance.
+Hardware checks remain separate and opt-in. If other language front ends are
+later added, run the same CLI contract tests against them.

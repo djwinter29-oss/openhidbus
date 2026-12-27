@@ -1,4 +1,4 @@
-"""Interface between I²C operations and a host channel provider."""
+"""Interface between I²C operations and the transport layer."""
 
 from typing import Protocol
 
@@ -7,10 +7,11 @@ from .transfer import I2cTransferResult
 
 
 class I2cChannel(Protocol):
-    """An exclusively owned, prepared channel supplied by a host backend.
+    """An exclusively owned, prepared channel supplied by a host adapter.
 
-    Providers must serialize shared-channel operations, validate and correlate
-    responses, invalidate unsafe sessions and never retry uncertain operations.
+    Implementations must serialize shared-channel operations, validate and
+    correlate responses, invalidate unsafe sessions and never retry uncertain
+    operations.
     """
 
     @property

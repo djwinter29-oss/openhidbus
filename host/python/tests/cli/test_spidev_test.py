@@ -4,12 +4,13 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError
 from openhidbus.cli import app as cli
+from tests.cli.fakes import FakeAdapter
 from tests.spi.fakes import FakeSpiChannel
 
 
 def command(*extra):
     return [
-        "--backend", "fake:open", "spidev_test", "-D", "adapter",
+        "spidev_test", "-D", "adapter",
         "--channel", "0", "--cs", "0", "-s", "500000",
         "-p", r"\x9f\x00", *extra,
     ]
@@ -25,22 +26,26 @@ def command(*extra):
 def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags, mode):
     channel = FakeSpiChannel()
     channel.capabilities = replace(channel.capabilities, modes=0b1111)
+    adapter = FakeAdapter(spi=channel)
     seen = []
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: lambda dev, idx: seen.append((dev, idx)) or channel)
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector: seen.append(selector) or adapter
+    )
     assert cli.main(command(*flags)) == 0
     result = capsys.readouterr()
     assert result.out == "0001\n"
     assert result.err == "clock_hz: 500000\n"
-    assert seen == [("adapter", 0)]
+    assert seen == ["adapter"]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
 
 
 def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     channel = FakeSpiChannel()
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: lambda dev, idx: channel)
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
     args = [
-        "--backend", "fake:open", "spidev_test", "--device", "adapter",
+        "spidev_test", "--device", "adapter",
         "--channel", "0", "--cs", "1", "--speed", "500000",
         "-p", r"A\x00\xff", "--cpha", "--cpol", "--lsb", "--cs-high",
         "--bpw", "8", "--delay", "0", "--word-delay", "0", "--verbose",
@@ -55,21 +60,27 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
 @pytest.mark.parametrize(("flag", "value"), [
     ("-b", "16"), ("-d", "1"), ("-w", "1"), ("--mode", "4"),
 ])
-def test_invalid_settings_rejected_before_provider(monkeypatch, capsys, flag, value):
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: pytest.fail("invalid operation loaded a provider"))
+def test_invalid_settings_rejected_before_opening_adapter(monkeypatch, capsys, flag, value):
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector: pytest.fail("invalid operation opened HID")
+    )
     assert cli.main(command(flag, value)) == 1
     assert "supported" in capsys.readouterr().err or flag == "--mode"
 
 
 def test_explicit_mode_cannot_conflict_with_phase_flags(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: pytest.fail("conflicting mode loaded a provider"))
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector: pytest.fail("conflicting mode opened HID")
+    )
     assert cli.main(command("--mode", "0", "-H")) == 1
     assert "cannot be combined" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("payload", ["", r"\x", r"\x0", r"\xzz"])
-def test_invalid_payload_rejected_before_provider(monkeypatch, payload):
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: pytest.fail("invalid payload loaded a provider"))
+def test_invalid_payload_rejected_before_opening_adapter(monkeypatch, payload):
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector: pytest.fail("invalid payload opened HID")
+    )
     args = command()
     args[args.index("-p") + 1] = payload
     with pytest.raises(SystemExit) as exc:
@@ -79,13 +90,15 @@ def test_invalid_payload_rejected_before_provider(monkeypatch, payload):
 
 @pytest.mark.parametrize("option", ["-l", "-N", "-3", "-R", "-M", "-2", "-4", "-8", "-x"])
 def test_unsupported_options_are_rejected(monkeypatch, option):
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: pytest.fail("unsupported option loaded a provider"))
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector: pytest.fail("unsupported option opened HID")
+    )
     with pytest.raises(SystemExit) as exc:
         cli.main(command(option))
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("option", ["-D", "--channel", "--cs", "-s", "-p"])
+@pytest.mark.parametrize("option", ["--channel", "--cs", "-s", "-p"])
 def test_selection_and_payload_are_explicit(option):
     args = command()
     index = args.index(option)
@@ -97,7 +110,8 @@ def test_selection_and_payload_are_explicit(option):
 
 def test_unsupported_capability_closes_without_exchange(monkeypatch, capsys):
     channel = FakeSpiChannel()
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: lambda dev, idx: channel)
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
     assert cli.main(command("-O")) == 1
     assert "not supported" in capsys.readouterr().err
     assert not channel.calls and channel.closed == 1
@@ -105,7 +119,8 @@ def test_unsupported_capability_closes_without_exchange(monkeypatch, capsys):
 
 def test_oversized_payload_is_not_split(monkeypatch, capsys):
     channel = FakeSpiChannel()
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: lambda dev, idx: channel)
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
     args = command()
     args[args.index("-p") + 1] = "123456789"
     assert cli.main(args) == 1
@@ -120,7 +135,8 @@ def test_oversized_payload_is_not_split(monkeypatch, capsys):
 def test_failures_are_reported_without_retry(monkeypatch, capsys, response):
     channel = FakeSpiChannel()
     channel.response = response
-    monkeypatch.setattr(cli, "_load_spi_factory", lambda spec: lambda dev, idx: channel)
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector: adapter)
     assert cli.main(command()) == 1
     result = capsys.readouterr()
     assert ("completion unknown" if isinstance(response, CompletionUnknownError) else "device error") in result.err

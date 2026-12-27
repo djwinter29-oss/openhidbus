@@ -118,7 +118,7 @@ class SMBus:
         method = getattr(channel, method_name, None)
         if method is None:
             raise UnsupportedOperationError(
-                f"I2C channel provider does not implement {method_name}"
+                f"I2C channel does not implement {method_name}"
             )
         try:
             result = method(*args)
@@ -199,6 +199,9 @@ class SMBus:
             command,
             min(256, capabilities.max_read),
         )
+        if len(result.read_data) > min(256, capabilities.max_read):
+            self._invalidate_after_invalid_response(channel)
+            raise CompletionUnknownError("count-prefixed response exceeds channel limits")
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if (

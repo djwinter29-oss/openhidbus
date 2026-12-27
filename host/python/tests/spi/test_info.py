@@ -1,30 +1,24 @@
 import struct
+from dataclasses import replace
 
 import pytest
 
-from openhidbus import DeviceIdentity, SpiInfo
+from openhidbus import DeviceIdentity, SessionMismatchError, SpiInfo
+from tests.protocol.fixtures import IDENTITY, identity_report, spi_info_report
 
 
 def report():
-    data = bytearray(64)
-    data[:4] = bytes([0x40, 1, 0x51, 0x1F])
-    struct.pack_into("<HH", data, 4, 123, 64)
-    struct.pack_into("<III", data, 8, 1_000_000, 100_000, 2_000_000)
-    struct.pack_into("<HHHH", data, 20, 8, 8, 16, 10)
-    data[28:32] = bytes([2, 0x02, 0x03, 5])
-    struct.pack_into("<H", data, 32, 10)
-    struct.pack_into("<HIIIHH", data, 34, 1, 2, 3, 4, 5, 6)
-    return data
+    return bytearray(spi_info_report())
 
 
 def identity():
-    return DeviceIdentity(None, None, None, 0, 1)
+    return DeviceIdentity.from_report(identity_report())
 
 
 def test_spi_info_decodes_capabilities_settings_and_counters():
     info = SpiInfo.from_report(identity(), 0, bytes(report()))
 
-    assert (info.channel, info.state, info.session_id) == (0, 1, 123)
+    assert (info.channel, info.state, info.session_id) == (0, 1, 42)
     assert (info.clock_hz, info.operation_ms) == (1_000_000, 10)
     assert info.capabilities.modes == 0x05
     assert info.capabilities.lsb_first
@@ -81,6 +75,12 @@ def test_spi_info_limits_and_identity_are_validated(offset, format_, value):
 def test_spi_info_requires_an_advertised_channel():
     with pytest.raises(ValueError):
         SpiInfo.from_report(identity(), 1, bytes(report()))
+
+
+def test_spi_info_rejects_different_identity_session():
+    other_session = replace(identity(), session_id=IDENTITY["session_id"] + 1)
+    with pytest.raises(SessionMismatchError, match="session"):
+        SpiInfo.from_report(other_session, 0, bytes(report()))
 
 
 def test_spi_info_validates_config_feature_dependencies():

@@ -31,8 +31,16 @@ model, not firmware, and are not part of the existing development corpus.
 The OHBP v1 specification includes count-prefixed reads and read-direction
 probes. Their scenarios and illustrative message bytes are
 documented in the [v1 conformance plan](../../docs/reference/openhidbus-conformance.md#i2c-sentinel-coverage).
-There are no executable vectors for these operations yet. The historical
-corpus is unchanged and must not be presented as testing them.
+The Python host project has focused v1 report vectors in
+[`host/python/tests/vectors/ohbp-v1-identity-info.json`](../../host/python/tests/vectors/ohbp-v1-identity-info.json)
+and transfer vectors in
+[`host/python/tests/vectors/ohbp-v1-transfer.json`](../../host/python/tests/vectors/ohbp-v1-transfer.json),
+including Device Identity and INFO reports, I²C sentinel forms, SPI exchanges,
+and rejected malformed response cases. Python pytest consumes those fixtures;
+they are reusable byte vectors, not yet a complete cross-implementation v1
+conformance corpus. They provide vector-level host-codec evidence only, not
+backend, device, or hardware evidence. The historical corpus is unchanged and
+must not be presented as testing v1.
 
 ## Evidence levels
 

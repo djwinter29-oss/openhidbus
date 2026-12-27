@@ -1,4 +1,4 @@
-"""Errors exposed by the host API and its channel providers."""
+"""Errors exposed by the host API and its transport layer."""
 
 
 class OpenHidBusError(Exception):
@@ -22,6 +22,10 @@ class SMBusBlockLengthError(OpenHidBusError):
 
 class TransportError(OpenHidBusError):
     """Communication with the adapter failed."""
+
+
+class SessionMismatchError(OpenHidBusError):
+    """Channel INFO belongs to a different session than Device Identity."""
 
 
 class CompletionUnknownError(TransportError):

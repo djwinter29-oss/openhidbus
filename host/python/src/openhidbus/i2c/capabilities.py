@@ -16,6 +16,12 @@ class I2cCapabilities:
     read_direction_probe: bool = False
 
     def __post_init__(self) -> None:
+        limits = (self.max_write, self.max_read, self.max_message_size)
+        if any(
+            not isinstance(value, int) or isinstance(value, bool)
+            for value in limits
+        ):
+            raise ValueError("I2C capability limits must be integers")
         if any(
             not isinstance(value, bool)
             for value in (

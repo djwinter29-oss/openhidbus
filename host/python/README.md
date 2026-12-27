@@ -1,43 +1,41 @@
 # OpenHIDBus Python host (pre-alpha)
 
-This directory contains a PyPI-style Python project with SMBus-style I²C and
-spidev-style SPI APIs, an `ohbp` command-line frontend, and hardware-independent OHBP v1
-Device Identity, I²C INFO, transfer-message and framing codecs. The package is
-**not yet usable with USB hardware on its own**: it has no HID backend,
-discovery, session management, or built-in channel provider. It is not a
-released package or an `smbus2` / `spidev` drop-in replacement. The API may
-change before release.
+This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
+command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
+The optional `hidapi` dependency provides cross-platform HID access, but this
+backend currently refuses bus operations: it cannot prove exclusive interface
+ownership or exclude stale traffic as required by the host reference. It sends
+no Output reports. The package is pre-alpha and is not an `smbus2` / `spidev`
+drop-in replacement.
 
-The [OHBP v1 specification](../../docs/reference/openhidbus-protocol.md#i²c-transfer)
+The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
 SMBus facade implements `read_block_data` and `read_quick` when the supplied
 channel advertises the corresponding features and provides those operations.
 
-The [protocol](../../docs/reference/openhidbus-protocol.md) defines the wire
-contract; the [host reference](../../docs/reference/openhidbus-host.md)
-describes host handling. The
-[API mapping](../../docs/host/api-mapping.md) and [CLI](../../docs/cli.md)
-describe longer-term proposals, not features already implemented here.
+The [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md) defines the wire
+contract; the [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md)
+describes host handling.
 
 ## Project outline
 
 | Component | Current scope |
 | --- | --- |
-| Python library | SMBus-style I²C and spidev-style SPI facades over explicitly supplied channels; optional v1 I²C sentinel forms are capability-gated |
-| CLI | `ohbp` provides i2c-tools-style I²C and spidev_test-style SPI commands, plus the existing commands, through a trusted external provider |
-| Protocol | Shared stream headers, HID report framing and Device Identity; I²C codecs live with the I²C API |
+| Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
+| CLI | i2c-tools-style I²C and spidev_test-style SPI command syntax with built-in HIDAPI selection; bus operations fail closed pending safe-session support |
+| Protocol | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
-| Packaging | `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; a future PyPI release is planned |
+| Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
-library uses provider-supplied channels; the protocol codecs can be used
-independently of a native HID backend. An external provider remains responsible
-for USB access, channel ownership and safe session handling.
+protocol codecs remain usable without HIDAPI. The transport package handles
+device selection and read-only discovery; it does not submit bus requests.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
 has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
-package. SPI has no corresponding message-object API or in-library SPI codecs.
+package. SPI has its own INFO decoder and exchange codec. The bus APIs depend
+on small channel interfaces, while HID report and bus codecs remain separate.
 
 ```text
 host/python/
@@ -55,6 +53,8 @@ host/python/
 │   ├── spi/
 │   │   ├── capabilities.py
 │   │   ├── channel.py
+│   │   ├── info.py              SPI INFO codec
+│   │   ├── transfer.py          SPI exchange codec
 │   │   ├── spidev.py           spidev-style API facade
 │   │   └── validation.py
 │   ├── protocol/
@@ -62,14 +62,16 @@ host/python/
 │   │   ├── stream.py           Shared channel-stream message header
 │   │   ├── identity.py         Device Identity codec
 │   │   └── framing.py          Compatibility re-export for older imports
-│   ├── cli/                    CLI parsing, provider loading and execution
+│   ├── cli/                    CLI parsing and execution
+│   ├── transport/              HIDAPI device selection and discovery
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
     ├── i2c/                    I²C facade and bus-codec tests
-    ├── spi/                    SPI facade tests and fake channel
+    ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
     ├── protocol/               HID, stream and identity codec tests
     ├── cli/                    CLI tests
+    ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
     └── test_imports.py          Public import tests
 ```
 
@@ -78,26 +80,32 @@ host/python/
 Python 3.10 or later is required. From this directory:
 
 ```sh
-python -m pip install -e '.[test]'
-python -m pytest
-python -m build
+python3 -m pip install -e '.[hid,test,quality]' build
+python3 -m pytest
+python3 -m ruff check src tests
+python3 -m mypy src/openhidbus
+python3 -m build
 ```
 
-`build` is a separate development tool, not a runtime dependency. The
-package has no native runtime dependencies. The Python versions and OSes
-covered by a release must be verified before publishing.
+`build`, `ruff` and `mypy` are development tools, not runtime dependencies.
+The `hid` extra installs the `hidapi` binding. CI is configured for Python
+3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
+evidence of a successful run; HID behavior and hardware access remain unverified.
 
-Public API types are also exported from `openhidbus`. HID report framing lives
+Public API types are also exported from `openhidbus`. Device Identity decoding
+validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
+snapshots from a different session with `SessionMismatchError`, which requires
+rediscovery before bus I/O. HID report framing lives
 in `openhidbus.protocol.hid`, the shared 10-byte channel message header in
 `openhidbus.protocol.stream`, Device Identity in
 `openhidbus.protocol.identity`, and I²C-specific codecs in
-`openhidbus.i2c`. `openhidbus.protocol.framing` remains as a
+`openhidbus.i2c` and `openhidbus.spi`. `openhidbus.protocol.framing` remains as a
 compatibility re-export for the earlier HID framing import path.
 
 ## I²C library
 
-`SMBus` accepts an already-open `I2cChannel` supplied by a separate provider;
-it owns that channel and closes it on context exit. It provides byte, word,
+`SMBus` accepts an already-open `I2cChannel`; it owns that channel and closes
+it on context exit. It provides byte, word,
 and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
@@ -109,12 +117,15 @@ operation is split or retried.
 
 ```python
 from openhidbus import SMBus
-from my_channel_provider import open_channel  # Not supplied by this project.
+from openhidbus.i2c.channel import I2cChannel
 
-with SMBus(open_channel("explicit-adapter-selector", 0)) as bus:
-    value = bus.read_byte_data(0x50, 0x10)
-    bus.write_word_data(0x50, 0x12, 0x1234)
+def read_register(channel: I2cChannel) -> int:
+    with SMBus(channel) as bus:
+        return bus.read_byte_data(0x50, 0x10)
 ```
+
+The function accepts an implementation of the channel interface. The built-in
+HIDAPI adapter currently does not provide an operational channel.
 
 `read_block_data` maps one command-byte write to an OHBP count-prefixed read;
 it returns the data bytes without Count. It raises
@@ -135,9 +146,9 @@ The following entry points exist for API shape but raise
 
 The `i2c_msg` name aliases this project's `I2cMessage`; it does not provide
 the upstream type's full interface. This project does not provide the
-`smbus2` import name, ten-bit addresses, host-notify semantics, or a hardware
-backend. `force=True` is unsupported. Fixed block lengths are limited to
-1–32 bytes and to the provider's advertised limits.
+`smbus2` import name, ten-bit addresses, or host-notify semantics. `force=True`
+is unsupported. Fixed block lengths are limited to
+1–32 bytes and to the channel's advertised limits.
 
 `DeviceError` exposes the peer status, confirmed write count (which can be
 `0xffff` when unknown), and reliable partial read data. `TransportError` and
@@ -151,19 +162,19 @@ the prior operation was rolled back or that stale traffic is excluded.
 
 ## SPI library
 
-`SpiDev` owns an already-open `SpiChannel` from an external provider and an
-explicit chip-select number. Set a speed ceiling before the first transfer.
-The provider applies and verifies the clock as part of the serialized exchange.
+`SpiDev` owns an already-open `SpiChannel` and an explicit chip-select number.
+Set a speed ceiling before the first transfer. The channel implementation
+applies and verifies the clock as part of the serialized exchange.
 
 ```python
 from openhidbus import SpiDev
-from my_channel_provider import open_spi_channel  # Not supplied here.
+from openhidbus.spi.channel import SpiChannel
 
-with SpiDev(open_spi_channel("explicit-adapter-selector", 0), 0) as spi:
-    spi.mode = 0
-    spi.max_speed_hz = 1_000_000
-    result = spi.xfer2([0x9f, 0x00])
-    actual_hz = spi.committed_speed_hz
+def read_id(channel: SpiChannel) -> list[int]:
+    with SpiDev(channel, 0) as spi:
+        spi.mode = 0
+        spi.max_speed_hz = 1_000_000
+        return spi.xfer2([0x9f, 0x00])
 ```
 
 `xfer`, `xfer2`, and `xfer3` each perform one full-duplex exchange;
@@ -181,32 +192,32 @@ the last committed rate after a successful exchange, or the requested
 ceiling before one. `committed_speed_hz` is `None` until an exchange succeeds.
 `SpiDev()` creates an unbound instance, and `open` and `open_path` are
 placeholders that raise `UnsupportedOperationError` without touching an
-injected channel. There is no logical routing, `spidev` import, or built-in
-USB provider; this is a similar API, not source compatibility with upstream.
+injected channel. There is no logical routing or `spidev` import; this is a
+similar API, not source compatibility with upstream.
 
 ## CLI
 
-The CLI calls the same library. It requires an explicitly named **trusted**
-Python module and factory; importing that module executes its code. No provider
-is bundled. An I²C provider factory has the signature
-`open_channel(device: str, channel: int) -> I2cChannel`. The `I2CBUS`
-positional argument below selects the OHBP channel number, not a Linux
-`/dev/i2c-*` device. `--device` selects the adapter as understood by the
-provider.
+The CLI calls the same library and uses the built-in HIDAPI adapter; it has no
+external module/factory option. Install the optional dependency with
+`python3 -m pip install 'openhidbus[hid]'`. `--device` accepts a
+`path:<hex>` selector shown in the ambiguity error, and may be omitted only
+when exactly one OHBP interface is found. The `I2CBUS` positional argument
+selects an OHBP channel, not a Linux `/dev/i2c-*` device.
 
 The `i2cget`, `i2cset`, and `i2ctransfer` subcommands use familiar
-positional arguments. They ask for confirmation before opening the provider;
+positional arguments. They ask for confirmation before opening the adapter;
 `-y` skips the prompt and should be used only when the operation is intended.
 Accessing a peripheral can change its state, even for a read.
 
 ```sh
-ohbp --backend my_channel_provider:open_channel i2cget \
-  --device adapter-selector -y 0 0x50 0x10
-ohbp --backend my_channel_provider:open_channel i2cset \
-  --device adapter-selector -y 0 0x50 0x10 0xab
-ohbp --backend my_channel_provider:open_channel i2ctransfer \
-  --device adapter-selector -y 0 w1@0x50 0x10 r2
+ohbp i2cget -y 0 0x50 0x10
+ohbp i2cset -y 0 0x50 0x10 0xab
+ohbp i2ctransfer -y 0 w1@0x50 0x10 r2
 ```
+
+The tool name comes immediately after `ohbp`, like the corresponding
+`i2c-tools` command. `I2CBUS` is the OHBP I²C channel number, not a Linux
+`/dev/i2c-*` bus.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
 (`w`), and fixed-length I²C block (`i`, length 1–32, default 32) reads.
@@ -230,16 +241,15 @@ is split or retried.
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
 ```sh
-ohbp --backend my_channel_provider:open_spi_channel spidev_test \
-  -D adapter-selector --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'
+ohbp spidev_test --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'
 ```
 
-`-D` selects an adapter through the provider, **not** a Linux spidev device
-node. `--channel` and `--cs` identify the OHBP channel and select line. Unlike
+`-D` selects an adapter path, **not** a Linux spidev device node. `--channel`
+and `--cs` identify the OHBP channel and select line. Unlike
 Linux `spidev_test`, the adapter, channel, select, speed (`-s` / `--speed`)
 and payload (`-p`) are required: the CLI does not send a default test
-pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument
-to prevent the shell from interpreting it.
+pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument to prevent the shell
+from interpreting it.
 
 Mode defaults to 0; `-H` / `--cpha` and `-O` / `--cpol` set its phase
 and polarity bits. Alternatively, `--mode 0` through `--mode 3` explicitly
@@ -260,14 +270,10 @@ operations are not retried.
 The original explicit-option I²C commands remain available, as does SPI:
 
 ```sh
-ohbp --backend my_channel_provider:open_channel i2c read \
-  --device adapter-selector --channel 0 --address 0x50 --length 2
-ohbp --backend my_channel_provider:open_channel i2c write \
-  --device adapter-selector --channel 0 --address 0x50 --data 10ab
-ohbp --backend my_channel_provider:open_channel i2c write-read \
-  --device adapter-selector --channel 0 --address 0x50 --data 10 --length 2
-ohbp --backend my_channel_provider:open_spi_channel spi transfer \
-  --device adapter-selector --channel 0 --cs 0 --mode 0 \
+ohbp i2c read --channel 0 --address 0x50 --length 2
+ohbp i2c write --channel 0 --address 0x50 --data 10ab
+ohbp i2c write-read --channel 0 --address 0x50 --data 10 --length 2
+ohbp spi transfer --channel 0 --cs 0 --mode 0 \
   --max-speed 1000000 --tx 9f00
 ```
 
@@ -275,13 +281,27 @@ The original I²C commands and SPI transfer print lowercase hexadecimal bytes
 without prefixes to stdout; SPI also prints the committed `clock_hz` to
 stderr. `--lsb-first` and `--cs-high` select the corresponding advertised
 settings. Parser errors exit 2; device, transport, capability, validation,
-and declined-confirmation errors exit 1. No discovery, peripheral scan,
-automatic reset, or implicit retry is performed.
+and declined-confirmation errors exit 1. Discovery reads HID identity and
+channel INFO only; there is no peripheral scan, automatic reset, or implicit
+retry.
 
-## Provider obligations
+## HIDAPI backend status
 
-`I2cChannel` is an integration boundary, not a USB implementation or a
-conformance guarantee. A provider must establish exclusive ownership and a
+The backend selects one interface by its OHBP Usage Page and Usage, then reads
+Device Identity and channel INFO. If multiple matches exist, select one with
+`--device path:<hex>`; selection does not use VID/PID or enumeration order.
+The portable API does not let this implementation prove exclusive ownership
+of the entire interface, exclude earlier requests and responses, validate the
+complete raw report descriptor consistently, or bound every synchronous HID
+call. Matching identity and INFO reports do not establish a clean session.
+Therefore every channel request fails with `UnsupportedOperationError` before
+an Output report is sent. See the [OHBP USB session rules](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#usb-sessions)
+and [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md).
+
+## Channel implementation obligations
+
+`I2cChannel` is an API boundary, not a USB implementation or a conformance
+guarantee. A channel implementation must establish exclusive ownership and a
 clean channel, validate Device Identity, descriptor and INFO reports, enforce
 channel state and clock, correlate responses, preserve partial progress, and
 handle finite deadlines as specified by the host reference. It must serialize
@@ -291,30 +311,55 @@ documented new-session and stale-traffic requirements are satisfied. It must
 implement `transfer_counted()` and `probe_read()` according to the v1
 sentinel forms when advertising those capabilities, return validated
 `I2cTransferResult` values, raise the appropriate errors, and never retry a
-potentially executed operation.
-The application is responsible for trusting and configuring its provider.
+potentially executed operation. The CLI does not load caller-supplied modules
+or factories; these interfaces are used by the library facades and test fakes.
 
 `SpiChannel` has the same ownership and recovery obligations. Its `exchange`
 must serialize clock setup and exchange against other users, validate the
 clock response and INFO before bus activity, and preserve a single chip-select
 interval. It returns `SpiExchangeResult` with the verified clock and received
 bytes. It performs read-only exchanges with zero fill and full-duplex
-exchanges when both directions are nonempty. The SPI factory has the signature
-`open_spi_channel(device: str, channel: int) -> SpiChannel`.
+exchanges when both directions are nonempty.
 
-Providers can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
-`openhidbus.i2c.I2cTransfer`,
+The following requirements define the integration contract for channel
+implementations used by the library:
+
+| Area | Channel implementation requirement |
+| --- | --- |
+| Selection and ownership | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Hold exclusive interface ownership when required by the OS; serialize operations sharing a channel, controller or bus. |
+| Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
+| Preparation and deadlines | Confirm no stale traffic or outstanding request before using a channel. Enforce channel readiness and finite host/backend deadlines separately. Validate clock responses and confirm INFO as required by the host reference. |
+| I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding v1 sentinel form. |
+| SPI operations | Apply the requested speed as a clock ceiling, confirm the committed clock, and preserve one select interval per exchange. Keep byte order, mode, polarity and duplex semantics exact; do not split or approximate a transfer. |
+| Failure and recovery | Preserve peer status and reliable partial progress. Treat transport failure or lost/invalid response as potentially unknown completion, invalidate the affected channel, and never retry automatically. Do not implicitly reset a channel or adapter. |
+
+Clock control and session preparation belong to the channel implementation: I²C callers have
+no clock setter, and `SpiChannel.exchange()` applies the requested SPI clock
+ceiling. Channel reset and adapter-wide System Reset are not exposed by the
+public API; an implementation must refuse an unready channel rather than reset it
+implicitly. `SET_CONFIG` is also outside the current public facade. If a
+channel implementation or application exposes it separately, it must implement the complete
+v1 replacement semantics and verify the response and INFO; it must not treat
+unsupported fields as silently ignored.
+
+Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
+`SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,
+`openhidbus.spi.SpiExchange`,
 `openhidbus.protocol.stream`, and `openhidbus.protocol.hid` for implemented
 v1 byte handling. They do not establish descriptor validity,
 ownership, a clean session, clock state, or safe response delivery. A response
 reassembly or correlation failure must invalidate the affected channel, and
 raw error statuses still require the recovery described in the host reference.
 
-An `I2cChannel` provider exposes `transfer_counted()` and `probe_read()` as
+An `I2cChannel` implementation exposes `transfer_counted()` and `probe_read()` as
 part of its typed interface. It must not advertise either capability unless
 it implements the corresponding v1 operation. Unsupported operations must
 raise `UnsupportedOperationError` rather than emulate a different transaction.
 
-The tests use fakes and do not establish HID, OS, firmware, hardware, or v1
-conformance. The repository's existing shared vectors target the earlier
-0.1-era design and are not v1 conformance evidence.
+Tests use fakes and do not establish a channel implementation's HID, OS, firmware, hardware,
+or full v1 conformance. The focused
+[v1 transfer vectors](tests/vectors/ohbp-v1-transfer.json) exercise exact
+I²C/SPI request and response bytes, including malformed correlation, status,
+length and progress cases; they are vector-level codec evidence only. The
+repository's historical shared corpus targets the earlier 0.1-era design and
+is not v1 conformance evidence.

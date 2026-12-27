@@ -1,21 +1,20 @@
 import struct
+from dataclasses import replace
 
 import pytest
 
+from openhidbus import SessionMismatchError
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.protocol.identity import DeviceIdentity
+from tests.protocol.fixtures import IDENTITY, i2c_info_report, identity_report
 
 
 def report():
-    result = bytearray(64)
-    result[:4] = bytes([0x20, 3, 0x1F, 1])
-    struct.pack_into("<HHIHHHH", result, 4, 123, 42, 100000, 32, 32, 10, 100)
-    struct.pack_into("<HHIIIH", result, 20, 1, 2, 3, 4, 5, 6)
-    return result
+    return bytearray(i2c_info_report())
 
 
 def identity():
-    return DeviceIdentity(None, None, None, 1, 0)
+    return DeviceIdentity.from_report(identity_report())
 
 
 def test_i2c_info_and_capabilities():
@@ -24,7 +23,7 @@ def test_i2c_info_and_capabilities():
     assert info.capabilities.write_read and info.capabilities.probe
     assert info.capabilities.count_prefixed_read
     assert info.capabilities.read_direction_probe
-    assert (info.clock_hz, info.operation_ms, info.session_id) == (100000, 100, 123)
+    assert (info.clock_hz, info.operation_ms, info.session_id) == (100000, 100, 42)
     assert info.counters == (1, 2, 3, 4, 5, 6)
 
 
@@ -51,6 +50,12 @@ def test_limits_session_timing_and_identity_counts_checked():
             I2cInfo.from_report(identity(), 0, bytes(data))
     with pytest.raises(ValueError):
         I2cInfo.from_report(identity(), 1, bytes(report()))
+
+
+def test_i2c_info_rejects_different_identity_session():
+    other_session = replace(identity(), session_id=IDENTITY["session_id"] + 1)
+    with pytest.raises(SessionMismatchError, match="session"):
+        I2cInfo.from_report(other_session, 0, bytes(report()))
 
 
 def test_combined_timing_checked_at_exact_boundary():

@@ -4,5 +4,14 @@ from .capabilities import SpiCapabilities
 from .channel import SpiChannel, SpiExchangeResult
 from .info import SpiInfo
 from .spidev import SpiDev
+from .transfer import SpiExchange, SpiTransferResult
 
-__all__ = ["SpiCapabilities", "SpiChannel", "SpiDev", "SpiExchangeResult", "SpiInfo"]
+__all__ = [
+    "SpiCapabilities",
+    "SpiChannel",
+    "SpiDev",
+    "SpiExchange",
+    "SpiExchangeResult",
+    "SpiInfo",
+    "SpiTransferResult",
+]

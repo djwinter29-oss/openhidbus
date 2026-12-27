@@ -3,6 +3,7 @@
 import struct
 from dataclasses import dataclass
 
+from ..errors import SessionMismatchError
 from ..protocol.identity import DeviceIdentity
 from .capabilities import SpiCapabilities
 
@@ -68,15 +69,24 @@ class SpiInfo:
             or not modes
             or not 1 <= cs_count <= 8
             or cs_high >= 1 << cs_count
-            or settings & 0x01 and not config_features & 0x02
-            or settings & 0x02 and not config_features & 0x04
-            or (not config_features & 0x08 and post_transfer_delay_us != 0)
             or (
-                config_features & 0x10
+                settings & 0x01 != 0
+                and config_features & 0x02 == 0
+            )
+            or (
+                settings & 0x02 != 0
+                and config_features & 0x04 == 0
+            )
+            or (
+                config_features & 0x08 == 0
+                and post_transfer_delay_us != 0
+            )
+            or (
+                config_features & 0x10 != 0
                 and word_delay_us == 0xFF
             )
             or (
-                not config_features & 0x10
+                config_features & 0x10 == 0
                 and word_delay_us != 0xFF
             )
             or not 0 < min_hz <= clock_hz <= max_hz
@@ -107,6 +117,11 @@ class SpiInfo:
         )
         if operation_ms * 1000 * min_hz < required_time:
             raise ValueError("SPI INFO limits and delays exceed operation time")
+
+        if session_id != identity.session_id:
+            raise SessionMismatchError(
+                "SPI INFO session does not match Device Identity"
+            )
 
         return cls(
             channel,

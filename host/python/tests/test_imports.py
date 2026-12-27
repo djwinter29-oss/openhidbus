@@ -1,11 +1,27 @@
 """Public package exports use the layered implementations."""
 
-from openhidbus import DeviceIdentity, I2cCapabilities, I2cChannel, I2cInfo, I2cMessage, SMBus, SpiDev
+from openhidbus import (
+    DeviceIdentity,
+    I2cCapabilities,
+    I2cChannel,
+    I2cInfo,
+    I2cMessage,
+    SMBus,
+    SpiDev,
+    SpiExchange,
+    SpiInfo,
+    SpiTransferResult,
+)
 from openhidbus import i2c, spi
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.protocol.identity import DeviceIdentity as LayeredDeviceIdentity
 from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
+from openhidbus.spi import (
+    SpiExchange as LayeredSpiExchange,
+    SpiInfo as LayeredSpiInfo,
+    SpiTransferResult as LayeredSpiTransferResult,
+)
 
 
 def test_public_package_exports():
@@ -16,3 +32,6 @@ def test_public_package_exports():
     assert I2cInfo is LayeredI2cInfo
     assert DeviceIdentity is LayeredDeviceIdentity
     assert SpiDev is LayeredSpiDev is spi.SpiDev
+    assert SpiInfo is LayeredSpiInfo is spi.SpiInfo
+    assert SpiExchange is LayeredSpiExchange is spi.SpiExchange
+    assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
