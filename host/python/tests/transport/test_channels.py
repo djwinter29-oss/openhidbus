@@ -7,11 +7,12 @@ from threading import Event, Thread
 import pytest
 
 from openhidbus.errors import CompletionUnknownError, TransportError
+from openhidbus.i2c.hid import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.spi.hid import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
 from openhidbus.transport.channels import HidChannels
-from openhidbus.transport.identity import DeviceIdentity
-from openhidbus.transport.protocol import StreamHeader, fragment_message
+from openhidbus.transport.protocol import DeviceIdentity, StreamHeader, fragment_message
 from tests.fixtures import (
     i2c_info_report,
     identity_report,
@@ -21,11 +22,38 @@ from tests.fixtures import (
 
 class ReportAdapter:
     def __init__(self, i2c_info=None, spi_info=None):
-        self.i2c_infos = {0: i2c_info} if i2c_info else {}
-        self.spi_infos = {0: spi_info} if spi_info else {}
+        self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
+        self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}
         self.responses = deque()
         self.commands = []
-        self._session_failed = False
+        self.identity = _identity()
+        self._channels = HidChannels(self)
+
+    def channel(self, report_id, max_message_size, operation_ms):
+        return self._channels.channel(report_id, max_message_size, operation_ms)
+
+    def feature_report(self, report_id):
+        if report_id < 0x40:
+            channel = (report_id - 0x20) // 2
+            info = self.i2c_infos[channel]
+            report = bytearray(i2c_info_report())
+            report[0] = 0x20 + 2 * channel
+            report[1] = info.state
+            report[8:12] = info.clock_hz.to_bytes(4, "little")
+            return bytes(report)
+        channel = (report_id - 0x40) // 2
+        info = self.spi_infos[channel]
+        report = bytearray(spi_info_report())
+        report[0] = 0x40 + 2 * channel
+        report[1] = info.state
+        report[8:12] = info.clock_hz.to_bytes(4, "little")
+        report[29:34] = bytes((
+            info.capabilities.cs_high,
+            info.settings,
+            info.word_delay_us,
+            *info.post_transfer_delay_us.to_bytes(2, "little"),
+        ))
+        return bytes(report)
 
     def _write_report(self, report):
         report_id = report[0]
@@ -95,16 +123,6 @@ class ReportAdapter:
     def _boottime(self):
         return 0.0
 
-    def _read_i2c_or_spi_info(self, family, channel):
-        return (self.i2c_infos if family == "i2c" else self.spi_infos)[channel]
-
-    def i2c_info(self, channel):
-        return self.i2c_infos[channel]
-
-    def spi_info(self, channel):
-        return self.spi_infos[channel]
-
-
 def _identity():
     return DeviceIdentity.from_report(identity_report())
 
@@ -112,23 +130,21 @@ def _identity():
 def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = ReportAdapter(i2c_info=info)
-    channels = HidChannels(adapter, {0: info}, {}, 0)
-
-    result = channels.i2c_channel(0).transfer(0x50, b"\x10", 0)
+    result = HidI2cChannel(adapter, info).transfer(0x50, b"\x10", 0)
 
     assert result == b""
     assert adapter.commands == [0x21, 0x20]
     assert adapter.i2c_infos[0].state == 0
     assert adapter.i2c_infos[0].clock_hz == 100_000
-    assert not adapter._session_failed
+    assert not adapter._channels._session_failed
 
 
 def test_spi_first_use_configures_clock_and_keeps_exchange_single():
     info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    info = replace(info, state=3)
     adapter = ReportAdapter(spi_info=info)
-    channels = HidChannels(adapter, {}, {0: info}, 0)
 
-    result = channels.spi_channel(0).exchange(
+    result = HidSpiChannel(adapter, info, 0).exchange(
         0, 0, False, False, 1_000_000, b"\x9f", 1
     )
 
@@ -137,14 +153,13 @@ def test_spi_first_use_configures_clock_and_keeps_exchange_single():
     assert adapter.commands == [0x43, 0x41, 0x40]
     assert adapter.spi_infos[0].state == 0
     assert adapter.spi_infos[0].settings == 0
-    assert not adapter._session_failed
+    assert not adapter._channels._session_failed
 
 
 def _prepared_i2c_channel(adapter):
-    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
-    channels = HidChannels(adapter, {0: info}, {}, 0)
-    channels._i2c_clock_ready.add(0)
-    return channels.i2c_channel(0), channels
+    adapter.i2c_infos[0] = replace(adapter.i2c_infos[0], state=0)
+    channel = HidI2cChannel(adapter, adapter.i2c_infos[0])
+    return channel, adapter._channels
 
 
 def test_short_output_write_is_completion_unknown_and_fails_session():
@@ -160,7 +175,7 @@ def test_short_output_write_is_completion_unknown_and_fails_session():
     with pytest.raises(CompletionUnknownError, match="completion is unknown"):
         channel.transfer(0x50, b"\x10", 0)
 
-    assert adapter._session_failed
+    assert adapter._channels._session_failed
     assert adapter.commands == [0x20]
 
 
@@ -183,7 +198,7 @@ def test_malformed_input_invalidates_channel_and_blocks_reuse():
     with pytest.raises(TransportError, match="transport failure"):
         channel.transfer(0x50, b"\x10", 0)
 
-    assert not adapter._session_failed
+    assert not adapter._channels._session_failed
     assert adapter.commands == [0x20]
 
 
@@ -205,7 +220,7 @@ def test_total_wait_timeout_is_completion_unknown_without_retry():
         channel.transfer(0x50, b"\x10", 0)
 
     assert isinstance(caught.value.__cause__, TimeoutError)
-    assert not adapter._session_failed
+    assert not adapter._channels._session_failed
     assert adapter.commands == [0x20]
 
 
@@ -224,12 +239,12 @@ def test_response_dispatched_at_deadline_is_not_reported_as_timeout():
 
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = DeadlineResponseAdapter(i2c_info=info)
-    channels = HidChannels(adapter, {0: info}, {}, 0)
-    channels._i2c_clock_ready.add(0)
-    adapter.channel_dispatcher = channels
+    adapter.i2c_infos[0] = replace(info, state=0)
+    channel = HidI2cChannel(adapter, adapter.i2c_infos[0])
+    adapter.channel_dispatcher = adapter._channels
 
-    assert channels.i2c_channel(0).transfer(0x50, b"\x10", 0) == b""
-    assert not adapter._session_failed
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    assert not adapter._channels._session_failed
 
 
 def test_concurrent_calls_on_the_same_channel_are_serialized():
@@ -311,15 +326,19 @@ def test_different_channels_can_have_concurrent_requests():
     info1_report[0] = 0x22
     info1 = I2cInfo.from_report(identity, 1, bytes(info1_report))
     adapter = AwaitingAdapter(info0)
+    adapter.i2c_infos[0] = replace(info0, state=0)
     adapter.i2c_infos[1] = info1
-    channels = HidChannels(adapter, {0: info0, 1: info1}, {}, 0)
-    channels._i2c_clock_ready.update((0, 1))
+    adapter.i2c_infos[1] = replace(info1, state=0)
+    channels = {
+        channel: HidI2cChannel(adapter, adapter.i2c_infos[channel])
+        for channel in (0, 1)
+    }
     results = {}
     failures = []
 
     def transfer(channel_id):
         try:
-            results[channel_id] = channels.i2c_channel(channel_id).transfer(
+            results[channel_id] = channels[channel_id].transfer(
                 0x50, b"\x10", 0
             )
         except Exception as exc:
@@ -338,4 +357,4 @@ def test_different_channels_can_have_concurrent_requests():
     assert not failures
     assert results == {0: b"", 1: b""}
     assert adapter.commands == [0x20, 0x20]
-    assert not adapter._session_failed
+    assert not adapter._channels._session_failed

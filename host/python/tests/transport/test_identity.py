@@ -1,6 +1,6 @@
 import pytest
 
-from openhidbus.transport.identity import DeviceIdentity
+from openhidbus.transport.protocol import DeviceIdentity
 from tests.fixtures import IDENTITY, identity_report
 
 

@@ -3,14 +3,14 @@
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .adapter import HidAdapter, open_adapter
+    from .session import HidSession, open_session
 
-__all__ = ["HidAdapter", "open_adapter"]
+__all__ = ["HidSession", "open_session"]
 
 
 def __getattr__(name: str) -> object:
     if name not in __all__:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    from .adapter import HidAdapter, open_adapter
+    from .session import HidSession, open_session
 
-    return {"HidAdapter": HidAdapter, "open_adapter": open_adapter}[name]
+    return {"HidSession": HidSession, "open_session": open_session}[name]

@@ -3,8 +3,7 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError
-from ..transport.control import _control_response
-from ..transport.protocol import StreamHeader
+from ..transport.protocol import StreamHeader, _control_response
 
 _STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 
@@ -13,6 +12,7 @@ _STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 class SpiClock:
     """A clock ceiling and the limits from validated pre-command INFO."""
 
+    requires_info = True
     seq: int
     ceiling_hz: int
     min_hz: int

@@ -3,8 +3,7 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError, UnsupportedOperationError
-from ..transport.control import _control_response
-from ..transport.protocol import StreamHeader
+from ..transport.protocol import StreamHeader, _control_response
 from .info import SpiInfo
 
 _STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))
@@ -36,6 +35,7 @@ def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
 class SpiConfiguration:
     """Complete SPI configuration against a validated pre-command INFO."""
 
+    requires_info = True
     seq: int
     info: SpiInfo
     cs_polarity_mask: int

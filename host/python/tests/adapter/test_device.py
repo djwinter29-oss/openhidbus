@@ -4,11 +4,12 @@ import sys
 
 import pytest
 
+from openhidbus.adapter import HidAdapter, open_adapter
 from openhidbus.cli.app import main
 from openhidbus.errors import TransportError, UnsupportedOperationError
-from openhidbus.transport import HidAdapter, open_adapter
-
-from .fakes import install_fake_hid
+from openhidbus.i2c import open_i2c_channel, read_i2c_info
+from openhidbus.spi import open_spi_channel, read_spi_info
+from tests.transport.fakes import install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):
@@ -27,9 +28,9 @@ def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):
     install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(ValueError, match="invalid I2C channel"):
-            adapter.i2c_info(True)
+            read_i2c_info(adapter, True)
         with pytest.raises(ValueError, match="invalid SPI channel"):
-            adapter.spi_info(-1)
+            read_spi_info(adapter, -1)
 
 
 def test_i2c_bus_io_requires_explicit_fresh_session(monkeypatch):
@@ -38,7 +39,7 @@ def test_i2c_bus_io_requires_explicit_fresh_session(monkeypatch):
         with pytest.raises(
             UnsupportedOperationError, match="reset_usb_on_start=True"
         ):
-            adapter.i2c_channel(0)
+            open_i2c_channel(adapter, 0)
     assert module.handle.output == []
 
 
@@ -48,7 +49,7 @@ def test_spi_bus_io_requires_explicit_fresh_session(monkeypatch):
         with pytest.raises(
             UnsupportedOperationError, match="reset_usb_on_start=True"
         ):
-            adapter.spi_channel(0)
+            open_spi_channel(adapter, 0)
     assert module.handle.output == []
 
 
@@ -56,9 +57,9 @@ def test_no_bus_output_is_sent_before_safe_session_is_established(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(UnsupportedOperationError):
-            adapter.i2c_channel(0)
+            open_i2c_channel(adapter, 0)
         with pytest.raises(UnsupportedOperationError):
-            adapter.spi_channel(0)
+            open_spi_channel(adapter, 0)
     assert module.handle.output == []
 
 

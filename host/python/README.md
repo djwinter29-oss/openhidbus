@@ -28,21 +28,21 @@ describes host handling.
 
 The CLI calls the library rather than implementing transactions itself. The
 transport codecs remain usable without importing the optional HIDAPI binding.
-The adapter handles device selection and discovery; a direct client owns and
-serializes its opened session.
+The adapter package handles device selection, identity/status snapshots, and
+session lifetime. Bus-specific I²C and SPI wrappers own channel commands above
+the raw HID transport.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
 has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
-package. SPI has its own INFO decoder and exchange codec. The bus APIs depend
-on small channel interfaces, while HID report and bus codecs remain separate.
+package. SPI has its own INFO decoder and exchange codec. Both packages own
+their HID channel wrappers; transport depends on neither bus package or CLI.
 
-The CLI calls the bus APIs and the selected adapter; it does not implement the
-wire protocol. The flat `transport/` package keeps the HID backend, discovery,
-adapter, channels, Linux reset handling, and shared protocol codecs together.
-The primary adapter import is `openhidbus.transport`; the old
-`openhidbus.transport.hidapi` import remains as a compatibility module.
-Lower-level transport modules are implementation details.
+The CLI composes the bus APIs with the full adapter facade; it never imports
+transport. The `adapter/` package owns decoded I²C/SPI status and delegates raw
+session I/O to the flat `transport/` package. Transport owns HID discovery,
+Feature reports, generic channel dispatch, Linux reset handling, and shared
+framing.
 
 ```text
 host/python/
@@ -53,6 +53,7 @@ host/python/
 │   │   ├── capabilities.py
 │   │   ├── channel.py
 │   │   ├── clock.py             I²C clock command codec
+│   │   ├── hid.py               I²C commands over generic HID channels
 │   │   ├── info.py              I²C INFO codec
 │   │   ├── message.py
 │   │   ├── smbus.py            SMBus API facade
@@ -63,31 +64,30 @@ host/python/
 │   │   ├── channel.py
 │   │   ├── clock.py             SPI clock command codec
 │   │   ├── config.py            SPI configuration command codec
+│   │   ├── hid.py               SPI commands over generic HID channels
 │   │   ├── info.py              SPI INFO codec
 │   │   ├── transfer.py          SPI exchange codec
 │   │   ├── spidev.py           spidev-style API facade
 │   │   └── validation.py
 │   ├── cli/                    CLI parsing and execution
+│   ├── adapter/
+│   │   ├── __init__.py         Full adapter imports
+│   │   └── device.py           Lifecycle and decoded device status
 │   ├── transport/
-│   │   ├── __init__.py         Public adapter imports
-│   │   ├── adapter.py          Adapter lifetime and discovery
+│   │   ├── __init__.py         Raw session imports
 │   │   ├── backend.py          HIDAPI selection and Feature report access
-│   │   ├── channels.py         Concurrent channel operations and dispatch
-│   │   ├── control.py          Shared control-response validation
-│   │   ├── discovery.py        Identity, INFO and reset-status validation
-│   │   ├── hidapi.py           Compatibility adapter import
-│   │   ├── identity.py         Device Identity codec
+│   │   ├── channels.py         Generic channel state and report dispatch
 │   │   ├── linux.py            Linux USB reset and session reopening
-│   │   ├── protocol.py         HID framing and channel-stream message codecs
-│   │   ├── requests.py         Per-channel sequence and response tracking
-│   │   └── reset.py            System Reset status validation
+│   │   ├── protocol.py         OHBP identity, framing, stream and validation
+│   │   └── session.py          Raw HID session lifetime and channel access
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
     ├── i2c/                    I²C facade and bus-codec tests
     ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
     ├── cli/                    CLI tests
-    ├── transport/              HID, protocol, identity and adapter tests
+    ├── adapter/                Full adapter lifecycle and status tests
+    ├── transport/              Raw session, protocol, backend and dispatch tests
     ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
     ├── fixtures.py             Shared report fixtures
     └── test_imports.py          Public import tests
@@ -132,19 +132,19 @@ snapshots from a different session with `SessionMismatchError`, which requires
 rediscovery before bus I/O. HID framing, the shared 10-byte channel-stream
 header, control-response validation, and Device Identity now live together in
 `openhidbus.transport`. Bus-specific codecs remain in `openhidbus.i2c` and
-`openhidbus.spi`. The former `openhidbus.protocol.*` paths have been removed;
-use `openhidbus.transport.*` instead.
+`openhidbus.spi`.
 
 The hardware-independent `I2cClock`, `SpiClock`, and `SpiConfiguration`
-codecs encode control requests and validate their responses. HIDAPI channels
-perform the corresponding I/O and verify subsequent INFO reports.
+codecs encode control requests and validate their responses. The HID wrappers
+in `openhidbus.i2c` and `openhidbus.spi` perform the I/O and verify subsequent
+INFO reports; transport only coordinates request frames and responses.
 The `openhidbus.spi.verify_spidev_settings` helper checks a validated SPI INFO
 snapshot against a caller-supplied trusted board-wide polarity mask and the
 facade's automatic-select, four-wire, zero-delay settings. The caller must
 ensure the snapshot is current; the helper does not read or change the device.
 
 The internal request tracker reserves sequences per channel, reassembles
-interleaved Input reports and validates responses through the command codecs.
+interleaved Input reports and passes complete responses to the request codec.
 Each channel serializes its own clock/configuration and bus operations. Different
 channels can have outstanding requests concurrently; one serialized HID reader
 routes Input reports to the matching channel and sequence. Direct adapters
@@ -364,10 +364,11 @@ The Python API can keep one reset session open across multiple operations:
 
 ```python
 from openhidbus import SMBus
-from openhidbus.transport import open_adapter
+from openhidbus.i2c import open_i2c_channel
+from openhidbus.adapter import open_adapter
 
 with open_adapter(reset_usb_on_start=True) as adapter:
-    with SMBus(adapter.i2c_channel(0)) as bus:
+    with SMBus(open_i2c_channel(adapter, 0)) as bus:
         value = bus.read_byte(0x50)
 ```
 
@@ -387,19 +388,19 @@ peripherals; basic adapter discovery does not prove peripheral compatibility.
 ## HIDAPI backend status
 
 The backend selects one interface by its OHBP Usage Page and Usage, then reads
-Device Identity and channel INFO. If multiple matches exist, select one with
+Device Identity and reset status. If multiple matches exist, select one with
 `--device path:<hex>`; selection does not use VID/PID or enumeration order.
 On Linux, if HIDAPI returns zero for both usage fields and exposes a USB
 interface path, discovery checks the kernel's report descriptor for the OHBP
 application collection. This identifies candidates only; it is not complete
 report-descriptor validation.
-Invalid channel INFO is skipped with a warning; an INFO read failure instead
-fails discovery with a transport error. Default `open_adapter()` provides
-read-only discovery. On Linux, `reset_usb_on_start=True` performs one explicit
-USB reset and requires a changed session ID before enabling Output. The
-adapter serializes requests on its shared HID stream, checks
-clock/configuration results with INFO, and invalidates the session after
-transport failure. HIDAPI's synchronous calls are not independently
+The adapter layer reads and decodes all advertised channel INFO reports into a
+single `AdapterStatus` snapshot. Default `open_adapter()`
+provides read-only discovery. On Linux, `reset_usb_on_start=True` performs one
+explicit USB reset and requires a changed session ID before enabling Output.
+The generic adapter serializes access to the shared HID stream and invalidates
+the session after transport failure; bus wrappers check clock/configuration
+results with fresh INFO. HIDAPI's synchronous calls are not independently
 cancellable, so deadlines bound channel response waiting but cannot guarantee
 a timeout for a blocked native call. Other operating systems remain read-only.
 
@@ -444,7 +445,7 @@ implementations used by the library:
 | --- | --- |
 | Selection and session | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Serialize operations through this adapter session; external hardware coordination belongs to the caller. |
 | Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
-| Preparation and deadlines | Confirm no stale traffic or outstanding request before using a channel. Enforce channel readiness and finite host/backend deadlines separately. Validate clock responses and confirm INFO as required by the host reference. |
+| Preparation and deadlines | The bus wrapper must confirm no stale traffic or outstanding request, enforce channel readiness, validate clock responses, and confirm fresh INFO. Transport enforces the supplied finite deadline. |
 | I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding v1 sentinel form. |
 | SPI operations | Apply the requested speed as a clock ceiling, confirm the committed clock, and preserve one select interval per exchange. Keep byte order, mode, polarity and duplex semantics exact; do not split or approximate a transfer. |
 | Failure and recovery | Preserve peer status and reliable partial progress. Treat transport failure or lost/invalid response as potentially unknown completion, invalidate the affected channel, and never retry automatically. Do not implicitly reset a channel or adapter. |

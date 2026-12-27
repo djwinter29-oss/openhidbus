@@ -3,7 +3,7 @@
 import struct
 from dataclasses import dataclass
 
-from ..errors import TransportError
+from ..errors import OpenHidBusError, TransportError
 
 _HEADER = struct.Struct("<HBBHHH")
 
@@ -56,6 +56,90 @@ class StreamHeader:
             return cls(*_HEADER.unpack_from(message))
         except ValueError as exc:
             raise TransportError("invalid stream message header") from exc
+
+
+def _control_response(
+    message: bytes, seq: int, command: int, success_length: int,
+    statuses: frozenset[int],
+) -> tuple[int, bytes]:
+    """Validate a channel control response and return status and payload."""
+    header = StreamHeader.decode(message)
+    if (
+        header.seq != seq
+        or header.cmd != command
+        or header.target != 0
+        or header.write_count
+        or header.read_count
+        or header.status not in statuses
+    ):
+        raise TransportError("invalid control response header")
+    expected_length = 10 + success_length if header.status == 0 else 10
+    if len(message) != expected_length:
+        raise TransportError("invalid control response length")
+    return header.status, message[10:]
+
+
+def _name(raw: bytes) -> str | None:
+    name, separator, padding = raw.partition(b"\x00")
+    if (separator and any(padding)) or any(not 0x20 <= c <= 0x7E for c in name):
+        return None
+    return name.decode("ascii") or None
+
+
+@dataclass(frozen=True)
+class DeviceIdentity:
+    """Fields from one validated canonical 64-byte Device Identity report."""
+
+    mcu_name: str | None
+    board_name: str | None
+    firmware_version: tuple[int, int, int] | None
+    i2c_count: int
+    spi_count: int
+    session_id: int
+
+    @classmethod
+    def from_report(cls, report: bytes) -> "DeviceIdentity":
+        if len(report) != 64 or report[0] != 0x01:
+            raise ValueError("invalid Device Identity report length or ID")
+        if report[1:5] != b"OHB1":
+            raise ValueError("invalid Device Identity signature")
+        if report[5] != 1:
+            raise ValueError("unsupported OHBP version")
+        session_id = int.from_bytes(report[6:8], "little")
+        if not session_id:
+            raise ValueError("invalid Device Identity session ID")
+        i2c_count, spi_count = report[27], report[28]
+        if i2c_count > 16 or spi_count > 16 or not (i2c_count or spi_count):
+            raise ValueError("invalid channel counts")
+        if any(report[29:]):
+            raise ValueError("nonzero reserved Device Identity fields")
+        version = (report[24], report[25], report[26])
+        return cls(
+            _name(report[16:24]),
+            _name(report[8:16]),
+            version if any(version) else None,
+            i2c_count,
+            spi_count,
+            session_id,
+        )
+
+    def i2c_report_ids(self) -> tuple[tuple[int, int], ...]:
+        """Return INFO and data report ID pairs, in channel order."""
+        return tuple((0x20 + 2 * i, 0x21 + 2 * i) for i in range(self.i2c_count))
+
+    def spi_report_ids(self) -> tuple[tuple[int, int], ...]:
+        """Return INFO and data report ID pairs, in channel order."""
+        return tuple((0x40 + 2 * i, 0x41 + 2 * i) for i in range(self.spi_count))
+
+
+def _validate_reset_ready(report: bytes) -> None:
+    """Validate the read-only System Reset Feature report."""
+    if len(report) != 64 or report[0] != 0x02:
+        raise TransportError("invalid System Reset Feature report")
+    if report[1] == 1 and not any(report[2:]):
+        raise OpenHidBusError("adapter is rebooting; wait for it to return before using it")
+    if report[1] != 0 or any(report[2:]):
+        raise TransportError("invalid System Reset Feature report")
 
 
 def _data_id(report_id: int) -> None:

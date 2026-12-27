@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus.errors import OpenHidBusError
-from openhidbus.transport import adapter, linux
+from openhidbus.transport import linux, session
 from openhidbus.transport.backend import Candidate
 from tests.transport.fakes import install_fake_hid
 
@@ -91,18 +91,18 @@ def test_direct_open_resets_once_and_requires_changed_session_id(monkeypatch):
 
     opened = []
 
-    def fake_open_candidate(hid_module, candidate, *, bus_io=False, expected_spi_cs_high=0):
-        opened.append((candidate.path, bus_io, expected_spi_cs_high))
+    def fake_open_candidate(hid_module, candidate, *, bus_io=False):
+        opened.append((candidate.path, bus_io))
         value = sessions[1] if bus_io else sessions[0]
         return OpenedAdapter(value)
 
-    monkeypatch.setattr(adapter, "_open_candidate", fake_open_candidate)
-    active = linux.open_direct_adapter(module, Candidate(b"1-1:1.0"), 0)
+    monkeypatch.setattr(session, "_open_candidate", fake_open_candidate)
+    active = linux.open_direct_session(module, Candidate(b"1-1:1.0"))
 
     assert active.value is sessions[1]
     assert sessions[0].closed
     assert reset_paths == [b"1-1:1.0"]
-    assert opened == [(b"1-1:1.0", False, 0), (b"1-1:1.0", True, 0)]
+    assert opened == [(b"1-1:1.0", False), (b"1-1:1.0", True)]
 
 
 def test_direct_open_closes_previous_session_if_usb_reset_fails(monkeypatch):
@@ -121,11 +121,11 @@ def test_direct_open_closes_previous_session_if_usb_reset_fails(monkeypatch):
     def fail_reset(path):
         raise OpenHidBusError("reset failed")
 
-    monkeypatch.setattr(adapter, "_open_candidate", lambda *args, **kwargs: OpenedAdapter())
+    monkeypatch.setattr(session, "_open_candidate", lambda *args, **kwargs: OpenedAdapter())
     monkeypatch.setattr(linux, "_reset_usb_device", fail_reset)
 
     with pytest.raises(OpenHidBusError, match="reset failed"):
-        linux.open_direct_adapter(object(), Candidate(b"1-1:1.0"), 0)
+        linux.open_direct_session(object(), Candidate(b"1-1:1.0"))
 
     assert previous.closed
 
@@ -152,13 +152,13 @@ def test_direct_open_rejects_unchanged_session(monkeypatch):
     monkeypatch.setattr(linux.time, "clock_gettime", lambda clock: next(now))
     monkeypatch.setattr(linux.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(
-        adapter, "_open_candidate",
+        session, "_open_candidate",
         lambda *args, **kwargs: OpenedAdapter(),
     )
 
     with pytest.raises(OpenHidBusError, match="new session") as caught:
-        linux.open_direct_adapter(
-            module, Candidate(b"1-1:1.0"), 0, timeout_seconds=1
+        linux.open_direct_session(
+            module, Candidate(b"1-1:1.0"), timeout_seconds=1
         )
 
     assert isinstance(caught.value.__cause__, OpenHidBusError)

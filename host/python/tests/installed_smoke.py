@@ -36,6 +36,7 @@ def main() -> None:
     i2c = FakeI2cChannel()
     adapter = FakeAdapter(i2c=i2c)
     app.open_adapter = lambda selector, **kwargs: adapter
+    app.open_i2c_channel = lambda selected, channel: selected.i2c_channel(channel)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         result = app.main([
@@ -50,6 +51,9 @@ def main() -> None:
     spi = FakeSpiChannel()
     adapter = FakeAdapter(spi=spi)
     app.open_adapter = lambda selector, **kwargs: adapter
+    app.open_spi_channel = (
+        lambda selected, channel, mask: selected.spi_channel(channel)
+    )
     output, errors = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         result = app.main(

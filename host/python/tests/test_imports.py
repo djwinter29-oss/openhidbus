@@ -1,5 +1,8 @@
 """Public package exports use the layered implementations."""
 
+import ast
+from pathlib import Path
+
 from openhidbus import (
     DeviceIdentity,
     I2cCapabilities,
@@ -17,6 +20,7 @@ from openhidbus import (
     i2c,
     spi,
 )
+from openhidbus.adapter import open_adapter
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.spi import (
@@ -29,9 +33,8 @@ from openhidbus.spi import (
     SpiTransferResult as LayeredSpiTransferResult,
 )
 from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
-from openhidbus.transport import open_adapter
-from openhidbus.transport.hidapi import open_adapter as legacy_open_adapter
-from openhidbus.transport.identity import DeviceIdentity as LayeredDeviceIdentity
+from openhidbus.transport import open_session
+from openhidbus.transport.protocol import DeviceIdentity as LayeredDeviceIdentity
 
 
 def test_public_package_exports():
@@ -48,4 +51,35 @@ def test_public_package_exports():
     assert SpiInfo is LayeredSpiInfo is spi.SpiInfo
     assert SpiExchange is LayeredSpiExchange is spi.SpiExchange
     assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
-    assert open_adapter is legacy_open_adapter
+    assert open_adapter.__module__ == "openhidbus.adapter.device"
+    assert open_session.__module__ == "openhidbus.transport.session"
+
+
+def test_transport_does_not_import_bus_or_cli_layers():
+    transport = Path(__file__).parents[1] / "src" / "openhidbus" / "transport"
+    blocked = {"i2c", "spi", "cli"}
+    for path in transport.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            else:
+                continue
+            assert not any(
+                blocked.intersection(name.split(".")) for name in names
+            ), path
+
+
+def test_cli_does_not_import_transport():
+    cli = Path(__file__).parents[1] / "src" / "openhidbus" / "cli"
+    for path in cli.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                assert "transport" not in node.module.split("."), path
+            elif isinstance(node, ast.Import):
+                assert all(
+                    "transport" not in alias.name.split(".") for alias in node.names
+                ), path

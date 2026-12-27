@@ -30,7 +30,7 @@ from .spi import (
     SpiInfo,
     SpiTransferResult,
 )
-from .transport.identity import DeviceIdentity
+from .transport.protocol import DeviceIdentity
 
 __all__ = [
     "CompletionUnknownError",

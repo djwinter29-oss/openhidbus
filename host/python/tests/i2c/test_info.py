@@ -5,7 +5,7 @@ import pytest
 
 from openhidbus import SessionMismatchError
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.transport.identity import DeviceIdentity
+from openhidbus.transport.protocol import DeviceIdentity
 from tests.fixtures import IDENTITY, i2c_info_report, identity_report
 
 

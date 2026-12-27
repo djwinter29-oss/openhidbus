@@ -1,3 +1,5 @@
+"""Channel request tracking and response correlation."""
+
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -17,8 +19,8 @@ from openhidbus import (
 from openhidbus.i2c import I2cTransfer
 from openhidbus.spi import SpiExchange, verify_spidev_settings
 from openhidbus.spi.clock import SpiClock
+from openhidbus.transport.channels import _RequestTracker
 from openhidbus.transport.protocol import StreamHeader, fragment_message
-from openhidbus.transport.requests import _RequestTracker
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 

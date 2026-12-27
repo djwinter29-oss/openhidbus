@@ -4,6 +4,7 @@ import sys
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
 
+from ..adapter import HidAdapter, open_adapter
 from ..errors import (
     CompletionUnknownError,
     DeviceError,
@@ -11,10 +12,9 @@ from ..errors import (
     TransportError,
     _cleanup_preserving_error,
 )
-from ..i2c import SMBus
-from ..spi import SpiDev
+from ..i2c import SMBus, open_i2c_channel
+from ..spi import SpiDev, open_spi_channel
 from ..spi.channel import SpiChannel
-from ..transport import HidAdapter, open_adapter
 from .arguments import _parser
 from .i2c_tools import _execute, _prepare
 
@@ -85,7 +85,6 @@ def main(
         selector: str | None,
         *,
         reset_usb_on_start: bool = False,
-        spi_cs_polarity_mask: int = 0,
     ) -> AbstractContextManager[HidAdapter]:
         if _adapter is not None:
             if selector is not None and selector != _adapter.selector:
@@ -94,7 +93,6 @@ def main(
         return open_adapter(
             selector,
             reset_usb_on_start=reset_usb_on_start,
-            spi_cs_polarity_mask=spi_cs_polarity_mask,
         )
 
     try:
@@ -121,7 +119,7 @@ def main(
             with adapter_context(
                 args.device, reset_usb_on_start=True
             ) as adapter:
-                with SMBus(adapter.i2c_channel(args.channel)) as bus:
+                with SMBus(open_i2c_channel(adapter, args.channel)) as bus:
                     output = _execute(request, bus)
                     if output is not None:
                         print(output)
@@ -145,9 +143,10 @@ def main(
             with adapter_context(
                 args.device,
                 reset_usb_on_start=True,
-                spi_cs_polarity_mask=args.spi_cs_polarity_mask,
             ) as adapter:
-                channel: SpiChannel = adapter.spi_channel(args.channel)
+                channel: SpiChannel = open_spi_channel(
+                    adapter, args.channel, args.spi_cs_polarity_mask
+                )
                 try:
                     spi = SpiDev(channel, args.cs)
                 except ValueError as exc:

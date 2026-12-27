@@ -2,12 +2,10 @@
 
 import fcntl
 import os
-import re
 import time
 from pathlib import Path
 
 from ..errors import OpenHidBusError, TransportError, _cleanup_preserving_error
-from .adapter import HidAdapter
 from .backend import (
     _LINUX_INTERFACE,
     _LINUX_USB_SYSFS,
@@ -15,13 +13,13 @@ from .backend import (
     HidModule,
     enumerate_candidates,
 )
+from .session import HidSession
 
 _USBDEVFS_RESET = 0x5514
-_SYSFS_PATH = re.compile(rb"[0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+\.[0-9]+")
 
 
 def _usb_device_node(interface_path: bytes) -> Path:
-    if not _SYSFS_PATH.fullmatch(interface_path):
+    if not _LINUX_INTERFACE.fullmatch(interface_path):
         raise OpenHidBusError("Linux direct access requires a USB HID interface path")
     interface = (_LINUX_USB_SYSFS / os.fsdecode(interface_path)).resolve()
     usb_device = interface.parent
@@ -58,17 +56,16 @@ def _reset_usb_device(interface_path: bytes) -> None:
         raise TransportError("failed to close USB device descriptor") from exc
 
 
-def open_direct_adapter(
+def open_direct_session(
     hid_module: HidModule,
     candidate: Candidate,
-    spi_cs_polarity_mask: int,
     *,
     timeout_seconds: float = 10.0,
-) -> HidAdapter:
+) -> HidSession:
     """Reset once, then return an adapter reporting a changed session."""
     if not _LINUX_INTERFACE.fullmatch(candidate.path):
         raise OpenHidBusError("USB reset is supported only for Linux USB HID paths")
-    from .adapter import _open_candidate
+    from .session import _open_candidate
 
     with _open_candidate(hid_module, candidate) as previous_session:
         previous_session_id = previous_session.identity.session_id
@@ -84,7 +81,6 @@ def open_direct_adapter(
                     hid_module,
                     candidate,
                     bus_io=True,
-                    expected_spi_cs_high=spi_cs_polarity_mask,
                 )
             except (OpenHidBusError, TransportError, OSError, ValueError) as exc:
                 last_error = exc

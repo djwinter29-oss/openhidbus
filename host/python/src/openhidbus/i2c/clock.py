@@ -3,8 +3,7 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError
-from ..transport.control import _control_response
-from ..transport.protocol import StreamHeader
+from ..transport.protocol import StreamHeader, _control_response
 
 _STATUSES = frozenset((0, 1, 4, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 
@@ -13,6 +12,7 @@ _STATUSES = frozenset((0, 1, 4, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 class I2cClock:
     """An exact I²C clock request and its response-correlation context."""
 
+    requires_info = True
     seq: int
     rate_hz: int
 

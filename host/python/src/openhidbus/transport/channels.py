@@ -1,33 +1,193 @@
-"""Concurrent I²C and SPI channels sharing one HID interface."""
+"""Generic concurrent channel streams sharing one HID interface."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from threading import Event, Lock, RLock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
-from ..errors import (
-    CompletionUnknownError,
-    DeviceError,
-    TransportError,
-    UnsupportedOperationError,
-)
-from ..i2c.channel import I2cChannel
-from ..i2c.clock import I2cClock
-from ..i2c.info import I2cInfo
-from ..i2c.transfer import I2cTransfer, I2cTransferResult
-from ..spi.channel import SpiChannel, SpiExchangeResult
-from ..spi.clock import SpiClock
-from ..spi.config import SpiConfiguration, verify_spidev_settings
-from ..spi.info import SpiInfo
-from ..spi.transfer import SpiExchange, SpiTransferResult
-from .requests import _Request, _RequestTracker
+from ..errors import CompletionUnknownError, SessionMismatchError, TransportError
+from .protocol import ResponseReassembler, StreamHeader, fragment_message
 
 if TYPE_CHECKING:
-    from .adapter import HidAdapter
+    from .session import HidSession
 
 
 _READ_SLICE_MS = 100
 _TOTAL_WAIT_ALLOWANCE_MS = 31_000
+
+
+class _Request(Protocol):
+    def encode(self) -> bytes: ...
+
+    def parse_response(self, message: bytes) -> object: ...
+
+@dataclass
+class _Pending:
+    request: _Request
+    header: StreamHeader
+    response: ResponseReassembler
+
+
+@dataclass
+class _ChannelState:
+    maximum: int
+    last_sequence: int
+    pending: _Pending | None = None
+    failed: bool = False
+    info_check_pending: bool = False
+
+
+class _RequestTracker:
+    """Correlate channel requests and Input reports for one HID session."""
+
+    def __init__(self, channels: Mapping[int, tuple[int, int]] | None = None) -> None:
+        self._channels: dict[int, _ChannelState] = {}
+        self._lock = Lock()
+        for report_id, (maximum, sequence) in (channels or {}).items():
+            self.register(report_id, maximum, sequence)
+
+    def register(
+        self, report_id: int, maximum: int, sequence: int = 0
+    ) -> None:
+        with self._lock:
+            ResponseReassembler(report_id, maximum)
+            if (
+                not isinstance(sequence, int)
+                or isinstance(sequence, bool)
+                or not 0 <= sequence <= 0xFFFF
+            ):
+                raise ValueError("invalid last sequence")
+            previous = self._channels.get(report_id)
+            if previous is not None:
+                if previous.maximum != maximum:
+                    raise ValueError("channel is already registered with different limits")
+                return
+            self._channels[report_id] = _ChannelState(maximum, sequence)
+
+    def start(
+        self, report_id: int, make_request: Callable[[int], _Request]
+    ) -> tuple[bytes, ...]:
+        """Reserve a sequence and return Output reports."""
+        with self._lock:
+            channel = self._channel(report_id)
+            if channel.failed:
+                raise TransportError("channel cannot be reused after a transport failure")
+            if channel.pending is not None:
+                raise ValueError("channel already has an outstanding request")
+            if channel.info_check_pending:
+                raise ValueError("post-command INFO check is required")
+            sequence = channel.last_sequence % 0xFFFF + 1
+            request = make_request(sequence)
+            message = request.encode()
+            try:
+                header = StreamHeader.decode(message)
+            except TransportError as exc:
+                raise ValueError("invalid request message") from exc
+            if header.seq != sequence or header.status:
+                raise ValueError("request has an invalid sequence or status")
+            frames = fragment_message(report_id, message, channel.maximum)
+            channel.last_sequence = sequence
+            channel.pending = _Pending(
+                request, header, ResponseReassembler(report_id, channel.maximum)
+            )
+            return frames
+
+    def feed(self, report: bytes) -> tuple[int, object] | None:
+        """Validate one Input report and return a completed response."""
+        with self._lock:
+            if not isinstance(report, bytes) or not report or report[0] not in self._channels:
+                outstanding = self._fail_all()
+                if outstanding:
+                    error = CompletionUnknownError(
+                        "Input report has no identifiable channel; "
+                        "outstanding completion is unknown"
+                    )
+                    error.affected_report_ids = outstanding
+                    raise error
+                raise TransportError("Input report has no identifiable channel")
+            report_id = report[0]
+            channel = self._channels[report_id]
+            if channel.failed:
+                return None
+            pending = channel.pending
+            if pending is None:
+                channel.failed = True
+                raise TransportError("unsolicited Input report")
+            try:
+                message = pending.response.feed(report)
+                if message is None:
+                    return None
+                header = StreamHeader.decode(message)
+                if (
+                    header.seq != pending.header.seq
+                    or header.cmd != pending.header.cmd
+                    or header.target != pending.header.target
+                ):
+                    raise TransportError("response does not match request")
+                result = pending.request.parse_response(message)
+            except BaseException as exc:
+                channel.pending = None
+                channel.failed = True
+                if not isinstance(exc, Exception):
+                    raise
+                raise CompletionUnknownError(
+                    "invalid response; completion is unknown"
+                ) from exc
+            channel.pending = None
+            channel.info_check_pending = (
+                header.status == 0 and getattr(pending.request, "requires_info", False)
+            )
+            return report_id, result
+
+    def confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:
+        with self._lock:
+            channel = self._channel(report_id)
+            if channel.failed:
+                raise TransportError("channel cannot be reused after a transport failure")
+            if not channel.info_check_pending:
+                raise ValueError("no INFO check is pending")
+        try:
+            result = verify()
+        except SessionMismatchError as exc:
+            with self._lock:
+                exc.affected_report_ids = self._fail_all()
+            raise
+        if result is not None:
+            raise ValueError("INFO verifier must return None or raise on failure")
+        with self._lock:
+            if channel.failed:
+                raise TransportError("channel cannot be reused after a transport failure")
+            channel.info_check_pending = False
+
+    def fail_all(self) -> tuple[int, ...]:
+        with self._lock:
+            return self._fail_all()
+
+    def _fail_all(self) -> tuple[int, ...]:
+        outstanding = tuple(
+            report_id
+            for report_id, channel in self._channels.items()
+            if channel.pending is not None
+        )
+        for channel in self._channels.values():
+            channel.pending = None
+            channel.failed = True
+        return outstanding
+
+    def fail_channel(self, report_id: int) -> bool:
+        with self._lock:
+            channel = self._channel(report_id)
+            outstanding = channel.pending is not None
+            channel.pending = None
+            channel.failed = True
+            return outstanding
+
+    def _channel(self, report_id: int) -> _ChannelState:
+        try:
+            return self._channels[report_id]
+        except KeyError as exc:
+            raise ValueError("channel is not registered") from exc
 
 
 @dataclass
@@ -38,61 +198,44 @@ class _ExchangeWaiter:
 
 
 class HidChannels:
-    """Keep sequence, ownership, and request state for one direct HID session."""
+    """Generic shared Input/Output dispatcher for one direct HID session."""
 
-    def __init__(
-        self,
-        adapter: "HidAdapter",
-        i2c_infos: dict[int, I2cInfo],
-        spi_infos: dict[int, SpiInfo],
-        expected_spi_cs_high: int,
-    ) -> None:
+    def __init__(self, adapter: "HidSession") -> None:
         self._adapter = adapter
-        self._i2c_infos = dict(i2c_infos)
-        self._spi_infos = dict(spi_infos)
-        self._expected_spi_cs_high = expected_spi_cs_high
-        channels = {
-            0x21 + 2 * channel: (info.capabilities.max_message_size, 0)
-            for channel, info in i2c_infos.items()
-        }
-        channels.update({
-            0x41 + 2 * channel: (info.capabilities.max_message_size, 0)
-            for channel, info in spi_infos.items()
-        })
-        self._tracker = _RequestTracker(channels)
-        self._channel_locks = {
-            report_id: RLock() for report_id in channels
-        }
+        self._tracker = _RequestTracker()
+        self._channel_locks: dict[int, RLock] = {}
         self._write_lock = Lock()
         self._read_lock = Lock()
         self._waiters_lock = Lock()
+        self._registration_lock = Lock()
         self._waiters: dict[int, _ExchangeWaiter] = {}
-        self._i2c_clock_ready: set[int] = set()
-        self._i2c_channels: dict[int, _HidI2cChannel] = {}
-        self._spi_channels: dict[int, _HidSpiChannel] = {}
+        self._channels: dict[int, HidChannel] = {}
+        self._session_failed = False
 
-    def i2c_channel(self, channel: int) -> I2cChannel:
-        info = self._i2c_infos.get(channel)
-        if info is None:
-            raise ValueError("I2C channel is not advertised or has invalid INFO")
-        return self._i2c_channels.setdefault(
-            channel, _HidI2cChannel(self, info)
-        )
-
-    def spi_channel(self, channel: int) -> SpiChannel:
-        info = self._spi_infos.get(channel)
-        if info is None:
-            raise ValueError("SPI channel is not advertised or has invalid INFO")
-        return self._spi_channels.setdefault(
-            channel, _HidSpiChannel(self, info, self._expected_spi_cs_high)
-        )
+    def channel(
+        self, report_id: int, max_message_size: int, operation_ms: int
+    ) -> "HidChannel":
+        """Return the shared generic state for one data report ID."""
+        with self._registration_lock:
+            previous = self._channels.get(report_id)
+            if previous is not None:
+                previous._validate_limits(max_message_size, operation_ms)
+                return previous
+            self._tracker.register(report_id, max_message_size)
+            self._channel_locks[report_id] = RLock()
+            channel = HidChannel(self, report_id, max_message_size, operation_ms)
+            self._channels[report_id] = channel
+            return channel
 
     def exchange(
-        self, report_id: int, make_request: Callable[[int], _Request]
+        self,
+        report_id: int,
+        operation_ms: int,
+        make_request: Callable[[int], _Request],
     ) -> object:
         waiter = _ExchangeWaiter()
         with self._waiters_lock:
-            if self._adapter._session_failed:
+            if self._session_failed:
                 raise TransportError("HID session failed; reopen the adapter")
             frames = self._tracker.start(report_id, make_request)
             self._waiters[report_id] = waiter
@@ -109,8 +252,7 @@ class HidChannels:
                 self._fail_session(exc)
                 raise
 
-            info = self._info_for_report(report_id)
-            total_wait = (info.operation_ms + _TOTAL_WAIT_ALLOWANCE_MS) / 1000
+            total_wait = (operation_ms + _TOTAL_WAIT_ALLOWANCE_MS) / 1000
             deadline = self._adapter._boottime() + total_wait
             while not waiter.event.is_set():
                 remaining = deadline - self._adapter._boottime()
@@ -220,7 +362,7 @@ class HidChannels:
 
     def _fail_session(self, cause: Exception) -> None:
         with self._waiters_lock:
-            self._adapter._session_failed = True
+            self._session_failed = True
             outstanding = self._tracker.fail_all()
             affected = tuple(sorted(set(outstanding) | set(self._waiters)))
             for report_id, waiter in self._waiters.items():
@@ -243,284 +385,62 @@ class HidChannels:
         error.__cause__ = cause
         return error
 
-    def verify_i2c_clock(self, info: I2cInfo) -> None:
-        report_id = 0x21 + 2 * info.channel
-        try:
-            self._tracker.confirm_info(
-                report_id,
-                lambda: self._check_i2c_info(
-                    info.channel, info.session_id, info.clock_hz
-                ),
-            )
-        except Exception:
-            self._tracker.fail_channel(report_id)
-            raise
-        self._i2c_infos[info.channel] = self._adapter.i2c_info(info.channel)
+    def invalidate(self, report_id: int) -> None:
+        self._tracker.fail_channel(report_id)
 
-    def verify_spi_info(
-        self, channel: int, session_id: int, clock_hz: int | None = None
-    ) -> SpiInfo:
-        report_id = 0x41 + 2 * channel
-
-        def verify() -> None:
-            info = self._adapter._read_i2c_or_spi_info("spi", channel)
-            if not isinstance(info, SpiInfo):
-                raise TransportError("invalid SPI INFO type")
-            if (
-                info.session_id != session_id
-                or info.state != 0
-                or clock_hz is not None and info.clock_hz != clock_hz
-            ):
-                raise TransportError("SPI INFO does not confirm the command")
-            verify_spidev_settings(info, self._expected_spi_cs_high)
-
+    def confirm_info(
+        self, report_id: int, verify: Callable[[], object]
+    ) -> None:
         try:
             self._tracker.confirm_info(report_id, verify)
         except Exception:
             self._tracker.fail_channel(report_id)
             raise
-        info = self._adapter.spi_info(channel)
-        self._spi_infos[channel] = info
-        return info
 
-    def _check_i2c_info(self, channel: int, session_id: int, clock_hz: int) -> None:
-        info = self._adapter._read_i2c_or_spi_info("i2c", channel)
-        if not isinstance(info, I2cInfo):
-            raise TransportError("invalid I2C INFO type")
-        if info.session_id != session_id or info.state != 0 or info.clock_hz != clock_hz:
-            raise TransportError("I2C INFO does not confirm the command")
+class HidChannel:
+    """One independently serialized stream on a shared HID session."""
 
-    def _read_and_check_spi_settings(
-        self, channel: int, session_id: int, expected_state: int
-    ) -> None:
-        info = self._adapter._read_i2c_or_spi_info("spi", channel)
-        if not isinstance(info, SpiInfo):
-            raise TransportError("invalid SPI INFO type")
-        expected_word_delay = 0 if info.config_features & 0x10 else 0xFF
-        if (
-            info.session_id != session_id
-            or info.state != expected_state
-            or info.capabilities.cs_high != self._expected_spi_cs_high
-            or info.settings != 0
-            or info.post_transfer_delay_us != 0
-            or info.word_delay_us != expected_word_delay
-        ):
-            raise TransportError("SPI INFO does not confirm the configuration")
-
-    def _info_for_report(self, report_id: int) -> I2cInfo | SpiInfo:
-        channel = (report_id - (0x21 if report_id < 0x40 else 0x41)) // 2
-        return (
-            self._i2c_infos[channel]
-            if report_id < 0x40
-            else self._spi_infos[channel]
-        )
-
-    def invalidate(self, report_id: int) -> None:
-        self._tracker.fail_channel(report_id)
-
-
-class _HidI2cChannel:
-    def __init__(self, owner: HidChannels, info: I2cInfo) -> None:
-        self._owner = owner
-        self._info = info
-        self.capabilities = info.capabilities
-        self._report_id = 0x21 + 2 * info.channel
-
-    def transfer(self, address: int, write: bytes, read_length: int) -> bytes:
-        with self._owner._channel_locks[self._report_id]:
-            self._prepare_clock()
-            result = self._owner.exchange(
-                self._report_id,
-                lambda seq: I2cTransfer(
-                    seq, address, write, read_length, self.capabilities
-                ),
-            )
-        if not isinstance(result, I2cTransferResult):
-            raise TransportError("invalid I2C result type")
-        if result.status:
-            if result.status == 0x15:
-                self.invalidate()
-            raise DeviceError(result.status, result.write_count, result.read_data)
-        return result.read_data
-
-    def transfer_counted(
-        self, address: int, write: bytes, max_read_count: int
-    ) -> I2cTransferResult:
-        with self._owner._channel_locks[self._report_id]:
-            self._prepare_clock()
-            result = self._owner.exchange(
-                self._report_id,
-                lambda seq: I2cTransfer(
-                    seq,
-                    address,
-                    write,
-                    max_read_count,
-                    self.capabilities,
-                    count_prefixed=True,
-                ),
-            )
-        if not isinstance(result, I2cTransferResult):
-            raise TransportError("invalid I2C result type")
-        if result.status:
-            if result.status == 0x15:
-                self.invalidate()
-            raise DeviceError(result.status, result.write_count, result.read_data)
-        return result
-
-    def probe_read(self, address: int) -> I2cTransferResult:
-        with self._owner._channel_locks[self._report_id]:
-            self._prepare_clock()
-            result = self._owner.exchange(
-                self._report_id,
-                lambda seq: I2cTransfer(
-                    seq, address, b"", 0, self.capabilities, read_probe=True
-                ),
-            )
-        if not isinstance(result, I2cTransferResult):
-            raise TransportError("invalid I2C result type")
-        if result.status:
-            if result.status == 0x15:
-                self.invalidate()
-            raise DeviceError(result.status, result.write_count, result.read_data)
-        return result
-
-    def invalidate(self) -> None:
-        self._owner.invalidate(self._report_id)
-
-    def close(self) -> None:
-        return None
-
-    def _prepare_clock(self) -> None:
-        if self._info.channel in self._owner._i2c_clock_ready:
-            return
-        if self._info.state != 3:
-            raise UnsupportedOperationError(
-                "I2C channel is not in the clean-session clock-required state"
-            )
-        rate = self._info.clock_hz
-        result = self._owner.exchange(
-            self._report_id, lambda seq: I2cClock(seq, rate)
-        )
-        if result != (0, rate):
-            if isinstance(result, tuple) and result[0]:
-                raise DeviceError(result[0], 0)
-            raise TransportError("invalid I2C clock result")
-        try:
-            self._owner._tracker.confirm_info(
-                self._report_id,
-                lambda: self._owner._check_i2c_info(
-                    self._info.channel, self._info.session_id, rate
-                ),
-            )
-        except Exception:
-            self.invalidate()
-            raise
-        self._owner._i2c_clock_ready.add(self._info.channel)
-        updated_info = self._owner._adapter._read_i2c_or_spi_info(
-            "i2c", self._info.channel
-        )
-        if not isinstance(updated_info, I2cInfo):
-            self.invalidate()
-            raise TransportError("invalid I2C INFO type")
-        self._info = updated_info
-        self._owner._i2c_infos[self._info.channel] = self._info
-
-
-class _HidSpiChannel:
     def __init__(
-        self, owner: HidChannels, info: SpiInfo, expected_cs_high: int
-    ) -> None:
-        self._owner = owner
-        self._info = info
-        self._expected_cs_high = expected_cs_high
-        self.capabilities = info.capabilities
-        self._report_id = 0x41 + 2 * info.channel
-
-    def exchange(
         self,
-        chip_select: int,
-        mode: int,
-        lsb_first: bool,
-        cs_high: bool,
-        speed_hz: int,
-        write: bytes,
-        read_length: int,
-    ) -> SpiExchangeResult:
-        with self._owner._channel_locks[self._report_id]:
-            info = self._prepare_settings()
-            clock = self._owner.exchange(
-                self._report_id,
-                lambda seq: SpiClock(
-                    seq, speed_hz, info.capabilities.min_hz,
-                    info.capabilities.max_hz, info.clock_hz,
-                ),
-            )
-            if not isinstance(clock, tuple) or len(clock) != 2 or clock[0]:
-                if isinstance(clock, tuple) and clock and clock[0]:
-                    raise DeviceError(clock[0], 0)
-                raise TransportError("invalid SPI clock response")
-            info = self._owner.verify_spi_info(
-                info.channel, info.session_id, clock[1]
-            )
-            self._info = info
-            result = self._owner.exchange(
-                self._report_id,
-                lambda seq: SpiExchange(
-                    seq, chip_select, mode, lsb_first, cs_high, False,
-                    write, read_length, info.capabilities,
-                ),
-            )
-        if not isinstance(result, SpiTransferResult):
-            raise TransportError("invalid SPI result type")
-        if result.status:
-            if result.status == 0x15:
-                self.invalidate()
-            raise DeviceError(result.status, result.write_count, result.read_data)
-        return SpiExchangeResult(result.read_data, clock[1])
-
-    def _prepare_settings(self) -> SpiInfo:
-        info = self._info
-        expected_word_delay = 0 if info.config_features & 0x10 else 0xFF
+        owner: HidChannels,
+        report_id: int,
+        max_message_size: int,
+        operation_ms: int,
+    ) -> None:
         if (
-            info.capabilities.cs_high != self._expected_cs_high
-            or info.settings != 0
-            or info.post_transfer_delay_us != 0
-            or info.word_delay_us != expected_word_delay
+            not isinstance(operation_ms, int)
+            or isinstance(operation_ms, bool)
+            or operation_ms < 0
         ):
-            response = self._owner.exchange(
-                self._report_id,
-                lambda seq: SpiConfiguration(
-                    seq,
-                    info,
-                    self._expected_cs_high,
-                    0,
-                    0,
-                    0,
-                ),
+            raise ValueError("invalid operation time limit")
+        self._owner = owner
+        self.report_id = report_id
+        self.max_message_size = max_message_size
+        self.operation_ms = operation_ms
+
+    def _validate_limits(
+        self, max_message_size: int, operation_ms: int
+    ) -> None:
+        if (
+            self.max_message_size != max_message_size
+            or self.operation_ms != operation_ms
+        ):
+            raise ValueError("channel is already registered with different limits")
+
+    def exchange(self, make_request: Callable[[int], _Request]) -> object:
+        with self._owner._channel_locks[self.report_id]:
+            return self._owner.exchange(
+                self.report_id, self.operation_ms, make_request
             )
-            if not isinstance(response, int) or isinstance(response, bool):
-                raise TransportError("invalid SPI configuration response")
-            if response:
-                raise DeviceError(response, 0)
-            try:
-                self._owner._tracker.confirm_info(
-                    self._report_id,
-                    lambda: self._owner._read_and_check_spi_settings(
-                        info.channel, info.session_id, info.state
-                    ),
-                )
-            except Exception:
-                self.invalidate()
-                raise
-            info = self._owner._adapter.spi_info(info.channel)
-            self._owner._spi_infos[info.channel] = info
-            self._info = info
-        else:
-            verify_spidev_settings(info, self._expected_cs_high)
-        return info
+
+    @contextmanager
+    def operation(self) -> Iterator[None]:
+        """Serialize a preparation sequence and its final bus exchange."""
+        with self._owner._channel_locks[self.report_id]:
+            yield
+
+    def confirm_info(self, verify: Callable[[], object]) -> None:
+        self._owner.confirm_info(self.report_id, verify)
 
     def invalidate(self) -> None:
-        self._owner.invalidate(self._report_id)
-
-    def close(self) -> None:
-        return None
+        self._owner.invalidate(self.report_id)
