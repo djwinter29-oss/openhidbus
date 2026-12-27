@@ -278,9 +278,20 @@ backend I/O deadline      = the backend operation's own bounded wait
 
 The delivery allowance covers one polling interval for each pending Output and
 expected Input frame, plus time for other channels, OS buffering and scheduling.
-Two Output and three Input frames at 1 ms need at least 5 ms extra. Exclude time
-when the host is suspended. OHBP sets no upper bound on delivery, so this is
-host policy, not an adapter deadline.
+Two Output and three Input frames at 1 ms need at least 5 ms extra. OHBP sets
+no upper bound on delivery, so the allowance is host policy.
+
+Exclude [USB suspend](openhidbus-protocol.md#time-limits) from the host
+response deadline, including selective suspend while the computer is awake.
+Use reliable USB suspend and resume timestamps for the adapter to pause each
+outstanding request's timer and resume it with its remaining time, not a
+fresh budget. Count each interval only once. A sleeping computer or a
+backend timeout alone does not establish when USB was suspended.
+
+If the backend cannot establish these intervals, report that it cannot
+guarantee correct deadline accounting during USB suspend. Do not claim
+support for that use or silently substitute elapsed wall time. Keep backend
+I/O waits bounded even during suspend.
 
 A backend timeout ends one read or write call, not the OHBP wait. Keep making
 bounded calls until a response arrives or the host deadline expires; then

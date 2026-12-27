@@ -161,7 +161,7 @@ appear in more than one row.
 | [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026, US-027, US-034, US-042, US-043, US-046 to US-053, US-057, LC-037, RC-002, RC-049, RC-056, RC-057, RC-059, RC-060, SP-045, SP-063 to SP-066 |
 | [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050, LC-083 to LC-086, LC-100, LC-101, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044, US-053 |
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
-| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001, US-003 to US-005, US-012 to US-014, US-054 to US-056, US-058, US-059, SP-015, SP-054 |
+| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | TR-036, US-001, US-003 to US-005, US-012 to US-014, US-054 to US-056, US-058, US-059, SP-015, SP-054 |
 | [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-019, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
@@ -383,7 +383,7 @@ limitations described under [Writing a test case](#writing-a-test-case).
 | TR-024 | Late Input arrives on a channel after its transport failure | Ignore it; healthy channels are not affected |
 | TR-032 | A failed or timed-out write submitted some or no frames, but provably not END, and nothing remains queued | The request did not start; send a new request whose START replaces any partial message |
 | TR-035 | A write fails or times out while END may still be queued or its delivery is uncertain. Separately let a valid response arrive before the host's deadline, and let none arrive | Do not send a replacement. Keep waiting: use the reported outcome of a valid response. Without one by the deadline, treat it as a transport failure, discard partial Input and do not replay |
-| TR-036 | No valid response arrives by the host's finite, backend-specific deadline, which allows at least `operation_ms` plus its expected USB delivery time | Treat it as a transport failure; do not replay |
+| TR-036 | No valid response arrives by the host's finite deadline, which allows at least `operation_ms` plus expected USB delivery time, excluding USB suspend | Treat it as a transport failure; do not replay. Also test selective suspend below |
 | TR-037 | A channel has stopped Input and Output after an adapter-side transport failure; the session remains active and the adapter is not rebooting | Valid INFO and other advertised Feature reads remain available |
 | TR-038 | A response is ready when System Reset is accepted or the session ends | Stop sending the old response; eventual delivery is not required |
 | TR-040 | A selected HID backend supplies an Input report ID separately from a 63-byte payload | Reconstruct a 64-byte canonical data report once, then validate byte 0 as the channel report ID |
@@ -427,6 +427,17 @@ stall. If the trace cannot establish this, record `inconclusive`.
 - **Output:** The adapter drops invalid frames without a response (TR-003,
   TR-053 to TR-058) and applies request validation to complete messages
   (LC-004 to LC-006).
+
+**TR-036 selective suspend (`wire`, `host`).** Keep the computer awake and
+the session unchanged. With a response prepared and 5 ms left on the host
+timer, suspend USB for 20 ms. Record suspend, resume and delivery times.
+Use virtual time for `wire` and verified USB events for `host`.
+
+- Deliver a valid response 3 ms after resume. The host accepts it without
+  replay or timeout, even though the original wall-clock deadline passed.
+- In a separate run, withhold the response. The host reports a transport
+  failure after the remaining 5 ms of active time, not during suspend or
+  after a fresh full budget. Completion is unknown; do not replay.
 
 **TR-054 to TR-057 test method.** Make each injected frame valid apart from the
 fault under test. Run each case twice, with and without a partial message, and
@@ -1034,6 +1045,14 @@ reattachment in order.
   no channel Output, repeated reboot or success claim. Test both confirmed
   return of the intended adapter and expiry of the original wait deadline
   without confirmation. On expiry, the host stops and reports uncertainty.
+
+**RC-049 applicability.** Do not delay detach to create a test window.
+For each physical variation, documented evidence that the implementation
+cannot accept that reconfiguration before detach (for example, immediate
+detach on acceptance) permits `not_applicable` for that variation only.
+Record the evidence. If the rig misses the window, record `skip`; if the
+event order cannot be established, record `inconclusive`. Neither exempts
+the independent simulated host test, which remains required.
 
 **RC-065 test method.** Repeat with `OK` and a pre-execution rejection such as
 `RESOURCE_BUSY` as controls. Neither changes `counter_faults`. Use device-side
