@@ -1,4 +1,4 @@
-"""Serialized live-channel behavior with a report-level fake HID endpoint."""
+"""Concurrent live-channel behavior with a report-level fake HID endpoint."""
 
 from collections import deque
 from dataclasses import replace
@@ -8,12 +8,11 @@ import pytest
 
 from openhidbus.errors import CompletionUnknownError, TransportError
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.protocol.hid import fragment_message
-from openhidbus.protocol.identity import DeviceIdentity
-from openhidbus.protocol.stream import StreamHeader
 from openhidbus.spi.info import SpiInfo
-from openhidbus.transport.hidapi.channels import HidChannels
-from tests.protocol.fixtures import (
+from openhidbus.transport.channels import HidChannels
+from openhidbus.transport.identity import DeviceIdentity
+from openhidbus.transport.protocol import StreamHeader, fragment_message
+from tests.fixtures import (
     i2c_info_report,
     identity_report,
     spi_info_report,
@@ -184,7 +183,7 @@ def test_malformed_input_invalidates_channel_and_blocks_reuse():
     with pytest.raises(TransportError, match="transport failure"):
         channel.transfer(0x50, b"\x10", 0)
 
-    assert adapter._session_failed
+    assert not adapter._session_failed
     assert adapter.commands == [0x20]
 
 
@@ -206,11 +205,34 @@ def test_total_wait_timeout_is_completion_unknown_without_retry():
         channel.transfer(0x50, b"\x10", 0)
 
     assert isinstance(caught.value.__cause__, TimeoutError)
-    assert adapter._session_failed
+    assert not adapter._session_failed
     assert adapter.commands == [0x20]
 
 
-def test_concurrent_channel_calls_are_serialized():
+def test_response_dispatched_at_deadline_is_not_reported_as_timeout():
+    class DeadlineResponseAdapter(ReportAdapter):
+        channel_dispatcher = None
+        clock_calls = 0
+
+        def _boottime(self):
+            self.clock_calls += 1
+            if self.clock_calls == 1:
+                return 0.0
+            assert self.channel_dispatcher is not None
+            self.channel_dispatcher._dispatch_input(self.responses.popleft())
+            return 40.0
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = DeadlineResponseAdapter(i2c_info=info)
+    channels = HidChannels(adapter, {0: info}, {}, 0)
+    channels._i2c_clock_ready.add(0)
+    adapter.channel_dispatcher = channels
+
+    assert channels.i2c_channel(0).transfer(0x50, b"\x10", 0) == b""
+    assert not adapter._session_failed
+
+
+def test_concurrent_calls_on_the_same_channel_are_serialized():
     class BlockingAdapter(ReportAdapter):
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)
@@ -258,3 +280,62 @@ def test_concurrent_channel_calls_are_serialized():
     assert not failures
     assert adapter.second_write_started.is_set()
     assert adapter.commands == [0x20, 0x20]
+
+
+def test_different_channels_can_have_concurrent_requests():
+    class AwaitingAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.first_read_started = Event()
+            self.both_transfers_written = Event()
+            self.transfer_write_count = 0
+
+        def _write_report(self, report):
+            written = super()._write_report(report)
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == 0x20:
+                self.transfer_write_count += 1
+                if self.transfer_write_count == 2:
+                    self.both_transfers_written.set()
+            return written
+
+        def _read_report(self, size, timeout_ms):
+            self.first_read_started.set()
+            if not self.both_transfers_written.wait(timeout=2):
+                raise TimeoutError("second channel request was not submitted")
+            return super()._read_report(size, timeout_ms)
+
+    identity = _identity()
+    info0 = I2cInfo.from_report(identity, 0, i2c_info_report())
+    info1_report = bytearray(i2c_info_report())
+    info1_report[0] = 0x22
+    info1 = I2cInfo.from_report(identity, 1, bytes(info1_report))
+    adapter = AwaitingAdapter(info0)
+    adapter.i2c_infos[1] = info1
+    channels = HidChannels(adapter, {0: info0, 1: info1}, {}, 0)
+    channels._i2c_clock_ready.update((0, 1))
+    results = {}
+    failures = []
+
+    def transfer(channel_id):
+        try:
+            results[channel_id] = channels.i2c_channel(channel_id).transfer(
+                0x50, b"\x10", 0
+            )
+        except Exception as exc:
+            failures.append(exc)
+
+    first = Thread(target=transfer, args=(0,))
+    second = Thread(target=transfer, args=(1,))
+    first.start()
+    assert adapter.first_read_started.wait(timeout=2)
+    second.start()
+    first.join(timeout=3)
+    second.join(timeout=3)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert not failures
+    assert results == {0: b"", 1: b""}
+    assert adapter.commands == [0x20, 0x20]
+    assert not adapter._session_failed

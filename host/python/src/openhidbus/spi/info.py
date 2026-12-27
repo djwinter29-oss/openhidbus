@@ -4,7 +4,7 @@ import struct
 from dataclasses import dataclass
 
 from ..errors import SessionMismatchError
-from ..protocol.identity import DeviceIdentity
+from ..transport.identity import DeviceIdentity
 from .capabilities import SpiCapabilities
 
 

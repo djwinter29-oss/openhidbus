@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus.errors import OpenHidBusError
-from openhidbus.transport.hidapi import adapter, linux
-from openhidbus.transport.hidapi.backend import Candidate
-from tests.transport.hidapi.fakes import install_fake_hid
+from openhidbus.transport import adapter, linux
+from openhidbus.transport.backend import Candidate
+from tests.transport.fakes import install_fake_hid
 
 
 def test_usb_device_node_maps_selected_interface_to_bus_address(monkeypatch, tmp_path):

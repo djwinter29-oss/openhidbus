@@ -2,7 +2,7 @@ import pytest
 
 from openhidbus.cli.app import main
 from openhidbus.cli.arguments import _parser
-from tests.transport.hidapi.fakes import install_fake_hid
+from tests.transport.fakes import install_fake_hid
 
 
 @pytest.mark.parametrize("family", ["i2c", "spi"])

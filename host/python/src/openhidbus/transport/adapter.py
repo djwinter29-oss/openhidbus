@@ -6,18 +6,17 @@ from collections.abc import Iterable
 from importlib import import_module
 from typing import cast
 
-from ...errors import (
+from ..errors import (
     OpenHidBusError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from ...i2c.channel import I2cChannel
-from ...i2c.info import I2cInfo
-from ...protocol.identity import DeviceIdentity
-from ...spi.channel import SpiChannel
-from ...spi.info import SpiInfo
+from ..i2c.channel import I2cChannel
+from ..i2c.info import I2cInfo
+from ..spi.channel import SpiChannel
+from ..spi.info import SpiInfo
 from .backend import (
     Candidate,
     HidDevice,
@@ -28,6 +27,7 @@ from .backend import (
 )
 from .channels import HidChannels
 from .discovery import discover
+from .identity import DeviceIdentity
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "

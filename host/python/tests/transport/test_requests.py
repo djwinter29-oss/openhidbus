@@ -15,12 +15,11 @@ from openhidbus import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import I2cTransfer
-from openhidbus.protocol.hid import fragment_message
-from openhidbus.protocol.stream import StreamHeader
 from openhidbus.spi import SpiExchange, verify_spidev_settings
 from openhidbus.spi.clock import SpiClock
-from openhidbus.transport._requests import _RequestTracker
-from tests.protocol.fixtures import i2c_info_report, identity_report, spi_info_report
+from openhidbus.transport.protocol import StreamHeader, fragment_message
+from openhidbus.transport.requests import _RequestTracker
+from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
 def _i2c(seq):

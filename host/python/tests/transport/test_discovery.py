@@ -3,7 +3,7 @@
 import pytest
 
 from openhidbus.errors import OpenHidBusError, TransportError
-from openhidbus.transport.hidapi import open_adapter
+from openhidbus.transport import open_adapter
 
 from .fakes import install_fake_hid
 

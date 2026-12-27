@@ -3,8 +3,8 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError
-from ..protocol.control import _control_response
-from ..protocol.stream import StreamHeader
+from ..transport.control import _control_response
+from ..transport.protocol import StreamHeader
 
 _STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 

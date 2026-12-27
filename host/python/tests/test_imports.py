@@ -19,7 +19,6 @@ from openhidbus import (
 )
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
-from openhidbus.protocol.identity import DeviceIdentity as LayeredDeviceIdentity
 from openhidbus.spi import (
     SpiExchange as LayeredSpiExchange,
 )
@@ -30,6 +29,9 @@ from openhidbus.spi import (
     SpiTransferResult as LayeredSpiTransferResult,
 )
 from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
+from openhidbus.transport import open_adapter
+from openhidbus.transport.hidapi import open_adapter as legacy_open_adapter
+from openhidbus.transport.identity import DeviceIdentity as LayeredDeviceIdentity
 
 
 def test_public_package_exports():
@@ -46,3 +48,4 @@ def test_public_package_exports():
     assert SpiInfo is LayeredSpiInfo is spi.SpiInfo
     assert SpiExchange is LayeredSpiExchange is spi.SpiExchange
     assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
+    assert open_adapter is legacy_open_adapter

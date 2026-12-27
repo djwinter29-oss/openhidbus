@@ -2,12 +2,12 @@
 
 import logging
 
-from ...errors import SessionMismatchError
-from ...i2c.info import I2cInfo
-from ...protocol.identity import DeviceIdentity
-from ...protocol.reset import _validate_reset_ready
-from ...spi.info import SpiInfo
+from ..errors import SessionMismatchError
+from ..i2c.info import I2cInfo
+from ..spi.info import SpiInfo
 from .backend import HidDevice, InvalidFeatureReportError, read_feature_report
+from .identity import DeviceIdentity
+from .reset import _validate_reset_ready
 
 _logger = logging.getLogger(__name__)
 

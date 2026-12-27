@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import DeviceIdentity, SessionMismatchError, SpiInfo
-from tests.protocol.fixtures import IDENTITY, identity_report, spi_info_report
+from tests.fixtures import IDENTITY, identity_report, spi_info_report
 
 
 def report():

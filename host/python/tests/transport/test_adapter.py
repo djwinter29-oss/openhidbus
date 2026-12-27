@@ -6,7 +6,7 @@ import pytest
 
 from openhidbus.cli.app import main
 from openhidbus.errors import TransportError, UnsupportedOperationError
-from openhidbus.transport.hidapi import HidAdapter, open_adapter
+from openhidbus.transport import HidAdapter, open_adapter
 
 from .fakes import install_fake_hid
 

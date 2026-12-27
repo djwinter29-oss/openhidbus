@@ -14,7 +14,7 @@ from ..errors import (
 from ..i2c import SMBus
 from ..spi import SpiDev
 from ..spi.channel import SpiChannel
-from ..transport.hidapi import HidAdapter, open_adapter
+from ..transport import HidAdapter, open_adapter
 from .arguments import _parser
 from .i2c_tools import _execute, _prepare
 

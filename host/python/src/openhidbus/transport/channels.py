@@ -1,25 +1,26 @@
-"""Serialized I²C and SPI channels backed by one opened HID interface."""
+"""Concurrent I²C and SPI channels sharing one HID interface."""
 
 from collections.abc import Callable
-from threading import RLock
+from dataclasses import dataclass, field
+from threading import Event, Lock, RLock
 from typing import TYPE_CHECKING
 
-from ...errors import (
+from ..errors import (
     CompletionUnknownError,
     DeviceError,
     TransportError,
     UnsupportedOperationError,
 )
-from ...i2c.channel import I2cChannel
-from ...i2c.clock import I2cClock
-from ...i2c.info import I2cInfo
-from ...i2c.transfer import I2cTransfer, I2cTransferResult
-from ...spi.channel import SpiChannel, SpiExchangeResult
-from ...spi.clock import SpiClock
-from ...spi.config import SpiConfiguration, verify_spidev_settings
-from ...spi.info import SpiInfo
-from ...spi.transfer import SpiExchange, SpiTransferResult
-from ...transport._requests import _Request, _RequestTracker
+from ..i2c.channel import I2cChannel
+from ..i2c.clock import I2cClock
+from ..i2c.info import I2cInfo
+from ..i2c.transfer import I2cTransfer, I2cTransferResult
+from ..spi.channel import SpiChannel, SpiExchangeResult
+from ..spi.clock import SpiClock
+from ..spi.config import SpiConfiguration, verify_spidev_settings
+from ..spi.info import SpiInfo
+from ..spi.transfer import SpiExchange, SpiTransferResult
+from .requests import _Request, _RequestTracker
 
 if TYPE_CHECKING:
     from .adapter import HidAdapter
@@ -27,6 +28,13 @@ if TYPE_CHECKING:
 
 _READ_SLICE_MS = 100
 _TOTAL_WAIT_ALLOWANCE_MS = 31_000
+
+
+@dataclass
+class _ExchangeWaiter:
+    event: Event = field(default_factory=Event)
+    result: object | None = None
+    error: CompletionUnknownError | None = None
 
 
 class HidChannels:
@@ -52,7 +60,13 @@ class HidChannels:
             for channel, info in spi_infos.items()
         })
         self._tracker = _RequestTracker(channels)
-        self._lock = RLock()
+        self._channel_locks = {
+            report_id: RLock() for report_id in channels
+        }
+        self._write_lock = Lock()
+        self._read_lock = Lock()
+        self._waiters_lock = Lock()
+        self._waiters: dict[int, _ExchangeWaiter] = {}
         self._i2c_clock_ready: set[int] = set()
         self._i2c_channels: dict[int, _HidI2cChannel] = {}
         self._spi_channels: dict[int, _HidSpiChannel] = {}
@@ -76,41 +90,158 @@ class HidChannels:
     def exchange(
         self, report_id: int, make_request: Callable[[int], _Request]
     ) -> object:
-        with self._lock:
+        waiter = _ExchangeWaiter()
+        with self._waiters_lock:
+            if self._adapter._session_failed:
+                raise TransportError("HID session failed; reopen the adapter")
             frames = self._tracker.start(report_id, make_request)
+            self._waiters[report_id] = waiter
+        try:
             try:
-                for frame in frames:
-                    written = self._adapter._write_report(frame)
-                    if written != len(frame):
-                        raise OSError("short HID Output write")
-                info = self._info_for_report(report_id)
-                total_wait = (info.operation_ms + _TOTAL_WAIT_ALLOWANCE_MS) / 1000
-                deadline = self._adapter._boottime() + total_wait
-                while True:
-                    remaining = deadline - self._adapter._boottime()
-                    if remaining <= 0:
-                        raise TimeoutError("HID response total-wait limit expired")
-                    raw = self._adapter._read_report(
-                        64, min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
+                with self._write_lock:
+                    for frame in frames:
+                        if waiter.event.is_set():
+                            break
+                        written = self._adapter._write_report(frame)
+                        if written != len(frame):
+                            raise OSError("short HID Output write")
+            except Exception as exc:
+                self._fail_session(exc)
+                raise
+
+            info = self._info_for_report(report_id)
+            total_wait = (info.operation_ms + _TOTAL_WAIT_ALLOWANCE_MS) / 1000
+            deadline = self._adapter._boottime() + total_wait
+            while not waiter.event.is_set():
+                remaining = deadline - self._adapter._boottime()
+                if remaining <= 0:
+                    cause = TimeoutError("HID response total-wait limit expired")
+                    error = self._completion_unknown(
+                        "HID response timed out; completion is unknown",
+                        (report_id,),
+                        cause,
                     )
-                    if not raw:
-                        continue
-                    report = bytes(raw)
-                    if len(report) != 64:
-                        raise TransportError("HID Input report is not 64 bytes")
-                    result = self._tracker.feed(report)
-                    if result is not None:
-                        return result[1]
-            except BaseException as exc:
-                outstanding = self._tracker.fail_all()
-                self._adapter._session_failed = True
-                if not isinstance(exc, Exception):
+                    if not self._timeout_channel(report_id, waiter, error):
+                        if waiter.error is not None:
+                            raise waiter.error
+                        if waiter.event.is_set():
+                            return waiter.result
+                    raise error from cause
+                try:
+                    with self._read_lock:
+                        if waiter.event.is_set():
+                            continue
+                        raw = self._adapter._read_report(
+                            64, min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
+                        )
+                        if raw:
+                            self._dispatch_input(bytes(raw))
+                except Exception as exc:
+                    self._fail_session(exc)
                     raise
-                error = CompletionUnknownError(
-                    "HID request failed; completion is unknown"
+
+            if waiter.error is not None:
+                raise waiter.error
+            return waiter.result
+        except BaseException as exc:
+            if waiter.error is not None and exc is not waiter.error:
+                raise waiter.error from exc
+            if not isinstance(exc, Exception) or isinstance(
+                exc, CompletionUnknownError
+            ):
+                raise
+            error = self._completion_unknown(
+                "HID request failed; completion is unknown",
+                (report_id,),
+                exc,
+            )
+            self._fail_channel(report_id, error)
+            raise error from exc
+        finally:
+            with self._waiters_lock:
+                if self._waiters.get(report_id) is waiter:
+                    del self._waiters[report_id]
+
+    def _dispatch_input(self, report: bytes) -> None:
+        if len(report) != 64:
+            self._fail_session(TransportError("HID Input report is not 64 bytes"))
+            return
+        report_id = report[0]
+        try:
+            result = self._tracker.feed(report)
+        except TransportError as exc:
+            if report_id in self._channel_locks:
+                error = (
+                    exc
+                    if isinstance(exc, CompletionUnknownError)
+                    else self._completion_unknown(
+                        "HID response failed; completion is unknown",
+                        (report_id,),
+                        exc,
+                    )
                 )
-                error.affected_report_ids = outstanding or (report_id,)
-                raise error from exc
+                error.affected_report_ids = (report_id,)
+                self._fail_channel(report_id, error)
+            else:
+                self._fail_session(exc)
+            return
+        if result is None:
+            return
+        completed_report_id, response = result
+        with self._waiters_lock:
+            waiter = self._waiters.get(completed_report_id)
+            if waiter is not None and not waiter.event.is_set():
+                waiter.result = response
+                waiter.event.set()
+
+    def _fail_channel(
+        self, report_id: int, error: CompletionUnknownError
+    ) -> None:
+        with self._waiters_lock:
+            self._tracker.fail_channel(report_id)
+            waiter = self._waiters.get(report_id)
+            if waiter is not None and not waiter.event.is_set():
+                waiter.error = error
+                waiter.event.set()
+
+    def _timeout_channel(
+        self,
+        report_id: int,
+        waiter: _ExchangeWaiter,
+        error: CompletionUnknownError,
+    ) -> bool:
+        with self._waiters_lock:
+            if waiter.event.is_set():
+                return False
+            self._tracker.fail_channel(report_id)
+            waiter.error = error
+            waiter.event.set()
+            return True
+
+    def _fail_session(self, cause: Exception) -> None:
+        with self._waiters_lock:
+            self._adapter._session_failed = True
+            outstanding = self._tracker.fail_all()
+            affected = tuple(sorted(set(outstanding) | set(self._waiters)))
+            for report_id, waiter in self._waiters.items():
+                if not waiter.event.is_set():
+                    waiter.error = self._completion_unknown(
+                        "HID session failed; completion is unknown",
+                        affected or (report_id,),
+                        cause,
+                    )
+                    waiter.event.set()
+
+    @staticmethod
+    def _completion_unknown(
+        message: str,
+        report_ids: tuple[int, ...],
+        cause: Exception,
+    ) -> CompletionUnknownError:
+        error = CompletionUnknownError(message)
+        error.affected_report_ids = report_ids
+        error.__cause__ = cause
+        return error
 
     def verify_i2c_clock(self, info: I2cInfo) -> None:
         report_id = 0x21 + 2 * info.channel
@@ -196,7 +327,7 @@ class _HidI2cChannel:
         self._report_id = 0x21 + 2 * info.channel
 
     def transfer(self, address: int, write: bytes, read_length: int) -> bytes:
-        with self._owner._lock:
+        with self._owner._channel_locks[self._report_id]:
             self._prepare_clock()
             result = self._owner.exchange(
                 self._report_id,
@@ -215,7 +346,7 @@ class _HidI2cChannel:
     def transfer_counted(
         self, address: int, write: bytes, max_read_count: int
     ) -> I2cTransferResult:
-        with self._owner._lock:
+        with self._owner._channel_locks[self._report_id]:
             self._prepare_clock()
             result = self._owner.exchange(
                 self._report_id,
@@ -237,7 +368,7 @@ class _HidI2cChannel:
         return result
 
     def probe_read(self, address: int) -> I2cTransferResult:
-        with self._owner._lock:
+        with self._owner._channel_locks[self._report_id]:
             self._prepare_clock()
             result = self._owner.exchange(
                 self._report_id,
@@ -315,7 +446,7 @@ class _HidSpiChannel:
         write: bytes,
         read_length: int,
     ) -> SpiExchangeResult:
-        with self._owner._lock:
+        with self._owner._channel_locks[self._report_id]:
             info = self._prepare_settings()
             clock = self._owner.exchange(
                 self._report_id,

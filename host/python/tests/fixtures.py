@@ -4,8 +4,7 @@ import json
 from pathlib import Path
 
 _VECTORS = json.loads(
-    Path(__file__).parents[1]
-    .joinpath("vectors", "ohbp-v1-identity-info.json")
+    Path(__file__).parent.joinpath("vectors", "ohbp-v1-identity-info.json")
     .read_text(encoding="utf-8")
 )
 

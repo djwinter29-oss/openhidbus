@@ -1,7 +1,7 @@
 import pytest
 
-from openhidbus.protocol.identity import DeviceIdentity
-from tests.protocol.fixtures import IDENTITY, identity_report
+from openhidbus.transport.identity import DeviceIdentity
+from tests.fixtures import IDENTITY, identity_report
 
 
 def identity():

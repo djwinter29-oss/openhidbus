@@ -1,7 +1,7 @@
 """Shared validation for channel control-command responses."""
 
 from ..errors import TransportError
-from .stream import StreamHeader
+from .protocol import StreamHeader
 
 
 def _control_response(

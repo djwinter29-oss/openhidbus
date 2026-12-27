@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError, UnsupportedOperationError
-from ..protocol.stream import StreamHeader
+from ..transport.protocol import StreamHeader
 from .capabilities import I2cCapabilities
 from .validation import _address
 

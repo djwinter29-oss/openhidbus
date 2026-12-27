@@ -7,7 +7,7 @@ from openhidbus import (
     UnsupportedOperationError,
 )
 from openhidbus.spi import SpiConfiguration, verify_spidev_settings
-from tests.protocol.fixtures import identity_report, spi_info_report
+from tests.fixtures import identity_report, spi_info_report
 
 
 def _info():

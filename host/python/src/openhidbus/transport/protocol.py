@@ -1,6 +1,61 @@
-"""Normalize and frame OHBP messages for the USB HID report transport."""
+"""HID framing and shared channel-stream protocol codecs."""
+
+import struct
+from dataclasses import dataclass
 
 from ..errors import TransportError
+
+_HEADER = struct.Struct("<HBBHHH")
+
+
+@dataclass(frozen=True)
+class StreamHeader:
+    """The common 10-byte header of a complete channel-stream message."""
+
+    seq: int
+    cmd: int
+    status: int
+    write_count: int
+    read_count: int
+    target: int
+
+    def __post_init__(self) -> None:
+        values = (
+            (self.seq, 1, 0xFFFF, "sequence"),
+            (self.cmd, 0, 0xFF, "command"),
+            (self.status, 0, 0xFF, "status"),
+            (self.write_count, 0, 0xFFFF, "write count"),
+            (self.read_count, 0, 0xFFFF, "read count"),
+            (self.target, 0, 0xFFFF, "target"),
+        )
+        for value, minimum, maximum, name in values:
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or not minimum <= value <= maximum
+            ):
+                raise ValueError(f"invalid stream {name}")
+
+    def encode(self) -> bytes:
+        """Return the common header in little-endian wire order."""
+        return _HEADER.pack(
+            self.seq,
+            self.cmd,
+            self.status,
+            self.write_count,
+            self.read_count,
+            self.target,
+        )
+
+    @classmethod
+    def decode(cls, message: bytes) -> "StreamHeader":
+        """Read a common header; command codecs validate the remaining bytes."""
+        if not isinstance(message, bytes) or len(message) < _HEADER.size:
+            raise TransportError("short or invalid stream message")
+        try:
+            return cls(*_HEADER.unpack_from(message))
+        except ValueError as exc:
+            raise TransportError("invalid stream message header") from exc
 
 
 def _data_id(report_id: int) -> None:
@@ -12,13 +67,21 @@ def _data_id(report_id: int) -> None:
 
 
 def _maximum(max_message_size: int) -> None:
-    if not isinstance(max_message_size, int) or isinstance(max_message_size, bool) or not 14 <= max_message_size <= 1022:
+    if (
+        not isinstance(max_message_size, int)
+        or isinstance(max_message_size, bool)
+        or not 14 <= max_message_size <= 1022
+    ):
         raise ValueError("invalid maximum message size")
 
 
 def normalize_report(data: bytes, report_id: int) -> bytes:
     """Normalize a backend's 63-byte payload or 64-byte canonical report."""
-    if not isinstance(report_id, int) or isinstance(report_id, bool) or not 1 <= report_id <= 255:
+    if (
+        not isinstance(report_id, int)
+        or isinstance(report_id, bool)
+        or not 1 <= report_id <= 255
+    ):
         raise ValueError("invalid report ID")
     if len(data) == 63:
         return bytes([report_id]) + data
@@ -27,7 +90,9 @@ def normalize_report(data: bytes, report_id: int) -> bytes:
     raise TransportError("invalid report length or ID")
 
 
-def fragment_message(report_id: int, message: bytes, max_message_size: int) -> tuple[bytes, ...]:
+def fragment_message(
+    report_id: int, message: bytes, max_message_size: int
+) -> tuple[bytes, ...]:
     """Encode a complete message into zero-padded 64-byte channel reports."""
     _data_id(report_id)
     _maximum(max_message_size)
@@ -36,8 +101,14 @@ def fragment_message(report_id: int, message: bytes, max_message_size: int) -> t
     frames = []
     for index, offset in enumerate(range(0, len(message), 60)):
         fragment = message[offset:offset + 60]
-        flags = (1 if offset == 0 else 0) | (2 if offset + len(fragment) == len(message) else 0)
-        frames.append((bytes([report_id, flags, index, len(fragment)]) + fragment).ljust(64, b"\x00"))
+        flags = (1 if offset == 0 else 0) | (
+            2 if offset + len(fragment) == len(message) else 0
+        )
+        frames.append(
+            (
+                bytes([report_id, flags, index, len(fragment)]) + fragment
+            ).ljust(64, b"\x00")
+        )
     return tuple(frames)
 
 
@@ -73,7 +144,9 @@ class ResponseReassembler:
             raise TransportError("invalid data report length or ID")
         flags, index, length = report[1:4]
         start, end = bool(flags & 1), bool(flags & 2)
-        if flags & 0xFC or not 1 <= length <= 60 or (not end and length != 60):
+        if flags & 0xFC or not 1 <= length <= 60 or (
+            not end and length != 60
+        ):
             raise TransportError("invalid frame flags or length")
         if index != self._next_index or start != (index == 0):
             raise TransportError("invalid frame sequence")

@@ -3,7 +3,7 @@
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.transport.hidapi import open_adapter
+from openhidbus.transport import open_adapter
 
 from .fakes import install_fake_hid
 
@@ -30,7 +30,7 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
 
 
 def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
-    from openhidbus.transport.hidapi import backend
+    from openhidbus.transport import backend
 
     module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
     module.enumerate = lambda vendor_id=0, product_id=0: [
@@ -63,7 +63,7 @@ def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, t
 def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
     monkeypatch, tmp_path, descriptor
 ):
-    from openhidbus.transport.hidapi import backend
+    from openhidbus.transport import backend
 
     module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
     module.enumerate = lambda vendor_id=0, product_id=0: [

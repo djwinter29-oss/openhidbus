@@ -22,13 +22,14 @@ describes host handling.
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
 | CLI | `device info` and I²C/SPI commands; physical bus operations require an explicit reset flag |
-| Protocol | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
+| Transport | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
-protocol codecs remain usable without HIDAPI. HIDAPI handles device selection
-and discovery; a direct client owns and serializes its opened session.
+transport codecs remain usable without importing the optional HIDAPI binding.
+The adapter handles device selection and discovery; a direct client owns and
+serializes its opened session.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
@@ -37,13 +38,11 @@ package. SPI has its own INFO decoder and exchange codec. The bus APIs depend
 on small channel interfaces, while HID report and bus codecs remain separate.
 
 The CLI calls the bus APIs and the selected adapter; it does not implement the
-wire protocol. Within `transport/hidapi`, `backend.py` selects an interface
-and reads normalized Feature reports, `discovery.py` validates Identity and
-INFO snapshots, and `adapter.py` manages the open handle and public adapter.
-`channels.py` implements the serialized request/response path; `linux.py`
-performs the explicit USB reset used to establish a fresh session.
-The existing `openhidbus.transport.hidapi` import exposes `HidAdapter` and
-`open_adapter`. The lower-level modules are implementation details.
+wire protocol. The flat `transport/` package keeps the HID backend, discovery,
+adapter, channels, Linux reset handling, and shared protocol codecs together.
+The primary adapter import is `openhidbus.transport`; the old
+`openhidbus.transport.hidapi` import remains as a compatibility module.
+Lower-level transport modules are implementation details.
 
 ```text
 host/python/
@@ -68,31 +67,29 @@ host/python/
 │   │   ├── transfer.py          SPI exchange codec
 │   │   ├── spidev.py           spidev-style API facade
 │   │   └── validation.py
-│   ├── protocol/
-│   │   ├── control.py           Shared control-response validation
-│   │   ├── hid.py              HID report normalization, framing and reassembly
-│   │   ├── stream.py           Shared channel-stream message header
-│   │   ├── identity.py         Device Identity codec
-│   │   └── framing.py          Compatibility re-export for older imports
 │   ├── cli/                    CLI parsing and execution
 │   ├── transport/
-│   │   ├── _requests.py        Internal request and response tracking
-│   │   └── hidapi/
-│   │       ├── __init__.py     Public adapter imports
-│   │       ├── adapter.py      Adapter lifetime and discovery
-│   │       ├── backend.py      HIDAPI selection and Feature report access
-│   │       ├── discovery.py    Identity, INFO and reset-status validation
-│   │       ├── channels.py     Serialized I2C/SPI report operations
-│   │       └── linux.py        Linux USB reset and session reopening
+│   │   ├── __init__.py         Public adapter imports
+│   │   ├── adapter.py          Adapter lifetime and discovery
+│   │   ├── backend.py          HIDAPI selection and Feature report access
+│   │   ├── channels.py         Concurrent channel operations and dispatch
+│   │   ├── control.py          Shared control-response validation
+│   │   ├── discovery.py        Identity, INFO and reset-status validation
+│   │   ├── hidapi.py           Compatibility adapter import
+│   │   ├── identity.py         Device Identity codec
+│   │   ├── linux.py            Linux USB reset and session reopening
+│   │   ├── protocol.py         HID framing and channel-stream message codecs
+│   │   ├── requests.py         Per-channel sequence and response tracking
+│   │   └── reset.py            System Reset status validation
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
     ├── i2c/                    I²C facade and bus-codec tests
     ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
-    ├── protocol/               HID, stream and identity codec tests
     ├── cli/                    CLI tests
-    ├── transport/hidapi/       HIDAPI tests mirroring adapter, backend, discovery
+    ├── transport/              HID, protocol, identity and adapter tests
     ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
+    ├── fixtures.py             Shared report fixtures
     └── test_imports.py          Public import tests
 ```
 
@@ -132,12 +129,11 @@ extra includes the build tools.
 Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
 snapshots from a different session with `SessionMismatchError`, which requires
-rediscovery before bus I/O. HID report framing lives
-in `openhidbus.protocol.hid`, the shared 10-byte channel message header in
-`openhidbus.protocol.stream`, Device Identity in
-`openhidbus.protocol.identity`, and I²C-specific codecs in
-`openhidbus.i2c` and `openhidbus.spi`. `openhidbus.protocol.framing` remains as a
-compatibility re-export for the earlier HID framing import path.
+rediscovery before bus I/O. HID framing, the shared 10-byte channel-stream
+header, control-response validation, and Device Identity now live together in
+`openhidbus.transport`. Bus-specific codecs remain in `openhidbus.i2c` and
+`openhidbus.spi`. The former `openhidbus.protocol.*` paths have been removed;
+use `openhidbus.transport.*` instead.
 
 The hardware-independent `I2cClock`, `SpiClock`, and `SpiConfiguration`
 codecs encode control requests and validate their responses. HIDAPI channels
@@ -149,10 +145,13 @@ ensure the snapshot is current; the helper does not read or change the device.
 
 The internal request tracker reserves sequences per channel, reassembles
 interleaved Input reports and validates responses through the command codecs.
-Direct adapters allow one outstanding request at a time, verify control-command
-INFO, and treat malformed or lost responses as unknown completion. The Linux
-transport does not coordinate access with other processes or reserve exclusive
-use of the adapter. Callers must coordinate any shared hardware access.
+Each channel serializes its own clock/configuration and bus operations. Different
+channels can have outstanding requests concurrently; one serialized HID reader
+routes Input reports to the matching channel and sequence. Direct adapters
+verify control-command INFO and treat malformed or lost responses as unknown
+completion. The Linux transport does not coordinate access with other processes
+or reserve exclusive use of the adapter. Callers must coordinate any shared
+hardware access.
 
 ## I²C library
 
@@ -365,7 +364,7 @@ The Python API can keep one reset session open across multiple operations:
 
 ```python
 from openhidbus import SMBus
-from openhidbus.transport.hidapi import open_adapter
+from openhidbus.transport import open_adapter
 
 with open_adapter(reset_usb_on_start=True) as adapter:
     with SMBus(adapter.i2c_channel(0)) as bus:
@@ -462,12 +461,12 @@ unsupported fields as silently ignored.
 Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,
 `openhidbus.spi.SpiExchange`,
-`openhidbus.protocol.stream`, and `openhidbus.protocol.hid` for implemented
-v1 byte handling. They do not establish descriptor validity, a clean session,
-clock state, or safe response delivery, nor reserve the adapter from external
-users. A response reassembly or correlation failure must invalidate the
-affected channel, and
-raw error statuses still require the recovery described in the host reference.
+and `openhidbus.transport.protocol` for implemented v1 byte handling.
+These codecs do not establish descriptor validity, a clean session, clock
+state, or safe response delivery, nor reserve the adapter from external users.
+A response reassembly or correlation failure must invalidate the affected
+channel, and raw error statuses still require the recovery described in the
+host reference.
 
 An `I2cChannel` implementation exposes `transfer_counted()` and `probe_read()` as
 part of its typed interface. It must not advertise either capability unless

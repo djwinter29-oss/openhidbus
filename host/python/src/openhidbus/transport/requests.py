@@ -6,8 +6,7 @@ from threading import RLock
 from typing import Protocol
 
 from ..errors import CompletionUnknownError, SessionMismatchError, TransportError
-from ..protocol.hid import ResponseReassembler, fragment_message
-from ..protocol.stream import StreamHeader
+from .protocol import ResponseReassembler, StreamHeader, fragment_message
 
 
 class _Request(Protocol):

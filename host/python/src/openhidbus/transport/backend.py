@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ...errors import TransportError
-from ...protocol.hid import normalize_report
+from ..errors import TransportError
+from .protocol import normalize_report
 
 _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842

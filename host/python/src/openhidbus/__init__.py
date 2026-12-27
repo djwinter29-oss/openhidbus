@@ -19,7 +19,6 @@ from .i2c import (
     SMBus,
     i2c_msg,
 )
-from .protocol.identity import DeviceIdentity
 from .spi import (
     SpiCapabilities,
     SpiChannel,
@@ -31,6 +30,7 @@ from .spi import (
     SpiInfo,
     SpiTransferResult,
 )
+from .transport.identity import DeviceIdentity
 
 __all__ = [
     "CompletionUnknownError",

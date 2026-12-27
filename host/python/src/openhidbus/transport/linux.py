@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from ...errors import OpenHidBusError, TransportError, _cleanup_preserving_error
+from ..errors import OpenHidBusError, TransportError, _cleanup_preserving_error
 from .adapter import HidAdapter
 from .backend import (
     _LINUX_INTERFACE,

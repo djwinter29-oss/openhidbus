@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError, UnsupportedOperationError
-from ..protocol.stream import StreamHeader
+from ..transport.protocol import StreamHeader
 from .capabilities import SpiCapabilities
 
 _REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))
