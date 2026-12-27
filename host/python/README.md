@@ -21,7 +21,7 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | `device info` and I²C/SPI commands; physical bus operations require an explicit reset flag |
+| CLI | `device info`, I²C/SPI commands and bounded `i2cdetect`; physical bus operations require an explicit reset flag |
 | Transport | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
@@ -289,7 +289,7 @@ Use `--device path:<hex>` to select an adapter when discovery is ambiguous.
 The output is a discovery snapshot, not proof of descriptor conformance or a
 safe session for bus traffic.
 
-The `i2cget`, `i2cset`, and `i2ctransfer` subcommands use familiar
+The `i2cget`, `i2cset`, `i2ctransfer`, and `i2cdetect` subcommands use familiar
 positional arguments. They ask for confirmation before opening the adapter;
 `-y` skips the prompt and should be used only when the operation is intended.
 Accessing a peripheral can change its state, even for a read.
@@ -298,6 +298,7 @@ Accessing a peripheral can change its state, even for a read.
 ohbp i2cget --reset-usb-on-start -y 0 0x50 0x10
 ohbp i2cset --reset-usb-on-start -y 0 0x50 0x10 0xab
 ohbp i2ctransfer --reset-usb-on-start -y 0 w1@0x50 0x10 r2
+ohbp i2cdetect --reset-usb-on-start -y 0
 ```
 
 The tool name comes immediately after `ohbp`, like the corresponding
@@ -316,12 +317,21 @@ descriptor may omit it to reuse that address. Read results are printed as
 space-separated `0x`-prefixed bytes; `i2cget` byte and word results are
 printed as a single `0x`-prefixed value.
 
+`i2cdetect` probes addresses `0x08` through `0x77` by default, using one
+write-direction address probe per address. `--start-address` and
+`--end-address` narrow the range. `--probe-mode read` explicitly selects
+read-direction probes instead; some targets may hold SDA low after ACK and
+block the bus. A hexadecimal table cell indicates ACK, `--` indicates
+ADDRESS_NACK, and `??` indicates an address not tested because the scan stopped
+on another error. The scanner never substitutes a probe mode or retries.
+Only scan buses whose attached peripherals are known to tolerate the selected
+probe. An ACK does not identify a device.
+
 This is a subset, not a drop-in replacement for i2c-tools: Linux bus names,
-device scans, `i2cdetect`, `i2cdump`, force access (`-f`), reserved
-addresses (`-a`), PEC, SMBus block modes, read-back (`-r`), masks (`-m`),
-binary output (`-b`), write-data suffixes and arbitrary message sequences
-are not supported. Unsupported requests fail without bus I/O; no transaction
-is split or retried.
+`i2cdump`, force access (`-f`), reserved addresses (`-a`), PEC, SMBus block
+modes, read-back (`-r`), masks (`-m`), binary output (`-b`), write-data
+suffixes and arbitrary message sequences are not supported. Unsupported
+requests fail without bus I/O; no transaction is split or retried.
 
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 

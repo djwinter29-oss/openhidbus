@@ -776,7 +776,7 @@ cutoff; record the evidence.
 | I2-060 | USB suspends before or during a sentinel request, or with its response prepared | Keep an unstarted request and its remaining time. Executing work neither pauses nor gains time, and an abort follows the first-failure and safe-state rules. Keep a prepared response until resume unless the session ends |
 | I2-061 | A read-direction probe gets an address ACK or NACK and STOP completes. Separately, after ACK hold SDA low through the STOP attempt. Test an early STOP error, cutoff first and unconfirmed cleanup | With completed STOP return `OK` for ACK or `ADDRESS_NACK` for NACK. With blocked STOP and safe adapter release return `BUS_ERROR` for the early error or `BUS_TIMEOUT` for cutoff first. If adapter safety is unconfirmed return `INTERNAL` and state 1. If address NACK is the first failure, retain `ADDRESS_NACK` after a later STOP failure when safe state is reached. Always zero counts and no data. No data clocks, fallback read or bus clear |
 | I2-062 | A read-direction probe waits for a busy bus until cutoff. Separately, it loses arbitration after START; cleanup is safe | First: `BUS_BUSY`, with no transaction counted. Second: `ARBITRATION_LOST`, with no STOP, extra clocks or bus clear. Both have zero counts and no data |
-| I2-063 | A caller asks the host for a read-direction probe, or for an empty ordinary read; separately, an operation fails or is unsupported | Send a probe only for an explicit request with advertised support. Never reinterpret an empty read, scan addresses, probe speculatively or fall back to a read |
+| I2-063 | A caller asks the host for a read-direction probe, including as part of an address scan, or for an empty ordinary read; separately, an operation fails or is unsupported | Send a probe only for an explicit request with advertised support. Never reinterpret an empty read or fall back to a read |
 | I2-064 | A count-prefixed read prepares `OK`, safe `COUNT_ERROR` or another execution error. Overlap INFO reads, and separately prevent USB delivery | Add returned bytes, including Count, to RX only at preparation. `COUNT_ERROR` adds one fault and leaves state 0, or MAY leave state 1 if the clock or routing cannot be confirmed; unsafe shared hardware overrides this. Failed delivery does not undo counters |
 | I2-065 | A read-direction probe reaches START and then succeeds or fails; separately, acquisition fails before START | Count one transaction at START and none for failed acquisition. Byte counters do not change. Prepared faults count as usual |
 | I2-066 | Start overlapping sentinel requests on channels sharing one controller. Instrument controller entry/exit; separately test the resource cutoff and an unsafe event | Never execute two controller operations at once or interleave transaction activity across channels. A waiting request may execute only after acquiring the controller; a cutoff before acquisition gives `RESOURCE_BUSY` before execution. Keep each transaction whole with no activity on the other bus. Unsafe hardware inhibits every dependent channel, including one with a waiting request |
@@ -799,8 +799,8 @@ and no bus activity. Use a new sequence for each stimulus, and a separate
 suffixed case for each feature, count, phase and fault variation.
 
 **Sentinel observation.** Inject host-only responses with a controlled fake. Use
-authorized, known-safe peripherals or fixtures, and never scan unknown targets.
-In integrated runs, trace address direction, ACK/NACK, clock count and STOP
+authorized, known-safe peripherals or fixtures for these cases. In integrated
+runs, trace address direction, ACK/NACK, clock count and STOP
 boundaries. Use instrumentation where a trace cannot show reliable progress,
 response preparation, counter publication or safe-state fencing. For I2-059 and
 I2-060, inject events at the stated phase; failure to produce the event is

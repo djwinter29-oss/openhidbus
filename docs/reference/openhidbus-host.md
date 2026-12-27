@@ -80,11 +80,11 @@ returns a valid block longer than 32, report an SMBus API error that keeps the
 actual result, and do not claim that no bus activity occurred.
 
 **Read-direction probes.** Require feature bit 4 and an explicit request from the
-caller. Do not turn an empty read into a probe, discover devices by probing, or
-replace an unsupported probe with a one-byte read. Both response counts must be
-zero. This is not a reliable universal device-detection method: an ACK does not
-identify a peripheral, some devices do not support address-only probes, and a
-target may prevent STOP after ACK. Do not interpret `BUS_ERROR` or
+caller, including a request to scan addresses. Do not turn an empty read into a
+probe or replace an unsupported probe with a one-byte read. Both response counts
+must be zero. This is not a reliable universal device-detection method: an ACK
+does not identify a peripheral, some devices do not support address-only probes,
+and a target may prevent STOP after ACK. Do not interpret `BUS_ERROR` or
 `BUS_TIMEOUT` as proof that no device is present.
 
 Warn callers that a probe can [leave the bus

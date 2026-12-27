@@ -6,12 +6,19 @@ from contextlib import AbstractContextManager, nullcontext
 
 from openhidbus.adapter import HidAdapter, open_adapter
 from openhidbus.cli.arguments import _parser
-from openhidbus.cli.i2c_tools import _execute, _prepare
+from openhidbus.cli.i2c_tools import (
+    _execute,
+    _format_scan_table,
+    _prepare,
+    _scan_addresses,
+    _ScanState,
+)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
     TransportError,
+    UnsupportedOperationError,
     _cleanup_preserving_error,
 )
 from openhidbus.i2c import SMBus, open_i2c_channel
@@ -23,6 +30,16 @@ def _report_error(message: str, exc: BaseException) -> None:
     print(f"ohbp: {message}", file=sys.stderr)
     for error in getattr(exc, "cleanup_errors", ()):
         print(f"ohbp: cleanup failed ({type(error).__name__})", file=sys.stderr)
+
+
+def _report_scan(scan: _ScanState | None) -> None:
+    if scan is None:
+        return
+    if not scan.complete:
+        print("ohbp: scan incomplete; ?? marks addresses not tested", file=sys.stderr)
+    else:
+        print(f"Address scan ({scan.probe_mode}-direction probes):")
+    print(_format_scan_table(scan))
 
 
 def _print_device_info(adapter: HidAdapter) -> None:
@@ -81,6 +98,8 @@ def main(
     if args.family != "device" and not 0 <= args.channel <= 15:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
+    scan: _ScanState | None = None
+
     def adapter_context(
         selector: str | None,
         *,
@@ -99,6 +118,56 @@ def main(
         if args.family == "device":
             with adapter_context(args.device) as adapter:
                 _print_device_info(adapter)
+        elif args.family == "i2cdetect":
+            if not 0x08 <= args.start_address <= 0x77:
+                raise ValueError("start address must be between 0x08 and 0x77")
+            if not 0x08 <= args.end_address <= 0x77:
+                raise ValueError("end address must be between 0x08 and 0x77")
+            if args.start_address > args.end_address:
+                raise ValueError("start address must not exceed end address")
+            if not args.reset_usb_on_start:
+                raise ValueError(
+                    "bus I/O requires --reset-usb-on-start to establish a fresh session"
+                )
+            if not args.yes:
+                mode_warning = (
+                    " Read-direction probes can leave a target holding SDA low."
+                    if args.probe_mode == "read"
+                    else ""
+                )
+                print(
+                    "WARNING: scanning sends one address probe to each selected "
+                    "I2C address; targets may react, and ACK does not identify a "
+                    "device." + mode_warning +
+                    " USB reset interrupts every adapter interface. Continue? [y/N] ",
+                    end="",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                    print("Aborted.", file=sys.stderr)
+                    return 1
+            with adapter_context(
+                args.device, reset_usb_on_start=True
+            ) as adapter:
+                i2c_channel = open_i2c_channel(adapter, args.channel)
+                with SMBus(i2c_channel) as bus:
+                    supported = (
+                        i2c_channel.capabilities.probe
+                        if args.probe_mode == "write"
+                        else i2c_channel.capabilities.read_direction_probe
+                    )
+                    if not supported:
+                        raise UnsupportedOperationError(
+                            f"{args.probe_mode}-direction address probes are not supported"
+                        )
+                    scan = _ScanState(
+                        args.start_address, args.end_address, args.probe_mode
+                    )
+                    _scan_addresses(bus, scan)
+                    scan.complete = True
+            _report_scan(scan)
+            scan = None
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
             if not args.reset_usb_on_start:
@@ -165,9 +234,11 @@ def main(
                         print(bytes(received).hex())
                     print(f"clock_hz: {spi.committed_speed_hz}", file=sys.stderr)
     except CompletionUnknownError as exc:
+        _report_scan(scan)
         _report_error(f"completion unknown: {exc}", exc)
         return 1
     except DeviceError as exc:
+        _report_scan(scan)
         _report_error(
             f"device error: {exc} (write count {exc.write_count}, "
             f"read count {len(exc.read_data)})",
@@ -175,9 +246,11 @@ def main(
         )
         return 1
     except TransportError as exc:
+        _report_scan(scan)
         _report_error(f"transport error: {exc}", exc)
         return 1
     except (OpenHidBusError, ValueError, OSError) as exc:
+        _report_scan(scan)
         _report_error(str(exc), exc)
         return 1
     return 0

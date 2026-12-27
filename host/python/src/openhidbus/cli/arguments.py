@@ -65,6 +65,32 @@ def _parser() -> argparse.ArgumentParser:
                 tool.add_argument("values", nargs="*", metavar="VALUE|MODE")
         else:
             tool.add_argument("descriptors", nargs="+", metavar="DESC|DATA")
+    detect = commands.add_parser("i2cdetect", help="scan I2C addresses with explicit probes")
+    detect.add_argument(
+        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
+    detect.add_argument(
+        "--reset-usb-on-start",
+        action="store_true",
+        help=(
+            "reset the whole adapter before bus I/O; may interrupt other "
+            "interfaces and users"
+        ),
+    )
+    detect.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
+    detect.add_argument(
+        "--probe-mode",
+        choices=("write", "read"),
+        default="write",
+        help="address probe direction (read probes can leave a target holding the bus)",
+    )
+    detect.add_argument(
+        "--start-address", type=_number, default=0x08, help="first 7-bit address (default: 0x08)"
+    )
+    detect.add_argument(
+        "--end-address", type=_number, default=0x77, help="last 7-bit address (default: 0x77)"
+    )
+    detect.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
     spidev = commands.add_parser("spidev_test", help="spidev_test-style full-duplex exchange")
     spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"

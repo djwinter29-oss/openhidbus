@@ -1086,9 +1086,10 @@ apply: a cutoff while waiting for shared hardware gives `RESOURCE_BUSY`, and
 failure to establish safe state after execution begins gives `INTERNAL`.
 No OHBP command or reset is guaranteed to free the bus.
 
-A host issues this probe only when the caller explicitly asks for it. It MUST
-NOT reinterpret an empty read as a probe or use a probe as an implicit scan or
-fallback. A probe can affect a peripheral and does not prove its identity.
+A host issues this probe only when the caller explicitly asks for it, including
+as part of a requested address scan. It MUST NOT reinterpret an empty read as a
+probe or use a probe as a fallback. A probe can affect a peripheral and does
+not prove its identity.
 
 #### Target address
 

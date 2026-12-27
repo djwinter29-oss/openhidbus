@@ -2,8 +2,10 @@
 
 import argparse
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal
 
+from openhidbus.errors import DeviceError
 from openhidbus.i2c import I2cMessage, SMBus
 
 
@@ -16,6 +18,16 @@ class _Request:
     values: tuple[int, ...] = ()
     length: int = 0
     messages: tuple[I2cMessage, ...] = ()
+
+
+@dataclass
+class _ScanState:
+    start_address: int
+    end_address: int
+    probe_mode: Literal["write", "read"]
+    checked: set[int] = field(default_factory=set)
+    found: set[int] = field(default_factory=set)
+    complete: bool = False
 
 
 def _bounded(value: int, minimum: int, maximum: int, name: str) -> int:
@@ -139,3 +151,33 @@ def _execute(request: _Request, bus: SMBus) -> str | None:
     else:
         bus.write_i2c_block_data(address, register, request.values)
     return None
+
+
+def _scan_addresses(bus: SMBus, state: _ScanState) -> None:
+    probe = bus.write_quick if state.probe_mode == "write" else bus.read_quick
+    for address in range(state.start_address, state.end_address + 1):
+        try:
+            probe(address)
+        except DeviceError as exc:
+            if exc.status != 0x10:
+                raise
+        else:
+            state.found.add(address)
+        state.checked.add(address)
+
+
+def _format_scan_table(state: _ScanState) -> str:
+    lines = ["     " + " ".join(f"{column:x}" for column in range(16))]
+    for row in range(0, 0x80, 0x10):
+        cells: list[str] = []
+        for address in range(row, row + 0x10):
+            if not state.start_address <= address <= state.end_address:
+                cells.append("  ")
+            elif address not in state.checked:
+                cells.append("??")
+            elif address in state.found:
+                cells.append(f"{address:02x}")
+            else:
+                cells.append("--")
+        lines.append(f"{row:02x}: " + " ".join(cells))
+    return "\n".join(lines)

@@ -2,8 +2,8 @@
 
 **Status: initial Python frontend and direct Linux HIDAPI access are implemented.** The
 [Python project](../host/python/README.md) provides top-level
-`i2cget`/`i2cset`/`i2ctransfer` commands, a `spidev_test`-style subset, and
-read-only `device info`.
+`i2cget`/`i2cset`/`i2ctransfer` commands, a bounded `i2cdetect`-style address
+scan, a `spidev_test`-style subset, and read-only `device info`.
 The CLI uses built-in HIDAPI selection, not an external provider factory.
 Linux physical bus operations require the explicit `--reset-usb-on-start`
 policy. Each bus-command invocation resets the adapter and begins a fresh
@@ -35,6 +35,7 @@ open.
 | Read a register from an explicit I²C target | `ohbp i2cget --reset-usb-on-start --device path:<hex> -y 0 0x50 0x10` |
 | Write a register on an explicit I²C target | `ohbp i2cset --reset-usb-on-start --device path:<hex> -y 0 0x50 0x10 0xab` |
 | Perform one atomic I²C write-read | `ohbp i2ctransfer --reset-usb-on-start --device path:<hex> -y 0 w1@0x50 0x10 r2` |
+| Scan a legal I²C address range with write-direction probes | `ohbp i2cdetect --reset-usb-on-start --device path:<hex> -y 0` |
 | Perform one SPI full-duplex exchange | `ohbp spidev_test --reset-usb-on-start -D path:<hex> --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'` |
 
 The Python commands do not accept `--backend`. `--device` or `-D` selects a
@@ -48,7 +49,18 @@ The reset affects every interface on the adapter and does not reserve it from
 other programs with HID access. Configure read/write access to both the selected
 HID interface and its `/dev/bus/usb/BBB/DDD` node for USB reset. This project
 ships no udev rule; use a narrowly scoped, administrator-managed device policy,
-not world-writable device nodes.
+not world-writable device nodes. Only scan buses whose attached peripherals are
+known to tolerate the selected address probe.
+
+`i2cdetect` scans only seven-bit addresses `0x08` through `0x77` by default.
+`--start-address` and `--end-address` narrow that range; reserved addresses
+cannot be included. `--probe-mode write` is the default and issues one
+write-direction address probe per address. `--probe-mode read` explicitly
+selects read-direction probes; a target can hold SDA low after acknowledging
+one, blocking the bus. The command never falls back between probe types or
+retries. `--` means no ACK, a hexadecimal cell means ACK, and `??` marks
+addresses not yet tested when a scan stops on an error. An ACK does not identify
+a device.
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.
@@ -70,22 +82,21 @@ request. A channel reset cannot recover a
 needs a new USB session. Report a channel that stays inhibited after one further
 reset; do not loop.
 
-Every bus operation MUST identify its adapter, channel and target explicitly or
-through an unambiguous user configuration. Validate advertised settings and
-transfer limits before submission. Never silently split a bus transaction,
-round a requested speed up, or retry an operation with uncertain completion.
-Display received data unambiguously and distinguish device errors from
-transport failures and unknown completion.
+Every bus operation MUST identify its adapter, channel and target or address
+range explicitly or through an unambiguous user configuration. Validate
+advertised settings and transfer limits before submission. Never silently split
+a bus transaction, round a requested speed up, or retry an operation with
+uncertain completion. Display received data unambiguously and distinguish
+device errors from transport failures and unknown completion.
 
 ## Safe discovery
 
-`device list` and `device info` read the Device Identity report and channel discovery;
-multiple listed channels may share an adapter. They MUST NOT
-scan I²C addresses or issue speculative bus probes. In particular,
-do not reproduce `i2cdetect`-style address probing by default: some targets
-interpret probes as real commands or enter an unexpected state. Any future
-diagnostic that actively accesses bus targets requires explicit opt-in,
-clear warnings and device-specific safety guidance.
+`device list` and `device info` read the Device Identity report and channel
+discovery; multiple listed channels may share an adapter. They do not scan I²C
+addresses or issue bus probes. `i2cdetect` is a separate, explicit bus scan and
+issues real address-probe transactions. Some targets may react to probes or
+enter an unexpected state; read-direction probes can leave the bus stuck. Only
+ADDRESS_NACK means an address did not respond; other errors stop the scan.
 
 ## Implementation and tests
 

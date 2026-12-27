@@ -4,6 +4,7 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
+from openhidbus.i2c import SMBus
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
 
@@ -12,6 +13,142 @@ def command(tool, *args):
     return [
         tool, "--device", "adapter", "--reset-usb-on-start", "-y", "0", *args
     ]
+
+
+def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
+    monkeypatch, capsys
+):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        if address not in (0x08, 0x0A):
+            raise DeviceError(0x10, 0)
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    args = command(
+        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
+    )
+
+    assert cli.main(args) == 0
+    output = capsys.readouterr().out
+    assert probes == [0x08, 0x09, 0x0A, 0x0B]
+    assert "Address scan (write-direction probes):" in output
+    assert output.splitlines()[2].rstrip().endswith("08 -- 0a --")
+    assert channel.calls == []
+    assert channel.closed == 1
+    assert adapter.closed == 1
+
+
+def test_i2cdetect_read_mode_uses_read_probes(monkeypatch, capsys):
+    channel = FakeI2cChannel(read_direction_probe=True)
+    adapter = FakeAdapter(i2c=channel)
+    probes = []
+
+    def read_quick(bus, address, force=None):
+        probes.append(address)
+        if address != 0x09:
+            raise DeviceError(0x10, 0)
+
+    monkeypatch.setattr(SMBus, "read_quick", read_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command(
+        "i2cdetect", "--probe-mode", "read", "--start-address", "0x08",
+        "--end-address", "0x0a",
+    )) == 0
+    output = capsys.readouterr().out
+    assert probes == [0x08, 0x09, 0x0A]
+    assert "Address scan (read-direction probes):" in output
+    assert output.splitlines()[2].rstrip().endswith("-- 09 --")
+
+
+def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(
+    monkeypatch, capsys
+):
+    channel = FakeI2cChannel(read_direction_probe=False)
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command(
+        "i2cdetect", "--probe-mode", "read", "--start-address", "0x08",
+        "--end-address", "0x08",
+    )) == 1
+    assert "not supported" in capsys.readouterr().err
+    assert channel.calls == []
+    assert channel.closed == 1
+
+
+def test_i2cdetect_prompts_before_read_probe_and_warns_about_stuck_bus(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("\n"))
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    )
+    assert cli.main([
+        "i2cdetect", "--reset-usb-on-start", "--probe-mode", "read",
+        "--start-address", "0x08", "--end-address", "0x08", "0",
+    ]) == 1
+    error = capsys.readouterr().err
+    assert "holding SDA low" in error
+    assert "Aborted" in error
+
+
+def test_i2cdetect_requires_advertised_write_probe(monkeypatch, capsys):
+    channel = FakeI2cChannel(probe=False)
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x08", "--end-address", "0x08"
+    )) == 1
+    assert "not supported" in capsys.readouterr().err
+    assert channel.calls == []
+
+
+def test_i2cdetect_stops_on_non_nack_and_reports_partial_results(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        if address == 0x0A:
+            raise DeviceError(0x12, 0)
+        if address == 0x09:
+            raise DeviceError(0x10, 0)
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
+    )) == 1
+    captured = capsys.readouterr()
+    assert probes == [0x08, 0x09, 0x0A]
+    assert "scan incomplete" in captured.err
+    assert captured.out.splitlines()[1].rstrip().endswith("08 -- ?? ??")
+    assert "device error" in captured.err
+
+
+@pytest.mark.parametrize(("option", "value"), [
+    ("--start-address", "0x07"),
+    ("--end-address", "0x78"),
+])
+def test_i2cdetect_rejects_reserved_addresses_before_open(monkeypatch, option, value):
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    )
+    assert cli.main(command("i2cdetect", option, value)) == 1
+
+
+def test_i2cdetect_rejects_reversed_range_before_open(monkeypatch):
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    )
+    assert cli.main(command(
+        "i2cdetect", "--start-address", "0x20", "--end-address", "0x10"
+    )) == 1
 
 
 @pytest.mark.parametrize(("tool", "arguments", "call", "output"), [

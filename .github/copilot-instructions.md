@@ -17,9 +17,9 @@
   and transaction boundaries. If behavior is ambiguous or a wire change is
   needed, request an approved specification change; update the specification,
   conformance vectors, tests, and examples together when approved.
-- Preserve I²C and SPI transaction boundaries, validate advertised capabilities
-  and limits, and do not probe devices speculatively. Never retry a potentially
-  executed operation automatically or imply that cancellation rolls it back.
+- Preserve I²C and SPI transaction boundaries and validate advertised capabilities
+  and limits. Never retry a potentially executed operation automatically or
+  imply that cancellation rolls it back.
   Follow the documented recovery boundary and do not reset implicitly.
 - Keep protocol, bus, transport, backend, and CLI responsibilities separate.
   Derive channel IDs from validated Device Identity and follow the relevant
