@@ -1,6 +1,11 @@
 import pytest
 
-from openhidbus import DeviceIdentity, SpiInfo, TransportError, UnsupportedOperationError
+from openhidbus import (
+    DeviceIdentity,
+    SpiInfo,
+    TransportError,
+    UnsupportedOperationError,
+)
 from openhidbus.spi import SpiConfiguration, verify_spidev_settings
 from tests.protocol.fixtures import identity_report, spi_info_report
 

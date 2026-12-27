@@ -3,7 +3,7 @@
 import sys
 from types import ModuleType
 
-from tests.protocol.fixtures import identity_report, i2c_info_report, spi_info_report
+from tests.protocol.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
 class FakeHidDevice:

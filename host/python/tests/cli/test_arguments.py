@@ -26,6 +26,17 @@ def test_i2c_tool_accepts_unique_adapter_default():
     assert args.device is None
 
 
+@pytest.mark.parametrize("command", ["i2cget", "spidev_test"])
+def test_bus_help_warns_usb_reset_affects_whole_adapter(command, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--help"])
+
+    assert exc.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "reset the whole adapter" in help_text
+    assert "may interrupt other interfaces and users" in help_text
+
+
 def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     assert main(["device", "info"]) == 0

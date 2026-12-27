@@ -2,16 +2,16 @@
 
 import contextlib
 import io
-from pathlib import Path
 import sys
-
-import openhidbus
-from openhidbus import I2cClock, SpiClock
-from openhidbus.cli import app
+from pathlib import Path
 
 from cli.fakes import FakeAdapter
 from i2c.fakes import FakeI2cChannel
 from spi.fakes import FakeSpiChannel
+
+import openhidbus
+from openhidbus import I2cClock, SpiClock
+from openhidbus.cli import app
 
 
 def main() -> None:

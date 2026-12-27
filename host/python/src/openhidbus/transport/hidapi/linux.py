@@ -1,19 +1,23 @@
-"""Linux USB reset and cooperative ownership lock for a direct HID session."""
+"""Linux USB reset and direct HID session reopening."""
 
 import fcntl
-import hashlib
 import os
-from pathlib import Path
 import re
 import time
+from pathlib import Path
 
 from ...errors import OpenHidBusError, TransportError, _cleanup_preserving_error
 from .adapter import HidAdapter
-from .backend import Candidate, HidModule, _LINUX_INTERFACE, _LINUX_USB_SYSFS, enumerate_candidates
+from .backend import (
+    _LINUX_INTERFACE,
+    _LINUX_USB_SYSFS,
+    Candidate,
+    HidModule,
+    enumerate_candidates,
+)
 
 _USBDEVFS_RESET = 0x5514
 _SYSFS_PATH = re.compile(rb"[0-9]+-[0-9]+(?:\.[0-9]+)*:[0-9]+\.[0-9]+")
-_LOCK_DIRECTORY = Path("/run/lock")
 
 
 def _usb_device_node(interface_path: bytes) -> Path:
@@ -43,44 +47,15 @@ def _reset_usb_device(interface_path: bytes) -> None:
     try:
         fcntl.ioctl(descriptor, _USBDEVFS_RESET, 0)
     except OSError as exc:
-        raise OpenHidBusError("USB adapter reset failed") from exc
-    finally:
-        os.close(descriptor)
-
-
-def _acquire_adapter_lock(interface_path: bytes) -> int:
-    if not _LINUX_INTERFACE.fullmatch(interface_path):
-        raise OpenHidBusError("cooperative adapter locking requires a Linux HID path")
-    key = hashlib.sha256(interface_path).hexdigest()
-    path = _LOCK_DIRECTORY / f"openhidbus-{key}.lock"
-    try:
-        descriptor = os.open(
-            path,
-            os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
-            0o600,
+        error = OpenHidBusError("USB adapter reset failed")
+        _cleanup_preserving_error(
+            lambda: os.close(descriptor), error, action="USB descriptor close"
         )
-    except OSError as exc:
-        raise OpenHidBusError(
-            "cannot open the per-adapter lock; check /run/lock permissions"
-        ) from exc
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(descriptor)
-        raise OpenHidBusError(
-            "another cooperating OpenHIDBus client owns this adapter"
-        ) from None
-    except OSError as exc:
-        os.close(descriptor)
-        raise TransportError("failed to acquire adapter ownership lock") from exc
-    return descriptor
-
-
-def _release_lock(descriptor: int) -> None:
+        raise error from exc
     try:
         os.close(descriptor)
     except OSError as exc:
-        raise TransportError("failed to release adapter ownership lock") from exc
+        raise TransportError("failed to close USB device descriptor") from exc
 
 
 def open_direct_adapter(
@@ -90,47 +65,41 @@ def open_direct_adapter(
     *,
     timeout_seconds: float = 10.0,
 ) -> HidAdapter:
-    """Lock cooperatively, reset exactly once, and return a changed-session adapter."""
+    """Reset once, then return an adapter reporting a changed session."""
     if not _LINUX_INTERFACE.fullmatch(candidate.path):
         raise OpenHidBusError("USB reset is supported only for Linux USB HID paths")
-    descriptor = _acquire_adapter_lock(candidate.path)
-    try:
-        from .adapter import _open_candidate
+    from .adapter import _open_candidate
 
-        with _open_candidate(hid_module, candidate) as previous_session:
-            previous_session_id = previous_session.identity.session_id
-        _reset_usb_device(candidate.path)
+    with _open_candidate(hid_module, candidate) as previous_session:
+        previous_session_id = previous_session.identity.session_id
+    _reset_usb_device(candidate.path)
 
-        deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + timeout_seconds
-        last_error: Exception | None = None
-        while time.clock_gettime(time.CLOCK_BOOTTIME) < deadline:
-            candidates = enumerate_candidates(hid_module)
-            if any(item.path == candidate.path for item in candidates):
-                try:
-                    adapter = _open_candidate(
-                        hid_module,
-                        candidate,
-                        bus_io=True,
-                        expected_spi_cs_high=spi_cs_polarity_mask,
-                    )
-                except (OpenHidBusError, TransportError, OSError, ValueError) as exc:
-                    last_error = exc
-                    time.sleep(0.1)
-                    continue
-                if adapter.identity.session_id != previous_session_id:
-                    adapter._take_ownership_lock(descriptor)
-                    return adapter
-                adapter.close()
-                last_error = OpenHidBusError(
-                    "adapter returned with the previous session ID"
+    deadline = time.clock_gettime(time.CLOCK_BOOTTIME) + timeout_seconds
+    last_error: Exception | None = None
+    while time.clock_gettime(time.CLOCK_BOOTTIME) < deadline:
+        candidates = enumerate_candidates(hid_module)
+        if any(item.path == candidate.path for item in candidates):
+            try:
+                adapter = _open_candidate(
+                    hid_module,
+                    candidate,
+                    bus_io=True,
+                    expected_spi_cs_high=spi_cs_polarity_mask,
                 )
+            except (OpenHidBusError, TransportError, OSError, ValueError) as exc:
+                last_error = exc
                 time.sleep(0.1)
-        error = OpenHidBusError(
-            "adapter did not return with a new session after USB reset"
-        )
-        if last_error is not None:
-            raise error from last_error
-        raise error
-    except BaseException as exc:
-        _cleanup_preserving_error(lambda: _release_lock(descriptor), exc)
-        raise
+                continue
+            if adapter.identity.session_id != previous_session_id:
+                return adapter
+            adapter.close()
+            last_error = OpenHidBusError(
+                "adapter returned with the previous session ID"
+            )
+            time.sleep(0.1)
+    error = OpenHidBusError(
+        "adapter did not return with a new session after USB reset"
+    )
+    if last_error is not None:
+        raise error from last_error
+    raise error

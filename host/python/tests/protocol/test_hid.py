@@ -75,7 +75,11 @@ def test_normalization_does_not_double_prefix():
 def test_legacy_framing_module_reexports_hid_helpers():
     from openhidbus.protocol.framing import (
         ResponseReassembler as LegacyReassembler,
+    )
+    from openhidbus.protocol.framing import (
         fragment_message as legacy_fragment_message,
+    )
+    from openhidbus.protocol.framing import (
         normalize_report as legacy_normalize_report,
     )
 

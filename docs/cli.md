@@ -7,10 +7,10 @@ read-only `device info`.
 The CLI uses built-in HIDAPI selection, not an external provider factory.
 Linux physical bus operations require the explicit `--reset-usb-on-start`
 policy. Each bus-command invocation resets the adapter and begins a fresh
-session. A cooperative lock serializes OpenHIDBus clients, but does not prevent
-other software from opening HID directly; it coordinates clients running under
-the same Linux account only and is not OS-enforced exclusive ownership. Other
-commands and full Linux-tool compatibility remain proposals.
+session. The host serializes requests within its opened session, but does not
+reserve the adapter or coordinate other processes; callers must manage any
+shared hardware access. Other commands and full Linux-tool compatibility
+remain proposals.
 
 ## Boundary
 
@@ -32,10 +32,10 @@ open.
 | Purpose | Example |
 | --- | --- |
 | List discovered OHBP channels (no peripheral bus probing) | `ohbp device list` |
-| Read a register from an explicit I²C target | `ohbp i2cget --device path:<hex> -y 0 0x50 0x10` |
-| Write a register on an explicit I²C target | `ohbp i2cset --device path:<hex> -y 0 0x50 0x10 0xab` |
-| Perform one atomic I²C write-read | `ohbp i2ctransfer --device path:<hex> -y 0 w1@0x50 0x10 r2` |
-| Perform one SPI full-duplex exchange | `ohbp spidev_test -D path:<hex> --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'` |
+| Read a register from an explicit I²C target | `ohbp i2cget --reset-usb-on-start --device path:<hex> -y 0 0x50 0x10` |
+| Write a register on an explicit I²C target | `ohbp i2cset --reset-usb-on-start --device path:<hex> -y 0 0x50 0x10 0xab` |
+| Perform one atomic I²C write-read | `ohbp i2ctransfer --reset-usb-on-start --device path:<hex> -y 0 w1@0x50 0x10 r2` |
+| Perform one SPI full-duplex exchange | `ohbp spidev_test --reset-usb-on-start -D path:<hex> --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'` |
 
 The Python commands do not accept `--backend`. `--device` or `-D` selects a
 HID path using `path:<hex>`; it may be omitted only when exactly one OHBP
@@ -44,6 +44,11 @@ not a Linux `/dev/i2c-*` bus. Linux-specific flags and device-node semantics
 are not implied. Add `--reset-usb-on-start` to every I²C/SPI command that
 performs bus I/O; `device info` remains read-only and does not reset. Actual
 bus operations should only be used with identified peripherals.
+The reset affects every interface on the adapter and does not reserve it from
+other programs with HID access. Configure read/write access to both the selected
+HID interface and its `/dev/bus/usb/BBB/DDD` node for USB reset. This project
+ships no udev rule; use a narrowly scoped, administrator-managed device policy,
+not world-writable device nodes.
 
 Display the adapter selector, report ID, bus type and channel ID for each
 entry. Display the I²C and SPI channel counts from the Device Identity report.

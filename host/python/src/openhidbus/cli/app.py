@@ -1,8 +1,8 @@
 """Command-line frontend; all bus operations use the host library."""
 
 import sys
-from contextlib import AbstractContextManager, nullcontext
 from collections.abc import Sequence
+from contextlib import AbstractContextManager, nullcontext
 
 from ..errors import (
     CompletionUnknownError,
@@ -108,7 +108,13 @@ def main(
                     "bus I/O requires --reset-usb-on-start to establish a fresh session"
                 )
             if not args.yes:
-                print("WARNING: This operation may alter the selected I2C device. Continue? [y/N] ", end="", file=sys.stderr, flush=True)
+                print(
+                    "WARNING: USB reset interrupts every adapter interface; "
+                    "the operation may alter the selected I2C device. Continue? [y/N] ",
+                    end="",
+                    file=sys.stderr,
+                    flush=True,
+                )
                 if sys.stdin.readline().strip().lower() not in ("y", "yes"):
                     print("Aborted.", file=sys.stderr)
                     return 1

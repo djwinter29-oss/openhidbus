@@ -1,10 +1,10 @@
 """Verify built distributions outside the source import path."""
 
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 
 def test_installed_wheel_and_sdist(tmp_path):

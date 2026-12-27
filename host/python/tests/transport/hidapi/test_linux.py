@@ -41,22 +41,41 @@ def test_usb_reset_uses_linux_usbdevfs_ioctl_and_closes_descriptor(monkeypatch):
     assert calls == [(73, linux._USBDEVFS_RESET, 0), ("close", 73)]
 
 
-def test_direct_open_locks_resets_once_and_requires_changed_session_id(monkeypatch):
+def test_usb_reset_preserves_ioctl_failure_when_close_fails(monkeypatch):
+    failure = OSError("reset ioctl failed")
+    cleanup = OSError("descriptor close failed")
+
+    def fail_ioctl(*args):
+        raise failure
+
+    def fail_close(fd):
+        raise cleanup
+
+    monkeypatch.setattr(linux, "_usb_device_node", lambda _: Path("/dev/fake-usb"))
+    monkeypatch.setattr(linux.os, "open", lambda *args: 73)
+    monkeypatch.setattr(linux.fcntl, "ioctl", fail_ioctl)
+    monkeypatch.setattr(linux.os, "close", fail_close)
+
+    with pytest.raises(OpenHidBusError, match="USB adapter reset failed") as caught:
+        linux._reset_usb_device(b"1-2:1.0")
+
+    assert caught.value.__cause__ is failure
+    close_error, = caught.value.cleanup_errors
+    assert close_error is cleanup
+
+
+def test_direct_open_resets_once_and_requires_changed_session_id(monkeypatch):
     module = install_fake_hid(monkeypatch)
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": b"1-1:1.0", "usage_page": 0xFF4F, "usage": 0x4842}
     ]
     reset_paths = []
-    lock_descriptors = []
     monkeypatch.setattr(
         linux, "_reset_usb_device", lambda path: reset_paths.append(path)
     )
-    monkeypatch.setattr(
-        linux, "_acquire_adapter_lock", lambda path: lock_descriptors.append(path) or 73
-    )
     sessions = [
         SimpleNamespace(identity=SimpleNamespace(session_id=42), closed=False),
-        SimpleNamespace(identity=SimpleNamespace(session_id=43), lock_fd=None),
+        SimpleNamespace(identity=SimpleNamespace(session_id=43)),
     ]
 
     class OpenedAdapter:
@@ -69,9 +88,6 @@ def test_direct_open_locks_resets_once_and_requires_changed_session_id(monkeypat
 
         def __exit__(self, exc_type, exc, traceback):
             self.value.closed = True
-
-        def _take_ownership_lock(self, descriptor):
-            self.value.lock_fd = descriptor
 
     opened = []
 
@@ -86,27 +102,65 @@ def test_direct_open_locks_resets_once_and_requires_changed_session_id(monkeypat
     assert active.value is sessions[1]
     assert sessions[0].closed
     assert reset_paths == [b"1-1:1.0"]
-    assert lock_descriptors == [b"1-1:1.0"]
     assert opened == [(b"1-1:1.0", False, 0), (b"1-1:1.0", True, 0)]
-    assert active.value.lock_fd == 73
 
 
-def test_adapter_lock_fails_closed_when_another_client_holds_it(monkeypatch, tmp_path):
-    calls = []
+def test_direct_open_closes_previous_session_if_usb_reset_fails(monkeypatch):
+    previous = SimpleNamespace(
+        identity=SimpleNamespace(session_id=42), closed=False
+    )
+    class OpenedAdapter:
+        identity = previous.identity
 
-    def fake_open(path, flags, mode):
-        assert path.parent == tmp_path
-        return 73
+        def __enter__(self):
+            return self
 
-    def fake_flock(fd, operation):
-        assert fd == 73
-        raise BlockingIOError
+        def __exit__(self, exc_type, exc, traceback):
+            previous.closed = True
 
-    monkeypatch.setattr(linux, "_LOCK_DIRECTORY", tmp_path)
-    monkeypatch.setattr(linux.os, "open", fake_open)
-    monkeypatch.setattr(linux.fcntl, "flock", fake_flock)
-    monkeypatch.setattr(linux.os, "close", calls.append)
+    def fail_reset(path):
+        raise OpenHidBusError("reset failed")
 
-    with pytest.raises(OpenHidBusError, match="another cooperating"):
-        linux._acquire_adapter_lock(b"1-2:1.0")
-    assert calls == [73]
+    monkeypatch.setattr(adapter, "_open_candidate", lambda *args, **kwargs: OpenedAdapter())
+    monkeypatch.setattr(linux, "_reset_usb_device", fail_reset)
+
+    with pytest.raises(OpenHidBusError, match="reset failed"):
+        linux.open_direct_adapter(object(), Candidate(b"1-1:1.0"), 0)
+
+    assert previous.closed
+
+
+def test_direct_open_rejects_unchanged_session(monkeypatch):
+    now = iter((0.0, 0.1, 2.0))
+    closed = []
+
+    class OpenedAdapter:
+        identity = SimpleNamespace(session_id=42)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, traceback):
+            closed.append("previous")
+
+        def close(self):
+            closed.append("active")
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(linux, "_reset_usb_device", lambda path: None)
+    monkeypatch.setattr(linux, "enumerate_candidates", lambda hid: [Candidate(b"1-1:1.0")])
+    monkeypatch.setattr(linux.time, "clock_gettime", lambda clock: next(now))
+    monkeypatch.setattr(linux.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        adapter, "_open_candidate",
+        lambda *args, **kwargs: OpenedAdapter(),
+    )
+
+    with pytest.raises(OpenHidBusError, match="new session") as caught:
+        linux.open_direct_adapter(
+            module, Candidate(b"1-1:1.0"), 0, timeout_seconds=1
+        )
+
+    assert isinstance(caught.value.__cause__, OpenHidBusError)
+    assert "previous session ID" in str(caught.value.__cause__)
+    assert closed == ["previous", "active"]

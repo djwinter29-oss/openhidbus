@@ -3,9 +3,9 @@
 import struct
 from dataclasses import dataclass
 
-from .capabilities import I2cCapabilities
 from ..errors import SessionMismatchError
 from ..protocol.identity import DeviceIdentity
+from .capabilities import I2cCapabilities
 
 
 @dataclass(frozen=True)

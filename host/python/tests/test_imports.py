@@ -8,23 +8,28 @@ from openhidbus import (
     I2cInfo,
     I2cMessage,
     SMBus,
-    SpiDev,
     SpiClock,
     SpiConfiguration,
+    SpiDev,
     SpiExchange,
     SpiInfo,
     SpiTransferResult,
+    i2c,
+    spi,
 )
-from openhidbus import i2c, spi
-from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
+from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.protocol.identity import DeviceIdentity as LayeredDeviceIdentity
-from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
 from openhidbus.spi import (
     SpiExchange as LayeredSpiExchange,
+)
+from openhidbus.spi import (
     SpiInfo as LayeredSpiInfo,
+)
+from openhidbus.spi import (
     SpiTransferResult as LayeredSpiTransferResult,
 )
+from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
 
 
 def test_public_package_exports():

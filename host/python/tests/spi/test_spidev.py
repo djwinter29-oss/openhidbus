@@ -4,8 +4,14 @@ from concurrent.futures import CancelledError
 import pytest
 
 from openhidbus import (
-    CompletionUnknownError, DeviceError, SessionMismatchError, SpiCapabilities, SpiDev,
-    SpiExchangeResult, TransportError, UnsupportedOperationError,
+    CompletionUnknownError,
+    DeviceError,
+    SessionMismatchError,
+    SpiCapabilities,
+    SpiDev,
+    SpiExchangeResult,
+    TransportError,
+    UnsupportedOperationError,
 )
 from tests.spi.fakes import FakeSpiChannel
 

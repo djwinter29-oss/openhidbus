@@ -2,7 +2,11 @@
 
 from collections import deque
 from dataclasses import replace
+from threading import Event, Thread
 
+import pytest
+
+from openhidbus.errors import CompletionUnknownError, TransportError
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.protocol.hid import fragment_message
 from openhidbus.protocol.identity import DeviceIdentity
@@ -10,8 +14,8 @@ from openhidbus.protocol.stream import StreamHeader
 from openhidbus.spi.info import SpiInfo
 from openhidbus.transport.hidapi.channels import HidChannels
 from tests.protocol.fixtures import (
-    identity_report,
     i2c_info_report,
+    identity_report,
     spi_info_report,
 )
 
@@ -135,3 +139,122 @@ def test_spi_first_use_configures_clock_and_keeps_exchange_single():
     assert adapter.spi_infos[0].state == 0
     assert adapter.spi_infos[0].settings == 0
     assert not adapter._session_failed
+
+
+def _prepared_i2c_channel(adapter):
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    channels = HidChannels(adapter, {0: info}, {}, 0)
+    channels._i2c_clock_ready.add(0)
+    return channels.i2c_channel(0), channels
+
+
+def test_short_output_write_is_completion_unknown_and_fails_session():
+    class ShortWriteAdapter(ReportAdapter):
+        def _write_report(self, report):
+            super()._write_report(report)
+            return len(report) - 1
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ShortWriteAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(CompletionUnknownError, match="completion is unknown"):
+        channel.transfer(0x50, b"\x10", 0)
+
+    assert adapter._session_failed
+    assert adapter.commands == [0x20]
+
+
+def test_malformed_input_invalidates_channel_and_blocks_reuse():
+    class MalformedResponseAdapter(ReportAdapter):
+        def _write_report(self, report):
+            written = super()._write_report(report)
+            if self.commands[-1] == 0x20:
+                malformed = bytearray(self.responses[0])
+                malformed[1] |= 0x80
+                self.responses[0] = bytes(malformed)
+            return written
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = MalformedResponseAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(CompletionUnknownError, match="completion is unknown"):
+        channel.transfer(0x50, b"\x10", 0)
+    with pytest.raises(TransportError, match="transport failure"):
+        channel.transfer(0x50, b"\x10", 0)
+
+    assert adapter._session_failed
+    assert adapter.commands == [0x20]
+
+
+def test_total_wait_timeout_is_completion_unknown_without_retry():
+    class ExpiringAdapter(ReportAdapter):
+        ticks = iter((0.0, 40.0))
+
+        def _boottime(self):
+            return next(self.ticks)
+
+        def _read_report(self, size, timeout_ms):
+            pytest.fail("response read started after the total-wait deadline")
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ExpiringAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(CompletionUnknownError, match="completion is unknown") as caught:
+        channel.transfer(0x50, b"\x10", 0)
+
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert adapter._session_failed
+    assert adapter.commands == [0x20]
+
+
+def test_concurrent_channel_calls_are_serialized():
+    class BlockingAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.first_write_started = Event()
+            self.second_write_started = Event()
+            self.release_first_write = Event()
+            self.write_count = 0
+
+        def _write_report(self, report):
+            self.write_count += 1
+            if self.write_count == 1:
+                self.first_write_started.set()
+                assert self.release_first_write.wait(timeout=2)
+            else:
+                self.second_write_started.set()
+            return super()._write_report(report)
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = BlockingAdapter(info)
+    channel, _ = _prepared_i2c_channel(adapter)
+    failures = []
+
+    def transfer(started=None):
+        if started is not None:
+            started.set()
+        try:
+            channel.transfer(0x50, b"\x10", 0)
+        except Exception as exc:
+            failures.append(exc)
+
+    first = Thread(target=transfer)
+    second_started = Event()
+    second = Thread(target=transfer, args=(second_started,))
+    first.start()
+    assert adapter.first_write_started.wait(timeout=2)
+    second.start()
+    assert second_started.wait(timeout=2)
+    assert not adapter.second_write_started.wait(timeout=0.05)
+    adapter.release_first_write.set()
+    first.join(timeout=2)
+    second.join(timeout=2)
+
+    assert not first.is_alive()
+    assert not second.is_alive()
+    assert not failures
+    assert adapter.second_write_started.is_set()
+    assert adapter.commands == [0x20, 0x20]

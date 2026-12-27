@@ -4,8 +4,8 @@ from .errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
-    SMBusBlockLengthError,
     SessionMismatchError,
+    SMBusBlockLengthError,
     TransportError,
     UnsupportedOperationError,
 )

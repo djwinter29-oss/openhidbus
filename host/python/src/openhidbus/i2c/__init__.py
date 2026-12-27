@@ -3,8 +3,8 @@
 from .capabilities import I2cCapabilities
 from .channel import I2cChannel
 from .clock import I2cClock
-from .message import I2cMessage
 from .info import I2cInfo
+from .message import I2cMessage
 from .smbus import SMBus
 from .transfer import I2cTransfer, I2cTransferResult
 

@@ -1,12 +1,12 @@
 """HIDAPI device selection and Feature report access."""
 
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 import logging
 import os
-from pathlib import Path
 import re
 import sys
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from ...errors import TransportError

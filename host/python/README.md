@@ -3,10 +3,9 @@
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only;
-on Linux, direct bus access requires `reset_usb_on_start=True` to acquire a
-cooperative per-adapter lock, explicitly reset USB, and establish a fresh
-session. The package is pre-alpha and is not an `smbus2` / `spidev` drop-in
-replacement.
+on Linux, direct bus access requires `reset_usb_on_start=True` to explicitly
+reset USB and establish a fresh session. The package is pre-alpha and is not
+an `smbus2` / `spidev` drop-in replacement.
 
 The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
@@ -42,8 +41,7 @@ wire protocol. Within `transport/hidapi`, `backend.py` selects an interface
 and reads normalized Feature reports, `discovery.py` validates Identity and
 INFO snapshots, and `adapter.py` manages the open handle and public adapter.
 `channels.py` implements the serialized request/response path; `linux.py`
-acquires a cooperative lock and performs the explicit USB reset used to
-establish a fresh session.
+performs the explicit USB reset used to establish a fresh session.
 The existing `openhidbus.transport.hidapi` import exposes `HidAdapter` and
 `open_adapter`. The lower-level modules are implementation details.
 
@@ -85,7 +83,7 @@ host/python/
 │   │       ├── backend.py      HIDAPI selection and Feature report access
 │   │       ├── discovery.py    Identity, INFO and reset-status validation
 │   │       ├── channels.py     Serialized I2C/SPI report operations
-│   │       └── linux.py        Linux reset and cooperative client lock
+│   │       └── linux.py        Linux USB reset and session reopening
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
@@ -113,9 +111,10 @@ python3 -m build
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
 The `hid` extra installs the `hidapi` binding. CI is configured for Python
 3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
-evidence of a successful CI run. A reference Pico 2 was discovered after an
-explicit USB reset; no peripheral I²C/SPI transaction has been tested on
-hardware.
+evidence of a successful CI run. A previous discovery-only smoke check found a
+reference Pico 2 before the current direct-access implementation. The current
+direct path has not been validated on hardware, and no peripheral I²C/SPI
+transaction has been tested.
 
 To smoke-test an installed wheel or source distribution separately from the
 source tree, install it into an empty target directory, then run:
@@ -152,10 +151,8 @@ The internal request tracker reserves sequences per channel, reassembles
 interleaved Input reports and validates responses through the command codecs.
 Direct adapters allow one outstanding request at a time, verify control-command
 INFO, and treat malformed or lost responses as unknown completion. The Linux
-file lock coordinates only cooperating clients running under the same Linux
-account; it cannot prevent other software or privileged users from opening
-HID directly. Do not share an adapter with any other process while a live
-session is open.
+transport does not coordinate access with other processes or reserve exclusive
+use of the adapter. Callers must coordinate any shared hardware access.
 
 ## I²C library
 
@@ -360,10 +357,9 @@ operations are not retried.
 Parser errors exit 2; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
 channel INFO only; it does not reset or probe the adapter. Linux I²C/SPI
-commands require `--reset-usb-on-start`. Each command invocation acquires the
-cooperative per-adapter lock, issues exactly one adapter-wide USB reset, waits
-for a changed session ID, then performs its requested bus operation. It does
-not retry bus operations.
+commands require `--reset-usb-on-start`. Each command invocation issues
+exactly one adapter-wide USB reset, waits for a changed session ID, then
+performs its requested bus operation. It does not retry bus operations.
 
 The Python API can keep one reset session open across multiple operations:
 
@@ -377,11 +373,9 @@ with open_adapter(reset_usb_on_start=True) as adapter:
 ```
 
 USB reset interrupts every interface on that adapter and can disrupt unrelated
-users; use it only when that effect is acceptable. The Linux lock is advisory
-and coordinates only cooperating OpenHIDBus clients running under the same
-Linux account. It does not prevent unrelated applications or privileged users
-from opening HID directly, so do not use the adapter concurrently from another
-process. Set
+users; use it only when that effect is acceptable. The host library does not
+reserve the adapter or coordinate with other processes; callers must manage
+shared hardware access. Set
 `--spi-cs-polarity-mask` to the trusted board wiring when it is not the default
 `0x00` (all chip-selects active-low).
 
@@ -399,31 +393,37 @@ Device Identity and channel INFO. If multiple matches exist, select one with
 On Linux, if HIDAPI returns zero for both usage fields and exposes a USB
 interface path, discovery checks the kernel's report descriptor for the OHBP
 application collection. This identifies candidates only; it is not complete
-report-descriptor validation. Access to the HID device may require OS
-permissions.
+report-descriptor validation.
 Invalid channel INFO is skipped with a warning; an INFO read failure instead
 fails discovery with a transport error. Default `open_adapter()` provides
-read-only discovery. On Linux, `reset_usb_on_start=True` acquires a cooperative
-per-adapter file lock, performs one explicit USB reset, and requires a changed
-session ID before enabling Output. It serializes requests on the shared HID
-stream, checks clock/configuration results with INFO, and invalidates the
-session after transport failure. The lock coordinates clients under the same
-Linux account; it does not enforce OS-level exclusive access against other
-clients. HIDAPI's synchronous calls are not independently cancellable, so
-deadlines bound channel response waiting but cannot guarantee a timeout for a
-blocked native call. Other operating systems remain read-only.
+read-only discovery. On Linux, `reset_usb_on_start=True` performs one explicit
+USB reset and requires a changed session ID before enabling Output. The
+adapter serializes requests on its shared HID stream, checks
+clock/configuration results with INFO, and invalidates the session after
+transport failure. HIDAPI's synchronous calls are not independently
+cancellable, so deadlines bound channel response waiting but cannot guarantee
+a timeout for a blocked native call. Other operating systems remain read-only.
+
+Linux bus access requires permission to open the selected HID interface for
+read/write and the corresponding `/dev/bus/usb/BBB/DDD` node for the explicit
+USB reset. This project does not ship a udev rule; configure a narrow,
+administrator-managed device policy for the selected adapter rather than
+making device nodes world-writable. The host library does not prevent another
+process from opening the adapter; callers are responsible for coordinating
+external access during a live session.
 See the [OHBP USB session rules](../../docs/reference/openhidbus-protocol.md#usb-sessions)
 and [host reference](../../docs/reference/openhidbus-host.md).
 
 ## Channel implementation obligations
 
 `I2cChannel` is an API boundary, not a USB implementation or a conformance
-guarantee. A channel implementation must establish exclusive ownership and a
-clean channel, validate Device Identity, descriptor and INFO reports, enforce
-channel state and clock, correlate responses, preserve partial progress, and
-handle finite deadlines as specified by the host reference. It must serialize
-operations sharing a channel, controller or physical bus, and implement
-`invalidate()` so all users of a failed channel stop using it until the
+guarantee. A channel implementation must establish a clean channel, validate
+Device Identity, descriptor and INFO reports, enforce channel state and clock,
+correlate responses, preserve partial progress, and handle finite deadlines as
+specified by the host reference. It must serialize operations through its
+opened adapter session. It does not coordinate external processes or guarantee
+exclusive access to shared hardware; the caller must manage that coordination.
+It must implement `invalidate()` so all users of a failed channel stop using it until the
 documented new-session and stale-traffic requirements are satisfied. It must
 implement `transfer_counted()` and `probe_read()` according to the v1
 sentinel forms when advertising those capabilities, return validated
@@ -431,19 +431,19 @@ sentinel forms when advertising those capabilities, return validated
 potentially executed operation. The CLI does not load caller-supplied modules
 or factories; these interfaces are used by the library facades and test fakes.
 
-`SpiChannel` has the same ownership and recovery obligations. Its `exchange`
-must serialize clock setup and exchange against other users, validate the
-clock response and INFO before bus activity, and preserve a single chip-select
-interval. It returns `SpiExchangeResult` with the verified clock and received
-bytes. It performs read-only exchanges with zero fill and full-duplex
-exchanges when both directions are nonempty.
+`SpiChannel` has the same request-serialization and recovery obligations. Its
+`exchange` must serialize clock setup and exchange against other users through
+the adapter session, validate the clock response and INFO before bus activity,
+and preserve a single chip-select interval. It returns `SpiExchangeResult` with
+the verified clock and received bytes. It performs read-only exchanges with
+zero fill and full-duplex exchanges when both directions are nonempty.
 
 The following requirements define the integration contract for channel
 implementations used by the library:
 
 | Area | Channel implementation requirement |
 | --- | --- |
-| Selection and ownership | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Hold exclusive interface ownership when required by the OS; serialize operations sharing a channel, controller or bus. |
+| Selection and session | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Serialize operations through this adapter session; external hardware coordination belongs to the caller. |
 | Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
 | Preparation and deadlines | Confirm no stale traffic or outstanding request before using a channel. Enforce channel readiness and finite host/backend deadlines separately. Validate clock responses and confirm INFO as required by the host reference. |
 | I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding v1 sentinel form. |
@@ -463,9 +463,10 @@ Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_repo
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,
 `openhidbus.spi.SpiExchange`,
 `openhidbus.protocol.stream`, and `openhidbus.protocol.hid` for implemented
-v1 byte handling. They do not establish descriptor validity,
-ownership, a clean session, clock state, or safe response delivery. A response
-reassembly or correlation failure must invalidate the affected channel, and
+v1 byte handling. They do not establish descriptor validity, a clean session,
+clock state, or safe response delivery, nor reserve the adapter from external
+users. A response reassembly or correlation failure must invalidate the
+affected channel, and
 raw error statuses still require the recovery described in the host reference.
 
 An `I2cChannel` implementation exposes `transfer_counted()` and `probe_read()` as

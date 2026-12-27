@@ -47,7 +47,10 @@ def _parser() -> argparse.ArgumentParser:
         tool.add_argument(
             "--reset-usb-on-start",
             action="store_true",
-            help="explicitly reset the adapter before starting a fresh bus session",
+            help=(
+                "reset the whole adapter before bus I/O; may interrupt other "
+                "interfaces and users"
+            ),
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -69,7 +72,10 @@ def _parser() -> argparse.ArgumentParser:
     spidev.add_argument(
         "--reset-usb-on-start",
         action="store_true",
-        help="explicitly reset the adapter before starting a fresh bus session",
+        help=(
+            "reset the whole adapter before bus I/O; may interrupt other "
+            "interfaces and users"
+        ),
     )
     spidev.add_argument(
         "--spi-cs-polarity-mask",

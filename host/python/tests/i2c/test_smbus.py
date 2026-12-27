@@ -9,13 +9,12 @@ from openhidbus import (
     I2cMessage,
     I2cTransferResult,
     SessionMismatchError,
-    SMBusBlockLengthError,
     SMBus,
+    SMBusBlockLengthError,
     TransportError,
     UnsupportedOperationError,
     i2c_msg,
 )
-
 from tests.i2c.fakes import FakeI2cChannel
 
 

@@ -7,13 +7,14 @@ from .transfer import I2cTransferResult
 
 
 class I2cChannel(Protocol):
-    """An exclusively owned, prepared channel supplied by a host adapter.
+    """A prepared channel handle supplied by a host adapter.
 
     Implementations must serialize shared-channel operations, validate and
     correlate responses, invalidate unsafe sessions and never retry uncertain
     operations. Raise DeviceError only for a valid peer response and
     UnsupportedOperationError only if no bus transfer was submitted. Honor
     peer-reported inhibited states before allowing subsequent operations.
+    This handle does not reserve the physical bus from external users.
     """
 
     @property

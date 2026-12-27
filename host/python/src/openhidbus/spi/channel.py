@@ -15,12 +15,13 @@ class SpiExchangeResult:
 
 
 class SpiChannel(Protocol):
-    """An exclusively owned, prepared SPI channel.
+    """A prepared SPI channel handle.
 
     Implementations can use :class:`SpiExchange` to encode requests and validate
     correlated responses before mapping peer failures to public errors.
     An exchange must serialize clock configuration and the entire bus operation
-    with all users of the channel and shared hardware. Before bus activity the
+    with all users through this adapter session. The handle does not reserve
+    shared hardware from external users. Before bus activity the
     implementation must set the requested ceiling, validate the clock response and
     confirm INFO, session and readiness. Empty write means a read-only exchange
     with fill byte zero; zero read length means write-only. With both directions,

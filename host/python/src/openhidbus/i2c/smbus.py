@@ -14,8 +14,8 @@ from ..errors import (
 )
 from .channel import I2cChannel
 from .message import I2cMessage
-from .validation import _address, _byte, _force, _length
 from .transfer import I2cTransferResult
+from .validation import _address, _byte, _force, _length
 
 
 class SMBus:

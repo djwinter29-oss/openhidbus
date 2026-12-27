@@ -105,7 +105,9 @@ def test_confirmation_accepted(monkeypatch, capsys):
     args = command("i2cget", "0x50", "0x10")
     args.remove("-y")
     assert cli.main(args) == 0
-    assert "WARNING" in capsys.readouterr().err
+    warning = capsys.readouterr().err
+    assert "WARNING" in warning
+    assert "every adapter interface" in warning
     assert channel.calls == [(0x50, b"\x10", 1)]
 
 

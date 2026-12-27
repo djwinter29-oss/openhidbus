@@ -1,10 +1,9 @@
 """Opened HIDAPI adapter and its lifetime."""
 
-from importlib import import_module
-import os
 import sys
 import time
 from collections.abc import Iterable
+from importlib import import_module
 from typing import cast
 
 from ...errors import (
@@ -20,9 +19,9 @@ from ...protocol.identity import DeviceIdentity
 from ...spi.channel import SpiChannel
 from ...spi.info import SpiInfo
 from .backend import (
+    Candidate,
     HidDevice,
     HidModule,
-    Candidate,
     enumerate_candidates,
     read_feature_report,
     select_candidate,
@@ -56,7 +55,6 @@ class HidAdapter:
         *,
         bus_io: bool = False,
         expected_spi_cs_high: int = 0,
-        ownership_fd: int | None = None,
     ) -> None:
         self._device = device
         self.identity = identity
@@ -65,7 +63,6 @@ class HidAdapter:
         self._path = path
         self._closed = False
         self._session_failed = False
-        self._ownership_fd = ownership_fd
         self._channels = (
             HidChannels(self, i2c_infos, spi_infos, expected_spi_cs_high)
             if bus_io
@@ -175,27 +172,7 @@ class HidAdapter:
         if self._closed:
             return
         self._closed = True
-        try:
-            _close_device(self._device)
-        except Exception as exc:
-            _cleanup_preserving_error(self._release_ownership_lock, exc)
-            raise
-        self._release_ownership_lock()
-
-    def _release_ownership_lock(self) -> None:
-        if self._ownership_fd is None:
-            return
-        descriptor = self._ownership_fd
-        self._ownership_fd = None
-        try:
-            os.close(descriptor)
-        except OSError as exc:
-            raise TransportError("failed to release adapter ownership lock") from exc
-
-    def _take_ownership_lock(self, descriptor: int) -> None:
-        if self._ownership_fd is not None:
-            raise ValueError("adapter already owns an ownership lock")
-        self._ownership_fd = descriptor
+        _close_device(self._device)
 
 
 def open_adapter(

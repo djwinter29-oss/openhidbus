@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 
 from ..errors import TransportError, UnsupportedOperationError
+from ..protocol.stream import StreamHeader
 from .capabilities import I2cCapabilities
 from .validation import _address
-from ..protocol.stream import StreamHeader
 
 _REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))
 _EXECUTION_ERRORS = frozenset((0x10, 0x11, 0x12, 0x13, 0x14, 0x15))
