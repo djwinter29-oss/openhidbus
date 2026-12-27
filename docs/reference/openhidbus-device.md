@@ -82,10 +82,10 @@ requirements, not claims that reference firmware implements either operation.
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the
 response when one is required and the session continues. Stop bus work early
 enough to leave time for cleanup and the response.
-Choose limits so that the largest transfer at the slowest clock fits with room
-for setup and scheduling before the cutoff, and for cleanup and response
-preparation afterward. The timing checks in the protocol cover only the nominal
-clocking time.
+The protocol timing inequalities include nominal clocking and configured SPI
+waits. Choose limits so that the largest transfer at the slowest clock also
+leaves room for setup and scheduling before the cutoff, and for cleanup and
+response preparation afterward.
 
 Publish a command's result in this order:
 
@@ -96,43 +96,57 @@ Publish a command's result in this order:
 4. make its frames available to the IN path; and
 5. clear the channel busy state when the final frame is committed.
 
-Private assembly is not preparation; the atomic commit is, including a fault
-response's `counter_faults` increment. It must fit `operation_ms`. Overlapping
-INFO reads see the before/after snapshot; later reads see committed increments
-subject to subsequent events. Keep the response immutable until final frame
-commit; USB commitment/delivery can still fail after preparation.
+A response counts as prepared at step 3, not while it is being assembled. That
+commit includes a fault response's `counter_faults` increment and must happen
+within `operation_ms`. An INFO read that overlaps it returns the snapshot from
+before or after; later reads include the change. Do not modify the response
+until its final frame is committed. USB delivery can still fail after
+preparation.
 
-INFO can include later events during delivery, not just the pending command.
-Unsafe shared hardware publishes state 1 immediately; an older response cannot
-restore state 0. Preserve discard and other independent updates when committing
-command state/counters. Record confirmed events as they occur, once under
-wrapping rules; request-local records are not publication and must not be applied twice.
-Coherent snapshots must not delay safety updates to preserve an older generation.
+**Other events.** INFO can change for other reasons while a response is pending:
 
-Publish `counter_controls` when control execution begins, and
-`counter_transactions` at the bus family's defined execution event. Do not
-defer these increments to response preparation or count them again there.
+- When shared hardware becomes unsafe, publish state 1 at once. Do not delay it
+  to keep an older snapshot consistent, and do not let an older response restore
+  state 0.
+- When committing a command's result, keep discards and other updates that
+  happened in the meantime.
+- Count each confirmed event once. If you track it privately first, do not add
+  it again at publication.
 
-Hold a transfer's byte counts in request-local state until the response is
-final. In the commit that marks it prepared, add `write_count` to
-`counter_tx_bytes`, unless it is `0xffff`, and add `read_count` to
-`counter_rx_bytes`. If no response is prepared, add neither. Publishing bytes as
-they go would leave a total that cannot be taken back. See the
-[I²C counter rules](openhidbus-protocol.md#i²c-counter-rules) and
-[SPI counter rules](openhidbus-protocol.md#spi-counter-rules).
+**When to publish counters.** The protocol defines the
+[shared](openhidbus-protocol.md#counters),
+[I²C](openhidbus-protocol.md#i²c-counter-rules) and
+[SPI](openhidbus-protocol.md#spi-counter-rules) counting rules. In practice:
 
-Response-time byte/fault publication must fit the preparation budget;
-increase `operation_ms` or reduce pre-commit work otherwise. Execution-event
-and discard counters retain their own publication events.
+| Counter | Publish |
+| --- | --- |
+| `counter_controls` | When the control command begins execution |
+| `counter_transactions` | At START for I²C; when execution begins for SPI |
+| `counter_tx_bytes`, `counter_rx_bytes`, `counter_faults` | In the commit that marks the response prepared |
+| `counter_discards` | When the report, frame or message is dropped |
 
-For reset, publish state 2 at execution entry, never on rejection. Unsafe shared
-hardware overrides it with state 1 on every dependent channel. Continued
-recovery must re-establish safety and restore committed clock/SPI settings
-after that event, not session defaults. Failure gives `BUS_ERROR` if reset
-gives up early, `BUS_TIMEOUT` on cutoff/suspend abort, or `INTERNAL` if unsafe.
-Publish final state before making the response available. A later unsafe event
-keeps affected channels in state 1; send prepared `OK` unchanged, as it reports
-reset completion, not safety at delivery. See
+Hold a transfer's byte counts privately until its response is final. Publishing
+them earlier would leave a total that cannot be taken back. If no response is
+prepared, add neither byte count. If the commit does not fit the preparation
+budget, increase `operation_ms` or do less work before it.
+
+**Channel reset.** Publish state 2 when the reset begins execution, never when
+it is rejected. If shared hardware becomes unsafe during the reset, publish
+state 1 on every dependent channel instead. The reset may continue only while
+that is safe, and it must then make the hardware safe and restore the committed
+clock and SPI settings after that event. Restore the committed values, not the
+session defaults.
+
+| Reset fails because | Status |
+| --- | --- |
+| It gives up early | `BUS_ERROR` |
+| The cutoff or a suspend abort stops it | `BUS_TIMEOUT` |
+| The safe state cannot be established | `INTERNAL`, whatever failed first |
+
+Publish the final state before making the response available. If hardware
+becomes unsafe after the reset completes, keep the affected channels in state 1
+and still send the `OK` unchanged: it reports that the reset completed, not that
+the hardware is safe at delivery. See
 [Shared hardware](openhidbus-protocol.md#shared-hardware) and
 [LC-083 to LC-086 and LC-100](openhidbus-conformance.md#request-lifecycle).
 
@@ -155,23 +169,32 @@ running across stretches so the cutoff can still end the transfer. See
 
 ## SPI configuration and exchanges
 
-Validate [`SET_CONFIG`](openhidbus-protocol.md#spi-configuration)'s full
-15-byte request, polarity/reserved bits, delays and timing before any change.
-Capabilities are independent: unsupported polarity accepts its fixed INFO
-mask, unsupported settings/delays only zero, and word-delay `0xff` only INFO.
-Every SPI channel assigns the command and reserves at least 15 message bytes,
-even without optional features.
+Every SPI channel accepts
+[`SET_CONFIG`](openhidbus-protocol.md#spi-configuration), even without optional
+features, so reserve at least 15 message bytes. Validate the whole request
+before changing anything: length, reserved bits, polarity, delays and timing.
+Check each capability separately. An unsupported polarity accepts only the fixed
+mask from INFO, and unsupported settings and delays accept only zero. Word delay
+`0xff` appears only in INFO, never in a valid request.
 
-Retain previous settings while applying configuration. Commit all fields only
-on success, coherently before `OK`; failures retain them and require restoration
-before later bus work, or `INTERNAL` if safety cannot be established. Atomic
-publication does not promise simultaneous pin changes. Count one control per
-executed command, not field. Configuration preserves state 3's clock requirement;
-clock/reset preserve settings. New USB sessions restore board polarity and
-session defaults.
+Keep the previous settings until the new ones have been applied:
+
+- On success, publish all fields together before `OK`. The pins themselves need
+  not change simultaneously.
+- On failure, keep the previous settings in INFO and restore them before later
+  bus work. If safety cannot be established, return `INTERNAL`.
+- Count one control per executed command, not one per field.
+
+Configuration does not satisfy state 3's clock requirement. Clock and reset
+commands keep the SPI settings; a new USB session restores the board's default
+polarity and the session defaults.
 
 Apply polarity with selects inactive and without SPI clocks. Automatic-select
 disable keeps every adapter-controlled select driven inactive, not tristated.
+While it is disabled, an external device may still be selected, so avoid stray
+SCK edges: check that reconfiguring the controller, changing the clock or
+switching pin routing does not toggle SCK. The protocol allows only edges that
+[move SCK to its idle level](openhidbus-protocol.md#chip-select-polarity-and-disable).
 For three-wire operation, use the board-defined shared pin. Release it before
 read clocks and on completion or failure. Do not generate extra turnaround
 clocks or transmit `fill` during a three-wire read.

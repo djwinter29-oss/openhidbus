@@ -3,6 +3,21 @@
 This informative plan maps [v1 requirements](openhidbus-protocol.md) to scenarios
 and explains test construction and reporting. The protocol governs any conflict.
 
+This catalogue is not an approved executable suite. For conformance evidence,
+complete [case construction and independent review](#writing-a-test-case), then
+[record required results](#recording-a-run) for the claimed
+[profile](#what-a-result-shows).
+
+## Contents
+
+- [I2C sentinel coverage](#i2c-sentinel-coverage)
+- [What a result shows](#what-a-result-shows)
+- [Writing a test case](#writing-a-test-case)
+- [Recording a run](#recording-a-run)
+- [Requirement coverage](#requirement-coverage)
+- [Report and message examples](#report-and-message-examples)
+- [Scenarios](#scenarios)
+
 ## I2C sentinel coverage
 
 | Area | Scenario IDs |
@@ -20,16 +35,6 @@ These are planned scenarios, not executable tests or conformance evidence.
 Sentinel claims need future fixture, host, device and integrated coverage.
 Scenarios include wire and host-backend behavior; internal design belongs in
 the [host](openhidbus-host.md) and [device](openhidbus-device.md) guides.
-
-## Contents
-
-- [What a result shows](#what-a-result-shows)
-- [I2C sentinel coverage](#i2c-sentinel-coverage)
-- [Writing a test case](#writing-a-test-case)
-- [Recording a run](#recording-a-run)
-- [Requirement coverage](#requirement-coverage)
-- [Report and message examples](#report-and-message-examples)
-- [Scenarios](#scenarios)
 
 ## What a result shows
 
@@ -88,15 +93,22 @@ setup packets.
 
 | Family | Side | Profiles |
 | --- | --- | --- |
-| `TR`, `LC` | Set for each case | `wire`, plus `host` or `device` to match the side |
+| `TR` | Set for each case | `wire`, plus `host` or `device` to match the side |
+| `LC` | Set for each case | `wire`, plus `host` or `device` to match the side; `integrated` for applicable shared-hardware, state, counter, timing and failure cases |
 | `DI` | Host, except `DI-001` and `DI-010`, which test the device | `wire`, plus `host` or `device` to match the side |
 | `I2`, `SP` | Device, except cases where the host checks INFO or a response; `both` for end-to-end cases | `wire`, plus `device` or `host` to match the side; `integrated` for applicable bus-operation, configuration, state, counter, timing and failure cases |
-| `US`, `RC` | Set for each case | `host` or `device` to match the side, plus `integrated` for USB reset, removal and reboot |
+| `US`, `RC` | Set for each case | `wire` where a fake peer can exercise the case, plus `host` or `device` to match the side; `integrated` for USB reset, removal and reboot, and for applicable state, counter, timing and failure cases |
 
 **Integrated selection.** Require all applicable I²C/SPI transfer, configuration,
 electrical, state, counter, timing and failure variations, including sentinels.
 Reset-only or fake-peer runs cannot establish this profile. Observe the actual
 combination with USB/bus traces and instrument otherwise unobservable events.
+
+**Wire selection for `US` and `RC`.** A fake peer can exercise a case when
+reports, control transfers, simulated session events and virtual time decide the
+result, as in RC-014, RC-038 and US-042. Mark `wire` `not_applicable`, with the
+reason, only when the case depends on a real USB stack, operating system or
+physical detach, as in RC-053.
 
 Assign profiles per variation. Host-only fabricated INFO/response injection
 may be `not_applicable` to integrated testing, with a reason; retain applicable
@@ -136,8 +148,8 @@ appear in more than one row.
 
 | Protocol section | Scenarios |
 | --- | --- |
-| [Interface and endpoints](openhidbus-protocol.md#interface-and-endpoints) | TR-012, TR-013, TR-016 to TR-018, TR-038 |
-| [Report IDs](openhidbus-protocol.md#report-ids), [report descriptor](openhidbus-protocol.md#report-descriptor) and [Feature reports](openhidbus-protocol.md#feature-reports) | TR-007, TR-015, TR-016, TR-018 to TR-020, TR-040, TR-041, TR-045, TR-046, TR-050, DI-001, DI-005, DI-014 to DI-016 |
+| [Interface and endpoints](openhidbus-protocol.md#interface-and-endpoints) | TR-012, TR-013, TR-016 to TR-018, TR-038, TR-060 |
+| [Report IDs](openhidbus-protocol.md#report-ids), [report descriptor](openhidbus-protocol.md#report-descriptor) and [Feature reports](openhidbus-protocol.md#feature-reports) | TR-007, TR-015, TR-016, TR-018 to TR-020, TR-040, TR-041, TR-045, TR-046, TR-050, TR-060, DI-001, DI-005, DI-014 to DI-017 |
 | [Frames](openhidbus-protocol.md#frames) | TR-001 to TR-011, TR-022, TR-023, TR-049, TR-051, TR-053 to TR-059, LC-017 |
 | [Messages](openhidbus-protocol.md#messages) | LC-014, LC-015, LC-038, LC-043, LC-045 |
 | [Requests and responses](openhidbus-protocol.md#requests-and-responses) | LC-001 to LC-003, LC-016, LC-061, LC-062, LC-087, LC-089 |
@@ -147,14 +159,14 @@ appear in more than one row.
 | [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011 to LC-013, LC-049, LC-060, LC-063, LC-066, LC-077, SP-051 to SP-054, SP-057 |
 | [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024 to TR-026, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, TR-059, LC-010, LC-067, LC-068, LC-098, RC-006, RC-011, RC-023, SP-042 |
 | [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042 to US-044, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060, SP-045 |
-| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044 |
+| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, LC-101, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044 |
 | [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
 | [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056, US-058, SP-054 |
 | [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064, SP-044 |
-| [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
+| [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-017, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
-| [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056 |
-| [I²C counters](openhidbus-protocol.md#i²c-counter-rules) and [SPI counters](openhidbus-protocol.md#spi-counter-rules) | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, LC-098, TR-011, TR-059, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065, SP-058 |
+| [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
+| [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, LC-098, TR-011, TR-059, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065, SP-058 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [I²C transfer forms](openhidbus-protocol.md#i²c-transfer) and [request validation](openhidbus-protocol.md#checking-a-request) | I2-035, I2-043 to I2-049, I2-069 |
 | [Count-prefixed read](openhidbus-protocol.md#count-prefixed-read) | I2-042 to I2-044, I2-046, I2-049 to I2-060, I2-064, I2-066 to I2-070 |
@@ -164,8 +176,9 @@ appear in more than one row.
 | [Transport failures](openhidbus-protocol.md#transport-failures), [USB sessions](openhidbus-protocol.md#usb-sessions) and [channel reset](openhidbus-protocol.md#channel-reset) | I2-056, I2-060, I2-067, I2-068 |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
 | [SPI configuration](openhidbus-protocol.md#spi-configuration) | SP-035 to SP-047, SP-054, SP-057 to SP-059 |
+| [Chip-select polarity and disable](openhidbus-protocol.md#chip-select-polarity-and-disable) | SP-021, SP-046, SP-047, SP-061, SP-062 |
 | [Three-wire mode](openhidbus-protocol.md#three-wire-mode) | SP-048 to SP-050, SP-055 |
-| [SPI delays](openhidbus-protocol.md#spi-delays) | SP-038, SP-039, SP-051 to SP-054, SP-057 |
+| [SPI delays](openhidbus-protocol.md#spi-delays) | SP-038, SP-039, SP-051 to SP-054, SP-057, SP-060 |
 | [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
 
 ## Report and message examples
@@ -369,6 +382,7 @@ limitations described under [Writing a test case](#writing-a-test-case).
 | TR-057 | An Output START frame has a nonzero `fragment_index` | Drop the frame and an in-progress partial message if present; no response; increment `counter_discards` once for the frame and once for the partial message, if present |
 | TR-058 | An Output continuation has no previously started message | Drop the frame without a response; increment `counter_discards` once; wait for START |
 | TR-059 | Output ordering fails while the adapter holds a partial Output message on a channel. One more Output report then arrives, with no other discards | `counter_discards` increases by one, for the later report only. The cleared partial message is not counted |
+| TR-060 | Read the adapter's device, configuration, interface, endpoint and report descriptors at each supported speed | One HID interface with class, subclass and protocol `0x03`, `0x00`, `0x00`; one interrupt OUT and one interrupt IN endpoint with `wMaxPacketSize` 64; `bInterval` 1 at full speed or 1 to 4 at high speed; exactly one application collection with Usage Page `0xFF4F` and Usage `0x4842`; every report is 64 bytes including its ID, and no reserved report ID is declared |
 
 **TR-016 test method.**
 
@@ -455,9 +469,9 @@ assuming the bytes are retained data.
 | LC-045 | A clock response has the correct length for `OK`, `BUS_TIMEOUT`, or `BUS_ERROR`, but one count is nonzero | Reject it as a transport failure |
 | LC-048 | An adapter answers three otherwise valid requests with sequences 10, 11, 10 in one session | The third request is not a duplicate of the first: only 11 is remembered |
 | LC-049 | A response-bearing request is interrupted by session end, accepted System Reset or an adapter-side transport failure that prevents its response before `operation_ms` | The old response need not be prepared or delivered |
-| LC-050 | A clock or reset returns `OK`, but INFO cannot confirm the expected session, ready state and committed clock | Do not start a transfer or exchange on that channel until it is recovered and confirmed. For example, `OK` for a reset does not override a following INFO read that reports state 1 |
-| LC-051 | A clock or reset returns `OK`, and INFO confirms the expected session, ready state and committed clock | A transfer or exchange may proceed on that channel |
-| LC-052 | A clock or reset returns `OK` and the host wants to send another request on that channel | Read INFO and check the expected session, state and clock first |
+| LC-050 | A clock or reset returns `OK`, but INFO cannot confirm the expected session, ready state and committed clock, or the retained settings after an SPI reset | Do not start a transfer or exchange on that channel until it is recovered and confirmed. For example, `OK` for a reset does not override a following INFO read that reports state 1 |
+| LC-051 | A clock or reset returns `OK`, and INFO confirms the expected session, ready state and committed clock, plus the retained settings after an SPI reset | A transfer or exchange may proceed on that channel |
+| LC-052 | A clock or reset returns `OK` and the host wants to send another request on that channel | Read INFO and check the expected session, state and clock first, plus the retained settings after an SPI reset |
 | LC-053 | A `DUPLICATE` response follows an earlier possible copy of the same operation whose outcome is unknown | The present copy did not execute; the operation remains completion unknown and is not replayed automatically |
 | LC-054 | A fake adapter injects a valid `DUPLICATE` response for a new owner's request after clean handover. The earlier operation is known to be unrelated | The new request did not execute; its outcome is not made unknown by the earlier request |
 | LC-055 | A response to an assigned command has status `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
@@ -499,6 +513,7 @@ assuming the bytes are retained data.
 | LC-097 | A transfer or exchange fails after receiving some bytes reliably, and a later byte is clocked but not reliably received. Safe cleanup succeeds | `counter_rx_bytes` increases by exactly the returned `read_count` |
 | LC-098 | An adapter-side transport failure occurs after a transfer or exchange has moved some data bytes. The session continues and the adapter prepares no response | INFO reports state 1. `counter_tx_bytes`, `counter_rx_bytes` and `counter_faults` do not change |
 | LC-100 | Shared hardware becomes unsafe during a reset, and the reset gives up before the cutoff | The reset fails with `BUS_ERROR` or `INTERNAL`; dependent channels stay inhibited. See the steps below |
+| LC-101 | A clock, reset or `SET_CONFIG` command returns `OK`, then the following INFO read stalls or times out. Separately let a repeated read succeed, and let every read fail until the host's limit | Keep the `OK` result; do not resend the command or treat the failed read alone as a transport failure. Send no further request on the channel until a read succeeds and the checks pass. At the limit, stop reading and leave the channel unused; other channels continue |
 
 **LC-087 test method.** Use bus observation or a controlled fake to count
 transactions, and confirm that `counter_discards` does not increase. Observe
@@ -623,6 +638,7 @@ cutoff; record the evidence.
 | DI-014 | An Identity, INFO, or System Reset read returns the wrong length or report ID but otherwise plausible fields | Reject the report before interpreting its payload; a bad Identity rejects discovery, bad INFO excludes the channel, and bad reset status does not confirm recovery |
 | DI-015 | Adapter reports `OHB1` version `0x01`, but its descriptor omits report `0x02` or gives it another usage | Reject before any Output write |
 | DI-016 | A Feature report has the right length and ID but a malformed reserved field, range or arithmetic relation | Reject it before using any dependent field: reject Identity, exclude the affected INFO channel, or treat reset status as unconfirmed |
+| DI-017 | An otherwise valid descriptor declares a reserved report ID, skips a channel number, or gives a channel report the wrong type, usage or size. Test each separately | Reject the interface before any Output or Feature write |
 
 ### I²C
 
@@ -789,8 +805,11 @@ count.
 | SP-057 | `SET_CONFIG` requests post-transfer values 0 and 65535 and supported word-delay values 0 and 254, with valid polarity/settings; separately request `0xff` or a budget violation | Boundary values can succeed when the full timing guarantee permits them, without rounding down. `0xff` is `INVALID`; a valid supported value over budget is `LIMIT`. Neither rejection changes any committed field |
 | SP-058 | `SET_CONFIG` changes several fields and is rejected, succeeds, or fails after execution begins; observe counters before execution and before/after response preparation | Rejection increments no control/transaction/byte counter. Execution increments controls once for the whole command, not per field, and increments neither transactions nor bytes. Prepared faults `0x13`–`0x15` increment faults once even if delivery fails; success adds no second control increment |
 | SP-059 | Receive earlier draft commands `0x44`, `0x45` and `0x46`; separately use the last answered sequence or a wrong command-specific length within `max_message_size` | Return `UNKNOWN_COMMAND` before length checks, zero counts and no payload or setting/pin changes. A duplicate sequence instead gives `DUPLICATE`. No control, transaction or byte counter increments, and no implicit conversion to `SET_CONFIG` |
+| SP-060 | Otherwise valid SPI INFO has `operation_ms = 1`, `min_hz = 1000000`, `max_write = max_read = max_exchange = 2` and both delay features. With `word_delay_us = 10`, test `post_transfer_delay_us` 973, 974 and 975. Then clear the word-delay feature, set `word_delay_us = 0xff` and test 984 and 985 | Host accepts 973 and 974, and rejects 975 as invalid INFO, even though the clock-only check passes. Without word delay, treat `0xff` as zero: accept 984 and reject 985. A rejected INFO excludes only that channel. Acceptance does not prove that the adapter meets its cutoff |
+| SP-061 | With automatic select disabled, abort an exchange mid-cycle. Test SCK stopped at idle and away from idle, for CPOL 0 and 1 | Stop clocking, then restore SCK to CPOL. This adds no edge if SCK was already idle, otherwise exactly one. Adapter-controlled selects stay inactive throughout |
+| SP-062 | With automatic select disabled, run two exchanges with the same CPOL, then one with the opposite CPOL. Between exchanges, send a clock command and a `SET_CONFIG` that keeps automatic select disabled | Same CPOL: the only SCK edges are data clocks. Opposite CPOL: exactly one extra edge, before the first data clock. The clock and configuration commands generate no SCK edges |
 
-**SP-035 to SP-059 common conditions.** Use a validated SPI INFO snapshot and
+**SP-035 to SP-062 common conditions.** Use a validated SPI INFO snapshot and
 one tracked request at a time. Unless a case says otherwise, the channel is
 ready, the session remains active, the stream is synchronized, and requests
 fit `max_message_size`, are at least 10 bytes, use an assigned command and a

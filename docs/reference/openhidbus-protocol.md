@@ -332,10 +332,9 @@ and cannot resume. They also guarantee that the adapter has released the bus:
 I²C lines are released, or the SPI clock has stopped and every chip select is
 inactive. In three-wire SPI mode, the adapter also releases the shared data
 line. An externally controlled select is outside this guarantee. If the adapter
-cannot guarantee this state, it MUST return
-`INTERNAL`. Otherwise, it reports the first failure. For example, a NACK
-followed by a failed STOP remains a NACK if the adapter subsequently
-establishes the required safe state.
+cannot guarantee this state, it MUST return `INTERNAL`. Otherwise, it reports
+the first failure. For example, a NACK followed by a failed STOP remains a NACK
+if the adapter subsequently establishes the required safe state.
 
 `COUNT_ERROR` also guarantees that the request stopped, cannot resume and
 the I²C lines have been released. If the adapter cannot establish that safe
@@ -362,10 +361,9 @@ delivery. This covers validation, waiting, execution, cleanup and preparation,
 not USB delivery. Short headers and zero sequences get no response.
 
 On suspend before execution, the adapter MUST retain the unexecuted request
-and remaining deadline. Resume processing when USB resumes.
-It MUST NOT report `BUS_TIMEOUT` solely because execution has not begun.
-Suspended time follows
-[Suspend and resume](#suspend-and-resume).
+and remaining deadline, and resume processing when USB resumes. It MUST NOT
+report `BUS_TIMEOUT` solely because execution has not begun. Suspended time
+follows [Suspend and resume](#suspend-and-resume).
 
 The internal, unadvertised cutoff reserves cleanup/preparation time within
 `operation_ms`. The adapter MUST choose limits, accepted clocks and cutoff
@@ -513,9 +511,18 @@ later event, command results have these effects:
 
 After an `OK` clock or reset response, the host reads INFO before sending the
 next request on that channel. It checks the expected `session_id`, state and
-committed clock. If the session changed, it follows
-[USB sessions](#usb-sessions). It sends no bus work until INFO confirms the
-channel is ready at the expected clock.
+committed clock. After an SPI reset, it also checks that every SPI setting
+matches the value INFO reported before the reset. If the session changed, it
+follows [USB sessions](#usb-sessions). It sends no bus work until INFO confirms
+the channel is ready at the expected clock and, after an SPI reset, with the
+retained settings.
+
+If that INFO read stalls, fails or times out, the command's `OK` result still
+stands, and the failed read is not by itself a transport failure. Reading
+changes nothing, so the host may read again within a finite time limit. It
+sends no further request on that channel until a read succeeds and the checks
+pass. The same applies to the INFO check after
+[`SET_CONFIG`](#spi-configuration). A disconnect still ends the session.
 
 Where the table allows state 1 with “MAY”, the adapter chooses. If a channel
 remains ready after a failure, later bus work uses its committed clock and
@@ -558,6 +565,41 @@ adapter MAY abort an executing operation; the resulting status follows
 operation; it never pauses one. Time spent executing, cleaning up or preparing
 the response during suspend counts toward `operation_ms`. Other suspended time
 does not.
+
+### Counters
+
+Every channel INFO has six unsigned counters. They aid debugging; they do not
+determine an outcome. `counter_controls`, `counter_faults` and
+`counter_discards` wrap modulo 65536. `counter_transactions`,
+`counter_tx_bytes` and `counter_rx_bytes` wrap modulo 4294967296. All start at
+zero in each session, and a channel reset does not clear them. Differences
+cannot reveal multiple wraps, so counters are neither lifetime totals nor
+recovery proof.
+
+**Controls.** When a clock, channel reset or SPI configuration command begins
+execution, `counter_controls` increases by one, whether the command then
+succeeds or fails. These commands never change `counter_transactions`. A
+rejected command adds nothing. Completing a reset adds no second increment, and
+there is no separate counter for successful resets.
+
+**Transactions and faults.** The [I²C](#i²c-counter-rules) and
+[SPI](#spi-counter-rules) rules define when a transaction counts. The INFO
+tables list the fault statuses that count.
+
+**Bytes.** When the adapter prepares a transfer or exchange response, it adds
+the response `write_count` to `counter_tx_bytes`, unless that count is `0xffff`,
+and `read_count` to `counter_rx_bytes`. Bytes not returned do not count. A later
+delivery failure does not undo these increments. If no response is prepared,
+including after an adapter-side transport failure, neither byte counter changes.
+
+**Discards.** If an invalid frame takes a partial message with it,
+`counter_discards` counts both. It does not count a partial message replaced by
+a new START, a request answered with an error, or anything cleared when a
+session ends. A report with the wrong size counts if its ID is this channel's
+data report. A report with an unknown ID belongs to no channel, so no counter
+changes. After an [adapter-side transport failure](#transport-failures), each
+Output report that arrives on the channel counts once; a partial message cleared
+by the failure does not.
 
 ## Reset
 
@@ -626,12 +668,13 @@ entry. A new USB session changes the source and copies under the
 [session reuse rules](#usb-sessions).
 
 - `signature` identifies this Device Identity layout, and `protocol_version`
-  identifies the wire protocol. Any incompatible change gets a new version,
-  so a higher number doesn't mean compatible. The version is one unsigned
-  byte: `0x00` is reserved, and `0x01` identifies this version. Values
-  `0x02..0xff` are reserved for future protocol versions. There is no
-  major/minor split or version negotiation. Hosts MUST accept only versions
-  they implement.
+  identifies the wire protocol. After a version is frozen for release, any
+  incompatible change requires a new version; a higher number does not imply
+  compatibility. Unreleased v1 revisions retain `0x01` without guaranteeing
+  compatibility between drafts. The version is one unsigned byte: `0x00` is
+  reserved, and `0x01` identifies this version. Values `0x02..0xff` are reserved
+  for future protocol versions. There is no major/minor split or version
+  negotiation. Hosts MUST accept only versions they implement.
 - Names are printable ASCII (`0x20` to `0x7e`), padded with zeros. All zeros means
   no name, and the host treats a malformed name as no name.
 - Firmware version `0.0.0` means unknown. Names and firmware version don't
@@ -720,7 +763,7 @@ Read-only Feature report `0x20 + 2i`:
 | 24 | 4 | `counter_transactions` | Transfers that sent START; excludes acquisition failures before START |
 | 28 | 4 | `counter_tx_bytes` | Confirmed write bytes in prepared transfer responses; excludes addresses and unknown progress |
 | 32 | 4 | `counter_rx_bytes` | Reliable returned bytes in prepared transfer responses; includes Count |
-| 36 | 2 | `counter_discards` | Dropped Output reports, frames and messages; see [counting rules](#i²c-counter-rules) |
+| 36 | 2 | `counter_discards` | Dropped Output reports, frames and messages; see [counting rules](#counters) |
 | 38 | 26 | `reserved` | Must be zero |
 
 Fields group metadata, settings/limits, then diagnostics. Two-/four-byte fields
@@ -791,39 +834,14 @@ the time-limit rules.
 
 #### I²C counter rules
 
-The six unsigned INFO counters aid debugging, not outcome determination.
-`counter_controls`,
-`counter_faults` and `counter_discards` wrap modulo 65536.
-`counter_transactions`, `counter_tx_bytes`
-and `counter_rx_bytes` wrap modulo 4294967296. They start at zero in each
-session, and a channel reset does not clear them.
+These add to the shared [counter rules](#counters):
 
-Differences cannot reveal multiple wraps; counters are neither lifetime totals
-nor recovery proof.
-
-Clock/channel-reset execution increments `counter_controls` once, on entry,
-successful or failed. Rejection adds none; reset completion adds no second
-increment or separate successful-reset counter.
-
-At transfer-response preparation, add response `write_count` to
-`counter_tx_bytes` unless `0xffff`, and `read_count` to `counter_rx_bytes`,
-excluding bytes not returned. Delivery failure does not undo these increments;
-without preparation, including after adapter-side transport failure, neither
-byte counter changes.
-
-Count-prefixed reads include the reliable Count byte in `read_count` and
-therefore in `counter_rx_bytes`. Read-direction probes contribute one
-transaction when START is sent, but no transmitted or received data bytes.
-Bus acquisition without START does not increment `counter_transactions`.
-
-If an invalid frame takes a partial message with it, `counter_discards` counts
-both. It does not count a partial message replaced by a new START, a request
-answered with an error, or anything cleared when a session ends. A report with
-the wrong size counts if its ID is this channel's data report. A report with
-an unknown ID belongs to no channel, so no counter changes. After an
-[adapter-side transport failure](#transport-failures), each Output report that
-arrives on the channel counts once; a partial message cleared by the failure
-does not.
+- A transfer counts in `counter_transactions` when START is sent. Bus
+  acquisition that never sends START does not count.
+- A count-prefixed read includes the reliable Count byte in `read_count`, and
+  therefore in `counter_rx_bytes`.
+- A read-direction probe counts as one transaction when START is sent, but adds
+  no transmitted or received bytes.
 
 ### I²C clock
 
@@ -1026,7 +1044,7 @@ Read-only Feature report `0x40 + 2i`:
 | 40 | 4 | `counter_tx_bytes` | Confirmed write bytes in prepared exchange responses; excludes `fill` and unknown progress |
 | 44 | 4 | `counter_rx_bytes` | Reliable returned bytes in prepared exchange responses; excludes discarded samples |
 | 48 | 2 | `counter_faults` | Prepared SPI execution-fault responses (`0x13`–`0x15`), even if delivery fails |
-| 50 | 2 | `counter_discards` | Dropped Output reports, frames and messages; see [counting rules](#spi-counter-rules) |
+| 50 | 2 | `counter_discards` | Dropped Output reports, frames and messages; see [counting rules](#counters) |
 | 52 | 12 | `reserved` | Must be zero |
 
 Fields group metadata, clock/transfer limits, committed settings, then
@@ -1058,16 +1076,15 @@ limits remain fixed. SPI INFO is valid only if:
 - `max_exchange` is at least 1;
 - `max_write` is 1 to the smaller of `max_exchange` and `max_message_size - 11`;
 - `max_read` is 1 to the smaller of `max_exchange` and `max_message_size - 10`;
-- `0 < min_hz <= clock_hz <= max_hz`; and
+- `0 < min_hz <= clock_hz <= max_hz`;
 - the largest exchange fits in the time limit at the lowest clock:
-  `operation_ms * min_hz >= 8000 * min(max_exchange, max_write + max_read)`.
+  `operation_ms * min_hz >= 8000 * min(max_exchange, max_write + max_read)`; and
+- the committed delays also satisfy the delay inequality below.
 
-As with I²C, the last check is a minimum.
-
-The configured delays must also fit the [time limit](#time-limits) for every
-otherwise valid exchange at `min_hz`. Let
+**Delay inequality.** The delays must fit the [time limit](#time-limits) for
+every otherwise valid exchange at `min_hz`. Let
 `B = min(max_exchange, max_write + max_read)`, and let `W` be zero when word
-delay is unsupported, otherwise `word_delay_us`. A necessary check is:
+delay is unsupported, otherwise `word_delay_us`:
 
 ```text
 operation_ms * 1000 * min_hz
@@ -1075,48 +1092,24 @@ operation_ms * 1000 * min_hz
        + (post_transfer_delay_us + (B - 1) * W) * min_hz
 ```
 
-Arithmetic must not wrap. This check is not sufficient: setup, scheduling,
-cleanup and response preparation must also fit before the cutoff. The adapter
+Arithmetic must not wrap. A host applies this check to the committed delays in
+INFO, and the adapter applies it to the delays in a `SET_CONFIG` request. As
+with I²C, the timing checks are minimums, not proof that an exchange fits:
+setup, scheduling, cleanup and response preparation also need time. The adapter
 MUST reject a delay configuration with `LIMIT` before execution if it cannot
 meet that guarantee. It MUST NOT shorten a requested delay or split exchanges
 to make a configuration fit.
 
 #### SPI counter rules
 
-The six unsigned INFO counters aid debugging, not outcome determination.
-`counter_controls`,
-`counter_faults` and `counter_discards` wrap modulo 65536.
-`counter_transactions`, `counter_tx_bytes` and `counter_rx_bytes` wrap modulo
-4294967296. They start at zero in each session, and a channel reset does not
-clear them.
+These add to the shared [counter rules](#counters):
 
-Differences cannot reveal multiple wraps; counters are neither lifetime totals
-nor recovery proof.
-
-At exchange-response preparation, add response `write_count` to
-`counter_tx_bytes` unless `0xffff`, and `read_count` to `counter_rx_bytes`,
-excluding bytes not returned. Delivery failure does not undo these increments;
-without preparation, including after adapter-side transport failure, neither
-byte counter changes.
-
-Clock/reset/configuration execution increments `counter_controls` once on entry,
-successful or failed, not transactions. Rejection adds none; reset completion
-adds no second increment or separate successful-reset counter.
-
-An exchange contributes to `counter_transactions`
-when execution begins, even if controller setup fails before select assertion.
-Read-only exchanges transmit no counted write bytes, and receive samples
-discarded beyond the requested read count do not contribute to
-`counter_rx_bytes`.
-
-If an invalid frame takes a partial message with it, `counter_discards` counts
-both. It does not count a partial message replaced by a new START, a request
-answered with an error, or anything cleared when a session ends. A report with
-the wrong size counts if its ID is this channel's data report. A report with
-an unknown ID belongs to no channel, so no counter changes. After an
-[adapter-side transport failure](#transport-failures), each Output report that
-arrives on the channel counts once; a partial message cleared by the failure
-does not.
+- An exchange counts in `counter_transactions` when execution begins, even if
+  controller setup fails before select assertion.
+- A read-only exchange adds no transmitted bytes, because `fill` is not write
+  data.
+- Samples received beyond the requested read count are discarded and do not
+  count in `counter_rx_bytes`.
 
 ### SPI configuration
 
@@ -1201,9 +1194,8 @@ CS levels are:
 (~asserted_mask XOR cs_polarity_mask) AND valid_cs_mask
 ```
 
-Mask bits set to 1 therefore mean active-high, retaining the previous
-`cs_high` field's polarity convention. A `SET_CONFIG` polarity change applies
-only when no exchange is active. It establishes the new inactive levels without
+Mask bits set to 1 therefore mean active-high. A `SET_CONFIG` polarity change
+applies only when no exchange is active. It establishes the new inactive levels without
 clock edges or intentionally asserting a select under the new polarity.
 Changing those levels can nevertheless look like selection to an attached
 peripheral. The host MUST request polarity changes explicitly, not as an
@@ -1217,6 +1209,22 @@ continue. An externally controlled select is outside the adapter's cleanup
 guarantee. Chip-select validation, including expected polarity, still applies.
 Every exchange ends with adapter-controlled selects inactive; `SET_CONFIG`
 does not permit holding select across separate requests.
+
+**Clock edges with automatic select disabled.** An externally selected device
+sees every SCK edge. While automatic select is disabled, the adapter MUST NOT
+generate SCK edges other than an exchange's data clocks, except to move SCK to
+its idle level:
+
+- before the first data clock, when the exchange's CPOL differs from the current
+  SCK level; or
+- after an aborted exchange or during a channel reset, when SCK stopped away
+  from idle.
+
+Each case adds at most one edge. The adapter does not know whether a device is
+externally selected, so it cannot prevent that device from seeing the edge.
+Whoever controls the external select needs to deselect the device before an
+exchange that changes CPOL. After an aborted exchange or a channel reset, they
+need to deselect and reselect it before more data.
 
 #### Three-wire mode
 
@@ -1345,24 +1353,29 @@ When three-wire mode is enabled, the read phases in the table release the
 shared line instead of transmitting `fill`; full duplex with both counts
 nonzero is invalid.
 
+These checks add to the [general validation order](#checking-a-request):
+
 | Problem | Status |
 | --- | --- |
 | Unknown chip select, or both counts zero | `INVALID` |
+| Three-wire mode with both counts nonzero and full duplex selected | `INVALID` |
 | Mode or bit order not supported, or bit 11 doesn't match `cs_polarity_mask` | `UNSUPPORTED` |
 | A count above its limit, or more bytes clocked than `max_exchange` | `LIMIT` |
-| Three-wire mode with both counts nonzero and full duplex selected | `INVALID` |
 
 **Signals.** SCK rests at the CPOL level before the adapter asserts the select.
 On normal completion, SCK returns to that level before the adapter releases
-the select. Each complete byte takes exactly eight clock cycles, with no extra edges
-while the select is asserted. Data is sampled on the first edge of each cycle if
-CPHA is 0, and on the second if CPHA is 1. The adapter presents each transmitted bit
-on the opposite edge from its sampling edge, except that with CPHA 0 the first
-bit is valid before the first edge. The transmitted bit remains valid through
-each sampling edge. These output requirements apply to MOSI in four-wire mode
-and to the driven write phase of the shared line in three-wire mode.
-Configured delays establish minimum waits; other select timing and gaps
-between bytes depend on the board.
+the select. Each complete byte takes exactly eight clock cycles, with no extra
+edges while the select is asserted. The rules for
+[automatic select disabled](#chip-select-polarity-and-disable) replace the
+select-related limits when no select is asserted.
+
+Data is sampled on the first edge of each cycle if CPHA is 0, and on the second
+if CPHA is 1. The adapter presents each transmitted bit on the opposite edge
+from its sampling edge, except that with CPHA 0 the first bit is valid before
+the first edge. The transmitted bit remains valid through each sampling edge.
+These output requirements apply to MOSI in four-wire mode and to the driven
+write phase of the shared line in three-wire mode. Configured delays establish
+minimum waits; other select timing and gaps between bytes depend on the board.
 
 `OK` means the exchange and requested delays finished, all adapter-controlled
 selects are inactive, and the shared data line is released in three-wire mode.
@@ -1372,7 +1385,10 @@ selects are inactive, and the shared data line is released in three-wire mode.
 If the adapter aborts an exchange with the select asserted, it MUST stop
 clocking, release the select, then restore SCK to the CPOL level. If SCK
 stops away from idle, the adapter MUST NOT generate another edge while the
-select is active. The [safe-state rules](#status-values) still apply.
+select is active. If automatic select is disabled, it MUST stop clocking and
+then restore SCK to the CPOL level, which can add
+[one edge](#chip-select-polarity-and-disable). The
+[safe-state rules](#status-values) still apply.
 
 These add to the [general count rules](#counts-in-a-transfer-response):
 
@@ -1392,8 +1408,8 @@ copyable, so they do not prove who is using the device.
 Both sides MUST treat incoming reports as untrusted. Before using a report, they
 MUST validate its length, ID, counts, reserved fields and arithmetic.
 
-[I²C counters](#i²c-counter-rules) and [SPI counters](#spi-counter-rules) MUST
-count only the defined events. They MUST NOT encode payload data or device addresses. With the same
-starting values and counted events, changing the payload or address MUST NOT
-change the counter values. Counters can still reveal traffic patterns. For
-example, a target that NACKs a write can change the number of confirmed bytes.
+[Counters](#counters) MUST count only the defined events. They MUST NOT encode
+payload data or device addresses. With the same starting values and counted
+events, changing the payload or address MUST NOT change the counter values.
+Counters can still reveal traffic patterns. For example, a target that NACKs a
+write can change the number of confirmed bytes.

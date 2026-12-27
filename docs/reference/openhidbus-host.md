@@ -127,10 +127,16 @@ does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts. An `OK`
 reset response does not override a later INFO state 1.
 
-For SPI reset, establish a verified snapshot beforehand, then compare INFO's
-expected session/state, retained clock, polarity, select/three-wire settings
-and both delays, including `0xff` for unsupported word delay. Do not substitute
-session defaults or silently reconfigure a mismatch; leave the channel unused.
+If the INFO read itself stalls or times out, keep the command's `OK` result and
+[read again](openhidbus-protocol.md#channel-states) a limited number of times.
+Do not resend the command: it already completed. If no read succeeds, leave the
+channel unused and report that its state could not be confirmed.
+
+Before an SPI reset, keep a verified INFO snapshot. Afterwards, compare the
+session, state, clock, polarity, select and three-wire settings, and both delays
+with it, including `0xff` for unsupported word delay. If a setting differs,
+leave the channel unused; do not substitute session defaults or silently
+reconfigure it.
 INFO cannot synchronize the stream or authorize reset after transport failure.
 Reset can leave state 3 if no clock was set this session; set the clock and
 verify ready INFO before bus work.
@@ -185,6 +191,13 @@ Request polarity changes and automatic-select disable only through explicit
 caller intent. Disabling automatic select drives adapter-controlled selects
 inactive; it does not provide manual select control. Exchange target bit 11
 must still match the selected line's committed polarity.
+
+With automatic select disabled, an externally selected device can see
+[an extra clock edge](openhidbus-protocol.md#chip-select-polarity-and-disable)
+when CPOL changes, or after an abort or reset. The library cannot control that
+select, so document this for callers and report aborted exchanges clearly enough
+for them to deselect and reselect the device.
+
 Use board documentation to identify the three-wire shared pin, not an assumed
 MOSI/MISO connection. Three-wire reads release that pin instead of transmitting
 `fill`; requests still carry `fill`, and both nonzero counts require half duplex.
@@ -330,9 +343,9 @@ waiting for an EEPROM, and an inhibited channel answers the next transfer with
 
 After a valid `INTERNAL` response, a channel reset may recover the channel if
 it is safe to attempt. Use the channel again only after reset returns `OK` and
-INFO confirms the expected session, state and clock. Reset does not reveal the
-original operation's outcome. If reset cannot safely be attempted or verified,
-leave the channel unused.
+INFO passes the [post-reset checks](#preparing-a-channel), including retained
+settings on SPI. Reset does not reveal the original operation's outcome. If
+reset cannot safely be attempted or verified, leave the channel unused.
 
 ## Detecting a session change
 
