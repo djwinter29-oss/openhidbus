@@ -11,6 +11,7 @@ Numbers marked *unmeasured* are starting points, not test results.
 - [USB handling](#usb-handling)
 - [Running a request](#running-a-request)
 - [I²C acquisition and stretching](#i²c-acquisition-and-stretching)
+- [SPI configuration and exchanges](#spi-configuration-and-exchanges)
 - [Shared hardware](#shared-hardware)
 - [Stopping safely](#stopping-safely)
 - [Sessions](#sessions)
@@ -20,38 +21,29 @@ Numbers marked *unmeasured* are starting points, not test results.
 
 ## USB handling
 
-**Feature reports.** Handle control requests separately from bus work, so that a
-long transfer or a held bus never blocks them. A useful target is to answer
-within 50 ms (*unmeasured*). Prefer copying from or swapping a complete
-immutable INFO snapshot. If synchronization is necessary, use only a bounded,
-non-waiting critical section that cannot wait for bus work or another task.
-Never let a read mix old and new values.
+**Feature reports.** Separate control requests from bus work, so held buses and
+long transfers cannot block them. Aim for 50 ms (*unmeasured*). Copy or swap a
+complete immutable INFO snapshot; never mix old/new fields.
 
-Do not block a USB callback while waiting for another task, interrupt path,
-channel lock, controller lock, DMA completion, resource acquisition, bus
-cleanup or an operation deadline. A bounded, non-waiting critical section may
-copy a snapshot or mark queued state. Otherwise copy or enqueue bounded work
-so the callback does not depend on bus progress.
+USB callbacks must not wait for tasks, interrupts, channel/controller locks,
+DMA, resources, cleanup or deadlines. A bounded non-waiting critical section
+may copy a snapshot or mark queued state; otherwise copy/enqueue bounded work
+independent of bus progress.
 
-For System Reset, validate the data stage. Stall an invalid action, a nonzero
-reserved byte, a wrong-length transfer or any further write after acceptance.
-For a valid write, mark a reboot as pending and return from the callback. The
-reboot is accepted only when the status stage completes, so start bus teardown
-and the reboot from that callback. If the status stage does not complete, for
-example because a new SETUP packet or a USB reset arrives first, clear the
-pending reboot.
+For System Reset, stall invalid actions, reserved bytes, wrong lengths and
+writes after acceptance. A valid data stage marks reboot pending and returns.
+Only status-stage completion accepts it and starts teardown/reboot. Clear pending
+reboot if that stage fails to complete, including on new SETUP or USB reset.
 
 **Receiving.** Process Output reports in the order in which USB delivers them.
 Before advertising INFO, reserve an assembly buffer large enough for the
 channel's full `max_message_size`, including the largest partial request that
 must survive suspend. Do not advertise limits that the firmware cannot retain.
 
-**End of a response.** The host can send its next request after it has received,
-reassembled and validated the complete response. This may be before firmware
-handles the transmit-complete interrupt. When committing the final frame to
-the IN endpoint, make sure the [duplicate history](openhidbus-protocol.md#sequence-numbers)
-is current before clearing the busy state. Keep that frame intact while
-accepting the next request.
+**End of a response.** After validating the complete response, the host may
+send again before firmware handles transmit completion. At final IN-frame
+commit, update [duplicate history](openhidbus-protocol.md#sequence-numbers)
+before clearing busy, and retain that frame while accepting the next request.
 
 **Sending.** Queue at most one frame per channel at a time and serve ready
 channels in turn. The protocol leaves the algorithm to you but
@@ -74,6 +66,19 @@ configuration changes.
 
 ## Running a request
 
+For the optional [count-prefixed read](openhidbus-protocol.md#count-prefixed-read),
+decode the request sentinel before calculating its length or checking numeric
+limits. Reserve storage from INFO limits, not `0xffff`. The controller must
+obtain Count and choose its ACK/NACK and data termination within the same
+transaction. If the controller cannot NACK an invalid Count without clocking
+data bytes, do not advertise this feature. Keep reliable Count and partial
+data in the response; include Count in the received-byte counter.
+
+The [read-direction probe](openhidbus-protocol.md#read-direction-address-probe)
+has no payload or data clocks. Its request write sentinel is not a numeric
+write length, and its response counts are zero. These are specification
+requirements, not claims that reference firmware implements either operation.
+
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the
 response when one is required and the session continues. Stop bus work early
 enough to leave time for cleanup and the response.
@@ -91,53 +96,43 @@ Publish a command's result in this order:
 4. make its frames available to the IN path; and
 5. clear the channel busy state when the final frame is committed.
 
-In this strategy, private assembly does not yet mark the response prepared.
-The commit is the preparation event: for a fault response it includes the
-`counter_faults` increment. An INFO read overlapping the commit sees a
-consistent snapshot from before or after it; a read after the commit sees the
-increment, subject to later counter changes. The commit must fit within
-`operation_ms`. Retain the prepared response as immutable data until its final
-frame is committed. USB-frame commitment and delivery remain separate; they
-can still fail after preparation.
+Private assembly is not preparation; the atomic commit is, including a fault
+response's `counter_faults` increment. It must fit `operation_ms`. Overlapping
+INFO reads see the before/after snapshot; later reads see committed increments
+subject to subsequent events. Keep the response immutable until final frame
+commit; USB commitment/delivery can still fail after preparation.
 
-A later INFO read can reflect events after the command completed. In particular,
-publish state 1 if shared hardware becomes unsafe, even while a response is
-pending; do not let an older response restore state 0. Discard events and other
-independent counter changes can also occur during delivery. An INFO snapshot
-need not describe only the operation whose response is pending.
+INFO can include later events during delivery, not just the pending command.
+Unsafe shared hardware publishes state 1 immediately; an older response cannot
+restore state 0. Preserve discard and other independent updates when committing
+command state/counters. Record confirmed events as they occur, once under
+wrapping rules; request-local records are not publication and must not be applied twice.
+Coherent snapshots must not delay safety updates to preserve an older generation.
 
-Record confirmed counter events as they occur. Count each event once, subject
-to the counter's wrapping or saturation rules. Recording an event in
-request-local state does not publish it; once it is committed to INFO, do not
-apply it again. If committing a command's state and counters together, merge
-any independent updates without losing them. Publish each INFO snapshot
-consistently, without delaying required safety updates to preserve an earlier
-response's generation.
+Publish `counter_controls` when control execution begins, and
+`counter_transactions` at the bus family's defined execution event. Do not
+defer these increments to response preparation or count them again there.
 
 Hold a transfer's byte counts in request-local state until the response is
 final. In the commit that marks it prepared, add `write_count` to
 `counter_tx_bytes`, unless it is `0xffff`, and add `read_count` to
 `counter_rx_bytes`. If no response is prepared, add neither. Publishing bytes as
 they go would leave a total that cannot be taken back. See the
-[counter rules](openhidbus-protocol.md#diagnostic-counters).
+[I²C counter rules](openhidbus-protocol.md#i²c-counter-rules) and
+[SPI counter rules](openhidbus-protocol.md#spi-counter-rules).
 
-An INFO read and a snapshot commit may run concurrently, but a reader must
-never observe mixed generations. Counter publication must fit the bounded
-response-preparation portion of `operation_ms`; otherwise advertise a larger
-`operation_ms` or reduce the work performed before the commit.
+Response-time byte/fault publication must fit the preparation budget;
+increase `operation_ms` or reduce pre-commit work otherwise. Execution-event
+and discard counters retain their own publication events.
 
-For a channel reset, publish state 2 when reset execution begins. Do not publish
-state 2 if the request is rejected before execution. If shared hardware becomes
-unsafe during recovery, publish state 1 for every dependent channel, including
-the one being reset. If recovery continues, establish safety and restore the
-committed clock again after that event before reporting success. If recovery
-cannot succeed, return `BUS_ERROR` when the reset gives up before the cutoff or
-`BUS_TIMEOUT` when the cutoff or a suspend abort stops it. Return `INTERNAL` if
-the safe state cannot be established. Publish the reset's final state before
-making its response available, unless shared hardware has become unsafe since the
-reset completed. If it has, keep the affected channels in state 1 instead. Send
-a prepared `OK` response unchanged; it reports a completed reset, not the safety
-of the hardware at delivery. See
+For reset, publish state 2 at execution entry, never on rejection. Unsafe shared
+hardware overrides it with state 1 on every dependent channel. Continued
+recovery must re-establish safety and restore committed clock/SPI settings
+after that event, not session defaults. Failure gives `BUS_ERROR` if reset
+gives up early, `BUS_TIMEOUT` on cutoff/suspend abort, or `INTERNAL` if unsafe.
+Publish final state before making the response available. A later unsafe event
+keeps affected channels in state 1; send prepared `OK` unchanged, as it reports
+reset completion, not safety at delivery. See
 [Shared hardware](openhidbus-protocol.md#shared-hardware) and
 [LC-083 to LC-086 and LC-100](openhidbus-conformance.md#request-lifecycle).
 
@@ -158,18 +153,48 @@ Reset the stretch timer each time SCL goes high. Keep the operation deadline
 running across stretches so the cutoff can still end the transfer. See
 [I²C INFO](openhidbus-protocol.md#i²c-info) for the measurement and tolerance rules.
 
+## SPI configuration and exchanges
+
+Validate [`SET_CONFIG`](openhidbus-protocol.md#spi-configuration)'s full
+15-byte request, polarity/reserved bits, delays and timing before any change.
+Capabilities are independent: unsupported polarity accepts its fixed INFO
+mask, unsupported settings/delays only zero, and word-delay `0xff` only INFO.
+Every SPI channel assigns the command and reserves at least 15 message bytes,
+even without optional features.
+
+Retain previous settings while applying configuration. Commit all fields only
+on success, coherently before `OK`; failures retain them and require restoration
+before later bus work, or `INTERNAL` if safety cannot be established. Atomic
+publication does not promise simultaneous pin changes. Count one control per
+executed command, not field. Configuration preserves state 3's clock requirement;
+clock/reset preserve settings. New USB sessions restore board polarity and
+session defaults.
+
+Apply polarity with selects inactive and without SPI clocks. Automatic-select
+disable keeps every adapter-controlled select driven inactive, not tristated.
+For three-wire operation, use the board-defined shared pin. Release it before
+read clocks and on completion or failure. Do not generate extra turnaround
+clocks or transmit `fill` during a three-wire read.
+
+Budget post-transfer and inter-word waits, direction switching, setup and
+cleanup within the existing cutoff and deadline. Word delay includes the
+half-duplex write-to-read boundary but excludes the final byte; post-transfer
+delay follows the final byte even when automatic select is disabled. On abort,
+skip remaining requested waits and follow the
+[SPI cleanup order](openhidbus-protocol.md#spi-errors).
+
 ## Shared hardware
 
 This setup sequence applies to I²C transfers and SPI exchanges on a ready
-channel. For clock and reset commands, follow their own
+channel. Clock, reset and `SET_CONFIG` follow their own
 [state transitions](openhidbus-protocol.md#channel-states).
 
 After acquiring a shared controller:
 
 1. check again that the channel is not inhibited;
-2. set the channel's committed clock, pin routing and request settings, and
-   confirm them; and
-3. only then start I²C bus acquisition or assert an SPI select.
+2. set the channel's committed clock, pin routing, committed SPI settings where
+   applicable, and request settings, and confirm them; and
+3. only then start I²C bus acquisition or the SPI exchange.
 
 If setup fails, nothing has happened on the bus. If cleanup cannot establish
 the safe state, return `INTERNAL` regardless of the first failure. Otherwise
@@ -191,6 +216,8 @@ channel that depends on it, not only the channel whose setup failed. Waiting
 requests on those channels receive `CONTROLLER_INHIBITED`. If an implementation
 chooses state 0 after safe cleanup, it must still establish and confirm the
 committed clock and correct routing before later bus work.
+For SPI, also confirm its committed settings before later exchanges. Switching
+shared hardware must not replace another channel's committed settings.
 
 ## Stopping safely
 
@@ -199,7 +226,9 @@ after an abort or reset, check that:
 
 - the controller and its DMA are idle, and no late completion can still arrive;
 - for I²C, SDA and SCL are released; and
-- for SPI, the clock has stopped and every select is inactive.
+- for SPI, the clock has stopped, every adapter-controlled select is inactive,
+  and the shared data line is released in three-wire mode. An externally
+  controlled select is outside the adapter's guarantee.
 
 Releasing the lines is not enough if the controller can still finish an earlier
 operation. Tag work with a session or request number so that a late interrupt
@@ -217,28 +246,24 @@ adapter cannot establish the safe state required by the protocol, report
 
 - increase it once each time a session starts, skipping zero;
 - write it atomically, and protect it with a check value;
-- publish it in every channel's INFO before accepting requests; and
+- publish the same unsigned 16-bit value in Device Identity and every channel's
+  INFO before accepting requests; and
 - after power loss, start from any nonzero value.
 
-Increasing it at session start, rather than when a reboot is requested, handles
-USB resets, reboots and watchdog restarts in the same way. Check that the memory
-keeps its contents through every reset cause that the adapter supports. If any
-reset cause can erase the counter while power remains present, ordinary RAM
-alone cannot guarantee the required `session_id` transition. Use storage that
-survives every such reset path, including watchdog and other MCU reset paths.
-Counting up is safer than switching between two values, because one USB reset
-can be followed by more than one new session.
+Increment at session start, not reboot request, to cover USB, reboot and
+watchdog paths. Verify retention across every powered reset cause, including
+MCU/watchdog resets; ordinary RAM is insufficient if any path erases it.
+Counting up is safer than toggling two values because one USB reset may be
+followed by multiple sessions. Wrap 65535 to 1. Channel reset leaves source and
+copies unchanged and increments controls at execution entry, not a separate
+session or successful-reset counter.
 
-**Ending a session.** Stop active work. Fence the USB endpoints and DMA before
-publishing the next session: cancel or invalidate pending OUT and IN work,
-clear buffers and sequence history, and ensure stale transfer-complete
-callbacks cannot clear or publish new-session state. Tag callbacks or queued
-work with the session/request generation, or otherwise prove that it cannot
-affect newer work.
-
-Then return every channel to its startup state, publish the new `session_id`,
-and accept new Output only after the old endpoint and callback paths are
-fenced.
+**Ending a session.** Stop active work and fence USB endpoints/DMA: cancel or
+invalidate pending OUT/IN, clear buffers/history, and prevent stale callbacks
+from clearing or publishing new state. Tag queued work/callbacks by generation
+or otherwise prove they cannot affect newer work. Restore channel startup
+state and SPI defaults, publish matching Identity/INFO IDs, and accept Output
+only after old endpoint/callback paths are fenced.
 
 ## Reboot and watchdog
 
@@ -274,6 +299,8 @@ State the following for each board:
 
 - clock tolerance, and pin levels while unpowered and during reset;
 - SPI select setup and hold times, and gaps between bytes;
+- default SPI select polarity, the three-wire shared pin, supported
+  configuration features and measured delay behavior;
 - which channels share hardware;
 - the measured reboot detach interval and the host OS, controller and hubs
   tested;

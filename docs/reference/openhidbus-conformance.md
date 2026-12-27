@@ -1,18 +1,30 @@
 # OHBP v1 conformance plan
 
-This document lists scenarios for testing the [v1 protocol](openhidbus-protocol.md)
-and says how to turn them into executable tests. It is not normative. If a
-scenario and the protocol differ, the protocol governs and the scenario needs
-fixing.
+This informative plan maps [v1 requirements](openhidbus-protocol.md) to scenarios
+and explains test construction and reporting. The protocol governs any conflict.
 
-Scenarios cover behavior that the protocol defines, plus the backend handling a
-host needs to exchange reports correctly. Advice about locks, buffers and other
-internal design belongs in the [host](openhidbus-host.md) and
-[device](openhidbus-device.md) guides.
+## I2C sentinel coverage
+
+| Area | Scenario IDs |
+| --- | --- |
+| Discovery and INFO | DI-002 to DI-007, DI-014 to DI-016, I2-042 |
+| Request forms, features and validation precedence | I2-035, I2-043 to I2-049 |
+| Count values, transaction boundaries and cleanup | I2-043, I2-050 to I2-053 |
+| Response lengths, partial results and invalid responses | I2-050 to I2-056, I2-069, I2-070 |
+| Timing, framing and suspend | I2-057 to I2-060 |
+| Read-direction probes and explicit caller intent | I2-045 to I2-048, I2-061 to I2-063 |
+| State, counters and shared hardware | I2-064 to I2-066, I2-069 |
+| Unknown completion and recovery limits | I2-067, I2-068 |
+
+These are planned scenarios, not executable tests or conformance evidence.
+Sentinel claims need future fixture, host, device and integrated coverage.
+Scenarios include wire and host-backend behavior; internal design belongs in
+the [host](openhidbus-host.md) and [device](openhidbus-device.md) guides.
 
 ## Contents
 
 - [What a result shows](#what-a-result-shows)
+- [I2C sentinel coverage](#i2c-sentinel-coverage)
 - [Writing a test case](#writing-a-test-case)
 - [Recording a run](#recording-a-run)
 - [Requirement coverage](#requirement-coverage)
@@ -30,11 +42,9 @@ Each profile supports a different claim:
 | `device` | Device cases on named firmware and a named controller, with bus traces | That firmware passed the tested cases on that controller |
 | `integrated` | Host and device together, with USB and bus traces | That exact combination passed the tested end-to-end cases |
 
-Claim conformance for a profile only when an approved test suite covers it and
-every case required for that profile has passed. For anything less, list the cases
-that ran. A claim about USB reset recovery names the operating system and
-backend. A claim about removal during System Reset also names the host
-controller and hubs, and says how removal was observed.
+Claim a profile only after every required case in an approved suite passes;
+otherwise list the cases run. USB-reset recovery claims name OS/backend.
+System Reset removal claims also name controller/hubs and the removal observation.
 
 Tests derived only from the implementation under test are not independent
 evidence. Have someone else write or review the expected results.
@@ -54,36 +64,25 @@ evidence. Have someone else write or review the expected results.
 | `window` | How long to watch, and the event that starts the clock. Always finite, even where the protocol says “eventually” |
 | `reviewed_by` | Who checked the expected result, and against which protocol Git tag or commit |
 
-For an unbounded eventual-delivery requirement, record the observation window,
-conditions and observed delivery time. Delivery within the window is evidence,
-not proof for every execution. If delivery has not occurred when the window
-ends, record an inconclusive result rather than a protocol failure based solely
-on that window. A separate, justified implementation-specific bound can be
-tested and reported as such.
+For unbounded eventual delivery, record window, conditions and delivery time.
+A finite-window pass is evidence, not universal proof; no delivery by its end
+is inconclusive, not by itself a protocol failure. A justified implementation
+bound may be tested and reported separately.
 
-**Applicability.** Start with the cases marked `required` for the profile.
-For a single-channel case, check all conditions in `capabilities` on the
-same channel. If any channel qualifies, run the case on a qualifying channel.
-If none qualifies, record `not_applicable` with the relevant validated INFO
-values for each candidate. Missing or invalid INFO cannot justify an exemption.
-When a fake adapter supplies INFO, configure it with the values the case
-requires.
+**Applicability.** Run required cases on a channel meeting all capability
+conditions together. If none qualifies, record `not_applicable` and validated
+INFO for every candidate; missing/invalid INFO cannot justify exemption.
+Configure fake INFO to meet the case's requirements.
 
-A case is also not applicable if a fixed characteristic of the board or
-firmware rules it out, even though INFO does not show it. Examples are a board
-with no shared hardware, or firmware that always knows its write progress.
-Record the characteristic and the evidence for it. A condition that only failed
-to arise during a run does not qualify; record `skip`.
+Fixed board/firmware characteristics absent from INFO can justify exemption,
+such as no shared hardware or always-known write progress; record evidence.
+Failure to produce a condition or stimulus is `skip`, not exemption.
+Insufficient observations are `inconclusive`. Both block the profile claim.
 
-Keep test equipment limits separate. If the harness cannot apply a required
-stimulus, record `skip`. If the case runs but the observations cannot establish
-the result, record `inconclusive`. Both block the profile claim.
-
-**Recording bytes.** Record a well-formed report as all 64 bytes, starting with
-the report ID. Record a malformed report exactly as delivered, with its actual
-length; do not pad or shorten it. If the backend supplies the report ID
-separately, record the ID and the data separately. For a control transfer,
-also record the setup packet.
+**Recording bytes.** Record all 64 bytes of valid reports, including ID.
+Record malformed reports exactly as delivered, without padding/truncation.
+If the backend separates ID/data, record both separately. Include control
+setup packets.
 
 **Assignments by family.** Check each case against these:
 
@@ -91,13 +90,24 @@ also record the setup packet.
 | --- | --- | --- |
 | `TR`, `LC` | Set for each case | `wire`, plus `host` or `device` to match the side |
 | `DI` | Host, except `DI-001` and `DI-010`, which test the device | `wire`, plus `host` or `device` to match the side |
-| `I2`, `SP` | Device, except cases where the host checks INFO or a response | `wire`, plus `device` or `host` to match the side |
+| `I2`, `SP` | Device, except cases where the host checks INFO or a response; `both` for end-to-end cases | `wire`, plus `device` or `host` to match the side; `integrated` for applicable bus-operation, configuration, state, counter, timing and failure cases |
 | `US`, `RC` | Set for each case | `host` or `device` to match the side, plus `integrated` for USB reset, removal and reboot |
 
-A test suite is ready for approval when every case has all of these fields, every
-requirement is covered or has a reviewed reason why it cannot be tested, and
-someone other than the author has checked the expected bytes. It reports the
-number of cases that are complete for each profile.
+**Integrated selection.** Require all applicable I²C/SPI transfer, configuration,
+electrical, state, counter, timing and failure variations, including sentinels.
+Reset-only or fake-peer runs cannot establish this profile. Observe the actual
+combination with USB/bus traces and instrument otherwise unobservable events.
+
+Assign profiles per variation. Host-only fabricated INFO/response injection
+may be `not_applicable` to integrated testing, with a reason; retain applicable
+end-to-end variations as required. Fixed characteristics/absent capabilities
+follow the applicability rules; missing equipment, fault injection or adequate
+observations mean `skip`/`inconclusive`, not exemption. Suite approval reviews
+every assignment and reason.
+
+A suite is ready for approval when all case fields are complete, every requirement
+is covered or has a reviewed untestability reason, and someone other than the
+author checked expected bytes. Report complete-case counts per profile.
 
 ## Recording a run
 
@@ -116,9 +126,8 @@ A run record contains:
   number of required cases; and
 - the cases that did not apply, listed separately with their reasons.
 
-A failed, skipped or inconclusive required case blocks the profile claim. Keep
-the record of every attempt. A rerun refers to the earlier attempt and says why
-it was repeated.
+Failed, skipped or inconclusive required cases block the claim. Keep every
+attempt; reruns identify the earlier attempt and reason.
 
 ## Requirement coverage
 
@@ -132,22 +141,31 @@ appear in more than one row.
 | [Frames](openhidbus-protocol.md#frames) | TR-001 to TR-011, TR-022, TR-023, TR-049, TR-051, TR-053 to TR-059, LC-017 |
 | [Messages](openhidbus-protocol.md#messages) | LC-014, LC-015, LC-038, LC-043, LC-045 |
 | [Requests and responses](openhidbus-protocol.md#requests-and-responses) | LC-001 to LC-003, LC-016, LC-061, LC-062, LC-087, LC-089 |
-| [Checking a request](openhidbus-protocol.md#checking-a-request) | LC-004 to LC-007, LC-025, LC-038, LC-039, LC-091 to LC-094, LC-096, RC-038, RC-044, RC-054 |
-| [Status values](openhidbus-protocol.md#status-values) and [valid responses](openhidbus-protocol.md#valid-responses) | LC-009, LC-019 to LC-023, LC-055 to LC-058, LC-064, LC-065, LC-090, RC-045 |
+| [Checking a request](openhidbus-protocol.md#checking-a-request) | LC-004 to LC-007, LC-025, LC-038, LC-039, LC-091 to LC-094, LC-096, RC-038, RC-044, RC-054, SP-035 to SP-038, SP-049, SP-053, SP-059 |
+| [Status values](openhidbus-protocol.md#status-values) and [valid responses](openhidbus-protocol.md#valid-responses) | LC-009, LC-019 to LC-023, LC-055 to LC-058, LC-064, LC-065, LC-090, RC-045, SP-035 to SP-043, SP-049, SP-050 |
 | [Sequence numbers](openhidbus-protocol.md#sequence-numbers) | LC-005, LC-007, LC-008, LC-029, LC-048, LC-053, LC-054, LC-076, LC-087, LC-088, US-053 |
-| [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011 to LC-013, LC-049, LC-060, LC-063, LC-066, LC-077 |
-| [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024 to TR-026, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, TR-059, LC-010, LC-067, LC-068, LC-098, RC-006, RC-011, RC-023 |
-| [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042 to US-044, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060 |
-| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, RC-035, RC-036, RC-038, RC-039, RC-044 |
-| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100 |
-| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056, US-058 |
-| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064 |
+| [Time limits](openhidbus-protocol.md#time-limits) | TR-036, LC-011 to LC-013, LC-049, LC-060, LC-063, LC-066, LC-077, SP-051 to SP-054, SP-057 |
+| [Transport failures](openhidbus-protocol.md#transport-failures) | TR-006 to TR-011, TR-014, TR-017, TR-024 to TR-026, TR-032, TR-035 to TR-037, TR-043, TR-047, TR-048, TR-052, TR-059, LC-010, LC-067, LC-068, LC-098, RC-006, RC-011, RC-023, SP-042 |
+| [USB sessions](openhidbus-protocol.md#usb-sessions) | US-006, US-007, US-009 to US-011, US-026 to US-028, US-034, US-037, US-042 to US-044, US-046 to US-053, US-057, LC-037, RC-002, RC-056 to RC-060, SP-045 |
+| [Channel states](openhidbus-protocol.md#channel-states) | LC-024, LC-031, LC-040 to LC-042, LC-050 to LC-052, LC-083 to LC-086, LC-100, RC-035, RC-036, RC-038, RC-039, RC-044, SP-040, SP-041, SP-043, SP-044 |
+| [Shared hardware](openhidbus-protocol.md#shared-hardware) | LC-018, LC-025, LC-030, LC-032 to LC-035, LC-044, LC-059, LC-083 to LC-086, LC-100, SP-044, SP-055 |
+| [Suspend and resume](openhidbus-protocol.md#suspend-and-resume) | US-001 to US-005, US-012 to US-018, US-054 to US-056, US-058, SP-054 |
+| [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-055, RC-063, RC-064, SP-044 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-007, DI-009, DI-012, DI-014 to DI-016, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049 to RC-053, RC-056 to RC-062 |
-| [Channel INFO](openhidbus-protocol.md#channel-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002 |
-| [Diagnostic counters](openhidbus-protocol.md#diagnostic-counters) | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, LC-098, TR-011, TR-059, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065 |
+| [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056 |
+| [I²C counters](openhidbus-protocol.md#i²c-counter-rules) and [SPI counters](openhidbus-protocol.md#spi-counter-rules) | TR-023, TR-049, TR-054 to TR-058, LC-026, LC-027, LC-033, LC-059, LC-073, LC-080 to LC-082, LC-095, LC-097, LC-098, TR-011, TR-059, TR-053, LC-004, RC-054, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, RC-001, RC-005, RC-007, RC-009, RC-065, SP-058 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
+| [I²C transfer forms](openhidbus-protocol.md#i²c-transfer) and [request validation](openhidbus-protocol.md#checking-a-request) | I2-035, I2-043 to I2-049, I2-069 |
+| [Count-prefixed read](openhidbus-protocol.md#count-prefixed-read) | I2-042 to I2-044, I2-046, I2-049 to I2-060, I2-064, I2-066 to I2-070 |
+| [Read-direction address probe](openhidbus-protocol.md#read-direction-address-probe) | I2-045 to I2-049, I2-058, I2-060 to I2-063, I2-065 to I2-069 |
+| [I²C timing](openhidbus-protocol.md#i²c-info) and [time limits](openhidbus-protocol.md#time-limits) | I2-057 to I2-060, I2-062 |
+| [I²C counters](openhidbus-protocol.md#i²c-counter-rules) and [channel states](openhidbus-protocol.md#channel-states) | I2-053, I2-064 to I2-066, I2-069 |
+| [Transport failures](openhidbus-protocol.md#transport-failures), [USB sessions](openhidbus-protocol.md#usb-sessions) and [channel reset](openhidbus-protocol.md#channel-reset) | I2-056, I2-060, I2-067, I2-068 |
 | [SPI](openhidbus-protocol.md#spi) | All `SP` scenarios |
+| [SPI configuration](openhidbus-protocol.md#spi-configuration) | SP-035 to SP-047, SP-054, SP-057 to SP-059 |
+| [Three-wire mode](openhidbus-protocol.md#three-wire-mode) | SP-048 to SP-050, SP-055 |
+| [SPI delays](openhidbus-protocol.md#spi-delays) | SP-038, SP-039, SP-051 to SP-054, SP-057 |
 | [Security](openhidbus-protocol.md#security) | Malformed input: TR-006 to TR-011, TR-016, DI-002, DI-003, DI-014, DI-016; counter privacy: LC-080, LC-081 |
 
 ## Report and message examples
@@ -158,12 +176,14 @@ These examples illustrate encodings. They are not executable vectors.
 
 This 64-byte [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01)
 advertises two I²C channels and one SPI channel. The example uses signature
-`OHB1`, MCU name `DEMO`, board name `BOARD`, protocol version 1 and firmware
-version 1.2.3. Zeros pad both names and fill the reserved bytes.
+`OHB1`, protocol version 1, board name `BOARD`, MCU name `DEMO`, firmware
+version 1.2.3 and adapter session 1. Zeros pad both names and fill the reserved
+bytes. The session occupies report bytes 6–7 as `01 00`; the board and MCU names
+start at offsets 8 and 16.
 
 ```text
-01 4f 48 42 31 44 45 4d 4f 00 00 00 00 42 4f 41
-52 44 00 00 00 01 01 02 03 02 01 00 00 00 00 00
+01 4f 48 42 31 01 01 00 42 4f 41 52 44 00 00 00
+44 45 4d 4f 00 00 00 00 01 02 03 02 01 00 00 00
 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 ```
@@ -188,6 +208,28 @@ and limits.
 - **I²C partial read:** request `04 00 20 00 00 00 02 00 50 00` asks for two
   bytes. If the first byte `aa` is ACKed and a timeout then ends the read with
   safe cleanup, the response can be `04 00 20 13 00 00 01 00 50 00 aa`.
+- **I²C count-prefixed read:** request
+  `01 00 20 00 02 00 ff ff 50 00 10 20` writes two bytes, then reads Count
+  and data. An OK response with Count=3 and data `aa bb cc` is
+  `01 00 20 00 02 00 04 00 50 00 03 aa bb cc`. The two-byte write shows
+  that the protocol is not restricted to a one-byte SMBus command.
+- **Standalone count-prefixed read:** request
+  `02 00 20 00 00 00 ff ff 50 00` has no write phase. Count=1 and data `aa`
+  produce `02 00 20 00 00 00 02 00 50 00 01 aa`.
+- **Read-direction probe:** request `03 00 20 00 ff ff 00 00 50 00` has no
+  payload. ACK and completed STOP produce
+  `03 00 20 00 00 00 00 00 50 00`; address NACK produces
+  `03 00 20 10 00 00 00 00 50 00`. Neither response contains data.
+- **Invalid Count:** request `05 00 20 00 01 00 ff ff 50 00 10` receives
+  Count=0. After NACK of Count and safe cleanup, the response is
+  `05 00 20 16 01 00 01 00 50 00 00`. If safe cleanup fails, status is
+  `15` instead of `16`.
+- **Count-prefixed read framing:** the two-byte-write request above has 12
+  message bytes. Its one-frame report is `21 03 00 0c`, followed by those
+  bytes and 48 zero padding bytes. Count=255 produces a successful response
+  of 266 message bytes, including 256 received bytes. Its five frames carry
+  60, 60, 60, 60 and 26 message bytes. This needs `max_read>=256` and
+  `max_message_size>=266`.
 - **SPI partial read:** for mode 0, active-low select 0 and half duplex,
   request `02 00 40 00 01 00 02 00 00 10 ff 9f` writes `9f` and then
   requests two bytes using `ff` as fill. If safe timeout cleanup follows
@@ -220,20 +262,50 @@ startup clock but leaves state 3; resource contention prevents execution.
 | SPI `0x41`: reset | `03 00 42 00 00 00 00 00 00 00` | `03 00 42 00 00 00 00 00 00 00` |
 | SPI `0x41`: reset, resource busy | `04 00 42 00 00 00 00 00 00 00` | `04 00 42 09 00 00 00 00 00 00` |
 
-Complete INFO vectors below contain report ID, all 63 data bytes and zero
-counters/reserved fields. The I²C vectors show two channels in state 3 at
-100000 Hz, with `session_id = 1`, or a mismatched `session_id = 2`. The SPI
-vector shows the same session in state 3 at a 1 MHz clock, with one active-low
-select:
+Complete INFO examples below contain the report ID, all 63 data bytes and zero
+counters/reserved fields. They use the current layouts and are not executable
+vectors. Each has `max_message_size = 1022` and `operation_ms = 1000`.
+The I²C examples show state 3, features `0x1f`, topology 1, a 100000 Hz clock,
+256-byte write/read limits and `stretch_ms = 10`. Their session copies match
+the Identity example except for the deliberately mismatched session-2 example.
+The SPI example has state 3, features `0xf1`, no configuration capabilities,
+1 MHz current/minimum and 20 MHz maximum clocks, 128-byte write/read/exchange
+limits, one active-low select, zero settings and post-transfer delay, and
+unsupported word delay (`ff` at offset 31):
 
 - I²C 0, `session_id = 1`:
-  `20 07 03 01 00 01 00 01 fe 03 a0 86 01 00 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
+  `20 03 1f 01 01 00 fe 03 a0 86 01 00 00 01 00 01 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
 - I²C 1, `session_id = 1`:
-  `22 07 03 01 00 01 00 01 fe 03 a0 86 01 00 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
+  `22 03 1f 01 01 00 fe 03 a0 86 01 00 00 01 00 01 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
 - I²C 0, mismatched `session_id = 2`:
-  `20 07 03 01 00 01 00 01 fe 03 a0 86 01 00 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
+  `20 03 1f 01 02 00 fe 03 a0 86 01 00 00 01 00 01 0a 00 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
 - SPI 0, `session_id = 1`:
-  `40 f1 03 01 00 80 00 80 00 80 00 fe 03 40 42 0f 00 40 42 0f 00 00 2d 31 01 e8 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00`
+  `40 03 f1 00 01 00 fe 03 40 42 0f 00 40 42 0f 00 00 2d 31 01 80 00 80 00 80 00 e8 03 01 00 00 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00`
+
+### SPI configuration message examples
+
+These are independent cases, not a sequence applied to the SPI INFO example
+above. Assume a safe SPI channel advertising all five configuration features,
+one select, valid timing limits and no remembered sequence. Counts and targets
+are zero; bytes exclude HID framing.
+
+| Case | Request | Response |
+| --- | --- | --- |
+| Select 0 active-high; settings and delays zero | `01 00 43 00 00 00 00 00 00 00 01 00 00 00 00` | `01 00 43 00 00 00 00 00 00 00 01 00 00 00 00` |
+| Disable automatic select; polarity and delays zero | `02 00 43 00 00 00 00 00 00 00 00 01 00 00 00` | `02 00 43 00 00 00 00 00 00 00 00 01 00 00 00` |
+| Enable three-wire; polarity and delays zero, automatic select enabled | `03 00 43 00 00 00 00 00 00 00 00 02 00 00 00` | `03 00 43 00 00 00 00 00 00 00 00 02 00 00 00` |
+| Active-high, automatic select disabled, three-wire enabled, post-transfer 1000 microseconds and word 10 microseconds; budget permits | `04 00 43 00 00 00 00 00 00 00 01 03 e8 03 0a` | `04 00 43 00 00 00 00 00 00 00 01 03 e8 03 0a` |
+| Invalid word-delay sentinel | `05 00 43 00 00 00 00 00 00 00 00 00 00 00 ff` | `05 00 43 05 00 00 00 00 00 00` |
+| Reserved settings bit | `06 00 43 00 00 00 00 00 00 00 00 04 00 00 00` | `06 00 43 01 00 00 00 00 00 00` |
+| Earlier draft's 11-byte polarity request | `07 00 43 00 00 00 00 00 00 00 01` | `07 00 43 01 00 00 00 00 00 00` |
+| Earlier draft's individual select-disable command | `08 00 44 00 00 00 00 00 00 00 01` | `08 00 44 03 00 00 00 00 00 00` |
+
+The first four responses are `OK` and require subsequent INFO verification.
+The first six requests use `SET_CONFIG`, including every configuration field.
+The remaining responses are errors and change no setting. In separate cases,
+unsupported fields accept only their fixed values: the INFO polarity mask,
+clear unsupported settings bits and zero unsupported delays. Word delay is
+zero in a successful response when unsupported; INFO still contains `ff`.
 
 ## Scenarios
 
@@ -378,7 +450,7 @@ assuming the bytes are retained data.
 | LC-040 | Clock command fails and the previous rate is restored and verified | Return `BUS_TIMEOUT` or `BUS_ERROR`; leave INFO state (0 or 3) and the committed clock unchanged |
 | LC-041 | Clock command fails and the previous rate cannot be verified; no shared hardware has become unsafe | Return `BUS_TIMEOUT` or `BUS_ERROR` with state unchanged or 1; use `INTERNAL` and state 1 if safety cannot be established |
 | LC-042 | Transfer returns `BUS_TIMEOUT`, `BUS_ERROR` or an I²C bus status after safe cleanup with clock and routing verified | INFO state is 0; the channel accepts the next request |
-| LC-043 | I²C transfer or SPI exchange returns `OK` with a short count, even though the message length matches its returned `read_count` | Reject the response as a transport failure, not a successful partial operation |
+| LC-043 | Ordinary numeric-count I²C transfer or SPI exchange returns `OK` with a short count, even though the message length matches its returned `read_count` | Reject the response as a transport failure, not a successful partial operation. Count-prefixed reads and read-direction probes use their own response-count rules |
 | LC-044 | Ready channel's shared-controller setup times out; cleanup is safe and shared hardware remains safe, but the committed clock or routing cannot be verified | Return `BUS_TIMEOUT` with zero counts and state 0 or 1. If state 1, the next otherwise valid transfer gets `CONTROLLER_INHIBITED`; if state 0, later bus work still uses the committed clock and correct routing |
 | LC-045 | A clock response has the correct length for `OK`, `BUS_TIMEOUT`, or `BUS_ERROR`, but one count is nonzero | Reject it as a transport failure |
 | LC-048 | An adapter answers three otherwise valid requests with sequences 10, 11, 10 in one session | The third request is not a duplicate of the first: only 11 is remembered |
@@ -404,7 +476,7 @@ assuming the bytes are retained data.
 | LC-068 | A backend write call proves that END was not submitted and no frame remains queued | The request did not execute; a fresh request may replace the partial message |
 | LC-069 | INFO read overlaps a state and counter commit for a completed command | Return either complete before-snapshot or complete after-snapshot; never mix state, clock and counters |
 | LC-071 | A counter update and a state transition occur while an INFO read is copying counters | The reader receives a consistent snapshot from some point during the read, including any valid intermediate snapshot if the events were published separately |
-| LC-073 | INFO read overlaps a wrapping counter commit from `0xffffffff` to zero, except for the saturating reset counter | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation |
+| LC-073 | INFO read overlaps a wrapping counter commit. Test controls/faults/discards from `0xffff` to zero and transactions/TX/RX bytes from `0xffffffff` to zero | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation. No counter saturates |
 | LC-076 | In a defensive host test, inject a matching `DUPLICATE` response for the first outstanding request after handover | This request did not run. Preserve any earlier unknown outcome; do not replay it automatically. Use a different nonzero `seq` for the next request. This test does not authorize guessing the previous sequence |
 | LC-077 | A backend read call times out while the reader still has outstanding requests and Input could arrive later | Keep the requests outstanding and continue bounded reads; the call timeout alone does not release channel state |
 | LC-080 | Compare controlled I²C transfers with the same defined counter events but different payloads or supported device addresses, with no unrelated events | Counter deltas match the defined events and are the same across the pair. A counter coincidentally equal to a payload or address is not a failure; these cases alone do not prove privacy for all inputs |
@@ -418,7 +490,7 @@ assuming the bytes are retained data.
 | LC-088 | A new owner can exclude all stale traffic but cannot determine the preceding `seq` on a previously used channel | Send no trial request. Establish a new session and exclude old traffic before use, or leave the channel unused |
 | LC-089 | INFO reports state 0 or 3 while the host still awaits a reset response on that channel | Send no next request based on INFO alone. Follow the normal response deadline and check INFO again after `OK` |
 | LC-090 | Shared-controller routing verification fails before the cutoff. Cleanup reaches the cutoff but finishes within `operation_ms`; routing remains unconfirmed | With safe cleanup, return `BUS_ERROR` and zero counts, not `BUS_TIMEOUT`, with state 0 or 1 as in LC-044. If the safe state cannot be established, return `INTERNAL` and inhibit the channel. Compare LC-044 where the timeout occurs first |
-| LC-091 | An I²C transfer is not `10 + write_count` bytes long, or an SPI exchange is not `11 + write_count` bytes long. Test shorter and longer messages | Return `MALFORMED` with zero counts and no bus activity |
+| LC-091 | An ordinary or count-prefixed I²C transfer is not `10 + numeric_write_count` bytes long, a read-direction probe is not 10 bytes, or an SPI exchange is not `11 + write_count` bytes. Test shorter and longer messages within the common preconditions | Return `MALFORMED` with zero counts and no bus activity; decode I²C sentinels before calculating lengths |
 | LC-092 | A clock request is not 14 bytes long, or a reset request is longer than 10 bytes | Return `MALFORMED` with zero counts and no bus activity |
 | LC-093 | An I²C transfer has any of target bits 10 to 14 set, or an SPI exchange has any of bits 13 to 15 set | Return `MALFORMED` with zero counts and no bus activity |
 | LC-094 | A 10-byte reset request has a nonzero `write_count` or `read_count` | Return `MALFORMED` with zero counts and no bus activity |
@@ -515,7 +587,9 @@ The host side of this situation is LC-050.
 3. Check that every dependent channel publishes state 1.
 4. Check that the response is not `OK`: it is `BUS_TIMEOUT` if the reset can be
    stopped in the required safe state, otherwise `INTERNAL`.
-5. Check that the reset is not counted as successful.
+5. Check one `counter_controls` increment at execution entry and one
+   `counter_faults` increment at response preparation, with no extra control
+   increment at completion.
 
 **LC-100 steps.**
 
@@ -525,7 +599,9 @@ The host side of this situation is LC-050.
 3. Check that every dependent channel publishes state 1.
 4. Check that the response is `BUS_ERROR`, not `BUS_TIMEOUT`, if the adapter
    establishes the required safe state, otherwise `INTERNAL`.
-5. Check that the reset is not counted as successful.
+5. Check one `counter_controls` increment at execution entry and one
+   `counter_faults` increment at response preparation, with no extra control
+   increment at completion.
 
 This case is not applicable to firmware that always keeps trying until the
 cutoff; record the evidence.
@@ -535,7 +611,7 @@ cutoff; record the evidence.
 | ID | Case | Expected behavior |
 | --- | --- | --- |
 | DI-001 | `SET_REPORT` to channel INFO | Stall the write without changing the channel or starting bus work |
-| DI-002 | INFO `max_message_size` of 13, 14, 1022 or 1023 | Reject 13 and 1023; accept 14 and 1022 only if all other limits are valid |
+| DI-002 | I²C and SPI INFO `max_message_size` of 13, 14, 15, 1022 or 1023; test each family separately | Both reject 13 and 1023. I²C accepts 14, 15 and 1022 only if other limits are valid. SPI rejects 14; it accepts 15 and 1022 only if other limits are valid, so `SET_CONFIG` always fits |
 | DI-003 | INFO fails any check in its bus's validation list | Exclude that channel; other channels remain usable |
 | DI-004 | Device Identity signature or version is unsupported | Reject discovery and do not read or use channel INFO |
 | DI-005 | Descriptor channel count differs from Identity channel count | Reject the candidate interface before bus access |
@@ -586,13 +662,64 @@ cutoff; record the evidence.
 | I2-032 | A valid I²C clock request asks for exactly 1,000,000 Hz, and the adapter supports completing transfers at that rate | Accept the request when all other clock checks pass, and return 1,000,000 Hz in the OK response |
 | I2-033 | A seven-bit target has target bit 15 clear and is outside `0x08` to `0x77` | Return `INVALID` with zero counts and no bus activity |
 | I2-034 | A request uses target bit 15 for a valid ten-bit address, but feature bit 0 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
-| I2-035 | A request has nonzero write and read counts, but feature bit 1 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
+| I2-035 | An otherwise valid write-read request has numeric `write_count` in `1..0xfffe` and positive numeric `read_count`, but feature bit 1 is clear. Separately use `read_count=0xffff` with feature bit 3 set and bit 1 clear | Return `UNSUPPORTED` with zero counts and no bus activity. A write sentinel with positive read count is instead invalid (I2-046) |
 | I2-036 | A request has zero write and read counts, but feature bit 2 is clear | Return `UNSUPPORTED` with zero counts and no bus activity |
-| I2-037 | `write_count` exceeds `max_write`, or `read_count` exceeds `max_read`, while the complete message fits `max_message_size` | Return `LIMIT` with zero counts and no bus activity |
+| I2-037 | A numeric `write_count` exceeds `max_write`, or a numeric `read_count` exceeds `max_read`, while the complete message fits `max_message_size` | Return `LIMIT` with zero counts and no bus activity. Neither request sentinel is a numeric over-limit count |
 | I2-038 | I²C clock request asks for 0 Hz, or for a rate greater than 1,000,000 Hz, including a rate the adapter cannot produce | Return `INVALID`; preserve the previous `clock_hz` |
 | I2-039 | I²C INFO advertises limits or a committed clock that fail the timing inequality | Reject INFO during host discovery; exclude that channel |
 | I2-040 | A target NACKs a data byte during an active write. The adapter detects the data NACK but cannot determine how many data bytes were ACKed. Cleanup succeeds | Return `DATA_NACK` with `write_count = 0xffff` and `read_count = 0`; add no bytes to `counter_tx_bytes` |
 | I2-041 | An I²C clock request asks for 100 kHz and receives an `OK` response reporting 200 kHz | Treat the response as a transport failure |
+| I2-042 | Otherwise valid INFO sets feature bit 3 with `max_read=1`; separately supply valid INFO with bits 1, 2, 3 and 4 independently present or absent | Host excludes the invalid channel before bus activity. Valid combinations are accepted without requiring bit 1 or bit 2 merely because bit 3 or bit 4 is set |
+| I2-043 | Valid count-prefixed reads use zero, one and multiple numeric write bytes, within INFO limits and with all required features; target acknowledges and returns a valid Count | Each request completes as one transaction. Positive writes precede one repeated START; zero writes start with address-read. No intermediate STOP, replacement read, splitting or extra clocks |
+| I2-044 | Valid standalone and positive-write count-prefixed forms independently lack feature bit 3 or, for the positive-write form, bit 1. Separately use a valid ten-bit form without bit 0 | Return `UNSUPPORTED` with zero counts and no bus activity. Feature bit 1 is not required for the standalone form; all required features permit execution when other checks pass |
+| I2-045 | A valid seven-bit read-direction probe independently has feature bit 4 present or absent, while bits 2 and 3 vary | Bit 4 alone enables this probe. Without it return `UNSUPPORTED`, zero counts and no bus activity; neither bit 2 nor bit 3 substitutes for it |
+| I2-046 | A 10-byte transfer uses `write_count=0xffff` with numeric `read_count` in `1..0xfffe`, or with `read_count=0xffff`. Test feature bits present and absent separately | Return `INVALID` with zero counts and no bus activity, before any missing-feature check. Neither form requests a numeric write of 65,535 bytes |
+| I2-047 | A read-direction probe carries payload bytes; separately give an invalid write-sentinel combination payload bytes or set reserved target bits | Return `MALFORMED` with zero counts and no bus activity, before `INVALID` or `UNSUPPORTED`. All write-sentinel forms have a 10-byte request length |
+| I2-048 | A correctly sized read-direction probe uses a seven-bit target outside `0x08..0x77`, or a ten-bit target with reserved bits clear; test feature bit 4 present and absent | Return `INVALID` with zero counts and no bus activity, even when the probe feature is absent |
+| I2-049 | Sentinel requests combine duplicate sequence, malformed length/reserved fields, invalid count combinations, missing features and over-limit numeric write counts. Isolate each first-matching validation step in a separate variation | Apply the general validation order: `DUPLICATE`, then `MALFORMED`, then `INVALID`, then `UNSUPPORTED`, then numeric `LIMIT`. Every rejection has zero counts and no bus activity |
+| I2-050 | Count-prefixed reads return Count 1, 32, 33 and 255 with sufficient capacity and timing, no contention or faults, and acknowledged addresses/writes | Return `OK`, full numeric write count and `read_count=N+1`; message length is `10+N+1`. ACK Count and preceding data, NACK the final data byte, then STOP. No 32-byte restriction, truncation or extra data clocks |
+| I2-051 | Target returns Count 0; the preceding numeric write, if any, completed and cleanup is safe | NACK Count, generate STOP if still controlling the bus, clock no data bytes, and return `COUNT_ERROR` with full numeric write count, `read_count=1` and the zero Count byte |
+| I2-052 | With feature bit 3 and `max_read` in `2..255`, target returns `N=max_read-1`, then in a separate request `N=max_read` | Exact capacity succeeds with `read_count=max_read`. One above capacity NACKs Count, clocks no data, and returns `COUNT_ERROR` with `read_count=1` after safe cleanup; no truncation |
+| I2-053 | Invalid Count is reliably received, but subsequent cleanup cannot guarantee that the operation stopped and cannot resume or that adapter drives are released | Return `INTERNAL`, not `COUNT_ERROR`, with full numeric write count, `read_count=1` and Count. Publish inhibition for every dependent channel before response preparation |
+| I2-054 | A valid Count is reliably received; an execution fault occurs before any data byte or after a reliable prefix, with safe cleanup | Return the applicable first execution error, full numeric write count and Count plus only the contiguous reliable data prefix. `read_count` is at most `N+1` and `max_read`; no invented or skipped bytes |
+| I2-055 | An execution fault occurs before Count is reliably received; separately inject an active-write data NACK with unknown confirmed write progress | Return no Count or read data. Apply ordinary I²C error counts and status; unknown active-write progress can use response `write_count=0xffff`, but never when any Count/read byte is returned |
+| I2-056 | Host receives otherwise correlated count-prefixed responses with a read sentinel, `OK` without Count or with data length inconsistent with Count, an overlong error prefix, invalid Count with `OK`, or a returned Count paired with unknown/incomplete write progress | Reject each invalid response as a transport failure; preserve unknown completion and do not retry or accept fabricated data. An execution error before Count with zero read count is not invalid merely because Count is absent |
+| I2-057 | A valid Count=255 response contains 256 received bytes; `max_read>=256`, `max_message_size>=266`, and timing permits it | Reassemble the 266-byte message over five channel frames with payload lengths 60, 60, 60, 60 and 26. Return Count plus all 255 data bytes; add no sixth frame or sentinel-sized buffer |
+| I2-058 | Validate INFO and clocks for the largest supported count-prefixed forms and read-direction probes; instrument arithmetic and buffer bounds | Use `min(256,max_read)` including Count and numeric write counts in the timing inequality. A read-direction probe has zero data counts, one address byte and two conditions. No timing calculation or allocation treats either sentinel as 65,535 bytes |
+| I2-059 | After START, cutoff occurs before/during Count, during data, or during STOP of a count-prefixed read; test each phase with safe and unsafe cleanup | Prepare the applicable response within `operation_ms`. Executing cutoff gives `BUS_TIMEOUT` after safe cleanup or `INTERNAL` otherwise; preserve an earlier Count error or other first failure subject to the unsafe override, and return only reliable bytes |
+| I2-060 | USB suspends before or during execution of a count-prefixed read or read-direction probe; separately suspend with a prepared response | Preserve an unstarted request and remaining deadline. Executing work does not pause or gain time; abort follows first-failure and safe-state rules. Preserve prepared responses until resume unless the session ends |
+| I2-061 | Explicitly requested read-direction probe receives address ACK or NACK; target and adapter permit safe STOP | Send START, seven-bit address with R/W=1 and STOP, with no data-byte clocks. Return `OK` for ACK or `ADDRESS_NACK` for NACK, zero counts and no data |
+| I2-062 | Read-direction probe waits for a busy bus until cutoff; separately loses arbitration after START with safe cleanup | Before START return `BUS_BUSY`, zero counts and no transaction increment. After arbitration loss return `ARBITRATION_LOST`, zero counts and no data; generate no STOP, extra clocks or bus clear |
+| I2-063 | Host receives a read-direction probe API call, an empty ordinary read, or a failed/unsupported operation; test each caller intent separately | Submit a read-direction probe only for explicit intent and advertised support. Do not reinterpret an empty read, scan addresses, issue speculative probes or perform a fallback read |
+| I2-064 | Count-prefixed read prepares `OK`, safe `COUNT_ERROR` or another execution-error response; overlap INFO reads with preparation and separately prevent USB delivery | Add reliable returned bytes, including Count, to RX only at response preparation. Safe `COUNT_ERROR` increments faults once; state is 0, or MAY be 1 if committed clock or routing cannot be confirmed. Unsafe shared hardware overrides state. Delivery failure does not undo prepared counters |
+| I2-065 | Read-direction probe reaches START, succeeds or fails after START; separately fail acquisition before START | Increment transactions once when START is sent, including failed probes after START. Change neither byte counter; failed acquisition increments no transaction. Prepared execution faults follow the ordinary fault-counter rules |
+| I2-066 | Count-prefixed reads and read-direction probes share a controller with another channel; test serialization, resource cutoff and an unsafe hardware event | Preserve each transaction boundary without activity on another bus. Resource cutoff gives `RESOURCE_BUSY` before execution; unsafe shared hardware inhibits all dependent channels, including a waiting request |
+| I2-067 | A count-prefixed read or read-direction probe may execute, but the response is lost, invalid or mismatched; then establish a new USB session | Report unknown completion, never replay automatically, and do not use matching INFO alone to recover. Reuse only after the documented new-session and stale-traffic conditions; channel reset or reopening alone is insufficient |
+| I2-068 | A synchronized channel with no transport failure needs reset after a count-prefixed read or read-direction probe; reset succeeds and INFO is verified | Reset restores controller safety and preserves the session ID and committed clock. It does not clear counters; controls increment once at execution entry. Reset neither undoes peripheral effects nor resolves unknown completion, and is not authorized after transport failure |
+| I2-069 | A sentinel request is rejected before execution for malformed fields, invalid form, missing features or numeric limits | Return the applicable validation status with zero counts and no data or bus activity. Increment no transaction, byte or fault counter; do not substitute target-side `COUNT_ERROR` for a local rejection |
+| I2-070 | Address is NACKed, or a preceding numeric write gets a data NACK, before Count; test seven-bit and supported ten-bit addressing separately | Return `ADDRESS_NACK` or `DATA_NACK` under ordinary I²C error rules, with zero read count and no Count. Preserve confirmed write progress and safe cleanup; ten-bit reads use the defined repeated-START address sequence |
+
+**I2-042 to I2-070 common conditions.** Use validated Identity and INFO, a
+synchronized active session, one tracked request on a ready channel, and a
+nonzero sequence different from the last answered sequence unless the case
+tests those checks. Requests fit `max_message_size`, use command `0x20`, have
+the exact form-specific length and a valid target unless stated otherwise.
+Enable all required capabilities except the one under test, and keep numeric
+counts within limits except in limit/precedence cases. Use new sequences for
+independent stimuli. Expand every feature, count, phase and fault variation
+into a separate suffixed case with requirements and profile assignments.
+
+**Sentinel observation.** Link each expanded case to the transfer, Count,
+probe and supporting requirement rows above. Apply integrated selection to
+all applicable bus-operation and failure cases; host-only response injection
+uses a controlled fake. Use authorized known-safe peripherals or fixtures,
+never a scan of unknown targets. Record USB and bus traces for integrated
+runs, including address direction, ACK/NACK, clock count and STOP boundaries.
+Instrument reliable-progress knowledge, response preparation, counter
+publication and safe-state fencing where a trace alone cannot establish them.
+For I2-059 and I2-060, inject events at the stated phase; failure to produce
+the event is `skip`, not `not_applicable`. These cases are planned coverage,
+not executed tests or hardware evidence.
 
 **I2-013 and I2-040 test method.** Use controller instrumentation or a
 controlled fake to establish what progress the adapter can determine. A bus
@@ -618,12 +745,12 @@ count.
 | SP-013 | SPI chip-select index is unknown | Return `INVALID` before select assertion |
 | SP-014 | SPI select assertion fails before the first 8 clocks | Return no reliable receive bytes and `read_count = 0` |
 | SP-015 | SPI exchange fails after the final byte is reliably sampled | Return the received prefix. If the required safe state is ultimately established, report the first failure as `BUS_TIMEOUT` or `BUS_ERROR`, as applicable; otherwise return `INTERNAL` |
-| SP-016 | SPI read-only exchange transmits fill | Do not increment `write_count`; retain only reliable received bytes |
+| SP-016 | Four-wire SPI read-only exchange transmits fill | Do not increment `write_count`; retain only reliable received bytes. Three-wire reads release the shared line instead (SP-048) |
 | SP-017 | SPI request has both counts zero | Return `INVALID` before select assertion |
 | SP-018 | An otherwise valid half-duplex SPI request fits `max_message_size`. Both counts are nonzero and within their individual limits, but their sum exceeds `max_exchange` | Return `LIMIT` with zero counts and no select assertion. For oversized messages, see LC-038 |
 | SP-019 | SPI mode 0, 1, 2 or 3 | Use the specified idle level and sample edge; present MOSI on the opposite edge, except for the first CPHA-0 bit before the first edge; one byte has eight complete cycles |
 | SP-020 | SPI select setup, hold and inter-byte gaps vary by board while the advertised timing requirements are met | The host does not require continuous clocks. Board-specific timing remains subject to the cutoff and response-preparation deadline |
-| SP-021 | SPI polarity bit does not match `cs_high` | Return `UNSUPPORTED` before select assertion |
+| SP-021 | SPI target polarity bit does not match the selected line's bit in committed `cs_polarity_mask` | Return `UNSUPPORTED` before select assertion, including when automatic select is disabled |
 | SP-022 | SPI exchange times out; the clock has stopped and all selects are inactive, but the exchange may still resume | Return `INTERNAL` and inhibit the channel, not `BUS_TIMEOUT` |
 | SP-023 | A full-duplex request asks to write and read four bytes. A `BUS_TIMEOUT` response returns three reliable read bytes but reports only two bytes written | Reject as a transport failure: clocking the three read bytes also clocked three requested write bytes |
 | SP-024 | SPI mode 0 | First MOSI bit is valid before the first rising edge; later bits are presented on falling edges and sampled on rising edges |
@@ -634,9 +761,62 @@ count.
 | SP-029 | A supported one-byte SPI exchange uses `min_hz = 1000`, `operation_ms = 100` and a cutoff 4 ms after END; no contention, delay or failure occurs | Reject the adapter's timing configuration as nonconformant: clocking one byte alone requires 8 ms before cleanup and response preparation |
 | SP-030 | Abort mid-cycle with CPOL 0, SCK high and select active | Stop clocking and release select before SCK falls to idle. No further edge occurs while selected |
 | SP-031 | Abort mid-cycle with CPOL 1, SCK low and select active | Stop clocking and release select before SCK rises to idle. No further edge occurs while selected |
-| SP-032 | A successful SPI read-only exchange clocks four `fill` bytes | `counter_tx_bytes` does not change; `counter_rx_bytes` increases by four |
+| SP-032 | A successful four-wire SPI read-only exchange clocks four `fill` bytes | `counter_tx_bytes` does not change; `counter_rx_bytes` increases by four |
 | SP-033 | A successful full-duplex SPI exchange writes four bytes and requests two receive bytes | `counter_tx_bytes` increases by four. `counter_rx_bytes` increases by two, excluding the two received samples the exchange throws away |
 | SP-034 | Run independent host cases with ceilings of 4 MHz and 6 MHz. In each case, pre-command INFO shows `min_hz` 1 MHz, `clock_hz` 4 MHz and `max_hz` 8 MHz. Inject an otherwise valid `OK` response reporting 2 MHz without a session change | Treat each response as a transport failure. The known 4 MHz rate fits both ceilings; the 4 MHz request must preserve it |
+| SP-035 | `SET_CONFIG` has a wrong request length, including the earlier 11-byte polarity form, reserved settings bits, a nonzero header count or a nonzero request target. Separately inject responses with wrong length, counts, correlation or payload | Device: `MALFORMED` before execution, zero counts and no pin changes, including when a feature is absent. Host: reject invalid responses as transport failures. Requests/OK are 15 bytes with five payload bytes; errors are 10 |
+| SP-036 | `SET_CONFIG` requests a polarity bit at or above `cs_count`, or word delay `0xff`; separately combine an invalid parameter with an absent feature | Return `INVALID` before execution or setting/pin changes, including when the feature is absent; malformed length, headers or reserved settings bits take precedence |
+| SP-037 | An otherwise valid `SET_CONFIG` changes board-fixed polarity without bit 0, sets an unsupported settings bit, or requests a positive unsupported delay; vary each feature independently and keep all other fields valid | Return `UNSUPPORTED`, not `UNKNOWN_COMMAND`, with zero counts, no payload and no setting/pin changes. A timing-budget violation does not override the missing feature |
+| SP-038 | `SET_CONFIG` runs with each configuration feature independently present or absent, including all five absent and board-fixed active-high polarity. Preserve the fixed mask, clear unsupported settings bits and use zero unsupported delays | The complete request can succeed when otherwise valid; no optional feature is required merely to recognize the command. Supported fields can change independently. Unsupported word delay is zero in the response but remains `0xff` in INFO |
+| SP-039 | `SET_CONFIG` changes polarity, both settings bits and both delays together, including replacing prior nonzero fields with zero. Separately make any one requested field malformed, invalid, unsupported or over budget | Success replaces all fields atomically. Any rejection leaves every field unchanged; zero is an explicit value, not “keep previous”. INFO readers see the complete old or new configuration, never a mixture; simultaneous physical pin changes are not promised |
+| SP-040 | Valid supported configuration runs in state 3 before a clock command; separately send otherwise valid configuration on a synchronized inhibited channel | Success in state 3 preserves state 3 and the committed clock; a subsequent valid exchange gets `CLOCK_NOT_SET`. Inhibition produces `CONTROLLER_INHIBITED` without execution unless an earlier validation check rejects it |
+| SP-041 | A valid configuration returns `OK`; overlap INFO reads with commitment and read again after success | INFO is a coherent before/after snapshot and publishes accepted settings before the response. The host verifies session, state, unchanged clock and committed settings before exchanging; unsupported word-delay encoding follows SP-038 |
+| SP-042 | Configuration response is lost, malformed or mismatched, including after settings may have changed | Completion remains unknown. Do not retry automatically or reuse the channel based on INFO; require a new session and exclusion of old traffic after transport failure |
+| SP-043 | Configuration begins execution, then fails during controller setup or application of settings | Previous committed settings remain in INFO. With safe cleanup return the first applicable `BUS_TIMEOUT` or `BUS_ERROR`; otherwise `INTERNAL`. Restore previous settings before later bus work; inhibit where required, and verify INFO before resuming |
+| SP-044 | SPI channel reset follows committed nondefault settings, including a shared-hardware unsafe event during reset; separately inject post-reset INFO with a changed retained setting | Successful reset preserves/restores clock and all committed settings, not session defaults; after an unsafe event it restores them again before success. Host verifies expected session/state, clock, polarity, select/three-wire settings and both delays; mismatches leave the channel unused. State 3 still requires a clock command before exchanges. Other affected channels still need their own reset |
+| SP-045 | A new USB session follows nondefault SPI settings | Identity and INFO publish the same new adapter session ID under the session reuse rules; counters clear. Restore board-default polarity, automatic select enabled, three-wire disabled and zero delays, with `0xff` for unsupported word delay |
+| SP-046 | Explicitly change supported polarity while no exchange is active; then exchange using each advertised select with matching target polarity | New inactive/active levels follow `(~asserted_mask XOR cs_polarity_mask) AND valid_cs_mask`. Configuration generates no clocks or intentional selection under the new polarity; record electrically observable level changes |
+| SP-047 | Disable automatic select, perform valid exchanges, then enable it again; separately use invalid select indices or mismatched target polarity while disabled | While disabled every adapter-controlled select stays driven inactive, not tristated, and data/clock operations continue. Normal select behavior returns when enabled. Selection and polarity validation still applies; no select retention across requests |
+| SP-048 | Three-wire write-only, read-only and half-duplex write-read with nonzero `fill`; test advertised modes and bit orders on a known shared pin | Write phase drives the pin; read phase releases it before the first read edge and ignores `fill`. Write-read uses one select interval and no extra turnaround/dummy clocks; return the reliable read prefix |
+| SP-049 | Three-wire exchange has both counts nonzero and full duplex selected; separately combine it with an unsupported mode | Return `INVALID` before bus activity, even when the mode is unsupported. Bit 12 is irrelevant when only one count is nonzero |
+| SP-050 | Three-wire exchange completes, fails or is aborted with controller/DMA work pending | Release the shared line before response preparation. For safe errors stop clocking, release adapter-controlled select, then restore SCK idle without another selected edge. If required safety cannot be guaranteed, return `INTERNAL`; external select/target drive is not guaranteed |
+| SP-051 | Accepted word delay is zero or positive; test multi-byte and one-byte exchanges and a half-duplex write-to-read boundary | Every inter-word interval meets the requested minimum with SCK at CPOL; select remains asserted unless disabled. Include the phase boundary, exclude the final byte, and add no clocks |
+| SP-052 | Accepted post-transfer delay is zero or positive, with automatic select enabled and disabled; separately abort before the wait completes | Normal completion waits after the last byte with SCK at CPOL, before select release and `OK` preparation, even when select is disabled. On abort skip remaining requested waits and clean up within the deadline |
+| SP-053 | An otherwise valid supported `SET_CONFIG` violates the necessary delay timing inequality, or passes it but cannot meet the cutoff guarantee including setup/scheduling/cleanup | Return `LIMIT` before execution and leave the complete configuration unchanged. Use non-wrapping arithmetic, `B=min(max_exchange,max_write+max_read)` and unsupported word delay as zero; do not shorten delays or split exchanges |
+| SP-054 | USB suspends during unstarted or executing configuration, or during an exchange delay | Preserve an unstarted request and remaining deadline. Executing work never pauses or gains time; an abort follows first-failure and safe-state rules. Preserve prepared responses until resume unless the session ends |
+| SP-055 | Shared SPI controller alternates between channels with different committed settings, including three-wire mode and delays where supported | Each exchange uses its own channel's clock, routing and settings without activity on another bus. Switching or resetting one channel does not overwrite another's committed settings |
+| SP-056 | INFO has configuration reserved bits, unsupported active settings, polarity bits outside `cs_count`, inconsistent word-delay sentinel or nonzero unsupported post-transfer delay | Host rejects that channel's INFO before using settings; other valid channels remain usable |
+| SP-057 | `SET_CONFIG` requests post-transfer values 0 and 65535 and supported word-delay values 0 and 254, with valid polarity/settings; separately request `0xff` or a budget violation | Boundary values can succeed when the full timing guarantee permits them, without rounding down. `0xff` is `INVALID`; a valid supported value over budget is `LIMIT`. Neither rejection changes any committed field |
+| SP-058 | `SET_CONFIG` changes several fields and is rejected, succeeds, or fails after execution begins; observe counters before execution and before/after response preparation | Rejection increments no control/transaction/byte counter. Execution increments controls once for the whole command, not per field, and increments neither transactions nor bytes. Prepared faults `0x13`–`0x15` increment faults once even if delivery fails; success adds no second control increment |
+| SP-059 | Receive earlier draft commands `0x44`, `0x45` and `0x46`; separately use the last answered sequence or a wrong command-specific length within `max_message_size` | Return `UNKNOWN_COMMAND` before length checks, zero counts and no payload or setting/pin changes. A duplicate sequence instead gives `DUPLICATE`. No control, transaction or byte counter increments, and no implicit conversion to `SET_CONFIG` |
+
+**SP-035 to SP-059 common conditions.** Use a validated SPI INFO snapshot and
+one tracked request at a time. Unless a case says otherwise, the channel is
+ready, the session remains active, the stream is synchronized, and requests
+fit `max_message_size`, are at least 10 bytes, use an assigned command and a
+nonzero sequence different from the last answered sequence. Make each injected
+request valid except for the fault being tested. Set capabilities and committed
+settings to each case's stated preconditions. A failed validation check does
+not authorize an exchange or a speculative probe.
+
+**SPI configuration applicability and observation.** Expand each field,
+feature, boundary, mode, bit order and failure variation into separate cases
+using the test-case fields above. Run host response/INFO validation against a
+controlled fake and device behavior against a fake model or instrumented
+firmware, according to the profile. Electrical cases require known-safe wiring
+and explicit fixture authorization for polarity changes and select disable;
+never apply them to unknown peripherals. A model cannot establish physical
+pin behavior. Use USB and bus traces for integrated runs, and instrumentation
+for atomic commitment, shared-pin release, queued DMA and first-failure ordering.
+Record skip/inconclusive results where those events cannot be established.
+
+For SP-051, measure from each word's last clock edge to the next word's first
+edge. For SP-052, observe the final byte, SCK idle, wait, select release where
+enabled, and response preparation. A one-byte exchange has no inter-word wait.
+Positive waits are minimums, not exact latency promises. For SP-053 and SP-057,
+check immediately below, at and above the necessary timing bound where
+representable; equality alone does not prove sufficient setup/cutoff margin.
+These are planned scenarios, not executed coverage.
 
 ### USB sessions and ownership
 
@@ -685,14 +865,14 @@ count.
 
 | ID | Case | Expected behavior |
 | --- | --- | --- |
-| RC-001 | `counter_resets < 0xffffffff` and reset establishes the safe state and verifies the clock | Publish the incremented `counter_resets` and state 0, or state 3 if no clock command has succeeded in this session; then return `OK` |
+| RC-001 | Reset enters execution, establishes the safe state and verifies the committed clock and SPI settings where applicable | Increment `counter_controls` once at execution entry; publish state 0, or state 3 if no clock command has succeeded in this session, then return `OK`. Success adds no second control increment; other counters remain unchanged absent their defined events |
 | RC-002 | Successful reset completes and INFO has a changed `session_id` | Do not rely on the reset result for the new session; stop all channels, mark unresolved work unknown and restart discovery |
 | RC-004 | Reset execution cannot restore or verify the clock, but the adapter establishes the protocol's required safe state | Publish state 1 and return `BUS_ERROR` with zero counts. If safe state cannot be established, return `INTERNAL` instead |
 | RC-005 | Clock or reset enters execution and prepares a response with status `0x13`, `0x14` or `0x15` | Increment `counter_controls` when execution begins and `counter_faults` when the fault response is prepared, whether or not USB delivers that response |
 | RC-006 | Host has an I²C or SPI operation with unknown completion | Do not replay. After a transport failure, send nothing on the channel until a new session; after a valid `INTERNAL`, a channel reset can be sent |
-| RC-007 | Reset after `counter_resets` reaches `0xffffffff` | A successful reset leaves the counter saturated |
+| RC-007 | Reset enters execution when `counter_controls` is `0xffff`, with no other control execution | The control counter wraps to zero at execution entry and remains zero on completion, whether reset succeeds or fails |
 | RC-008 | Inhibited channel receives a reset that cannot be attempted safely | Return `CONTROLLER_INHIBITED` without executing the reset; the channel remains inhibited |
-| RC-009 | Reset fails after execution begins and prepares a fault response in the same session | Publish state 1 before the error response; increment `counter_controls` and `counter_faults`, not `counter_resets` |
+| RC-009 | Reset fails after execution begins and prepares a fault response in the same session | Publish state 1 before the error response; increment `counter_controls` once at execution entry and `counter_faults` once at response preparation. Do not add another control increment at completion |
 | RC-010 | Reset reaches its execution cutoff | Publish state 1; return `BUS_TIMEOUT` if cleanup is safe, otherwise `INTERNAL` |
 | RC-011 | The host response deadline expires without a valid response to an outstanding request | Stop sending on that channel, including channel reset. Report completion unknown without replay and require a new USB session before reuse. An earlier backend read timeout (LC-066) or a valid `BUS_TIMEOUT` response alone does not trigger this recovery |
 | RC-012 | System Reset report `0x02` receives action `0x01` | Accept when the status stage completes, then detach, restart and reattach in a new session |
@@ -704,7 +884,7 @@ count.
 | RC-020 | System reboot write completes | Treat it as acceptance only; keep unresolved operations unknown and wait for a new session |
 | RC-023 | Interface-wide transport failure (endpoint halt or unidentifiable bad Input report) while other channels are active | Stop Output on every channel immediately; do not wait for or continue using other channels before establishing a new USB session |
 | RC-024 | Channel reset fails while another channel still works | The working channel can continue; the failed one is not used until it recovers |
-| RC-026 | System reboot is accepted while a channel reset executes | Abort the reset, discard its response and do not count it as successful |
+| RC-026 | System reboot is accepted while a channel reset executes | Abort the reset and discard its response; the new session clears all old counters and does not publish the old reset result |
 | RC-028 | Another System Reset write arrives after acceptance | Stall it; the reboot neither restarts nor extends |
 | RC-029 | Discovery after a reboot returns an unsupported signature or version | Reject the interface |
 | RC-032 | Safe bus cleanup fails during a system reboot | Continue the reboot; the channel starts the new session in state 1 if it is still unsafe |

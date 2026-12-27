@@ -1,7 +1,7 @@
 # OHBP host API mapping
 
 > Proposal only; this mapping has not been reviewed or validated against the
-> released v1 contract.
+> unreleased v1 specification.
 
 This document describes the **planned** host library APIs. It is
 informative: it adds no wire requirement, cannot relax the
@@ -107,6 +107,8 @@ SMBus(bus=None, force=False)
 SMBus.open(bus)
 SMBus.close()
 SMBus.write_quick(i2c_addr, force=None) -> None
+SMBus.read_quick(i2c_addr, force=None) -> None
+SMBus.read_block_data(i2c_addr, register, force=None) -> list[int]
 SMBus.read_byte(i2c_addr, force=None) -> int
 SMBus.write_byte(i2c_addr, value, force=None) -> None
 SMBus.read_byte_data(i2c_addr, register, force=None) -> int
@@ -137,15 +139,30 @@ explicitly.
 | `i2c_rdwr` with one write message | One `I2C_TRANSFER` with `r=0` |
 | `i2c_rdwr` with one read message | One `I2C_TRANSFER` with `w=0` |
 | `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_TRANSFER` with both counts positive and repeated START |
-| Other message sequences | Explicit unsupported-operation error unless a future OHBP command preserves their exact START/STOP semantics |
+| Other message sequences | Explicit unsupported-operation error; arbitrary multi-message support is out of scope |
+| `read_quick` | Explicit read-direction probe (`write_count=0xffff`, `read_count=0`); feature bit 4 required |
+| `read_block_data` | One command-byte write followed by a count-prefixed read (`read_count=0xffff`); feature bits 1 and 3 required |
 
-SMBus PEC, `read_quick` (address-read with no data has no OHBP
-equivalent), SMBus variable-length block operations, process
-calls, block process calls and host-notify semantics are not supported by
-the initial OHBP commands. Their method names MAY be present for API shape,
+The [v1 transfer specification](../reference/openhidbus-protocol.md#i²c-transfer)
+defines optional count-prefixed reads and read-direction probes. A future
+facade implementing them can
+map `read_block_data` to a one-byte command write followed by a count-prefixed
+read, and `read_quick` to the explicit read-direction probe. It checks the
+corresponding capabilities and wire version first. The SMBus API retains its
+1-32-byte block limit and removes the wire Count from successful results;
+the general protocol allows larger count-prefixed blocks. A Count above 32
+can be a valid protocol result but must produce an explicit SMBus API error,
+preserving the received result. Neither operation is implemented by the
+current Python project. Arbitrary message sequences remain out of scope.
+
+The current Python implementation still does not implement `read_quick` or
+variable-length SMBus block reads. SMBus PEC, process calls, block process
+calls, block writes and host-notify semantics are also unsupported by that
+implementation. Their method names MAY be present for API shape,
 but calls MUST raise a documented unsupported-operation exception without
 touching the bus. A variable-length SMBus block read MUST NOT be emulated
-as an arbitrary fixed-length raw I²C read.
+as an arbitrary fixed-length raw I²C read. These restrictions describe the
+initial implementation, not the optional v1 encodings above.
 
 Example application code, unchanged between the upstream imports and the
 OpenHIDBus compatibility modules:

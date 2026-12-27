@@ -1,10 +1,16 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
+[unreleased OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.
+
+The v1 [I²C transfer](reference/openhidbus-protocol.md#i²c-transfer) includes
+optional count-prefixed reads and read-direction probes within these same
+layers, reports and transaction boundaries. It does not introduce a general
+message-list engine. Specification support is separate from implementation
+support.
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
 

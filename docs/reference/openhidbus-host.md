@@ -9,8 +9,10 @@ Numbers marked *unmeasured* are starting points, not test results.
 ## Contents
 
 - [Opening an adapter](#opening-an-adapter)
+- [I2C sentinel transfers](#i2c-sentinel-transfers)
 - [Validating Feature reports](#validating-feature-reports)
 - [Preparing a channel](#preparing-a-channel)
+- [SPI configuration](#spi-configuration)
 - [Sending requests](#sending-requests)
 - [Reading results](#reading-results)
 - [Handling failures](#handling-failures)
@@ -37,6 +39,33 @@ Numbers marked *unmeasured* are starting points, not test results.
   attempts. Discovery attempts must be bounded.
 - Do not rely on a USB serial string to be present or unique. If several
   adapters match, ask the user to choose.
+
+## I2C sentinel transfers
+
+The unreleased v1 specification defines
+[count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
+[read-direction probes](openhidbus-protocol.md#read-direction-address-probe).
+These require explicit implementation support; they are not implemented by
+the current Python project. Device Identity still advertises version 1.
+
+For count-prefixed reads, check feature 3, feature 1 if a write precedes the
+read, and the numeric write limit. Reserve response capacity for
+`min(256, max_read)` bytes plus the common header, not `0xffff` bytes.
+Validate Count and actual response counts before exposing data. Preserve
+Count and reliable partial data in errors. A valid `COUNT_ERROR` reports
+peripheral execution and safe cleanup; it is not a local validation error
+and does not justify a retry.
+
+A general count-prefixed API can return up to 255 data bytes within INFO
+limits. An SMBus facade separately enforces 1-32 and removes Count only at
+that API boundary. If a target returns a valid protocol block larger than
+32, report an SMBus API error with the actual result preserved; do not
+claim that no bus activity occurred.
+
+Read-direction probes require feature 4 and explicit intent. Do not convert
+an empty read to a probe, discover devices by probing, or fall back from an
+unsupported probe to a one-byte read. Both response counts must be zero.
+Keep the same channel-local sequencing, deadlines and recovery boundaries.
 
 ## Validating Feature reports
 
@@ -70,7 +99,8 @@ invalid channel INFO excludes only that channel. An invalid System Reset status
 does not confirm a reboot, refusal or channel state. See
 [Feature reports](openhidbus-protocol.md#feature-reports),
 [Device Identity](openhidbus-protocol.md#device-identity-report-0x01),
-[Channel INFO](openhidbus-protocol.md#channel-info) and
+[I²C INFO](openhidbus-protocol.md#i²c-info),
+[SPI INFO](openhidbus-protocol.md#spi-info) and
 [System Reset](openhidbus-protocol.md#system-reset-report-0x02).
 
 ## Preparing a channel
@@ -85,7 +115,7 @@ on that channel.
 | 0: Ready | On a channel this host has already cleaned and verified, use the committed clock or set the intended rate. During fresh-session discovery, require proof that no old request or response can still arrive before treating state 0 as usable. |
 | 1: Inhibited | If the stream is synchronized and a reset is safe to try, reset the channel and verify INFO, or leave it unused. |
 | 2: Resetting | Send nothing. Wait a bounded time for the reset to finish or stop. Recheck INFO before proceeding. |
-| 3: Clock required | Set a rate that suits every device on the bus. |
+| 3: Clock required | SPI settings may be configured first; configuration leaves state 3 unchanged. Set a rate that suits every device on the bus before bus work. |
 
 State 1 can appear while a reset is still running. If the reset is outstanding,
 keep waiting for its response; do not send another request on that channel.
@@ -96,6 +126,14 @@ detects a session change; unexpected state 3 calls for the same recovery, but
 does not identify exactly when a change happened. If the check fails for another
 reason, leave the channel unused for bus work; limit recovery attempts. An `OK`
 reset response does not override a later INFO state 1.
+
+For SPI reset, establish a verified snapshot beforehand, then compare INFO's
+expected session/state, retained clock, polarity, select/three-wire settings
+and both delays, including `0xff` for unsupported word delay. Do not substitute
+session defaults or silently reconfigure a mismatch; leave the channel unused.
+INFO cannot synchronize the stream or authorize reset after transport failure.
+Reset can leave state 3 if no clock was set this session; set the clock and
+verify ready INFO before bus work.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
@@ -118,31 +156,59 @@ request and the channel's pre-command INFO:
 INFO does not list every supported SPI rate, so these checks cannot always prove
 that the adapter selected the highest possible rate.
 
+### SPI configuration
+
+[`SET_CONFIG`](openhidbus-protocol.md#spi-configuration) defines wire behavior,
+not library support. Use the exchange's channel-local request path, with no
+outstanding request when submitting configuration.
+
+Validate capabilities, polarity/reserved bits and delays against INFO. Supply
+all fields for atomic replacement, retaining unmodified values from a verified
+snapshot; there is no update mask. Unsupported fields require fixed polarity
+and zero setting bits/delays, not silent substitution for an unsupported caller
+request. Never send INFO's word-delay `0xff`. Check timing without overflow;
+passing the inequality does not prove setup/cleanup fits, so `LIMIT` remains
+possible.
+
+Validate correlation, applicable status, zero counts/target and lengths:
+request/`OK` 15 bytes, errors 10. `OK` echoes all five requested payload bytes,
+including zero for unsupported delays. Before exchanging, verify INFO's
+session, state, unchanged clock and all settings; unsupported word delay stays
+`0xff` in INFO. Configuration does not clear state 3's clock requirement.
+
+After a valid execution error, verify retained settings and readiness in INFO;
+a synchronized inhibited channel may need reset. Lost or invalid responses
+mean transport failure and unknown completion: do not retry or recover from
+INFO alone.
+
+Request polarity changes and automatic-select disable only through explicit
+caller intent. Disabling automatic select drives adapter-controlled selects
+inactive; it does not provide manual select control. Exchange target bit 11
+must still match the selected line's committed polarity.
+Use board documentation to identify the three-wire shared pin, not an assumed
+MOSI/MISO connection. Three-wire reads release that pin instead of transmitting
+`fill`; requests still carry `fill`, and both nonzero counts require half duplex.
+Do not split exchanges or emulate select retention across requests.
+
 ## Sending requests
 
 **Limits.** Check requests against INFO before sending. The adapter discards an
 oversized message without a response.
 
-**Sequence state.** Track at most one outstanding request per channel. Keep
-the last `seq` sent on each channel, including a request that received
-`DUPLICATE`. Choose a nonzero value different from the preceding request's
-`seq`, for example by incrementing and wrapping from `0xffff` to 1. The
-[adapter's duplicate check](openhidbus-protocol.md#sequence-numbers) does
-not replace this host check. Preserve sequence state across
-[handover](#sharing-and-handover). Recovering the channel does not resolve
-the outcome of a timed-out operation.
+**Sequence state.** Allow one outstanding request per channel. Retain its last
+sent `seq`, including after `DUPLICATE`, and choose a different nonzero value,
+for example incrementing and wrapping from `0xffff` to 1. The
+[adapter's check](openhidbus-protocol.md#sequence-numbers) does not replace
+this check. Preserve history across [handover](#sharing-and-handover);
+recovery does not resolve a timed-out operation.
 
-**Wait time.** Set a finite, backend-specific wait of at least `operation_ms`
-plus the USB delivery time expected for that backend. Allow at least one
-polling interval for each Output frame still pending and each Input frame
-expected, then add time for other channels, operating system buffering and
-scheduling. For example, two Output frames and three Input frames at a 1 ms
-interval need at least 5 ms more than `operation_ms`. OHBP sets no
-protocol-wide upper bound for USB delivery, so this timeout is a host policy,
-not an adapter delivery deadline. If it expires, treat the request as a
-transport failure; the missing response alone does not prove that the adapter
-missed `operation_ms`. Exclude time during which the host has suspended the
-adapter; suspend time does not count toward the response wait.
+**Wait time.** Use a finite backend-specific wait of at least `operation_ms`
+plus expected USB delivery time: one polling interval per pending Output and
+expected Input frame, plus other-channel, OS-buffering and scheduling time.
+Two Output and three Input frames at 1 ms therefore need at least 5 ms extra.
+OHBP sets no USB-delivery upper bound; this is host policy, not an adapter
+deadline. Expiry means transport failure, not proof of a missed `operation_ms`.
+Exclude host-suspended time.
 
 Keep these deadlines separate in host state:
 
@@ -152,12 +218,9 @@ host response deadline    = operation_ms + backend USB-delivery allowance
 backend I/O deadline      = the backend operation's own bounded wait
 ```
 
-The backend deadline is not an adapter timing guarantee. It is the point at
-which one read or write call stops waiting. A host may need multiple bounded
-backend calls to reach the response deadline. A backend timeout before then
-means only that the host should keep waiting. Once the response deadline
-expires, declare the transport failure, even if a response could still arrive
-later.
+The backend deadline ends one read/write call, not the OHBP wait or an adapter
+guarantee. Continue bounded calls until a response arrives or the host deadline
+expires; then declare transport failure even if delivery remains possible.
 
 If the device disconnects or the handle becomes invalid, stop waiting at once.
 Every outstanding request on that handle is completion unknown. A disconnect
@@ -180,18 +243,15 @@ sum of ceil(max_message_size / 60) over outstanding requests
     <= Input reports the backend can hold
 ```
 
-Once traffic is in flight, count each frame only once: already buffered frames
-plus the maximum remaining response frames that could still arrive must fit in
-the total queue capacity. Account separately for any other reports that could
-arrive, including during recovery or ownership changes. Equivalently, the
-remaining arrivals must fit in the capacity left after buffered frames.
+In flight, buffered frames plus maximum remaining arrivals must fit queue
+capacity. Count each frame once and include other possible reports, including
+recovery and ownership-change traffic.
 
-The check is not proof that a particular backend preserves every report. If
-capacity or buffered traffic cannot be established, one request at a time on
-the whole interface reduces pressure but does not guarantee that even one
-response fits. Read continuously, report the limitation, and do not claim
-lossless handling without evidence. If lossless handling is required and cannot
-be established, do not use that backend for the operation.
+This check does not prove lossless handling. If capacity or buffered traffic
+is unknown, one request per interface reduces pressure but cannot guarantee
+even one response fits. Read continuously and report the limitation; do not
+claim losslessness without evidence or use that backend when losslessness is
+required but unproven.
 
 For example, an opt-in check with a virtual device on one Linux kernel found
 that each `hidraw` handle held 63 unread reports and dropped newer ones. That is
@@ -200,12 +260,10 @@ room for three 18-frame responses. The
 version and what the check covered. Other kernels and backends may differ, so
 check the one you use.
 
-If the backend reports a queue overflow or an Input report is provably lost,
-treat it as a transport failure on every channel whose response could occupy
-that queue. Stop those channels, preserve completion-unknown outcomes and
-recover through a new session. A generic backend I/O error is not proof of
-overflow unless the backend identifies it or the host can otherwise establish
-the lost-report condition.
+Reported overflow or proven Input loss is a transport failure for every channel
+whose response could occupy that queue. Stop them, preserve unknown outcomes
+and recover through a new session. Generic I/O errors alone do not prove
+overflow or report loss.
 
 ## Reading results
 
@@ -225,14 +283,12 @@ Process each Input response in this order:
 An unexpected report or a failed check is a transport failure, not a command
 result.
 
-Use a dedicated reader or event loop while any request is outstanding. A
-backend timeout ends only that bounded read call; it does not discard unread
-Input or complete an OHBP request. Keep the request outstanding until one of
-these happens:
+Use a reader or event loop while requests are outstanding. Backend timeout
+ends only that read call; retain unread Input and the request until:
 
 - **A valid response arrives.** Deliver the result. The channel can take its next
   request, after an [INFO check](openhidbus-protocol.md#channel-states) if this
-  was a clock or reset command.
+  was a clock, reset or successful SPI configuration command.
 - **The channel has a transport failure or the session ends.** Report completion
   unknown. Do not use the channel again until a new session.
 
@@ -255,19 +311,18 @@ After a transport failure on one channel, the host can keep using the others and
 start a new session when convenient. Until then, it drops any Input that arrives
 for the failed channel.
 
-Report a completion-unknown operation to the application, which knows whether
-the operation is safe to repeat. `DUPLICATE` means this copy did not execute,
-but an earlier request with that sequence may have. If that earlier request may
-be a copy of the same operation and its outcome is unknown, the operation
-remains completion unknown; do not replay it automatically. If the earlier
-request is known to be unrelated, the rejected operation did not execute.
+Report unknown completion to the application, which decides whether repetition
+is safe. `DUPLICATE` means this copy did not execute; an earlier copy may have.
+If that could be the same operation with an unknown outcome, do not replay it
+automatically. A known unrelated earlier request means this operation was
+rejected without execution.
 
 `RESOURCE_BUSY` means execution never began. With `BUS_BUSY`, the adapter
 tried to acquire the I²C bus but never sent START. In either case, no bus
 transaction began. The host may submit a new request with a new `seq`.
 
-After a transfer or clock command returns `BUS_TIMEOUT` or `BUS_ERROR`, read
-INFO before sending more work on that channel. The adapter
+After a transfer, exchange, clock or SPI configuration returns `BUS_TIMEOUT`
+or `BUS_ERROR`, read INFO before more work. The adapter
 [may have inhibited it](openhidbus-protocol.md#channel-states). After a NACK or
 `ARBITRATION_LOST` the read is optional. NACKs are common when scanning a bus or
 waiting for an EEPROM, and an inhibited channel answers the next transfer with
@@ -289,7 +344,9 @@ receives a removal notification.
 
 - Use reset and removal events where the platform has them.
 - Compare `session_id` whenever you read INFO: when opening or
-  resuming the adapter, and after every clock or reset command.
+  resuming the adapter, and after every clock, reset or successful SPI
+  configuration command. Compare it with Device Identity's adapter-wide ID;
+  channel INFO fields are copies, not reset counters.
 - Treat unexpected state 3 or `CLOCK_NOT_SET` as a possible session change.
 
 On a session change:
@@ -330,24 +387,20 @@ Options, simplest first:
 | Clean handover | Programs that run one after another and cooperate |
 | Verified takeover | Taking over after a crash when sequence history is known and earlier traffic can be excluded |
 
-**Clean handover.** The earlier owner has received a valid response to every
-request, has no Output queued and has had no transport failure. It passes this
-information and each channel's sequence history to the new owner through a
-trusted handover, for example under a lock held throughout. An empty Input
-queue is not enough evidence.
+**Clean handover.** The earlier owner has valid responses to every request,
+no queued Output and no transport failure. Pass that evidence and channel
+sequence history through a trusted handover, such as a continuously held lock.
+An empty Input queue is insufficient.
 
-**Verified takeover.** With exclusive access, continue in the same session
-only if the backend can establish that no earlier request is outstanding or can
-still reach the adapter on the stream to be used, and that no earlier Input can
-be mistaken for new Input. Do not reuse channels with a known transport failure.
-A quiet interval, an empty Input queue, or matching `session_id` values are not
-proof: `operation_ms` bounds response preparation, not delivery.
+**Verified takeover.** Under exclusive access, continue only if the backend
+excludes outstanding/arriving earlier requests and mistakable earlier Input
+on that stream. Never reuse a transport-failed channel. Quiet time, empty Input
+and matching IDs are insufficient: `operation_ms` bounds preparation, not delivery.
 
-If the backend cannot establish these conditions, start a new session and
-exclude stale reports before using the affected stream, or refuse to use it.
-Known, independently tracked requests on other channels need not finish first.
-A new session alone does not exclude host-buffered traffic. Unresolved
-operations from the earlier owner stay completion unknown and are not replayed.
+Otherwise start a new session and exclude stale reports, or refuse the stream.
+Independently tracked other-channel requests need not finish first. A new
+session alone does not exclude host-buffered traffic; unresolved earlier
+operations remain completion unknown and are not replayed.
 
 ## Recovery
 

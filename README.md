@@ -2,16 +2,21 @@
 
 OpenHIDBus defines a vendor-neutral USB HID protocol for hardware-independent
 I²C and SPI master communication. These are the supported interface families
-in the released version 1 profile. Other families require an explicit future
+in the unreleased version 1 specification. Other families require an explicit future
 protocol revision. The goal is for an application to switch between
 independently built adapters without learning a new vendor command set.
 
 **Protocol status:** [OpenHIDBus Protocol v1](docs/reference/openhidbus-protocol.md)
-is the normative wire contract. OHBP is not an official USB standard. See
+is the unreleased normative wire specification. OHBP is not an official USB standard. See
 [project status](docs/status.md) for implementation maturity and evidence.
 This repository does not claim a released host package, reference firmware,
 or verified hardware/OS compatibility. Its existing conformance corpus is
 for an earlier 0.1-era design, not v1.
+
+The v1 [I²C transfer specification](docs/reference/openhidbus-protocol.md#i²c-transfer)
+includes optional count-prefixed reads (`read_count=0xffff`) and read-direction
+probes (`write_count=0xffff`, `read_count=0`). The current Python host does not
+implement these operations. Arbitrary multi-message sequences remain out of scope.
 
 ## Python host project
 
@@ -57,7 +62,7 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP v1 wire contract |
+| [Protocol reference](docs/reference/openhidbus-protocol.md) | Unreleased normative OHBP v1 wire specification |
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the v1 contract |
 | [Conformance plan](docs/reference/openhidbus-conformance.md) | Draft v1 validation plan; not an executed conformance suite |
 | [Wire examples](docs/wire-examples.md) | Informative byte-level discovery, I²C and SPI exchanges |

@@ -1,6 +1,6 @@
 # Historical OHBP 0.1-era conformance corpus
 
-This runnable corpus does not target the released OHBP v1 contract and must
+This runnable corpus does not target the unreleased OHBP v1 specification and must
 not be cited as v1 conformance evidence. The v1 scenario plan is in
 [`docs/reference/openhidbus-conformance.md`](../../docs/reference/openhidbus-conformance.md).
 
@@ -25,6 +25,14 @@ exercise proposed INFO offsets and best-effort counter bounds. Run
 Each event sequence may span transactions; a valid sample is one permitted
 best-effort result, not a required exact count. The vectors use a small fake
 model, not firmware, and are not part of the existing development corpus.
+
+## I2C sentinel coverage
+
+The unreleased v1 specification includes count-prefixed reads and
+read-direction probes. Their scenarios and illustrative message bytes are
+documented in the [v1 conformance plan](../../docs/reference/openhidbus-conformance.md#i2c-sentinel-coverage).
+There are no executable vectors for these operations yet. The historical
+corpus is unchanged and must not be presented as testing them.
 
 ## Evidence levels
 
