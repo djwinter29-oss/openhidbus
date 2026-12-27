@@ -42,30 +42,31 @@ Numbers marked *unmeasured* are starting points, not test results.
 
 ## I2C sentinel transfers
 
-The unreleased v1 specification defines
-[count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
-[read-direction probes](openhidbus-protocol.md#read-direction-address-probe).
-These require explicit implementation support; they are not implemented by
-the current Python project. Device Identity still advertises version 1.
+[Count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
+[read-direction probes](openhidbus-protocol.md#read-direction-address-probe)
+need explicit library support. The current Python project does not implement
+them.
 
-For count-prefixed reads, check feature 3, feature 1 if a write precedes the
-read, and the numeric write limit. Reserve response capacity for
-`min(256, max_read)` bytes plus the common header, not `0xffff` bytes.
-Validate Count and actual response counts before exposing data. Preserve
-Count and reliable partial data in errors. A valid `COUNT_ERROR` reports
-peripheral execution and safe cleanup; it is not a local validation error
-and does not justify a retry.
+**Count-prefixed reads.**
 
-A general count-prefixed API can return up to 255 data bytes within INFO
-limits. An SMBus facade separately enforces 1-32 and removes Count only at
-that API boundary. If a target returns a valid protocol block larger than
-32, report an SMBus API error with the actual result preserved; do not
-claim that no bus activity occurred.
+- Check feature 3, feature 1 if a write precedes the read, and the numeric write
+  limit.
+- Reserve response capacity for `min(256, max_read)` bytes plus the common
+  header, not `0xffff` bytes.
+- Validate Count and the actual response counts before exposing data. Keep Count
+  and reliable partial data in errors.
+- `COUNT_ERROR` means the peripheral responded and cleanup was safe. It is not a
+  local validation error and does not justify a retry.
 
-Read-direction probes require feature 4 and explicit intent. Do not convert
-an empty read to a probe, discover devices by probing, or fall back from an
-unsupported probe to a one-byte read. Both response counts must be zero.
-Keep the same channel-local sequencing, deadlines and recovery boundaries.
+A general API can return up to 255 data bytes within INFO limits. An SMBus
+facade enforces 1–32 itself and removes Count only at that boundary. If a target
+returns a valid block longer than 32, report an SMBus API error that keeps the
+actual result, and do not claim that no bus activity occurred.
+
+**Read-direction probes.** Require feature 4 and an explicit request from the
+caller. Do not turn an empty read into a probe, discover devices by probing, or
+replace an unsupported probe with a one-byte read. Both response counts must be
+zero.
 
 ## Validating Feature reports
 
@@ -120,26 +121,27 @@ on that channel.
 State 1 can appear while a reset is still running. If the reset is outstanding,
 keep waiting for its response; do not send another request on that channel.
 
-After a clock or reset command returns `OK`, check INFO as required by the
-[protocol](openhidbus-protocol.md#channel-states). A different `session_id`
-detects a session change; unexpected state 3 calls for the same recovery, but
-does not identify exactly when a change happened. If the check fails for another
-reason, leave the channel unused for bus work; limit recovery attempts. An `OK`
-reset response does not override a later INFO state 1.
+**After a clock or reset.** Check INFO as the
+[protocol](openhidbus-protocol.md#channel-states) requires. A different
+`session_id` means the session changed. Treat an unexpected state 3 the same
+way, although it does not show when the change happened. If the check fails for
+another reason, do no bus work on the channel and limit recovery attempts. An
+`OK` reset response does not override a later INFO state 1.
 
-If the INFO read itself stalls or times out, keep the command's `OK` result and
-[read again](openhidbus-protocol.md#channel-states) a limited number of times.
-Do not resend the command: it already completed. If no read succeeds, leave the
-channel unused and report that its state could not be confirmed.
+**If the INFO read itself fails.** Keep the command's `OK` result and read again
+a limited number of times. Do not resend the command: it already completed. If
+no read succeeds, leave the channel unused and report that its state could not
+be confirmed.
 
-Before an SPI reset, keep a verified INFO snapshot. Afterwards, compare the
-session, state, clock, polarity, select and three-wire settings, and both delays
-with it, including `0xff` for unsupported word delay. If a setting differs,
-leave the channel unused; do not substitute session defaults or silently
-reconfigure it.
-INFO cannot synchronize the stream or authorize reset after transport failure.
-Reset can leave state 3 if no clock was set this session; set the clock and
-verify ready INFO before bus work.
+**After an SPI reset.** Compare INFO with a verified snapshot taken before the
+reset: session, state, clock, polarity, select and three-wire settings, and both
+delays, including `0xff` for unsupported word delay. If a setting differs, leave
+the channel unused for the rest of the session; do not substitute session
+defaults or reconfigure it. A successful reset leaves state 3 if no clock was
+set this session, so set the clock and check INFO again before bus work.
+
+INFO cannot synchronize the stream or authorize a reset after a transport
+failure.
 
 Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
@@ -164,44 +166,66 @@ that the adapter selected the highest possible rate.
 
 ### SPI configuration
 
-[`SET_CONFIG`](openhidbus-protocol.md#spi-configuration) defines wire behavior,
-not library support. Use the exchange's channel-local request path, with no
-outstanding request when submitting configuration.
+[`SET_CONFIG`](openhidbus-protocol.md#spi-configuration) replaces every SPI
+setting at once.
 
-Validate capabilities, polarity/reserved bits and delays against INFO. Supply
-all fields for atomic replacement, retaining unmodified values from a verified
-snapshot; there is no update mask. Unsupported fields require fixed polarity
-and zero setting bits/delays, not silent substitution for an unsupported caller
-request. Never send INFO's word-delay `0xff`. Check timing without overflow;
-passing the inequality does not prove setup/cleanup fits, so `LIMIT` remains
-possible.
+**Polarity.** Configure it once per channel from the board wiring, not from
+individual callers. The mask must be correct for every attached peripheral, even
+ones that are not in use. For example, with an active-low peripheral on select 0
+and an active-high one on select 1, the mask is `0x02`. Using `0x00` for select
+0's caller would leave the select 1 peripheral selected, and both could drive the
+data line. If the mask differs at the start of a session, correct it before any
+exchange. Refuse a caller whose requested polarity conflicts with it.
 
-Validate correlation, applicable status, zero counts/target and lengths:
-request/`OK` 15 bytes, errors 10. `OK` echoes all five requested payload bytes,
-including zero for unsupported delays. Before exchanging, verify INFO's
-session, state, unchanged clock and all settings; unsupported word delay stays
-`0xff` in INFO. Configuration does not clear state 3's clock requirement.
+**Other settings.** Remember which ones each caller and peripheral needs, and
+compare them with the committed settings before every exchange. If any differ,
+send `SET_CONFIG` first, keeping the channel's polarity, or refuse the exchange.
+When several callers share a channel, let no other caller's request run between
+the `SET_CONFIG` and the exchange that depends on it.
 
-After a valid execution error, verify retained settings and readiness in INFO;
-a synchronized inhibited channel may need reset. Lost or invalid responses
-mean transport failure and unknown completion: do not retry or recover from
-INFO alone.
+Read the committed settings from INFO at the start of a session and after taking
+over: a new session restores the board defaults, and an earlier owner may have
+left other settings. After that, track them from confirmed commands. An exchange
+with the wrong settings can still return `OK`: for example, if three-wire mode
+is off, the adapter may drive a line that the peripheral is also driving.
 
-Request polarity changes and automatic-select disable only through explicit
-caller intent. Disabling automatic select drives adapter-controlled selects
-inactive; it does not provide manual select control. Exchange target bit 11
-must still match the selected line's committed polarity.
+**Before sending.**
 
-With automatic select disabled, an externally selected device can see
-[an extra clock edge](openhidbus-protocol.md#chip-select-polarity-and-disable)
-when CPOL changes, or after an abort or reset. The library cannot control that
-select, so document this for callers and report aborted exchanges clearly enough
-for them to deselect and reselect the device.
+- Take the values for unchanged fields from a verified INFO snapshot.
+- Check capabilities, polarity, reserved bits and delays against INFO. If the
+  caller asks for something unsupported, report an error instead of substituting
+  another value.
+- For unsupported fields, send the fixed polarity and zero for settings and
+  delays. Never send INFO's word-delay `0xff`.
+- Check the timing inequality without overflow. Passing it does not prove that
+  setup and cleanup fit, so `LIMIT` remains possible.
 
-Use board documentation to identify the three-wire shared pin, not an assumed
-MOSI/MISO connection. Three-wire reads release that pin instead of transmitting
-`fill`; requests still carry `fill`, and both nonzero counts require half duplex.
-Do not split exchanges or emulate select retention across requests.
+**After the response.**
+
+- Validate correlation, status, zero counts and target, and length: 15 bytes for
+  `OK`, 10 for errors. `OK` must echo the five payload bytes.
+- After `OK`, check INFO's session, state, unchanged clock and all settings
+  before exchanging. State 3 still needs a clock command.
+- After a valid execution error, check retained settings and readiness in INFO.
+  A synchronized inhibited channel may need a reset.
+- A lost or invalid response is a transport failure with unknown completion. Do
+  not retry or recover from INFO alone.
+
+**Automatic select.** Disable it only when the caller asks. Disabling it drives
+adapter-controlled selects inactive; it does not provide manual control, and
+target bit 11 must still match the committed polarity. An externally selected
+device can then see [an extra clock
+edge](openhidbus-protocol.md#chip-select-polarity-and-disable) when CPOL
+changes, or after an abort or reset. The library cannot control that select, so
+document this and report aborted exchanges and session changes clearly enough
+for callers to deselect the device.
+
+**Three-wire mode.** Use board documentation to identify the shared pin, not an
+assumed MOSI/MISO connection. Reads release that pin instead of transmitting
+`fill`, but requests still carry `fill`. With both counts nonzero, use half
+duplex.
+
+Do not split exchanges or emulate holding a select across requests.
 
 ## Sending requests
 
@@ -215,15 +239,7 @@ for example incrementing and wrapping from `0xffff` to 1. The
 this check. Preserve history across [handover](#sharing-and-handover);
 recovery does not resolve a timed-out operation.
 
-**Wait time.** Use a finite backend-specific wait of at least `operation_ms`
-plus expected USB delivery time: one polling interval per pending Output and
-expected Input frame, plus other-channel, OS-buffering and scheduling time.
-Two Output and three Input frames at 1 ms therefore need at least 5 ms extra.
-OHBP sets no USB-delivery upper bound; this is host policy, not an adapter
-deadline. Expiry means transport failure, not proof of a missed `operation_ms`.
-Exclude host-suspended time.
-
-Keep these deadlines separate in host state:
+**Wait time.** Keep three deadlines separate:
 
 ```text
 adapter preparation limit = operation_ms
@@ -231,14 +247,20 @@ host response deadline    = operation_ms + backend USB-delivery allowance
 backend I/O deadline      = the backend operation's own bounded wait
 ```
 
-The backend deadline ends one read/write call, not the OHBP wait or an adapter
-guarantee. Continue bounded calls until a response arrives or the host deadline
-expires; then declare transport failure even if delivery remains possible.
+The delivery allowance covers one polling interval for each pending Output and
+expected Input frame, plus time for other channels, OS buffering and scheduling.
+Two Output and three Input frames at 1 ms need at least 5 ms extra. Exclude time
+when the host is suspended. OHBP sets no upper bound on delivery, so this is
+host policy, not an adapter deadline.
+
+A backend timeout ends one read or write call, not the OHBP wait. Keep making
+bounded calls until a response arrives or the host deadline expires; then
+declare a transport failure, even if delivery remains possible.
 
 If the device disconnects or the handle becomes invalid, stop waiting at once.
-Every outstanding request on that handle is completion unknown. A disconnect
-also ends the USB session. Do not treat reports read through a newly opened
-handle as responses to those requests.
+Every outstanding request on that handle is completion unknown, and a disconnect
+also ends the session. Do not treat reports read through a new handle as
+responses to those requests.
 
 For a write-call timeout, first classify END delivery. If the backend proves
 that END was not submitted and no queued frame can still reach the adapter,
@@ -256,14 +278,14 @@ sum of ceil(max_message_size / 60) over outstanding requests
     <= Input reports the backend can hold
 ```
 
-In flight, buffered frames plus maximum remaining arrivals must fit queue
-capacity. Count each frame once and include other possible reports, including
-recovery and ownership-change traffic.
+While requests are in flight, buffered frames plus the most that can still
+arrive must fit the queue. Count each frame once, and include other possible
+reports, such as recovery and handover traffic.
 
-This check does not prove lossless handling. If capacity or buffered traffic
-is unknown, one request per interface reduces pressure but cannot guarantee
-even one response fits. Read continuously and report the limitation; do not
-claim losslessness without evidence or use that backend when losslessness is
+This check does not prove lossless handling. If the capacity or buffered traffic
+is unknown, one request per interface reduces pressure but cannot guarantee that
+even one response fits. Read continuously and report the limitation. Do not
+claim losslessness without evidence, or use that backend where losslessness is
 required but unproven.
 
 For example, an opt-in check with a virtual device on one Linux kernel found
@@ -364,7 +386,7 @@ receives a removal notification.
 
 On a session change:
 
-1. stop all channels and forget cached INFO and clocks;
+1. stop all channels and forget cached INFO, clocks and committed SPI settings;
 2. cancel or wait for old writes, including System Reset, and discard buffered
    Input;
 3. repeat discovery. Do not send on a channel that changed from state 3 or 1 to
@@ -372,7 +394,10 @@ On a session change:
    Output ran in the new session. Re-establish a clean session, or leave the
    channel unused, unless the backend proves that no old request or response
    can still execute or arrive. Once the channel is clean, set the intended
-   clock even if INFO already reports the same rate.
+   clock even if INFO already reports the same rate; and
+4. on SPI, compare the channel's polarity and the caller's other
+   [settings](#spi-configuration) with INFO and restore them if they differ. The
+   new session starts with board defaults.
 
 A matching `session_id` or a higher `seq` does not prove that old traffic is
 gone. If the backend can't exclude it, leave the channels unused.
@@ -388,9 +413,12 @@ time. A new owner can continue in the current session only if:
   establish that no request has been sent in this session; and
 - the channels it uses have had no transport failure.
 
-It then checks each channel's state and clock. If sequence history is unknown,
-start a new session and exclude old traffic, or leave that channel unused.
-Do not send a trial request to discover the last `seq`: it could execute.
+It then checks each channel's state and clock and, on SPI, its
+[settings](#spi-configuration), which an earlier owner may have changed. If
+sequence history is unknown, start a new session and exclude old traffic, or
+leave that channel unused. Do not send a trial request to discover the last
+`seq`: it could execute.
+
 Options, simplest first:
 
 | Method | Suits |
@@ -441,8 +469,8 @@ Use the narrowest recovery boundary that applies:
 leave the channel alone and report completion unknown. An authorized USB
 reset can start a new session without rebooting the adapter. If a reboot is
 needed instead, use System Reset. In either case, exclude stale traffic,
-repeat discovery and set the clock before resuming transfers. Never replay
-the write automatically.
+repeat discovery, restore the [SPI settings](#spi-configuration) and set the
+clock before resuming transfers. Never replay the write automatically.
 
 Suggested policy:
 

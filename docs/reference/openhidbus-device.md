@@ -189,22 +189,26 @@ Configuration does not satisfy state 3's clock requirement. Clock and reset
 commands keep the SPI settings; a new USB session restores the board's default
 polarity and the session defaults.
 
-Apply polarity with selects inactive and without SPI clocks. Automatic-select
-disable keeps every adapter-controlled select driven inactive, not tristated.
-While it is disabled, an external device may still be selected, so avoid stray
-SCK edges: check that reconfiguring the controller, changing the clock or
-switching pin routing does not toggle SCK. The protocol allows only edges that
-[move SCK to its idle level](openhidbus-protocol.md#chip-select-polarity-and-disable).
-For three-wire operation, use the board-defined shared pin. Release it before
-read clocks and on completion or failure. Do not generate extra turnaround
-clocks or transmit `fill` during a three-wire read.
+**Selects.** Choose default polarity to match the peripherals fitted to the
+board, where they are known. With the wrong default, a peripheral is selected
+from startup until the host corrects it. Apply polarity changes with selects
+inactive and without SPI clocks.
 
-Budget post-transfer and inter-word waits, direction switching, setup and
-cleanup within the existing cutoff and deadline. Word delay includes the
-half-duplex write-to-read boundary but excludes the final byte; post-transfer
-delay follows the final byte even when automatic select is disabled. On abort,
-skip remaining requested waits and follow the
-[SPI cleanup order](openhidbus-protocol.md#spi-errors).
+When automatic select is disabled, drive every adapter-controlled select
+inactive; do not tristate it. An external device may still be selected, so check
+that reconfiguring the controller, changing the clock or switching pin routing
+does not toggle SCK. The protocol allows only edges that [move SCK to its idle
+level](openhidbus-protocol.md#chip-select-polarity-and-disable).
+
+**Three-wire mode.** Use the board-defined shared pin. Release it before read
+clocks, and on completion or failure. Do not generate extra turnaround clocks or
+transmit `fill` during a read.
+
+**Delays.** Fit post-transfer and word delays, direction switching, setup and
+cleanup within the cutoff and deadline. Word delay includes the half-duplex
+write-to-read boundary but not the final byte. Post-transfer delay follows the
+final byte even when automatic select is disabled. On abort, skip remaining
+waits and follow the [SPI cleanup order](openhidbus-protocol.md#spi-errors).
 
 ## Shared hardware
 
@@ -227,20 +231,19 @@ verification failed first, return `BUS_ERROR` even if cleanup reaches the cutoff
 
 | Result of setup | Status | State |
 | --- | --- | ---: |
-| Cutoff or suspend abort stopped setup first | `BUS_TIMEOUT` | 0 if the committed clock and routing are verified; otherwise 1 |
-| Configuration failed first | `BUS_ERROR` | 0 if the committed clock and routing are verified; otherwise 1 |
+| Cutoff or suspend abort stopped setup first | `BUS_TIMEOUT` | 0 if the committed clock, routing and any SPI settings are verified; otherwise 1 |
+| Configuration failed first | `BUS_ERROR` | 0 if the committed clock, routing and any SPI settings are verified; otherwise 1 |
 | Controller cannot be made safe | `INTERNAL` | 1 |
 
-Counts are zero in every case. This implementation strategy inhibits the
-channel whenever the committed clock or routing cannot be confirmed, even
-where the protocol would permit state 0 after
-safe cleanup. If the shared hardware itself becomes unsafe, inhibit every
-channel that depends on it, not only the channel whose setup failed. Waiting
-requests on those channels receive `CONTROLLER_INHIBITED`. If an implementation
-chooses state 0 after safe cleanup, it must still establish and confirm the
-committed clock and correct routing before later bus work.
-For SPI, also confirm its committed settings before later exchanges. Switching
-shared hardware must not replace another channel's committed settings.
+Counts are zero in every case. This strategy inhibits the channel whenever its
+committed clock, routing or SPI settings cannot be confirmed. The protocol also
+permits state 0 after safe cleanup, but then the adapter must confirm them all
+before later bus work.
+
+If the shared hardware itself becomes unsafe, inhibit every channel that depends
+on it, not only the one whose setup failed. Waiting requests on those channels
+receive `CONTROLLER_INHIBITED`. Switching shared hardware must not replace
+another channel's committed settings.
 
 ## Stopping safely
 
@@ -273,20 +276,22 @@ adapter cannot establish the safe state required by the protocol, report
   INFO before accepting requests; and
 - after power loss, start from any nonzero value.
 
-Increment at session start, not reboot request, to cover USB, reboot and
-watchdog paths. Verify retention across every powered reset cause, including
-MCU/watchdog resets; ordinary RAM is insufficient if any path erases it.
-Counting up is safer than toggling two values because one USB reset may be
-followed by multiple sessions. Wrap 65535 to 1. Channel reset leaves source and
-copies unchanged and increments controls at execution entry, not a separate
-session or successful-reset counter.
+Increment at session start, not when a reboot is requested, so that USB resets,
+reboots and watchdog resets are all covered. Check that the value survives every
+reset that keeps power, including MCU and watchdog resets; ordinary RAM is not
+enough if any of them erases it. Counting up is safer than toggling between two
+values, because one USB reset can be followed by several sessions. Wrap 65535 to
+1. A channel reset does not change the value.
 
-**Ending a session.** Stop active work and fence USB endpoints/DMA: cancel or
-invalidate pending OUT/IN, clear buffers/history, and prevent stale callbacks
-from clearing or publishing new state. Tag queued work/callbacks by generation
-or otherwise prove they cannot affect newer work. Restore channel startup
-state and SPI defaults, publish matching Identity/INFO IDs, and accept Output
-only after old endpoint/callback paths are fenced.
+**Ending a session.** Do this in order:
+
+1. stop active work, cancel or invalidate pending OUT and IN transfers and DMA,
+   and clear buffers and history;
+2. make sure stale callbacks cannot clear or publish new state, for example by
+   tagging queued work with a session number;
+3. restore each channel's startup state and SPI defaults, and publish matching
+   session IDs in Device Identity and INFO; and
+4. only then accept Output.
 
 ## Reboot and watchdog
 
