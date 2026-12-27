@@ -6,6 +6,7 @@ from typing import NoReturn, Sequence
 from ..errors import (
     CompletionUnknownError,
     DeviceError,
+    SessionMismatchError,
     SMBusBlockLengthError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
@@ -103,7 +104,7 @@ class SMBus:
             raise UnsupportedOperationError("combined write-read is not supported")
         try:
             result = channel.transfer(address, write, read_length)
-        except CompletionUnknownError as exc:
+        except (CompletionUnknownError, SessionMismatchError) as exc:
             self._failed = True
             _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise
@@ -138,7 +139,7 @@ class SMBus:
             )
         try:
             result = method(*args)
-        except CompletionUnknownError as exc:
+        except (CompletionUnknownError, SessionMismatchError) as exc:
             self._failed = True
             _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise

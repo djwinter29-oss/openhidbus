@@ -6,27 +6,38 @@ import socket
 import struct
 import subprocess
 import sys
-from threading import Barrier, Thread
+from threading import Barrier, Event, Thread
+from time import monotonic, sleep
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
 from openhidbus import (
     CompletionUnknownError,
     DeviceError,
+    OpenHidBusError,
     SMBus,
+    SessionMismatchError,
     SpiDev,
     TransportError,
     UnsupportedOperationError,
     open_simulator,
 )
 from openhidbus.i2c.clock import I2cClock
+from openhidbus.protocol.hid import fragment_message
+from openhidbus.protocol.stream import StreamHeader
+from openhidbus.spi.clock import SpiClock
+from openhidbus.transport.simulator import _session
 from openhidbus.transport.simulator._session import Session
+from openhidbus.transport.simulator._connection import Connection
 
 
 @pytest.fixture(scope="module")
 def simulator_port():
     server = Path(__file__).resolve().parents[4] / "simulator" / "server.py"
+    if not server.is_file():
+        pytest.skip("standalone simulator is not included in the Python distribution")
     process = subprocess.Popen(
         [sys.executable, str(server)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
@@ -123,6 +134,46 @@ def test_nack_preserves_peer_status_and_invalidates_channel(simulator_port):
         channel.close()
 
 
+def test_unexpected_clock_state_invalidates_all_channels(simulator_port, monkeypatch):
+    with open_simulator(simulator_port) as adapter:
+        i2c = adapter.i2c_channel(0)
+        spi_channel = adapter.spi_channel(0)
+        with SpiDev(spi_channel, 0) as spi:
+            spi.max_speed_hz = 500_000
+            assert spi.xfer2([1]) == [1]
+            original = adapter.spi_info
+            monkeypatch.setattr(adapter, "spi_info", lambda channel: replace(original(channel), state=3))
+            with pytest.raises(SessionMismatchError):
+                spi_channel.exchange(0, 0, False, False, 500_000, b"\x01", 1)
+            with pytest.raises(TransportError):
+                i2c.transfer(0x50, b"\x00", 1)
+        i2c.close()
+
+
+def test_post_clock_session_mismatch_reports_other_pending_channel(simulator_port, monkeypatch):
+    with open_simulator(simulator_port) as adapter:
+        session = adapter._session
+        session.tracker.start(0x21, lambda seq: I2cClock(seq, 100_000))
+        original = session.connection.feature
+        spi_info_reads = 0
+
+        def feature(report_id):
+            nonlocal spi_info_reads
+            report = original(report_id)
+            if report_id == 0x40:
+                spi_info_reads += 1
+                if spi_info_reads == 2:
+                    report = report[:4] + b"\x02\x00" + report[6:]
+            return report
+
+        monkeypatch.setattr(session.connection, "feature", feature)
+        channel = adapter.spi_channel(0)
+        with pytest.raises(SessionMismatchError) as error:
+            channel.exchange(0, 0, False, False, 500_000, b"\x01", 1)
+        assert error.value.affected_report_ids == (0x21,)
+        channel.close()
+
+
 @pytest.mark.parametrize(
     ("args", "stdout"),
     [
@@ -156,6 +207,7 @@ def test_report_ipc_rejects_bad_input_and_detects_duplicate(simulator_port):
             assert "error" in rpc({"op": "write", "report": "00"})
             identity = bytes.fromhex(rpc({"op": "feature", "id": 1})["report"])
             assert identity[:6] == b"\x01OHB1\x01"
+            assert bytes.fromhex(rpc({"op": "feature", "id": 2})["report"]) == b"\x02" + bytes(63)
             message = struct.pack("<HBBHHHI", 1, 0x21, 0, 0, 0, 0, 100_000)
             frame = (bytes((0x21, 3, 0, len(message))) + message).ljust(64, b"\0")
             assert rpc({"op": "write", "report": frame.hex()}) == {"ok": True}
@@ -165,6 +217,153 @@ def test_report_ipc_rejects_bad_input_and_detects_duplicate(simulator_port):
             duplicate = bytes.fromhex(rpc({"op": "read"})["report"])
             assert duplicate[7] == 8
             assert rpc({"op": "read"}) == {"report": None}
+
+
+@pytest.mark.parametrize("status", [
+    b"\x02\x01" + bytes(62),
+    b"\x02\x02" + bytes(62),
+    b"\x02\x00\x01" + bytes(61),
+    b"\x03" + bytes(63),
+    b"\x02" + bytes(62),
+    None,
+])
+def test_discovery_rejects_nonready_or_invalid_reset_before_output(simulator_port, monkeypatch, status):
+    original_feature = Connection.feature
+    original_close = Connection.close
+    calls = []
+
+    def feature(connection, report_id):
+        calls.append(report_id)
+        if report_id == 2:
+            if status is None:
+                raise TransportError("reset status read failed")
+            return status
+        return original_feature(connection, report_id)
+
+    closed = []
+
+    def close(connection):
+        closed.append(True)
+        original_close(connection)
+
+    monkeypatch.setattr(Connection, "feature", feature)
+    monkeypatch.setattr(Connection, "close", close)
+    monkeypatch.setattr(Connection, "write", lambda *_: pytest.fail("unexpected Output"))
+    with pytest.raises((OpenHidBusError, TransportError)):
+        open_simulator(simulator_port)
+    assert calls == [1, 0x20, 0x40, 2]
+    assert closed == [True]
+
+
+def test_invalid_channel_response_does_not_fail_other_pending_channel():
+    class ScriptedConnection:
+        def __init__(self):
+            self.written = []
+            self.reports = []
+
+        def write(self, report):
+            self.written.append(report[0])
+
+        def read(self, timeout=1.0):
+            if len(self.written) < 2:
+                return None
+            if not self.reports:
+                message = StreamHeader(1, 0x41, 0, 0, 0, 0).encode()
+                message += (100_000).to_bytes(4, "little")
+                self.reports = [
+                    bytes((0x21, 0xFF)) + bytes(62),
+                    fragment_message(0x41, message, 64)[0],
+                ]
+            return self.reports.pop(0)
+
+    connection = ScriptedConnection()
+    session = Session(connection, {0x21: (64, 0), 0x41: (64, 0)})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        i2c = pool.submit(session.execute, 0x21, lambda seq: I2cClock(seq, 100_000))
+        spi = pool.submit(
+            session.execute, 0x41,
+            lambda seq: SpiClock(seq, 100_000, 100_000, 1_000_000, 100_000),
+        )
+        with pytest.raises(CompletionUnknownError) as error:
+            i2c.result(timeout=3)
+        assert error.value.affected_report_ids == (0x21,)
+        assert spi.result(timeout=3) == (0, 100_000)
+    with pytest.raises(TransportError):
+        session.execute(0x21, lambda seq: I2cClock(seq, 100_000))
+    assert sorted(connection.written) == [0x21, 0x41]
+
+
+def test_unidentifiable_input_invalidates_both_outstanding_channels():
+    class ScriptedConnection:
+        def __init__(self):
+            self.written = []
+
+        def write(self, report):
+            self.written.append(report[0])
+
+        def read(self, timeout=1.0):
+            if len(self.written) < 2:
+                return None
+            return bytes((0x7F,)) + bytes(63)
+
+    connection = ScriptedConnection()
+    session = Session(connection, {0x21: (64, 0), 0x41: (64, 0)})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(session.execute, 0x21, lambda seq: I2cClock(seq, 100_000)),
+            pool.submit(
+                session.execute, 0x41,
+                lambda seq: SpiClock(seq, 100_000, 100_000, 1_000_000, 100_000),
+            ),
+        ]
+        for future in futures:
+            with pytest.raises(CompletionUnknownError) as error:
+                future.result(timeout=3)
+            assert error.value.affected_report_ids == (0x21, 0x41)
+    assert sorted(connection.written) == [0x21, 0x41]
+
+
+def test_response_timeout_only_invalidates_waiting_channel(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(_session, "monotonic", lambda: now[0])
+
+    class ScriptedConnection:
+        def __init__(self):
+            self.written = []
+
+        def write(self, report):
+            self.written.append(report[0])
+
+        def read(self, timeout=1.0):
+            if self.written[-1] == 0x21:
+                now[0] = 3.0
+                return None
+            message = StreamHeader(1, 0x41, 0, 0, 0, 0).encode()
+            message += (100_000).to_bytes(4, "little")
+            return fragment_message(0x41, message, 64)[0]
+
+    connection = ScriptedConnection()
+    session = Session(connection, {0x21: (64, 0), 0x41: (64, 0)})
+    with pytest.raises(CompletionUnknownError) as error:
+        session.execute(0x21, lambda seq: I2cClock(seq, 100_000))
+    assert error.value.affected_report_ids == (0x21,)
+    assert session.execute(
+        0x41, lambda seq: SpiClock(seq, 100_000, 100_000, 1_000_000, 100_000)
+    ) == (0, 100_000)
+    assert connection.written == [0x21, 0x41]
+
+
+def test_report_ipc_validates_spi_polarity_before_clock(simulator_port):
+    with socket.create_connection(("127.0.0.1", simulator_port), timeout=2) as connection:
+        with connection.makefile("rwb") as stream:
+            message = struct.pack("<HBBHHHBB", 1, 0x40, 0, 1, 1, 0x0800, 0, 0xA5)
+            frame = (bytes((0x41, 3, 0, len(message))) + message).ljust(64, b"\0")
+            for request in ({"op": "write", "report": frame.hex()}, {"op": "read"}):
+                stream.write(json.dumps(request).encode() + b"\n")
+                stream.flush()
+                response = json.loads(stream.readline())
+            report = bytes.fromhex(response["report"])
+            assert report[7] == 4  # UNSUPPORTED, before CLOCK_NOT_SET
 
 
 def test_lost_response_invalidates_without_retry():
@@ -186,3 +385,91 @@ def test_lost_response_invalidates_without_retry():
     with pytest.raises(TransportError):
         session.execute(0x21, lambda seq: I2cClock(seq, 100_000))
     assert connection.writes == 1
+
+
+def test_socket_deadline_covers_slow_partial_response(monkeypatch):
+    client, server = socket.socketpair()
+    monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: client)
+    connection = Connection(1234)
+
+    def slowly_reply():
+        try:
+            server.recv(1024)
+            for byte in b'{"ok":true}\n':
+                sleep(0.04)
+                server.sendall(bytes((byte,)))
+        except OSError:
+            pass
+        finally:
+            server.close()
+
+    worker = Thread(target=slowly_reply)
+    worker.start()
+    start = monotonic()
+    try:
+        with pytest.raises(TransportError):
+            connection.call({"op": "read"}, timeout=0.1)
+        assert monotonic() - start < 1
+    finally:
+        connection.close()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+
+
+def test_feature_transport_failure_invalidates_the_session():
+    class BrokenConnection:
+        def feature(self, report_id):
+            raise TransportError("broken feature stream")
+
+    session = Session(BrokenConnection(), {0x21: (64, 0), 0x41: (64, 0)})
+    with pytest.raises(TransportError, match="broken feature stream"):
+        session.feature(0x20)
+    with pytest.raises(TransportError, match="unavailable"):
+        session.execute(0x41, lambda seq: I2cClock(seq, 100_000))
+
+
+def test_session_invalidation_reports_pending_request_to_waiter():
+    class WaitingConnection:
+        def __init__(self):
+            self.written = Event()
+
+        def write(self, report):
+            self.written.set()
+
+        def read(self, timeout=1.0):
+            return None
+
+    connection = WaitingConnection()
+    session = Session(connection, {0x21: (64, 0), 0x41: (64, 0)})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(session.execute, 0x21, lambda seq: I2cClock(seq, 100_000))
+        assert connection.written.wait(timeout=2)
+        assert session.invalidate_all() == (0x21,)
+        with pytest.raises(CompletionUnknownError) as error:
+            result.result(timeout=2)
+    assert error.value.affected_report_ids == (0x21,)
+
+
+def test_channel_invalidation_wakes_waiter_without_failing_other_channel():
+    class WaitingConnection:
+        def __init__(self):
+            self.written = Event()
+
+        def write(self, report):
+            self.written.set()
+
+        def read(self, timeout=1.0):
+            return None
+
+    connection = WaitingConnection()
+    session = Session(connection, {0x21: (64, 0), 0x41: (64, 0)})
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(session.execute, 0x21, lambda seq: I2cClock(seq, 100_000))
+        assert connection.written.wait(timeout=2)
+        session.invalidate(0x21)
+        with pytest.raises(CompletionUnknownError) as error:
+            result.result(timeout=2)
+    assert error.value.affected_report_ids == (0x21,)
+    session.tracker.start(
+        0x41, lambda seq: SpiClock(seq, 100_000, 100_000, 1_000_000, 100_000)
+    )

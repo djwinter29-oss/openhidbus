@@ -1,7 +1,8 @@
 # OpenHIDBus Python host (pre-alpha)
 
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
-command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
+command-line frontend, OHBP v1 codecs, built-in HIDAPI device discovery, and
+an explicitly selected local simulator client.
 The optional `hidapi` dependency provides cross-platform HID access, but this
 backend currently refuses bus operations: it cannot prove exclusive interface
 ownership or exclude stale traffic as required by the host reference. It sends
@@ -22,14 +23,15 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | i2c-tools-style I²C and spidev_test-style SPI command syntax with built-in HIDAPI selection; bus operations fail closed pending safe-session support |
+| CLI | i2c-tools-style I²C and spidev_test-style SPI commands; explicit local simulator support; physical HID bus operations fail closed |
 | Protocol | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
-| Tests | pytest tests using fake channels; no USB device or native HID library is required |
+| Tests | pytest tests using fake channels and a separate simulator process; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
-protocol codecs remain usable without HIDAPI. The transport package handles
-device selection and read-only discovery; it does not submit bus requests.
+protocol codecs remain usable without HIDAPI. HIDAPI handles device selection
+and read-only discovery; the separate simulator transport submits simulated
+reports over loopback TCP.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
@@ -37,7 +39,7 @@ has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
 package. SPI has its own INFO decoder and exchange codec. The bus APIs depend
 on small channel interfaces, while HID report and bus codecs remain separate.
 
-The CLI calls the bus APIs and the HIDAPI adapter; it does not implement the
+The CLI calls the bus APIs and the selected adapter; it does not implement the
 wire protocol. Within `transport/hidapi`, `backend.py` selects an interface
 and reads normalized Feature reports, `discovery.py` validates Identity and
 INFO snapshots, and `adapter.py` manages the open handle and public adapter.
@@ -76,6 +78,7 @@ host/python/
 │   ├── cli/                    CLI parsing and execution
 │   ├── transport/
 │   │   ├── _requests.py        Internal request and response tracking
+│   │   ├── simulator/          Explicit local simulator client
 │   │   └── hidapi/
 │   │       ├── __init__.py     Public adapter imports
 │   │       ├── adapter.py      Adapter lifetime and read-only interface
@@ -89,6 +92,7 @@ host/python/
     ├── protocol/               HID, stream and identity codec tests
     ├── cli/                    CLI tests
     ├── transport/hidapi/       HIDAPI tests mirroring adapter, backend, discovery
+    ├── transport/simulator/    Simulator and end-to-end tests
     ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
     └── test_imports.py          Public import tests
 ```
@@ -118,9 +122,10 @@ PYTHONPATH=/path/to/target python3 tests/installed_smoke.py /path/to/target
 ```
 
 The check verifies the imported package location, typing marker, codecs, and
-fake-backed I²C and SPI CLI calls. It does not exercise HID or hardware. The
-default pytest suite builds and checks both distributions in temporary targets;
-the test extra includes the build tools needed for that check.
+fake-backed I²C and SPI CLI calls. The default pytest suite also builds both
+distributions in temporary targets and exercises the installed library and
+CLI against a separate simulator process from the checkout. These checks do
+not exercise HID or hardware. The test extra includes the build tools.
 
 Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
@@ -153,6 +158,40 @@ If an INFO verification reports a session mismatch, the tracker invalidates all
 its channels. For that mismatch or an unidentifiable Input report,
 `affected_report_ids` lists known outstanding channels whose completion is
 unknown; the session owner must notify their waiters and stop Output.
+
+## Local simulator
+
+Start the separate [simulator](https://github.com/djwinter29-oss/openhidbus/blob/main/host/simulator/README.md) from a repository
+checkout, note its printed port, and substitute it below. The package includes
+the client but not the simulator process.
+
+```python
+from openhidbus import SMBus, SpiDev, open_simulator
+
+with open_simulator(12345) as adapter:
+    with SMBus(adapter.i2c_channel(0)) as bus:
+        bus.write_byte_data(0x50, 0x10, 0xAB)
+        assert bus.read_byte_data(0x50, 0x10) == 0xAB
+    with SpiDev(adapter.spi_channel(0), 0) as spi:
+        spi.max_speed_hz = 500_000
+        assert spi.xfer2([0x9F, 0x00]) == [0x9F, 0x00]
+```
+
+The same explicit selection works in the CLI:
+
+```sh
+ohbp i2cget --simulator 12345 -y 0 0x50 0x10
+ohbp spidev_test --simulator 12345 --channel 0 --cs 0 -s 500000 -p '\x9f\x00'
+```
+
+Every connection has independent memory, so a write from one CLI invocation
+does not persist to another. The client uses finite socket and response
+deadlines, validates reset readiness and post-clock INFO, and never retries a
+potentially executed request. A simulated bus fault conservatively disables
+that channel for the session. Identifiable malformed responses disable their
+channel; an unidentifiable response or connection failure invalidates the
+session. This does not establish safety or availability
+for real HID devices. The simulator's local endpoint is unauthenticated.
 
 ## I²C library
 
@@ -271,8 +310,10 @@ similar API, not source compatibility with upstream.
 
 ## CLI
 
-The CLI calls the same library and uses the built-in HIDAPI adapter; it has no
-external module/factory option. Install the optional dependency with
+The CLI calls the same library and defaults to the built-in HIDAPI adapter; it
+has no external module/factory option. Use `--simulator PORT` for the
+separate local simulator, mutually exclusive with `--device`. Install the
+optional HID dependency with
 `python3 -m pip install 'openhidbus[hid]'`. `--device` accepts a
 `path:<hex>` selector shown in the ambiguity error, and may be omitted only
 when exactly one OHBP interface is found. The `I2CBUS` positional argument
@@ -320,7 +361,7 @@ ohbp spidev_test --channel 0 --cs 0 -s 1000000 -p '\x9f\x00'
 
 `-D` selects an adapter path, **not** a Linux spidev device node. `--channel`
 and `--cs` identify the OHBP channel and select line. Unlike
-Linux `spidev_test`, the adapter, channel, select, speed (`-s` / `--speed`)
+Linux `spidev_test`, channel, select, speed (`-s` / `--speed`)
 and payload (`-p`) are required: the CLI does not send a default test
 pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument to prevent the shell
 from interpreting it.
@@ -419,8 +460,8 @@ part of its typed interface. It must not advertise either capability unless
 it implements the corresponding v1 operation. Unsupported operations must
 raise `UnsupportedOperationError` rather than emulate a different transaction.
 
-Tests use fakes and do not establish a channel implementation's HID, OS, firmware, hardware,
-or full v1 conformance. The focused
+Tests use fakes and the simulator; they do not establish HID, OS, firmware,
+hardware, or full v1 conformance. The focused
 [v1 transfer vectors](tests/vectors/ohbp-v1-transfer.json) exercise exact
 I²C/SPI request and response bytes, including malformed correlation, status,
 length and progress cases; they are vector-level codec evidence only. The

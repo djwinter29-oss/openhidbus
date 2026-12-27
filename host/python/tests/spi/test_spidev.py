@@ -4,7 +4,7 @@ from concurrent.futures import CancelledError
 import pytest
 
 from openhidbus import (
-    CompletionUnknownError, DeviceError, SpiCapabilities, SpiDev,
+    CompletionUnknownError, DeviceError, SessionMismatchError, SpiCapabilities, SpiDev,
     SpiExchangeResult, TransportError, UnsupportedOperationError,
 )
 from tests.spi.fakes import FakeSpiChannel
@@ -111,6 +111,23 @@ def test_plain_transport_error_after_spi_call_means_unknown_completion():
     assert len(channel.calls) == 1
 
 
+def test_session_mismatch_preserves_type_and_affected_channels():
+    channel = FakeSpiChannel()
+    failure = SessionMismatchError("session changed")
+    failure.affected_report_ids = (0x21,)
+    channel.response = failure
+    with SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        with pytest.raises(SessionMismatchError) as caught:
+            spi.xfer([1])
+        assert caught.value is failure
+        assert caught.value.affected_report_ids == (0x21,)
+        with pytest.raises(CompletionUnknownError):
+            spi.xfer([1])
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
 @pytest.mark.parametrize("failure_type", [RuntimeError, ValueError])
 def test_unexpected_spi_failure_invalidates_and_preserves_cause(failure_type):
     channel = FakeSpiChannel()
@@ -200,12 +217,17 @@ def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
 
 
 @pytest.mark.parametrize(
-    "failure", [OSError("lost"), RuntimeError("unexpected"), CompletionUnknownError("timeout"), b""]
+    "failure", [
+        OSError("lost"), RuntimeError("unexpected"), CompletionUnknownError("timeout"),
+        SessionMismatchError("session changed"), b"",
+    ]
 )
 def test_invalidation_failure_preserves_spi_error_and_blocks_reuse(monkeypatch, failure):
     channel = FakeSpiChannel()
     channel.response = failure
     invalidate_error = OSError("invalidation failed")
+    if isinstance(failure, SessionMismatchError):
+        failure.affected_report_ids = (0x21,)
 
     def fail_invalidate():
         raise invalidate_error
@@ -213,13 +235,16 @@ def test_invalidation_failure_preserves_spi_error_and_blocks_reuse(monkeypatch, 
     monkeypatch.setattr(channel, "invalidate", fail_invalidate)
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 500_000
-        with pytest.raises(CompletionUnknownError) as caught:
+        expected = SessionMismatchError if isinstance(failure, SessionMismatchError) else CompletionUnknownError
+        with pytest.raises(expected) as caught:
             spi.xfer([1])
         with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             spi.xfer([1])
     assert caught.value.cleanup_errors == (invalidate_error,)
-    if isinstance(failure, CompletionUnknownError):
+    if isinstance(failure, (CompletionUnknownError, SessionMismatchError)):
         assert caught.value is failure
+        if isinstance(failure, SessionMismatchError):
+            assert caught.value.affected_report_ids == (0x21,)
     elif isinstance(failure, (OSError, RuntimeError)):
         assert caught.value.__cause__ is failure
     assert len(channel.calls) == 1

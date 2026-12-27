@@ -8,6 +8,7 @@ from openhidbus import (
     DeviceError,
     I2cMessage,
     I2cTransferResult,
+    SessionMismatchError,
     SMBusBlockLengthError,
     SMBus,
     TransportError,
@@ -197,6 +198,34 @@ def test_plain_transport_error_after_i2c_call_means_unknown_completion(operation
 
 
 @pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
+def test_session_mismatch_preserves_type_and_affected_channels(operation):
+    channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
+    failure = SessionMismatchError("session changed")
+    failure.affected_report_ids = (0x41,)
+    operations = {
+        "transfer": lambda bus: bus.read_byte(0x50),
+        "counted": lambda bus: bus.read_block_data(0x50, 0x10),
+        "probe": lambda bus: bus.read_quick(0x50),
+    }
+    perform = operations[operation]
+    if operation == "transfer":
+        channel.response = failure
+    elif operation == "counted":
+        channel.counted_response = failure
+    else:
+        channel.read_probe_response = failure
+    with SMBus(channel) as bus:
+        with pytest.raises(SessionMismatchError) as caught:
+            perform(bus)
+        assert caught.value is failure
+        assert caught.value.affected_report_ids == (0x41,)
+        with pytest.raises(CompletionUnknownError):
+            perform(bus)
+    assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
 @pytest.mark.parametrize("failure_type", [RuntimeError, ValueError])
 def test_unexpected_i2c_failure_invalidates_and_preserves_cause(operation, failure_type):
     channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
@@ -360,7 +389,7 @@ def test_cleanup_failure_preserves_unknown_completion_and_original_cause(monkeyp
 
 
 @pytest.mark.parametrize("special", [False, True])
-@pytest.mark.parametrize("kind", ["oserror", "unknown", "invalid"])
+@pytest.mark.parametrize("kind", ["oserror", "unknown", "mismatch", "invalid"])
 def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
     monkeypatch, caplog, special, kind
 ):
@@ -368,8 +397,11 @@ def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
     failure = {
         "oserror": OSError("lost"),
         "unknown": CompletionUnknownError("timeout"),
+        "mismatch": SessionMismatchError("session changed"),
         "invalid": b"",
     }[kind]
+    if isinstance(failure, SessionMismatchError):
+        failure.affected_report_ids = (0x41,)
     if special:
         channel.counted_response = failure
     else:
@@ -387,13 +419,16 @@ def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
 
     monkeypatch.setattr(channel, "invalidate", fail_invalidate)
     with SMBus(channel) as bus:
-        with pytest.raises(CompletionUnknownError) as caught:
+        expected = SessionMismatchError if isinstance(failure, SessionMismatchError) else CompletionUnknownError
+        with pytest.raises(expected) as caught:
             operation(bus)
         with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             operation(bus)
     assert caught.value.cleanup_errors == (invalidate_error,)
-    if isinstance(failure, CompletionUnknownError):
+    if isinstance(failure, (CompletionUnknownError, SessionMismatchError)):
         assert caught.value is failure
+        if isinstance(failure, SessionMismatchError):
+            assert caught.value.affected_report_ids == (0x41,)
     elif isinstance(failure, OSError):
         assert caught.value.__cause__ is failure
     assert "Channel invalidation failed" in caplog.text

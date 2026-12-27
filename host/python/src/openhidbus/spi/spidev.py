@@ -6,6 +6,7 @@ from concurrent.futures import CancelledError
 from ..errors import (
     CompletionUnknownError,
     DeviceError,
+    SessionMismatchError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
@@ -203,7 +204,7 @@ class SpiDev:
                 self._chip_select, self._mode, self._lsbfirst, self._cshigh,
                 speed, write, read_length,
             )
-        except CompletionUnknownError as exc:
+        except (CompletionUnknownError, SessionMismatchError) as exc:
             self._failed = True
             _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
             raise

@@ -2,9 +2,10 @@
 
 import logging
 
-from ...errors import OpenHidBusError, SessionMismatchError, TransportError
+from ...errors import SessionMismatchError
 from ...i2c.info import I2cInfo
 from ...protocol.identity import DeviceIdentity
+from ...protocol.reset import _validate_reset_ready
 from ...spi.info import SpiInfo
 from .backend import HidDevice, InvalidFeatureReportError, read_feature_report
 
@@ -42,11 +43,5 @@ def discover(
             _logger.warning("Skipping invalid SPI INFO report 0x%02x: %s", report_id, exc)
             continue
 
-    report = read_feature_report(device, 0x02)
-    if report[1] == 1 and not any(report[2:]):
-        raise OpenHidBusError(
-            "adapter is rebooting; wait for it to return before using it"
-        )
-    if report[1] != 0 or any(report[2:]):
-        raise TransportError("invalid System Reset Feature report")
+    _validate_reset_ready(read_feature_report(device, 0x02))
     return identity, i2c_infos, spi_infos

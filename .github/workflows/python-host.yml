@@ -5,11 +5,13 @@ on:
     paths:
       - ".github/workflows/python-host.yml"
       - "host/python/**"
+      - "host/simulator/**"
       - "docs/reference/openhidbus-protocol.md"
   pull_request:
     paths:
       - ".github/workflows/python-host.yml"
       - "host/python/**"
+      - "host/simulator/**"
       - "docs/reference/openhidbus-protocol.md"
   workflow_dispatch:
 
@@ -47,7 +49,7 @@ jobs:
       - name: Run tests
         run: python -m pytest
       - name: Run lint checks
-        run: python -m ruff check src tests
+        run: python -m ruff check src tests ../simulator
       - name: Run type checks
         run: python -m mypy src/openhidbus
       - name: Build wheel and source distribution

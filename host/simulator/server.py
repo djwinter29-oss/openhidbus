@@ -3,6 +3,7 @@
 import argparse
 import json
 import socketserver
+from threading import BoundedSemaphore
 
 from adapter import Adapter
 
@@ -52,6 +53,26 @@ class Handler(socketserver.StreamRequestHandler):
 
 class Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], handler: type[Handler]) -> None:
+        self._slots = BoundedSemaphore(16)
+        super().__init__(address, handler)
+
+    def verify_request(self, request: object, client_address: object) -> bool:
+        return self._slots.acquire(blocking=False)
+
+    def process_request(self, request: object, client_address: object) -> None:
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: object, client_address: object) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 def main() -> None:

@@ -26,6 +26,8 @@ class Adapter:
             report[8:16] = b"SIMULATR"
             report[16:24] = b"VIRTUAL "
             report[27:29] = b"\x01\x01"
+        elif report_id == 0x02:
+            pass
         elif report_id == 0x20:
             report[1:4] = bytes((0 if self.ready[0x21] else 3, 2, 1))
             struct.pack_into("<HHIHHHH", report, 4, 1, 64, self.clock[0x21],

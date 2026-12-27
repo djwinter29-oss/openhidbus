@@ -11,12 +11,14 @@ from ...errors import (
     _cleanup_preserving_error,
 )
 from ...i2c.capabilities import I2cCapabilities
+from ...i2c.channel import I2cChannel
 from ...i2c.clock import I2cClock
 from ...i2c.info import I2cInfo
 from ...i2c.transfer import I2cTransfer, I2cTransferResult
 from ...protocol.identity import DeviceIdentity
+from ...protocol.reset import _validate_reset_ready
 from ...spi.capabilities import SpiCapabilities
-from ...spi.channel import SpiExchangeResult
+from ...spi.channel import SpiChannel, SpiExchangeResult
 from ...spi.clock import SpiClock
 from ...spi.config import verify_spidev_settings
 from ...spi.info import SpiInfo
@@ -62,24 +64,39 @@ class SimulatorAdapter:
             self._claimed.discard(report_id)
 
     def i2c_info(self, channel: int) -> I2cInfo:
+        """Read and validate the current simulated I²C INFO."""
         if type(channel) is not int or channel != 0:
             raise ValueError("I2C channel is not advertised")
         try:
-            return I2cInfo.from_report(self.identity, channel, self._session.feature(0x20))
-        except SessionMismatchError:
-            self._session.invalidate_all()
+            return self._read_i2c_info()
+        except SessionMismatchError as exc:
+            exc.affected_report_ids = self._session.invalidate_all()
             raise
+        except ValueError as exc:
+            self._session.invalidate(0x21)
+            raise TransportError("invalid simulator I2C INFO") from exc
 
     def spi_info(self, channel: int) -> SpiInfo:
+        """Read and validate the current simulated SPI INFO."""
         if type(channel) is not int or channel != 0:
             raise ValueError("SPI channel is not advertised")
         try:
-            return SpiInfo.from_report(self.identity, channel, self._session.feature(0x40))
-        except SessionMismatchError:
-            self._session.invalidate_all()
+            return self._read_spi_info()
+        except SessionMismatchError as exc:
+            exc.affected_report_ids = self._session.invalidate_all()
             raise
+        except ValueError as exc:
+            self._session.invalidate(0x41)
+            raise TransportError("invalid simulator SPI INFO") from exc
 
-    def i2c_channel(self, channel: int) -> "_I2cChannel":
+    def _read_i2c_info(self) -> I2cInfo:
+        return I2cInfo.from_report(self.identity, 0, self._session.feature(0x20))
+
+    def _read_spi_info(self) -> SpiInfo:
+        return SpiInfo.from_report(self.identity, 0, self._session.feature(0x40))
+
+    def i2c_channel(self, channel: int) -> I2cChannel:
+        """Claim and prepare the simulated I²C channel."""
         if type(channel) is not int or channel != 0:
             raise ValueError("I2C channel is not advertised")
         self._claim(0x21)
@@ -89,7 +106,8 @@ class SimulatorAdapter:
             self._release(0x21)
             raise
 
-    def spi_channel(self, channel: int) -> "_SpiChannel":
+    def spi_channel(self, channel: int) -> SpiChannel:
+        """Claim the simulated SPI channel."""
         if type(channel) is not int or channel != 0:
             raise ValueError("SPI channel is not advertised")
         self._claim(0x41)
@@ -100,6 +118,7 @@ class SimulatorAdapter:
             raise
 
     def close(self) -> None:
+        """Close the simulated session and invalidate its channels."""
         with self._lock:
             if not self._closed:
                 self._closed = True
@@ -145,8 +164,9 @@ class _I2cChannel(_Channel):
             self.invalidate()
             raise TransportError("simulator I2C channel is not ready")
         if (info.state == 3) != (adapter._i2c_clock is None):
-            self._session.invalidate_all()
-            raise SessionMismatchError("simulator I2C clock state changed unexpectedly")
+            error = SessionMismatchError("simulator I2C clock state changed unexpectedly")
+            error.affected_report_ids = self._session.invalidate_all()
+            raise error
         if info.state == 0 and info.clock_hz != adapter._i2c_clock:
             self.invalidate()
             raise TransportError("simulator I2C clock changed unexpectedly")
@@ -156,7 +176,7 @@ class _I2cChannel(_Channel):
             self._status(status)
 
             def verify() -> None:
-                current = adapter.i2c_info(0)
+                current = adapter._read_i2c_info()
                 if current.state != 0 or current.clock_hz != clock or current.capabilities != self.capabilities:
                     raise TransportError("simulator I2C clock INFO mismatch")
 
@@ -200,8 +220,9 @@ class _SpiChannel(_Channel):
                 self.invalidate()
                 raise TransportError("simulator SPI channel is not ready")
             if (before.state == 3) != (self._adapter._spi_clock is None):
-                self._session.invalidate_all()
-                raise SessionMismatchError("simulator SPI clock state changed unexpectedly")
+                error = SessionMismatchError("simulator SPI clock state changed unexpectedly")
+                error.affected_report_ids = self._session.invalidate_all()
+                raise error
             if before.state == 0 and before.clock_hz != self._adapter._spi_clock:
                 self.invalidate()
                 raise TransportError("simulator SPI clock changed unexpectedly")
@@ -216,7 +237,7 @@ class _SpiChannel(_Channel):
             self._status(status)
 
             def verify() -> None:
-                after = self._adapter.spi_info(0)
+                after = self._adapter._read_spi_info()
                 if after.state != 0 or after.clock_hz != clock or after.capabilities != before.capabilities:
                     raise TransportError("simulator SPI clock INFO mismatch")
                 verify_spidev_settings(after, 0)
@@ -247,6 +268,7 @@ def open_simulator(port: int) -> SimulatorAdapter:
         spi_id = identity.spi_report_ids()[0]
         i2c = I2cInfo.from_report(identity, 0, connection.feature(i2c_id[0]))
         spi = SpiInfo.from_report(identity, 0, connection.feature(spi_id[0]))
+        _validate_reset_ready(connection.feature(0x02))
         if i2c.state != 3 or spi.state != 3:
             raise TransportError("simulator did not start a fresh session")
         session = Session(connection, {
@@ -254,6 +276,10 @@ def open_simulator(port: int) -> SimulatorAdapter:
             spi_id[1]: (spi.capabilities.max_message_size, 0),
         })
         return SimulatorAdapter(session, identity, i2c, spi)
+    except ValueError as exc:
+        error = TransportError("invalid simulator identity or INFO")
+        _cleanup_preserving_error(connection.close, error)
+        raise error from exc
     except BaseException as exc:
         _cleanup_preserving_error(connection.close, exc)
         raise
