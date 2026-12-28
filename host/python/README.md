@@ -312,6 +312,10 @@ safe session for bus traffic.
 
 Bus commands open directly without a reset. On Linux, add
 `--reset-usb-on-start` to request an adapter-wide reset first.
+The current CLI does not assess external SPI selects before resetting, even on
+channels the command does not use. Before requesting a reset, independently
+assess every affected SPI channel and follow the board's safe procedure; do not
+reset if safety cannot be established.
 
 ```sh
 ohbp i2cget -y 0 0x50 0x10
@@ -362,6 +366,13 @@ requests fail without bus I/O; no transaction is split or retried.
 
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
+The CLI defaults the board-wide select polarity mask to `0x00` and can send
+`SET_CONFIG` to apply it before the exchange. A wrong mask can select another
+peripheral. Verify the polarity of every select on the channel, including
+unused selects, and supply `--spi-cs-polarity-mask` when the trusted mask is
+not `0x00`. Use the default only when board wiring confirms all selects are
+active-low.
+
 ```sh
 ohbp spidev_test --channel 0 --cs 0 \
   -s 1000000 -p '\x9f\x00'
@@ -372,7 +383,9 @@ and `--cs` identify the OHBP channel and select line. Unlike
 Linux `spidev_test`, channel, select, speed (`-s` / `--speed`)
 and payload (`-p`) are required: the CLI does not send a default test
 pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument to prevent the shell
-from interpreting it.
+from interpreting it. The current CLI encodes literal text using the Python
+filesystem encoding, which can vary by platform. Use byte escapes when exact
+bytes must be portable.
 
 Mode defaults to 0; `-H` / `--cpha` and `-O` / `--cpol` set its phase
 and polarity bits. Alternatively, `--mode 0` through `--mode 3` explicitly
@@ -411,9 +424,8 @@ with open_adapter(reset_usb_on_start=True) as adapter:
 USB reset interrupts every interface on that adapter and can disrupt unrelated
 users; use it only when that effect is acceptable. The CLI cannot prevent
 other HID programs from accessing the adapter; do not use other bus tools
-concurrently. Set
-`--spi-cs-polarity-mask` to the trusted board wiring when it is not the default
-`0x00` (all chip-selects active-low).
+concurrently. The CLI does not automatically verify board-wide external-select
+safety before reset.
 
 I²C/SPI operations are single transactions, are not split or retried, and
 unknown completion is reported explicitly. Never use quick/probe operations

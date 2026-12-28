@@ -265,16 +265,39 @@ the first data edge. It must remain selected throughout the data clocks.
 For a clean-first-edge peripheral, hardware-coordinated selection must also
 stay inactive through alignment. Do not send a dummy exchange to set CPOL.
 Notify the select owner of aborts, resets and session changes so it can
-deselect and recheck before resuming.
+assess the board and recheck before resuming.
 
-After a response or uncertain completion, confirm both that select is inactive
-and that its trigger is disarmed: delayed clocks, queued Output and pending
-coordinator actions must not reassert it without a new preparation. If this
-cannot be confirmed, retain the original result and the cleanup error and
-block exchanges and SPI configuration changes. Carry that physical uncertainty
-across disconnect, close, handover and session change; reopening does not
-disarm hardware. An attempted handover is not verified while select can remain
-asserted or be rearmed by a pending action.
+After a committed response that establishes the exchange has stopped, confirm that
+select is inactive and its trigger is disarmed before allowing another
+exchange. Disarmed means delayed clocks, queued Output and pending actions
+cannot reassert select without a new preparation.
+
+After uncertain completion or a committed `INTERNAL` response, the exchange may
+still be clocking. Immediately deasserting select, or disarming a trigger that
+must hold it active, could interrupt the peripheral. Ask the select owner to
+apply a board-specific safe procedure; do not assume there is a universally
+safe action. The procedure may first prevent future assertions and wait for
+evidence that old work and Output cannot produce clocks. Preserve a valid
+`INTERNAL` status and reliable progress, while reporting that its physical
+outcome remains unknown. Do not claim cleanup succeeded until select is
+inactive and disarmed. If safety or cleanup cannot be confirmed, report that
+alongside the original outcome and block exchanges and SPI configuration
+changes. A cleanup timeout does not prove that a pending action was cancelled.
+
+Carry physical uncertainty across disconnect, close, handover and session
+change; reopening does not disarm hardware. Before a new owner exchanges,
+changes SPI configuration or requests an SPI channel reset, it needs
+trustworthy board-specific evidence that
+external selects are inactive and disarmed, with no pending action able to
+rearm them. Evidence may come from a verified handover, an independent select
+owner, or a trusted board declaration that no external selects exist. An
+unknown history, INFO or a new session alone is not such evidence. Keep the
+affected operations blocked if the evidence is unavailable. Before a reset,
+coordinate with the select owner when one exists and keep the assurance valid
+through reset. If there is no reachable owner or valid evidence, do not submit
+the reset. This does not replace the protocol's other reset and recovery
+conditions. An attempted handover is not verified while select can remain
+asserted or be rearmed.
 
 Even after disarming, do not prepare a new external selection while earlier
 SPI work or old host-buffered Output can still produce clocks on that channel.
@@ -316,6 +339,69 @@ for example incrementing and wrapping from `0xffff` to 1. The
 this check. Preserve history across [handover](#sharing-and-handover);
 recovery does not resolve a timed-out operation.
 
+**Output order.** Submit a channel's fragments in index order and ensure the
+adapter cannot receive them out of order or more than once. A backend must
+provide an ordering guarantee or an equivalent way to establish it; completion
+of independently submitted asynchronous writes alone is not that guarantee.
+If ordering cannot be established, do not send a fragmented request through
+that backend. Different channels' frames may interleave. Handle an uncertain
+write as described below, without sending a later fragment prematurely.
+
+**Response admission.** Register the request before Output, but do not accept
+Input as its response before the END frame has been handed to the backend for
+submission. A response observed before that handoff cannot safely be
+attributed to this request. Stop sending further fragments and treat it as a
+transport failure; account for earlier writes and stale traffic before
+allowing a later START. A stale END could have completed a partial request, so
+early Input does not prove non-execution. This also applies to a single-frame
+request, where START and END share one frame.
+
+Coordinate the END handoff and Input dispatch so they agree on whether the
+handoff has begun, and so an early Input failure prevents a later END handoff.
+Once handoff has begun, a matching response may arrive before the backend
+reports write completion. Validate it, but keep it **provisional** until the
+END submission has a terminal result: one that cannot later be contradicted
+by another completion for that submission. A timeout is terminal only if the
+backend will not later report a different completion; it does not prove that
+the frame was removed from a queue. If the backend cannot establish whether a
+later completion is possible, treat the submission as nonterminal.
+
+On a terminal write result, reconcile delivery evidence before committing the
+response. First ask whether a current or stale END could have completed this
+request before the adapter produced the response. If evidence excludes that
+possibility, the response cannot be its result: report a transport failure.
+An END that may arrive later does not make the earlier response attributable.
+Otherwise, commit the validated response under the chosen history policy.
+Keep tracking any write that can still arrive, and do not release the channel
+for another request until the ordering and recovery rules permit it.
+
+If the deadline expires before the write has a terminal result, report a
+transport failure rather than a committed peer result. If the session ends
+first, report the session end instead. In either case report the outstanding
+request as completion unknown. Delivery evidence may be reported separately;
+it does not replace that outcome. Retain the provisional response and
+unresolved write evidence for possible internal reconciliation in the same
+session, but do not later present the response as the caller's result. Expose
+any backend call that cannot be bounded. A response committed with unverified
+history can still be stale; this procedure does not establish stream
+synchronization.
+
+If a provisional `OK` for a clock, channel reset or SPI configuration could
+belong to the request, block further channel requests while its attribution
+remains unresolved. Still attempt the INFO read required after transport
+failure and report a failed read. If later evidence reliably attributes the
+response in the same session, retain its expected values and perform the
+required post-command INFO check before another channel request. Submit that
+read after attribution, and apply the normal discrepancy and SPI-reset
+restrictions. Do not change the outcome already reported to the caller. A
+matching response or a late successful write alone does not necessarily
+establish attribution. If attribution is excluded, discard that candidate
+without treating its `OK` as the command result. If it cannot be resolved,
+leave the channel unused or establish a new session and exclude old traffic
+before reuse; a caller's acceptance of uncertainty alone does not complete a
+possible pending check. A session change discards the old session's pending
+check, not the previously reported outcome.
+
 **Wait time.** Keep four limits separate:
 
 ```text
@@ -325,10 +411,21 @@ total wait limit          = longer than the response deadline; includes USB susp
 backend I/O deadline      = the backend operation's own bounded wait
 ```
 
+The adapter's `operation_ms` starts when it accepts END, not when the host
+starts waiting. The host cannot normally observe that acceptance. After
+acquiring the channel gate and registering the request, start the response
+deadline and total wait limit immediately before submitting its first Output
+frame. Both include host submission and delivery time; neither includes the
+earlier wait for admission or channel preparation. Each backend I/O deadline
+starts with its own call. Any separate admission or preparation limit is host
+policy and must not consume the response budget.
+
 The delivery allowance covers one polling interval for each pending Output and
 expected Input frame, plus time for other channels, OS buffering and scheduling.
 Two Output and three Input frames at 1 ms need at least 5 ms extra. OHBP sets
-no upper bound on delivery, so the allowance is host policy.
+no upper bound on delivery, so the allowance is host policy, not a guarantee
+that every response arrives before the deadline. The total wait limit starts at
+the same event and includes suspended time.
 
 Exclude [USB suspend](openhidbus-protocol.md#time-limits) from the host
 response deadline, including selective suspend while the computer is awake.
@@ -357,7 +454,7 @@ The total wait limit is the backstop if USB never resumes. Start with 30 seconds
 beyond the response deadline (*unmeasured*), and make it configurable. Measure it
 with a clock that keeps running during USB suspend, and document whether that
 clock also runs while the computer sleeps. When the limit is reached, report
-completion unknown, as for any other transport failure.
+the transport failure and the outstanding request's unknown completion.
 
 A backend read timeout ends that read call, not the OHBP wait. Continue
 bounded reads until a valid response, a transport failure or a host limit.
@@ -366,9 +463,11 @@ Do not treat a write timeout as permission to repeat the write: a fragment
 may already have arrived or remain queued.
 
 If the device disconnects or the handle becomes invalid, stop waiting at once.
-Every outstanding request on that handle is completion unknown, and a disconnect
-also ends the session. Do not treat reports read through a new handle as
-responses to those requests.
+Preserve any committed response, but handle a provisional response as above.
+Report unresolved requests as completion unknown. Report any evidence about
+END delivery separately. A pending non-END frame may still affect the stream.
+A disconnect also ends the session. Do not treat reports read through a new
+handle as responses to those requests.
 
 For a write timeout, account for the timed-out fragment and every prior
 submission:
@@ -378,9 +477,11 @@ submission:
   can still arrive. Otherwise do not submit the next fragment or resend an
   uncertain one. Await a definitive write completion when available, within
   the applicable limits; report any backend call that cannot be bounded.
-- If END is proven not delivered and no old frame can still arrive, abandon
-  the partial message and report that the request did not execute. A later
-  caller-directed request may use START to replace that partial message.
+- If neither the current END nor any stale END that could complete this request
+  has reached or can still reach the adapter, retain that delivery evidence.
+  If the outstanding request fails or its session ends, report completion
+  unknown. Before a later caller-directed START, also exclude old frames that
+  could arrive after it; it can then replace the partial message.
 - If END may have arrived or may still arrive, keep tracking the request and
   reading for a response through its applicable deadline. Never send a
   replacement merely because the write timed out.
@@ -424,16 +525,18 @@ Process each Input response in this order:
 
 1. validate the HID report and identify its channel;
 2. before buffering any fragment on an active channel, check that the channel
-   has an outstanding request. If it has none, stop Output on that channel
-   immediately and treat the unsolicited Input as a transport failure;
+   has an outstanding request whose END handoff has begun. Otherwise stop
+   further Output on that channel and treat the Input as a transport failure,
+   subject to the failed-channel late-Input rules;
 3. validate the frame fields, reassemble the complete message and check that
    it contains the full 10-byte header;
 4. compare `seq`, `cmd` and `target`, then validate the status, length, counts
    and data for that command;
-5. record the validated peer result internally; and
+5. reconcile the END submission and commit the validated result as described
+   under [response admission](#sending-requests); and
 6. complete any required INFO check before the next request.
 
-For a successful clock, reset or SPI configuration, preserve the validated
+For a successful clock, reset or SPI configuration, preserve the committed
 command result if the required INFO check fails or the session ends. Complete
 the check before the next request, as required by the protocol, and apply any
 remaining restrictions.
@@ -444,11 +547,12 @@ failure, not a command result. A failed INFO read alone is not.
 Use a reader or event loop while requests are outstanding. Backend timeout
 ends only that read call; retain unread Input and the request until:
 
-- **A valid response arrives.** Record the result. Before the next request,
+- **A response arrives.** Validate and reconcile it before committing the
+  result. Before the next request,
   perform the required [INFO check](openhidbus-protocol.md#channel-states)
   after a successful clock, reset or SPI configuration command.
 - **The channel has a transport failure or the session ends before a valid
-  response.** Report completion unknown where execution was possible. Read
+  response.** Report the outstanding request as completion unknown. Read
   status after a transport failure; only a caller-requested later operation
   can proceed. A session change requires rediscovery.
 
@@ -463,10 +567,10 @@ When sending a request fails, what the host knows decides the next step:
 
 | What the host knows | Meaning | Next step |
 | --- | --- | --- |
-| END did not reach the adapter and cannot still arrive; no old frame can arrive after the next START | Not executed | A caller may request a new operation; its START replaces any partial message |
+| Neither the current END nor any stale END capable of completing this request reached or can still reach the adapter; no old frame can arrive after the next START | Evidence excludes completion through those END frames | Report an outstanding request's transport failure or session end as completion unknown; after applicable INFO and pending-check requirements, a caller may request a new operation whose START replaces the partial message |
 | END may have reached the adapter or may still arrive | Stream not safe to reuse yet | Keep waiting for a valid response; do not send a replacement |
 | END was not submitted but an earlier non-END frame may still arrive | Partial message and ordering are uncertain | Resolve or exclude old frames before continuing or sending a new START; do not resend the uncertain frame |
-| No valid response arrives in time | Completion unknown | Handle as a [transport failure](openhidbus-protocol.md#transport-failures) |
+| No response is committed in time | Transport failure | Report the outstanding request as completion unknown; report delivery evidence separately and do not infer execution from INFO |
 
 After a transport failure on one channel, the host can keep using independently
 tracked channels. Drop late Input for the failed channel while no new request is
@@ -608,6 +712,25 @@ Use the narrowest recovery boundary that applies:
    authorized System Reset or host-driven USB reset.
 4. A device that remains unavailable may require manual power reset.
 
+**Before a host-directed adapter-wide reset.** System Reset and USB reset can
+affect every channel, including SPI channels not used by the current caller.
+Stop admitting new channel work and assess each affected board with its
+external-select owners. Use a board-specific procedure that accounts for
+active or uncertain work, select triggers, pin changes and the reset itself.
+Do not force deselection while it could interrupt work unless that procedure
+explicitly permits it. Keep the agreed safety measures in force through reset.
+A trusted board declaration that no external selects exist can establish that
+there is no external-select owner to notify.
+
+If an owner is unavailable, the board is unknown, or the procedure cannot
+establish that the requested reset is safe, do not issue it. Report the
+limitation and leave affected channels blocked; request a board-specific
+operator procedure instead. The operator may carry out an independent physical
+recovery under that procedure; the host must not silently bypass its checks.
+Also follow the protocol's ownership and old-traffic requirements. An
+unexpected disconnect or reset cannot be assessed in advance: notify owners
+when detected, preserve uncertainty and re-establish safety before reuse.
+
 | Problem | What helps |
 | --- | --- |
 | State 1, `INTERNAL` or `CONTROLLER_INHIBITED` with a synchronized stream | [Channel reset](openhidbus-protocol.md#channel-reset) if safe to try |
@@ -622,9 +745,10 @@ Use the narrowest recovery boundary that applies:
 **Example.** An SPI write times out at the host. Even if INFO shows state 1,
 leave the channel alone and report completion unknown. An authorized USB
 reset can start a new session without rebooting the adapter. If a reboot is
-needed instead, use System Reset. In either case, exclude stale traffic,
-repeat discovery, restore the [SPI settings](#spi-configuration) and set the
-clock before resuming transfers. Never replay the write automatically.
+needed instead, use System Reset. First perform the board-specific assessment
+above. In either case, exclude stale traffic, repeat discovery, restore the
+[SPI settings](#spi-configuration) and set the clock before resuming
+transfers. Never replay the write automatically.
 
 Suggested policy:
 
@@ -632,18 +756,19 @@ Suggested policy:
   later attempt requires a separate caller request. A caller may use a bounded
   delay between attempts; any chosen limit is host policy, not a measured
   requirement. Do not repeat a reset with uncertain completion.
-- Reboot only when the user asks for it or agreed to it in advance, because it
-  interrupts every channel. First let requests on healthy channels finish; if
-  every channel is affected, stop them all at once. If channel traffic is
-  unresolved, follow the [ownership and reboot
+- Reboot only on an explicit caller request, because it interrupts every
+  channel. First let requests on healthy channels finish; if every channel is
+  affected, stop them all at once. If channel traffic is unresolved, follow the
+  [ownership and reboot
   rules](openhidbus-protocol.md#usb-sessions).
 - Wait up to 5000 ms for the adapter to return (*unmeasured*), and make this
   configurable. Start timing when the write completes or fails.
-- If the write is not confirmed and no usable new session appears, try one
-  authorized host-driven USB reset if the backend and operating system support
-  it. Otherwise, stop and require an authorized physical reconnect or power
-  cycle. Do not send another System Reset write while acceptance of the earlier
-  one is uncertain.
+- If the write is not confirmed and no usable new session appears, a separate
+  caller request may initiate a host-driven USB reset if the backend and
+  operating system support it and the board-specific assessment permits it.
+  Otherwise, stop and require an authorized physical reconnect or power cycle
+  under the board procedure. Do not send another System Reset write while
+  acceptance of the earlier one is uncertain.
 - After a manual power reset, ask the operator to confirm that power was
   removed; enumeration alone does not show it. If the channel still fails, stop.
 

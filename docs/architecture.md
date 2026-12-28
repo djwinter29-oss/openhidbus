@@ -53,11 +53,12 @@ channel rather than backpressuring them.
 An exclusive OS open claims the whole adapter; per-channel ownership between
 processes needs one owner or broker that demultiplexes Input reports.
 
-The reference CLI is Python, built on the Python host library.
-The command model should remain consistent across any later language-specific
-front ends. Begin with one tool and shared behavior tests; do not maintain
-three separate implementations until there is a concrete need. See the
-[CLI design](host/architecture.md#host-command-line-tools).
+The reference CLI is Python, built on the Python host library. The
+[CLI design](host/architecture.md#host-command-line-tools) specifies a common
+command syntax for Python and any later .NET or Rust front ends, using
+`i2c-tools` and `spidev_test` as references with explicit OpenHIDBus
+extensions. Begin with one tool and shared behavior tests; do not maintain
+three separate implementations until there is a concrete need.
 
 Results travel back through the same boundaries. Keep the core codec pure:
 given bytes and limits, produce validated fields or a typed error. It
