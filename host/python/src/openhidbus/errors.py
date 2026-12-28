@@ -5,8 +5,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from openhidbus.i2c.channel import I2cClockResult
     from openhidbus.i2c.info import I2cInfo
-    from openhidbus.spi.channel import SpiConfigResult
+    from openhidbus.spi.channel import SpiClockResult, SpiConfigResult
     from openhidbus.spi.info import SpiInfo
 
 _logger = logging.getLogger(__name__)
@@ -18,6 +19,7 @@ class OpenHidBusError(Exception):
     cleanup_errors: tuple[Exception, ...] = ()
     channel_info: "I2cInfo | SpiInfo | None" = None
     control_result: object | None = None
+    confirmed_clock_result: "I2cClockResult | SpiClockResult | None" = None
     spi_configuration_result: "SpiConfigResult | None" = None
     bus_operation_not_submitted: bool = False
 
@@ -119,7 +121,8 @@ def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:
     error = CompletionUnknownError("channel I/O failed; completion is unknown")
     error.cleanup_errors = getattr(cause, "cleanup_errors", ())
     for name in (
-        "channel_info", "control_result", "spi_configuration_result", "request_not_submitted",
+        "channel_info", "control_result", "confirmed_clock_result",
+        "spi_configuration_result", "request_not_submitted",
         "bus_operation_not_submitted", "_ohbp_invalidated_channel",
     ):
         if hasattr(cause, name):

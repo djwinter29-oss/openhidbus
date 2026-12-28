@@ -8,6 +8,7 @@ from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
+from openhidbus.i2c.channel import I2cClockResult
 from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import i2c_info_report, identity_report
@@ -589,6 +590,18 @@ def test_i2c_failed_read_preserves_partial_data_and_unknown_write_count(monkeypa
     assert "partial read data from failed operation" in result.err
     assert "write count unknown" in result.err
     assert "read count 1" in result.err
+
+
+def test_i2c_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    error = DeviceError(0x09, 0)
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    error.confirmed_clock_result = I2cClockResult(0, 400_000, info)
+    channel.response = error
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
+
+    assert cli.main(command("i2cget", "0x50")) == 1
+    assert "earlier I2C clock response accepted 400000 Hz and INFO confirmed it" in capsys.readouterr().err
 
 
 def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):

@@ -6,7 +6,7 @@ import pytest
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
-from openhidbus.spi.channel import SpiConfigResult, SpiSettings
+from openhidbus.spi.channel import SpiClockResult, SpiConfigResult, SpiSettings
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import spi_info_report
 from tests.session.fakes import ReportAdapter, _identity
@@ -74,6 +74,20 @@ def test_spi_reports_confirmed_configuration_before_later_failure(monkeypatch, c
     output = capsys.readouterr().err
     assert "earlier SPI configuration response was accepted and INFO confirmed" in output
     assert "requested bus operation was not submitted" in output
+    assert "RESOURCE_BUSY" in output
+
+
+def test_spi_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    error = DeviceError(9, 0)
+    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    error.confirmed_clock_result = SpiClockResult(0, 500_000, info)
+    channel.response = error
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
+
+    assert cli.main(command()) == 1
+    output = capsys.readouterr().err
+    assert "earlier SPI clock response accepted 500000 Hz and INFO confirmed it" in output
     assert "RESOURCE_BUSY" in output
 
 

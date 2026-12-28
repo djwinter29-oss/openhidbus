@@ -123,8 +123,8 @@ python3 -m build
 
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
 The `hid` extra installs the `hidapi` binding. CI is configured for Python
-3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
-evidence of a successful CI run. A previous discovery-only smoke check found a
+3.10–3.14 on Linux, Windows and macOS. Configuration is not evidence of a
+successful CI run. A previous discovery-only smoke check found a
 reference Pico 2 before the current direct-access implementation. A later
 Linux/Pico 2 check validated bus-enabled discovery after flashing, without
 issuing bus Output. No peripheral I²C/SPI transaction was tested in that check.
@@ -264,6 +264,13 @@ on the same handle checks fresh INFO before issuing another operation. Neither
 the status read nor reopening proves that earlier work was rolled back or
 stale traffic excluded. The library never automatically retries or resets.
 
+After a clock or SPI configuration command returns `BUS_TIMEOUT` or
+`BUS_ERROR`, the next caller-requested operation first checks fresh INFO
+against the prior state, clock and applicable SPI settings. The channel stays
+blocked if those values cannot be confirmed or the channel is not usable.
+`INTERNAL`, an unknown control outcome and unresolved delivery remain blocked.
+This check does not establish that the bus or attached devices are safe.
+
 A ready INFO state does not show whether an earlier request is still busy.
 While it is busy, the adapter can drop a later request. A delayed response with
 different correlation fields causes another transport failure; a response
@@ -285,6 +292,13 @@ requested dependent transfer or exchange because preparation failed or the
 operation was refused before submission. This does not say that a preparation
 command or earlier traffic had no effect; false does not establish that the bus
 operation was submitted.
+If an automatically prepared clock command was accepted and its INFO check
+completed before a later transfer or exchange failed, the exception carries
+`confirmed_clock_result`: an `I2cClockResult` or `SpiClockResult` with the
+accepted rate and verified INFO snapshot. It is separate from `control_result`,
+which reports a response whose required INFO check is incomplete. Reusing the
+current clock does not produce a clock result. The snapshot does not reserve
+the clock or exclude stale traffic under unverified history.
 An existing `CompletionUnknownError` is re-raised. If the call is interrupted
 or cancelled, the original interruption is re-raised, but completion may be
 unknown. Neither case retries the operation.
@@ -568,8 +582,14 @@ channel Output, the backend validates a conservative byte-field report
 descriptor profile against Device Identity, reads advertised channel INFO,
 and reads reset status last. On Linux it also checks USB interface, speed and
 endpoint properties through sysfs for recognized USB-interface or hidraw
-paths. Unsupported paths, unavailable evidence or descriptor representations
-prevent Output. In addition to fake-backed tests, one Linux/Pico 2 discovery
+paths; invalid or unavailable properties for a mapped path prevent Output.
+For other Linux paths the backend warns that USB properties are unavailable.
+On Windows and macOS HIDAPI does not expose those USB properties to this
+backend, so they are not checked. Report-layout validation still applies on
+every platform; an unavailable or unsupported descriptor prevents Output.
+Windows HIDAPI can reconstruct the report descriptor, and a valid descriptor
+representation may be rejected by the conservative parser. In addition to
+fake-backed tests, one Linux/Pico 2 discovery
 check exercised the corrected descriptor; it did not test bus transactions.
 If report declarations do not match Device Identity, the error identifies the
 first mismatched report. Install firmware whose HID descriptor conforms to the
@@ -602,10 +622,11 @@ its completion may be unknown. This option does not cancel I/O or bound the
 backend's own close call. A context
 manager's automatic close has no timeout. A response observed or committed at or
 after its channel's total-wait limit is reported as completion unknown. Bus
-access also requires a working
-`CLOCK_BOOTTIME` suspend-inclusive clock; it is refused when unavailable.
-Direct bus access on other operating systems is refused because the required
-USB interface validation is unavailable; package checks do not establish it.
+access also requires a working suspend-inclusive monotonic clock: Linux
+`CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC_RAW`, or Windows
+`QueryPerformanceCounter` as identified by Python's monotonic clock. Access is
+refused if the required clock is unavailable. Package and mock checks do not
+establish native HID or bus compatibility on any platform.
 
 If a caller is interrupted or cancelled after Output starts, the current implementation
 continues waiting in that call until the response resolves or the original
@@ -616,6 +637,9 @@ request, `request_not_submitted` is true. An unresolved write remains blocked, a
 provisional response is not presented as a completed result. Native calls may
 still block beyond the limit. An interruption during reconciliation of a
 failed Output retains that original failure as `write_error`.
+If the deadline clock fails before any Output begins, the exception reports
+`request_not_submitted` and the caller may try a new operation after the clock
+is working again, unless another failure independently blocks the channel.
 
 After an uncertain Output failure, the session stops sending fragments and
 continues reading through the original limit unless the session fails first.

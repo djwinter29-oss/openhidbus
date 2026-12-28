@@ -38,6 +38,14 @@ def _control_rejected_before_execution(status: object) -> bool:
     )
 
 
+def _control_execution_failed(status: object) -> bool:
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and status in (0x13, 0x14)
+    )
+
+
 def validate_total_wait_allowance(value: int) -> None:
     if (
         not isinstance(value, int)
@@ -347,6 +355,7 @@ class HidChannels:
         verify_info: Callable[[object], None] | None = None,
     ) -> object:
         waiter = _ExchangeWaiter()
+        request_not_submitted = False
         with self._waiters_lock:
             if self._closed:
                 raise TransportError("HID session is closed")
@@ -407,6 +416,12 @@ class HidChannels:
                 raise
             except Exception as exc:
                 with self._waiters_lock:
+                    if not waiter.output_started and not waiter.event.is_set():
+                        self._tracker.cancel_unsubmitted(report_id)
+                        self._info_checks.pop(report_id, None)
+                        request_not_submitted = True
+                        setattr(exc, "request_not_submitted", True)
+                        raise
                     self._unresolved_delivery.add(report_id)
                     waiter.write_error = exc
                 if not waiter.output_started or waiter.deadline is None:
@@ -440,6 +455,8 @@ class HidChannels:
                 and not isinstance(exc, CompletionUnknownError)
             ):
                 raise waiter.error from exc
+            if request_not_submitted:
+                raise
             if isinstance(exc, CancelledError) or not isinstance(exc, Exception):
                 if waiter.write_error is not None:
                     setattr(exc, "write_error", waiter.write_error)

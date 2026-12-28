@@ -203,7 +203,25 @@ class HidSession:
 
     @staticmethod
     def _boottime() -> float:
-        clock = getattr(time, "CLOCK_BOOTTIME", None)
+        if sys.platform == "win32":
+            try:
+                info = time.get_clock_info("monotonic")
+                if (
+                    info.implementation != "QueryPerformanceCounter()"
+                    or not info.monotonic
+                    or info.adjustable
+                ):
+                    raise UnsupportedOperationError(
+                        "bus I/O requires a suspend-inclusive monotonic clock"
+                    )
+                return time.monotonic()
+            except (OSError, ValueError, AttributeError) as exc:
+                raise UnsupportedOperationError(
+                    "suspend-inclusive monotonic clock is unavailable"
+                ) from exc
+
+        clock_name = "CLOCK_MONOTONIC_RAW" if sys.platform == "darwin" else "CLOCK_BOOTTIME"
+        clock = getattr(time, clock_name, None)
         clock_gettime = cast(Callable[[int], float] | None, getattr(time, "clock_gettime", None))
         if clock is None or clock_gettime is None:
             raise UnsupportedOperationError(
@@ -325,7 +343,7 @@ def _open_candidate(
                     "; verify access to the selected /dev/hidraw* node"
                 )
             raise TransportError(message) from exc
-        if bus_io:
+        if bus_io and sys.platform not in ("win32", "darwin"):
             validate_usb_interface(candidate.path)
         declarations = (
             read_report_declarations(read_report_descriptor(device)) if bus_io else None

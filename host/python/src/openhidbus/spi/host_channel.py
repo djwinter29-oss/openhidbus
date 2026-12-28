@@ -14,7 +14,11 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.session.channels import HidChannel, _control_rejected_before_execution
+from openhidbus.session.channels import (
+    HidChannel,
+    _control_execution_failed,
+    _control_rejected_before_execution,
+)
 from openhidbus.session.lifetime import ChannelLifetime
 from openhidbus.spi.channel import (
     SpiChannel,
@@ -76,6 +80,7 @@ class _SpiState:
     info: SpiInfo
     clock_ceiling: int | None = None
     preparation_unknown: str | None = None
+    failed_control_info: SpiInfo | None = None
 
 
 class HidSpiChannel:
@@ -162,7 +167,7 @@ class HidSpiChannel:
         with self._operation():
             self._recover()
             self._require_known_preparation()
-            committed_hz = self._prepare_clock(ceiling_hz, force=True)
+            committed_hz, _ = self._prepare_clock(ceiling_hz, force=True)
             return SpiClockResult(0, committed_hz, self._info)
 
     def set_config(self, settings: SpiSettings) -> SpiConfigResult:
@@ -218,6 +223,7 @@ class HidSpiChannel:
         self._observed_generation = self._transport.recover(
             self._refresh_status, self._observed_generation
         )
+        self._state.failed_control_info = None
         if self._transport.take_info_drift():
             self._state.clock_ceiling = None
 
@@ -289,11 +295,14 @@ class HidSpiChannel:
             self._info.clock_hz,
         )
         configuration_result = None
+        clock_result = None
         try:
             try:
                 if self._prepare_settings(configuration):
                     configuration_result = SpiConfigResult(0, settings, self._info)
-                committed_hz = self._prepare_clock(speed_hz, use_current=use_current)
+                committed_hz, clock_result = self._prepare_clock(
+                    speed_hz, use_current=use_current
+                )
             except BaseException as exc:
                 setattr(exc, "bus_operation_not_submitted", True)
                 raise
@@ -319,11 +328,13 @@ class HidSpiChannel:
         except BaseException as exc:
             if configuration_result is not None:
                 setattr(exc, "spi_configuration_result", configuration_result)
+            if clock_result is not None:
+                setattr(exc, "confirmed_clock_result", clock_result)
             raise
 
     def _prepare_clock(
         self, speed_hz: int, *, force: bool = False, use_current: bool = False
-    ) -> int:
+    ) -> tuple[int, SpiClockResult | None]:
         info = self._info
         clock_request = SpiClock(
             1,
@@ -338,6 +349,7 @@ class HidSpiChannel:
             and (use_current or self._state.clock_ceiling == speed_hz)
         ):
             committed_hz = info.clock_hz
+            clock_result = None
         else:
             try:
                 clock = self._transport.exchange(
@@ -347,10 +359,16 @@ class HidSpiChannel:
             except BaseException as exc:
                 self._state.clock_ceiling = None
                 result = getattr(exc, "request_result", None)
+                execution_failed = (
+                    isinstance(result, tuple) and len(result) == 2
+                    and result[1] is None and _control_execution_failed(result[0])
+                )
+                if execution_failed:
+                    self._state.failed_control_info = self._info
                 if not getattr(exc, "request_not_submitted", False) and not (
                     isinstance(result, tuple) and len(result) == 2 and result[0] == 0
                     and isinstance(result[1], int) and not isinstance(result[1], bool)
-                ) and not (
+                ) and not execution_failed and not (
                     isinstance(result, tuple) and len(result) == 2
                     and result[1] is None and _control_rejected_before_execution(result[0])
                 ):
@@ -358,7 +376,10 @@ class HidSpiChannel:
                 raise
             if not isinstance(clock, tuple) or len(clock) != 2 or clock[0]:
                 if isinstance(clock, tuple) and clock and clock[0]:
-                    if clock[0] in (0x13, 0x14, 0x15):
+                    if _control_execution_failed(clock[0]):
+                        self._state.clock_ceiling = None
+                        self._state.failed_control_info = self._info
+                    elif clock[0] == 0x15:
                         self._state.clock_ceiling = None
                         self._state.preparation_unknown = "SPI clock"
                     raise DeviceError(clock[0], 0)
@@ -371,9 +392,10 @@ class HidSpiChannel:
             except BaseException as exc:
                 setattr(exc, "control_result", clock)
                 raise
+            clock_result = SpiClockResult(0, committed_hz, self._info)
         if not isinstance(committed_hz, int) or isinstance(committed_hz, bool):
             raise TransportError("invalid SPI clock response")
-        return committed_hz
+        return committed_hz, clock_result
 
     def _confirm_clock_result(self, result: object, ceiling: int) -> None:
         if (
@@ -420,6 +442,20 @@ class HidSpiChannel:
             error = UnsupportedOperationError("SPI channel is inhibited or resetting")
             error.channel_info = info
             raise error
+        previous = self._state.failed_control_info
+        if previous is not None and (
+            info.state != previous.state
+            or info.clock_hz != previous.clock_hz
+            or info.capabilities.cs_high != previous.capabilities.cs_high
+            or info.settings != previous.settings
+            or info.word_delay_us != previous.word_delay_us
+            or info.post_transfer_delay_us != previous.post_transfer_delay_us
+        ):
+            error = UnsupportedOperationError(
+                "SPI control failure: previous settings are not confirmed"
+            )
+            error.channel_info = info
+            raise error
         if (
             info.state != self._info.state
             or info.clock_hz != self._info.clock_hz
@@ -454,9 +490,12 @@ class HidSpiChannel:
                 )
             except BaseException as exc:
                 result = getattr(exc, "request_result", None)
+                if _control_execution_failed(result):
+                    self._state.failed_control_info = self._info
                 if (
                     not getattr(exc, "request_not_submitted", False)
                     and result != 0
+                    and not _control_execution_failed(result)
                     and not _control_rejected_before_execution(result)
                 ):
                     self._state.preparation_unknown = "SPI configuration"
@@ -464,7 +503,9 @@ class HidSpiChannel:
             if not isinstance(response, int) or isinstance(response, bool):
                 raise TransportError("invalid SPI configuration response")
             if response:
-                if response in (0x13, 0x14, 0x15):
+                if _control_execution_failed(response):
+                    self._state.failed_control_info = self._info
+                elif response == 0x15:
                     self._state.preparation_unknown = "SPI configuration"
                 raise DeviceError(response, 0)
             try:

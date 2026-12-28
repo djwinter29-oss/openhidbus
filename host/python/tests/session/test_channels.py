@@ -303,6 +303,129 @@ def test_short_output_write_is_completion_unknown_and_fails_session():
     assert adapter.commands == [0x20]
 
 
+def test_deadline_clock_failure_before_output_reports_unsubmitted_request():
+    class ClockFailureAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.clock_fails = True
+
+        def _boottime(self):
+            if self.clock_fails:
+                raise UnsupportedOperationError("clock unavailable")
+            return 0.0
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ClockFailureAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(UnsupportedOperationError, match="clock unavailable") as caught:
+        channel.transfer(0x50, b"\x10", 0)
+    assert caught.value.request_not_submitted
+    assert adapter.commands == []
+    adapter.clock_fails = False
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x20]
+
+
+def test_pre_output_clock_failure_does_not_fail_another_pending_channel():
+    class ConcurrentAdapter(ReportAdapter):
+        def __init__(self, i2c_info, spi_info):
+            super().__init__(i2c_info=i2c_info, spi_info=spi_info)
+            self.read_started = Event()
+            self.release_read = Event()
+
+        def _boottime(self):
+            if current_thread().name == "clock-failing-caller":
+                raise UnsupportedOperationError("clock unavailable")
+            return 0.0
+
+        def _read_report(self, size, timeout_ms):
+            self.read_started.set()
+            assert self.release_read.wait(timeout=2)
+            return super()._read_report(size, timeout_ms)
+
+    i2c_info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    spi_info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    adapter = ConcurrentAdapter(i2c_info, spi_info)
+    i2c, _ = _prepared_i2c_channel(adapter)
+    spi = adapter.channel(0x41, 64, 100)
+    results = []
+    failures = []
+
+    def spi_work():
+        try:
+            results.append(spi.exchange(
+                lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000)
+            ))
+        except Exception as exc:
+            failures.append(exc)
+
+    def failing_work():
+        try:
+            i2c.transfer(0x50, b"\x10", 0)
+        except Exception as exc:
+            failures.append(exc)
+
+    spi_worker = Thread(target=spi_work)
+    failed_worker = Thread(target=failing_work, name="clock-failing-caller")
+    spi_worker.start()
+    try:
+        assert adapter.read_started.wait(timeout=2)
+        failed_worker.start()
+        failed_worker.join(timeout=2)
+        assert not failed_worker.is_alive()
+    finally:
+        adapter.release_read.set()
+        spi_worker.join(timeout=2)
+    assert not spi_worker.is_alive()
+    assert len(failures) == 1
+    assert isinstance(failures[0], UnsupportedOperationError)
+    assert failures[0].request_not_submitted
+    assert results == [(0, 1_000_000)]
+    assert adapter.commands == [0x41]
+
+
+def test_deadline_clock_failure_does_not_clear_earlier_unattributed_input():
+    class StaleInputAdapter(ReportAdapter):
+        def _boottime(self):
+            self._channels._dispatch_input(bytes([0x21]) + bytes(63))
+            raise UnsupportedOperationError("clock unavailable")
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = StaleInputAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(CompletionUnknownError):
+        channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == []
+    with pytest.raises(TransportError, match="delivery"):
+        channel.transfer(0x50, b"\x10", 0)
+
+
+def test_deadline_clock_failure_after_output_reports_unknown_completion():
+    class ClockFailureAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.clock_calls = 0
+
+        def _boottime(self):
+            self.clock_calls += 1
+            if self.clock_calls > 1:
+                raise UnsupportedOperationError("clock unavailable")
+            return 0.0
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ClockFailureAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    with pytest.raises(CompletionUnknownError):
+        channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x20]
+    with pytest.raises(TransportError, match="delivery"):
+        channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x20]
+
+
 def test_write_timeout_tracks_provisional_response_to_original_deadline():
     class TimedOutWriteAdapter(ReportAdapter):
         clock_calls = 0
@@ -726,6 +849,340 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         invoke()
     assert adapter.commands.count(command) == 1
     assert 0x20 not in adapter.commands and 0x40 not in adapter.commands
+
+
+@pytest.mark.parametrize("command", [0x21, 0x41, 0x43])
+@pytest.mark.parametrize("status", [0x13, 0x14])
+@pytest.mark.parametrize("interrupted", [False, True])
+@pytest.mark.parametrize("drift", [False, True])
+def test_execution_failure_allows_later_call_only_after_retained_info(
+    command, status, interrupted, drift
+):
+    class FailedControlAdapter(ReportAdapter):
+        interrupt_pending = interrupted
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == command and command not in self.commands:
+                self.commands.append(command)
+                response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+        def _read_report(self, size, timeout_ms):
+            if self.interrupt_pending:
+                self.interrupt_pending = False
+                raise KeyboardInterrupt()
+            return super()._read_report(size, timeout_ms)
+
+    if command == 0x21:
+        info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+        adapter = FailedControlAdapter(i2c_info=info)
+        channel = HidI2cChannel(adapter, info, rate_hz=None)
+        infos = adapter.i2c_infos
+
+        def invoke():
+            return channel.set_clock(100_000)
+    else:
+        info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+        adapter = FailedControlAdapter(spi_info=info)
+        channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        infos = adapter.spi_infos
+
+        def invoke():
+            if command == 0x41:
+                return channel.set_clock(1_000_000)
+            return channel.set_config(SpiSettings(0))
+
+    with pytest.raises(KeyboardInterrupt if interrupted else DeviceError) as caught:
+        invoke()
+    if interrupted:
+        assert caught.value.request_result == (status if command == 0x43 else (status, None))
+    else:
+        assert caught.value.status == status
+    assert adapter.commands == [command]
+    if drift:
+        infos[0] = replace(info, clock_hz=info.clock_hz + 1)
+        with pytest.raises(UnsupportedOperationError):
+            invoke()
+        assert adapter.commands == [command]
+        infos[0] = info
+    invoke()
+    assert adapter.commands == [command, command]
+
+
+@pytest.mark.parametrize("command", [0x21, 0x41, 0x43])
+def test_execution_failure_inhibited_info_blocks_later_call(command):
+    class InhibitedAdapter(ReportAdapter):
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            self.commands.append(request.cmd)
+            response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
+            self.responses.extend(fragment_message(report[0], response, 64))
+            infos = self.i2c_infos if command == 0x21 else self.spi_infos
+            infos[0] = replace(infos[0], state=1)
+            return len(report)
+
+    if command == 0x21:
+        info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+        adapter = InhibitedAdapter(i2c_info=info)
+        channel = HidI2cChannel(adapter, info, rate_hz=None)
+
+        def invoke():
+            return channel.set_clock(100_000)
+    else:
+        info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+        adapter = InhibitedAdapter(spi_info=info)
+        channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        def invoke():
+            if command == 0x41:
+                return channel.set_clock(1_000_000)
+            return channel.set_config(SpiSettings(0))
+    with pytest.raises(DeviceError):
+        invoke()
+    with pytest.raises((UnsupportedOperationError, TransportError)):
+        invoke()
+    assert adapter.commands == [command]
+
+
+@pytest.mark.parametrize("command", [0x21, 0x41, 0x43])
+def test_execution_failure_does_not_repeat_control_for_later_current_settings(command):
+    class FailedControlAdapter(ReportAdapter):
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == command and command not in self.commands:
+                self.commands.append(command)
+                response = StreamHeader(request.seq, command, 0x14, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+    if command == 0x21:
+        info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+        adapter = FailedControlAdapter(i2c_info=info)
+        channel = HidI2cChannel(adapter, info, rate_hz=None)
+        with pytest.raises(DeviceError):
+            channel.set_clock(400_000)
+        channel.transfer(0x50, b"\x10", 0)
+        assert adapter.commands == [0x21, 0x20]
+    else:
+        info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+        info = replace(
+            info, state=0, settings=0, capabilities=replace(info.capabilities, cs_high=0)
+        )
+        adapter = FailedControlAdapter(spi_info=info)
+        channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        with pytest.raises(DeviceError):
+            if command == 0x41:
+                channel.set_clock(500_000)
+            else:
+                channel.set_config(SpiSettings(0, three_wire=True))
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+        assert adapter.commands == [command, 0x40]
+
+
+@pytest.mark.parametrize("command", [0x41, 0x43])
+def test_spi_control_failure_requires_previous_configuration(command):
+    class FailedControlAdapter(ReportAdapter):
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == command and command not in self.commands:
+                self.commands.append(command)
+                response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    info = replace(info, state=0, settings=0, capabilities=replace(info.capabilities, cs_high=0))
+    adapter = FailedControlAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    with pytest.raises(DeviceError):
+        if command == 0x41:
+            channel.set_clock(500_000)
+        else:
+            channel.set_config(SpiSettings(0, three_wire=True))
+    adapter.spi_infos[0] = replace(info, settings=2)
+    with pytest.raises(UnsupportedOperationError, match="previous settings"):
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert adapter.commands == [command]
+    adapter.spi_infos[0] = info
+    channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert adapter.commands == [command, 0x40]
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+def test_control_failure_requires_fresh_info_even_through_another_handle(bus):
+    class FailedControlAdapter(ReportAdapter):
+        fail_info = False
+
+        def feature_report(self, report_id):
+            if self.fail_info:
+                raise TransportError("INFO unavailable")
+            return super().feature_report(report_id)
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if not self.commands:
+                self.commands.append(request.cmd)
+                self.fail_info = True
+                response = StreamHeader(request.seq, request.cmd, 0x13, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+    if bus == "i2c":
+        info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+        adapter = FailedControlAdapter(i2c_info=info)
+        first = HidI2cChannel(adapter, info, rate_hz=None)
+        other = HidI2cChannel(adapter, info, rate_hz=None)
+        with pytest.raises(DeviceError):
+            first.set_clock(400_000)
+
+        def invoke():
+            return other.transfer(0x50, b"\x10", 0)
+
+        expected = [0x21, 0x20]
+    else:
+        info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+        info = replace(
+            info, state=0, settings=0, capabilities=replace(info.capabilities, cs_high=0)
+        )
+        adapter = FailedControlAdapter(spi_info=info)
+        first = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        other = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        with pytest.raises(DeviceError):
+            first.set_config(SpiSettings(0, three_wire=True))
+
+        def invoke():
+            return other.exchange(0, 0, False, False, None, b"\x9f", 1)
+
+        expected = [0x43, 0x40]
+    with pytest.raises(TransportError, match="INFO unavailable"):
+        invoke()
+    assert adapter.commands == expected[:1]
+    adapter.fail_info = False
+    invoke()
+    assert adapter.commands == expected
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+@pytest.mark.parametrize("prepared", [False, True])
+@pytest.mark.parametrize("failure", ["device", "interrupted", "wrapped"])
+def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
+    bus, prepared, failure, monkeypatch
+):
+    class FailedTransferAdapter(ReportAdapter):
+        interrupt_pending = failure == "interrupted"
+        fail_info = False
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd in (0x20, 0x40):
+                self.commands.append(request.cmd)
+                self.fail_info = True
+                response = StreamHeader(
+                    request.seq, request.cmd, 0x09, 0, 0, request.target
+                ).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+        def _read_report(self, size, timeout_ms):
+            if self.fail_info and self.interrupt_pending:
+                self.interrupt_pending = False
+                raise KeyboardInterrupt()
+            return super()._read_report(size, timeout_ms)
+
+        def feature_report(self, report_id):
+            if self.fail_info:
+                raise TransportError("status unavailable")
+            return super().feature_report(report_id)
+
+    if bus == "i2c":
+        info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+        info = replace(info, state=3 if prepared else 0)
+        adapter = FailedTransferAdapter(i2c_info=info)
+        channel = HidI2cChannel(adapter, info, rate_hz=400_000 if prepared else None)
+        facade = SMBus(channel)
+
+        def invoke():
+            return facade.write_byte(0x50, 0x10)
+
+        rate = 400_000
+    else:
+        info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+        info = replace(
+            info, state=3 if prepared else 0, settings=0,
+            capabilities=replace(info.capabilities, cs_high=0),
+        )
+        adapter = FailedTransferAdapter(spi_info=info)
+        channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+        facade = SpiDev(channel, 0)
+        if prepared:
+            facade.max_speed_hz = 500_000
+
+        def invoke():
+            return facade.xfer([0x9F])
+
+        rate = 500_000
+
+    if failure == "wrapped":
+        original_exchange = channel._transport.exchange
+
+        def fail_transfer(make_request, **kwargs):
+            if StreamHeader.decode(make_request(1).encode()).cmd in (0x20, 0x40):
+                adapter.fail_info = True
+                raise OSError("transfer unavailable")
+            return original_exchange(make_request, **kwargs)
+
+        monkeypatch.setattr(channel._transport, "exchange", fail_transfer)
+
+    expected_error = {
+        "device": DeviceError,
+        "interrupted": KeyboardInterrupt,
+        "wrapped": CompletionUnknownError,
+    }[failure]
+    with pytest.raises(expected_error) as caught:
+        invoke()
+    result = getattr(caught.value, "confirmed_clock_result", None)
+    if prepared:
+        assert result.accepted_rate_hz == rate
+        assert result.info.clock_hz == rate
+        assert result.info.state == 0
+    else:
+        assert result is None
+    assert caught.value.cleanup_errors
+    if failure == "interrupted":
+        assert caught.value.request_result.status == 0x09
+    else:
+        assert caught.value.control_result is None
+
+
+def test_spi_failure_retains_both_confirmed_preparations():
+    class FailedTransferAdapter(ReportAdapter):
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == 0x40:
+                self.commands.append(request.cmd)
+                response = StreamHeader(
+                    request.seq, request.cmd, 0x09, 0, 0, request.target
+                ).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = FailedTransferAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    settings = SpiSettings(0)
+    with pytest.raises(DeviceError) as caught:
+        channel.exchange(0, 0, False, False, 500_000, b"\x9f", 1, settings=settings)
+    assert adapter.commands == [0x43, 0x41, 0x40]
+    assert caught.value.spi_configuration_result.accepted_settings == settings
+    assert caught.value.confirmed_clock_result.accepted_rate_hz == 500_000
+    assert caught.value.confirmed_clock_result.info.settings == 0
 
 
 @pytest.mark.parametrize(("command", "control_result"), [

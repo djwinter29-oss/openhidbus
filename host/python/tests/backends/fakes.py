@@ -93,6 +93,14 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     )
     monkeypatch.setattr(
         "openhidbus.session.connection.time",
-        SimpleNamespace(CLOCK_BOOTTIME=1, clock_gettime=lambda _clock: time.monotonic()),
+        SimpleNamespace(
+            CLOCK_BOOTTIME=1,
+            CLOCK_MONOTONIC_RAW=2,
+            clock_gettime=lambda _clock: time.monotonic(),
+            get_clock_info=lambda _name: SimpleNamespace(
+                implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
+            ),
+            monotonic=time.monotonic,
+        ),
     )
     return module

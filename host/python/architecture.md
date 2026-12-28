@@ -22,19 +22,22 @@ These observations are not a complete conformance audit:
 
 | Area | Current behavior | Target consequence |
 | --- | --- | --- |
-| Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates. Management-only access does not validate the report layout or USB endpoints. Bus access requires Linux sysfs interface and endpoint checks, a conservative report descriptor matching Device Identity, validated INFO and a final reset-status check. Invalid INFO excludes that channel; a session mismatch restarts discovery with bounded attempts. | Expand backend evidence and supported descriptor representations without bypassing validation. |
+| Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates. Management-only access does not validate the report layout or USB endpoints. Bus access validates a conservative report descriptor against Device Identity, channel INFO and a final reset-status check. On Linux, mapped USB interface and endpoint properties are also checked. Invalid INFO excludes that channel; a session mismatch restarts discovery with bounded attempts. | Expand backend evidence and supported descriptor representations without bypassing validation. |
 | Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock state under the channel gate. An omitted rate uses a ready channel's current clock without sending a clock command; state 3 still requires preparation. Omitted SPI settings use current validated values, and explicit settings are prepared for the operation. Probes are explicit and capability-gated. | Continue to verify ordered INFO and failure handling across handles, including native backend evidence. |
 | Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts a suspend-inclusive total-wait limit before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original limit; unattributed writes remain blocked. | Establish backend ordering, delivery and queue-loss evidence and resolve remaining attribution and close races. |
 | Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. A caller may bound the active-I/O wait and retry close after a timeout; native calls and the backend close itself may remain blocked. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
 | Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses USB reset; channel reset and System Reset writes are not implemented. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
 | CLI and bindings | The CLI uses literal paths, documents its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
-| Platform and delivery | The distribution supports Python 3.10 and later; HIDAPI is optional. CI configures Linux, Windows and macOS package checks. Direct bus access additionally needs Linux interface evidence and `CLOCK_BOOTTIME`. | Validate each claimed OS/backend combination independently; packaging or fake tests do not establish native transport behavior. |
+| Platform and delivery | The distribution supports Python 3.10 and later; HIDAPI is optional. CI configures Linux, Windows and macOS package checks. Deadline clocks are selected per OS. USB interface and endpoint properties are not checked on Windows, macOS or unmapped Linux paths. | Validate each OS/backend combination independently; packaging or fake tests do not establish native transport behavior. |
 
 The current Python package is pre-alpha. Existing tests and codec vectors are
 useful regression evidence, not proof that the target design or a physical
-adapter is conformant. Bus I/O currently requires a suspend-inclusive
-`CLOCK_BOOTTIME` clock and Linux USB-interface validation; it is refused when
-that evidence is unavailable. A management-only open can still be used for
+adapter is conformant. Bus I/O requires a suspend-inclusive monotonic clock
+and validated HID report declarations. On Linux, mapped paths also require
+valid USB interface and endpoint properties. The clock implementation selects Linux `CLOCK_BOOTTIME`, macOS
+`CLOCK_MONOTONIC_RAW`, or Windows Python's monotonic clock when it identifies
+`QueryPerformanceCounter`. Windows and macOS USB interface properties are not
+checked by this backend. A management-only open can still be used for
 information reads where supported. The sections below distinguish current
 behavior from design requirements; an architecture requirement alone does not
 establish that it has been implemented or verified.
@@ -148,10 +151,18 @@ board declarations. These APIs apply the
   command result and its required INFO check; errors may carry these details.
   Facades preserve `control_result` and `bus_operation_not_submitted` when
   wrapping preparation errors. The latter identifies the dependent transfer or
-  exchange, not the control command or earlier traffic. An SPI exchange error
+  exchange, not the control command or earlier traffic. An error after a
+  successfully prepared, INFO-confirmed clock retains that result and snapshot
+  as `confirmed_clock_result`, including through facades and interruptions.
+  Reusing a current clock does not create such a result. An SPI exchange error
   also retains any earlier accepted, INFO-confirmed configuration from that
   exchange as `spi_configuration_result`, separate from a later control result.
   Completion unknown, local validation and peer rejection remain distinct.
+- After a clock or SPI configuration returns `BUS_TIMEOUT` or `BUS_ERROR`,
+  later caller-requested work requires fresh INFO confirming the prior state,
+  clock and applicable SPI settings. Inhibition, unresolved delivery, unknown
+  control outcomes and mismatches remain blocked; the check does not prove
+  that the bus is safe or stale traffic absent.
 - Do not silently split an operation, replay it, reset the adapter or claim
   rollback on timeout, interruption or close.
 
@@ -181,8 +192,8 @@ reused and are not board identity.
 
 A management-only open reads Identity, reset status and channel INFO, but
 does not validate the full report layout or USB endpoints and cannot issue
-channel Output. For bus-enabled discovery, check Linux interface and endpoint
-properties, read the descriptor and Identity, compare the declared reports,
+channel Output. For bus-enabled discovery, check mapped Linux interface and
+endpoint properties where available, read the HID descriptor and Identity, compare the declared reports,
 read channel INFO and check reset status last. These checks implement the
 [protocol discovery requirements](../../docs/reference/openhidbus-protocol.md#discovery)
 before Output. Invalid channel INFO excludes that channel; a valid session
@@ -328,7 +339,8 @@ native wait bounds, suspend behavior and reconnect handling for each claimed
 OS/backend combination. If a necessary guarantee is unavailable, reject the
 affected operation or use only a permitted fallback, such as the total-wait
 limit when suspend intervals cannot be determined. The current backend refuses
-bus access without `CLOCK_BOOTTIME`. Its total-wait allowance is 31,000 ms by
+bus access without a supported suspend-inclusive clock and validated HID
+report declarations. Its total-wait allowance is 31,000 ms by
 default beyond the advertised operation time, with a caller-configurable
 range of 1,001 through 4,294,967,295 ms. The allowance is policy, not measured
 USB-delivery evidence. HIDAPI native calls can block beyond that budget,
@@ -396,8 +408,8 @@ codecs and channel interfaces can be imported without HIDAPI. The
 distribution, installs each outside the source tree, and checks the installed
 entry point and fake-backed CLI behavior. The
 [CI workflow](../../.github/workflows/python-host.yml) configures Python
-3.10–3.14 on Linux and Python 3.14 on Windows and macOS; configuration alone
-does not establish that a run passed or that bus I/O is supported there.
+3.10–3.14 on Linux, Windows and macOS; configuration alone does not establish
+that a run passed or that bus I/O is supported there.
 
 On 2026-12-28, a Linux/Pico 2 check after flashing confirmed the corrected HID
 descriptor and a bus-enabled Python discovery open. It did not issue bus

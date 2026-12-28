@@ -94,6 +94,98 @@ def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
     assert module.opened == []
 
 
+@pytest.mark.parametrize(("platform", "clock_name"), [
+    ("linux", "CLOCK_BOOTTIME"),
+    ("darwin", "CLOCK_MONOTONIC_RAW"),
+])
+def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, platform, clock_name):
+    from openhidbus.session import connection
+
+    calls = []
+    clock = SimpleNamespace(
+        CLOCK_BOOTTIME=7,
+        CLOCK_MONOTONIC_RAW=8,
+        clock_gettime=lambda clock_id: calls.append(clock_id) or 42.5,
+    )
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(connection, "time", clock)
+    assert connection.HidSession._boottime() == 42.5
+    assert calls == [getattr(clock, clock_name)]
+
+
+def test_windows_deadline_clock_uses_query_performance_counter(monkeypatch):
+    from openhidbus.session import connection
+
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        connection, "time",
+        SimpleNamespace(
+            get_clock_info=lambda name: SimpleNamespace(
+                implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
+            ),
+            monotonic=lambda: 42.5,
+        ),
+    )
+    assert connection.HidSession._boottime() == 42.5
+
+
+def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
+    from openhidbus.session import connection
+
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        connection, "time",
+        SimpleNamespace(
+            get_clock_info=lambda name: SimpleNamespace(
+                implementation="unknown", monotonic=True, adjustable=False
+            ),
+            monotonic=lambda: 42.5,
+        ),
+    )
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
+        connection.HidSession._boottime()
+
+
+def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
+    from openhidbus.session import connection
+
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(connection, "time", SimpleNamespace(clock_gettime=lambda _: 1.0))
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
+        connection.HidSession._boottime()
+
+
+def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
+    from openhidbus.session import connection
+
+    def unavailable():
+        raise OSError("clock unavailable")
+
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(
+        connection, "time",
+        SimpleNamespace(
+            get_clock_info=lambda _: SimpleNamespace(
+                implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
+            ),
+            monotonic=unavailable,
+        ),
+    )
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive") as caught:
+        connection.HidSession._boottime()
+    assert isinstance(caught.value.__cause__, OSError)
+
+
+def test_native_deadline_clock_advances():
+    from openhidbus.session.connection import HidSession
+
+    if sys.platform not in ("linux", "win32", "darwin"):
+        pytest.skip("platform has no configured deadline clock")
+    start = HidSession._boottime()
+    time.sleep(0.01)
+    assert HidSession._boottime() > start
+
+
 @pytest.mark.parametrize("allowance", [True, 0, 1000, -1, 1.5, 0x1_0000_0000])
 def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allowance):
     module = install_fake_hid(monkeypatch)
@@ -123,8 +215,52 @@ def test_bus_open_refuses_missing_usb_interface_evidence(monkeypatch):
     def reject(_path):
         raise TransportError("USB endpoint evidence unavailable")
 
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(connection, "validate_usb_interface", reject)
     with pytest.raises(TransportError, match="endpoint evidence unavailable"):
+        open_adapter(unverified_bus_io=True)
+    assert module.handle.output == []
+    assert module.handle.closed
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
+    from openhidbus.backends import hidapi
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(hidapi, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(connection, "validate_usb_interface", hidapi.validate_usb_interface)
+
+    def response(size, timeout):
+        frame = module.handle.output[-1]
+        request = StreamHeader.decode(frame[4:4 + frame[3]])
+        message = StreamHeader(request.seq, 0x21, 0, 0, 0, 0).encode()
+        return fragment_message(0x21, message + (100_000).to_bytes(4, "little"), 64)[0]
+
+    monkeypatch.setattr(module.handle, "read", response, raising=False)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        channel = adapter._channel(0x21, 64, 100)
+        assert channel.exchange(lambda seq: I2cClock(seq, 100_000)) == (0, 100_000)
+    assert len(module.handle.output) == 1
+    assert module.handle.closed
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch, platform):
+    from openhidbus.backends import hidapi
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(connection, "validate_usb_interface", hidapi.validate_usb_interface)
+    descriptor = bytes(module.handle.get_report_descriptor())
+    monkeypatch.setattr(
+        module.handle, "get_report_descriptor",
+        lambda: descriptor.replace(bytes.fromhex("85 40 09 06"), bytes.fromhex("85 40 09 05")),
+    )
+    with pytest.raises(TransportError, match="declaration"):
         open_adapter(unverified_bus_io=True)
     assert module.handle.output == []
     assert module.handle.closed

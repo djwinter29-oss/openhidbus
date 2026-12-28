@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,8 +44,8 @@ def usb_interface(tmp_path, monkeypatch):
     return interface
 
 
-def test_usb_interface_rejects_non_linux_platform(monkeypatch):
-    monkeypatch.setattr(hidapi.sys, "platform", "win32")
+def test_usb_interface_rejects_unrecognized_platform(monkeypatch):
+    monkeypatch.setattr(hidapi, "sys", SimpleNamespace(platform="other"))
     with pytest.raises(UnsupportedOperationError, match="unavailable on this platform"):
         hidapi.validate_usb_interface(b"1-1:1.0")
 
@@ -77,9 +78,12 @@ def test_usb_interface_rejects_nonconforming_properties(usb_interface, relative,
         hidapi.validate_usb_interface(b"1-1:1.0")
 
 
-def test_usb_interface_requires_available_evidence(usb_interface):
+def test_usb_interface_rejects_missing_properties_for_mapped_path(usb_interface):
     os.unlink(usb_interface / "ep_81" / "wMaxPacketSize")
     with pytest.raises(TransportError, match="cannot validate"):
         hidapi.validate_usb_interface(b"1-1:1.0")
-    with pytest.raises(UnsupportedOperationError, match="cannot map"):
-        hidapi.validate_usb_interface(b"unmappable")
+
+
+def test_usb_interface_allows_unmapped_hid_path_with_warning(usb_interface, caplog):
+    hidapi.validate_usb_interface(b"unmappable")
+    assert "USB interface properties are unavailable" in caplog.text

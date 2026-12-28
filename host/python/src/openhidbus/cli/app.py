@@ -30,6 +30,7 @@ from openhidbus.i2c import (
     open_i2c_channel,
     read_i2c_info,
 )
+from openhidbus.i2c.channel import I2cClockResult
 from openhidbus.spi import (
     SpiDev,
     SpiInfo,
@@ -37,7 +38,7 @@ from openhidbus.spi import (
     open_spi_channel,
     read_spi_info,
 )
-from openhidbus.spi.channel import SpiChannel, SpiConfigResult
+from openhidbus.spi.channel import SpiChannel, SpiClockResult, SpiConfigResult
 
 _DEVICE_STATUS_NAMES = {
     0x00: "OK",
@@ -92,6 +93,14 @@ def _report_error(message: str, exc: BaseException) -> None:
         print(
             f"ohbp: control response: {_control_response_text(control)}; "
             "INFO confirmation incomplete",
+            file=sys.stderr,
+        )
+    clock = getattr(exc, "confirmed_clock_result", None)
+    if isinstance(clock, (I2cClockResult, SpiClockResult)):
+        bus = "I2C" if isinstance(clock, I2cClockResult) else "SPI"
+        print(
+            f"ohbp: earlier {bus} clock response accepted {clock.accepted_rate_hz} Hz "
+            "and INFO confirmed it",
             file=sys.stderr,
         )
     configuration = getattr(exc, "spi_configuration_result", None)

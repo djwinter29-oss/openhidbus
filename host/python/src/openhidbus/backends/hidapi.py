@@ -136,7 +136,7 @@ def _linux_descriptor_matches(path: bytes) -> bool:
 
 
 def validate_usb_interface(path: bytes) -> None:
-    """Require Linux sysfs evidence for the USB interface and both endpoints."""
+    """Validate Linux USB properties when the HID path maps to sysfs."""
     if sys.platform != "linux":
         raise UnsupportedOperationError("USB interface validation is unavailable on this platform")
     try:
@@ -145,7 +145,10 @@ def validate_usb_interface(path: bytes) -> None:
         else:
             match = _LINUX_HIDRAW.fullmatch(path)
             if match is None:
-                raise UnsupportedOperationError("cannot map HID path to a USB interface")
+                _logger.warning(
+                    "USB interface properties are unavailable for the selected HID path"
+                )
+                return
             hid_device = (
                 _LINUX_HIDRAW_SYSFS / os.fsdecode(match.group(1)) / "device"
             ).resolve(strict=True)
