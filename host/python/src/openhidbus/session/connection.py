@@ -2,29 +2,44 @@
 
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from importlib import import_module
+from threading import Condition, Lock
 from typing import cast
 
+from openhidbus.backends.descriptor import (
+    read_report_declarations,
+    validate_report_declarations,
+)
 from openhidbus.backends.hidapi import (
     Candidate,
     HidDevice,
     HidModule,
     enumerate_candidates,
     read_feature_report,
+    read_report_descriptor,
     select_candidate,
+    validate_usb_interface,
 )
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
+    SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.session.channels import HidChannel, HidChannels
+from openhidbus.session.channels import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    HidChannel,
+    HidChannels,
+    validate_total_wait_allowance,
+)
+from openhidbus.session.reset import require_reset_safety
 
 _BUS_IO_LIMITATION = (
-    "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "
-    "or explicitly allow unverified_bus_io=True"
+    "HIDAPI discovery is read-only; explicitly allow unverified_bus_io=True "
+    "and complete adapter discovery before channel access"
 )
 
 
@@ -46,19 +61,28 @@ class HidSession:
         *,
         bus_io: bool = False,
         unverified_bus_io: bool = False,
+        total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     ) -> None:
+        validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
         self.identity = identity
         self._path = path
         self._closed = False
+        self._native_condition = Condition()
+        self._native_active = 0
+        self._close_lock = Lock()
+        self._close_attempted = False
+        self._close_error: BaseException | None = None
         self._data_report_ids = frozenset(
             data_id
             for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
             for _, data_id in report_ids
         )
-        self._channels = (
-            HidChannels(self, unverified=unverified_bus_io) if bus_io else None
-        )
+        self._bus_io = bus_io
+        self._unverified_bus_io = unverified_bus_io
+        self._total_wait_allowance_ms = total_wait_allowance_ms
+        self._channels: HidChannels | None = None
+        self._eligible_report_ids: frozenset[int] = frozenset()
 
     def __enter__(self) -> "HidSession":
         if self._closed:
@@ -72,7 +96,7 @@ class HidSession:
 
     @property
     def selector(self) -> str:
-        return f"path:{self._path.hex()}"
+        return Candidate(self._path).selector
 
     @property
     def closed(self) -> bool:
@@ -86,45 +110,130 @@ class HidSession:
             or not 1 <= report_id <= 0xFF
         ):
             raise ValueError("invalid Feature report ID")
-        return self._read_feature(report_id)
+        with self.info_operation(report_id):
+            return self._read_feature(report_id)
+
+    @contextmanager
+    def info_operation(self, report_id: int) -> Iterator[None]:
+        """Keep an INFO observation and its consumer ordered with channel work."""
+        if (
+            self._channels is not None
+            and isinstance(report_id, int)
+            and not isinstance(report_id, bool)
+            and report_id + 1 in self._data_report_ids
+        ):
+            with self._channels.info_operation(report_id + 1):
+                yield
+        else:
+            yield
 
     def channel(
         self, report_id: int, max_message_size: int, operation_ms: int
     ) -> HidChannel:
         """Return a generic serialized data stream in a live session."""
+        if self._closed:
+            raise TransportError("HID session is closed")
         if self._channels is None:
             raise UnsupportedOperationError(_BUS_IO_LIMITATION)
-        if report_id not in self._data_report_ids:
+        if report_id not in self._eligible_report_ids:
             raise ValueError("data report is not advertised by Device Identity")
         return self._channels.channel(report_id, max_message_size, operation_ms)
 
-    def _write_report(self, report: bytes) -> int:
+    def _complete_discovery(
+        self, eligible_report_ids: frozenset[int], unresolved_resets: frozenset[int]
+    ) -> None:
         if self._closed:
-            raise OSError("HID interface is closed")
-        if len(report) != 64 or report[0] not in self._data_report_ids:
-            raise ValueError("invalid HID Output report")
-        return self._device.write(report)
+            raise ValueError("adapter is closed")
+        _validate_reset_ready(self._read_feature(0x02))
+        if not eligible_report_ids <= self._data_report_ids:
+            raise ValueError("eligible channel is not advertised by Device Identity")
+        if not unresolved_resets <= eligible_report_ids:
+            raise ValueError("unresolved reset belongs to an ineligible channel")
+        self._eligible_report_ids = eligible_report_ids
+        if self._bus_io:
+            self._channels = HidChannels(
+                self,
+                unverified=self._unverified_bus_io,
+                total_wait_allowance_ms=self._total_wait_allowance_ms,
+            )
+            for report_id in unresolved_resets:
+                self._channels.invalidate_observed_channel(report_id, unresolved_reset=True)
 
-    def _read_report(self, size: int, timeout_ms: int) -> Iterable[int]:
-        if self._closed:
-            raise OSError("HID interface is closed")
-        return self._device.read(size, timeout_ms)
+    def fail_identity(self, error: SessionMismatchError) -> None:
+        """Invalidate channel use after an INFO session mismatch."""
+        if self._channels is not None:
+            self._channels._fail_session(error)
+
+    def invalidate_info(
+        self, report_id: int, *, if_no_pending: bool = False, unresolved_reset: bool = False
+    ) -> None:
+        """Invalidate a channel after a relevant INFO observation."""
+        if self._channels is not None and report_id + 1 in self._data_report_ids:
+            self._channels.invalidate_observed_channel(
+                report_id + 1, if_no_pending=if_no_pending, unresolved_reset=unresolved_reset
+            )
+
+    def _write_report(self, report: bytes) -> int:
+        with self._native_operation(OSError):
+            if len(report) != 64 or report[0] not in self._data_report_ids:
+                raise ValueError("invalid HID Output report")
+            return self._device.write(report)
+
+    def _read_report(self, size: int, timeout_ms: int) -> bytes:
+        with self._native_operation(OSError):
+            return bytes(self._device.read(size, timeout_ms))
 
     def _read_feature(self, report_id: int) -> bytes:
-        return read_feature_report(self._device, report_id)
+        with self._native_operation(TransportError):
+            return read_feature_report(self._device, report_id)
+
+    @contextmanager
+    def _native_operation(self, closed_error: type[Exception]) -> Iterator[None]:
+        with self._native_condition:
+            if self._closed:
+                raise closed_error("HID interface is closed")
+            self._native_active += 1
+        try:
+            yield
+        finally:
+            with self._native_condition:
+                self._native_active -= 1
+                self._native_condition.notify_all()
 
     @staticmethod
     def _boottime() -> float:
         clock = getattr(time, "CLOCK_BOOTTIME", None)
-        if clock is None:
-            return time.monotonic()
-        return time.clock_gettime(clock)
+        clock_gettime = cast(Callable[[int], float] | None, getattr(time, "clock_gettime", None))
+        if clock is None or clock_gettime is None:
+            raise UnsupportedOperationError(
+                "bus I/O requires a suspend-inclusive monotonic clock"
+            )
+        try:
+            return clock_gettime(clock)
+        except (OSError, ValueError) as exc:
+            raise UnsupportedOperationError(
+                "suspend-inclusive monotonic clock is unavailable"
+            ) from exc
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        _close_device(self._device)
+        with self._close_lock:
+            if self._close_attempted:
+                if self._close_error is not None:
+                    raise self._close_error
+                return
+            with self._native_condition:
+                self._closed = True
+            if self._channels is not None:
+                self._channels.close()
+            with self._native_condition:
+                while self._native_active:
+                    self._native_condition.wait()
+            self._close_attempted = True
+            try:
+                _close_device(self._device)
+            except BaseException as exc:
+                self._close_error = exc
+                raise
 
 
 def _load_hid() -> HidModule:
@@ -147,27 +256,28 @@ def open_session(
     *,
     reset_usb_on_start: bool = False,
     unverified_bus_io: bool = False,
+    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidSession:
-    """Open read-only, reset explicitly, or allow unverified bus I/O."""
+    """Open read-only or explicitly allow unverified bus I/O."""
+    validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(reset_usb_on_start, bool):
         raise ValueError("reset_usb_on_start must be a boolean")
     if not isinstance(unverified_bus_io, bool):
         raise ValueError("unverified_bus_io must be a boolean")
     if reset_usb_on_start and unverified_bus_io:
         raise ValueError("reset_usb_on_start and unverified_bus_io are mutually exclusive")
+    if reset_usb_on_start:
+        require_reset_safety()
+    if unverified_bus_io:
+        HidSession._boottime()
     hid_module = _load_hid()
     candidate = select_candidate(enumerate_candidates(hid_module), selector)
-    if reset_usb_on_start:
-        if sys.platform != "linux":
-            raise UnsupportedOperationError(
-                "explicit USB-reset bus access is supported only on Linux"
-            )
-        from openhidbus.session.linux_reset import open_direct_session
-
-        return open_direct_session(hid_module, candidate)
     if unverified_bus_io:
-        return _open_candidate(hid_module, candidate, bus_io=True, unverified_bus_io=True)
-    return _open_candidate(hid_module, candidate)
+        return _open_candidate(
+            hid_module, candidate, bus_io=True, unverified_bus_io=True,
+            total_wait_allowance_ms=total_wait_allowance_ms,
+        )
+    return _open_candidate(hid_module, candidate, total_wait_allowance_ms=total_wait_allowance_ms)
 
 
 def _open_candidate(
@@ -176,6 +286,7 @@ def _open_candidate(
     *,
     bus_io: bool = False,
     unverified_bus_io: bool = False,
+    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidSession:
     try:
         device = hid_module.device()
@@ -191,7 +302,14 @@ def _open_candidate(
                     "; verify access to the selected /dev/hidraw* node"
                 )
             raise TransportError(message) from exc
-        identity = _discover(device)
+        if bus_io:
+            validate_usb_interface(candidate.path)
+        declarations = (
+            read_report_declarations(read_report_descriptor(device)) if bus_io else None
+        )
+        identity = _discover(device, check_ready=not bus_io)
+        if declarations is not None:
+            validate_report_declarations(declarations, identity)
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)
         raise
@@ -202,13 +320,15 @@ def _open_candidate(
             candidate.path,
             bus_io=bus_io,
             unverified_bus_io=unverified_bus_io,
+            total_wait_allowance_ms=total_wait_allowance_ms,
         )
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)
         raise
 
 
-def _discover(device: HidDevice) -> DeviceIdentity:
+def _discover(device: HidDevice, *, check_ready: bool = True) -> DeviceIdentity:
     identity = DeviceIdentity.from_report(read_feature_report(device, 0x01))
-    _validate_reset_ready(read_feature_report(device, 0x02))
+    if check_ready:
+        _validate_reset_ready(read_feature_report(device, 0x02))
     return identity

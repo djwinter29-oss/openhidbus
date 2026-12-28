@@ -6,14 +6,52 @@ import pytest
 from openhidbus import (
     CompletionUnknownError,
     DeviceError,
+    DeviceIdentity,
     SessionMismatchError,
     SpiCapabilities,
     SpiDev,
     SpiExchangeResult,
+    SpiInfo,
     TransportError,
     UnsupportedOperationError,
 )
+from openhidbus.spi import verify_spidev_settings
+from tests.fixtures import identity_report, spi_info_report
 from tests.spi.fakes import FakeSpiChannel
+
+
+def _spidev_info():
+    report = bytearray(spi_info_report())
+    report[30] = 0
+    report[31] = 0
+    report[32:34] = b"\x00\x00"
+    return report
+
+
+@pytest.mark.parametrize(("offset", "value"), [
+    (29, 1),  # polarity differs from the trusted board mask
+    (30, 1),  # automatic select disabled
+    (30, 2),  # three-wire enabled
+    (31, 1),  # word delay
+    (32, 1),  # post-transfer delay
+])
+def test_spidev_settings_reject_changes_from_compatible_info(offset, value):
+    identity = DeviceIdentity.from_report(identity_report())
+    report = _spidev_info()
+    verify_spidev_settings(SpiInfo.from_report(identity, 0, bytes(report)), 2)
+    report[offset] = value
+    with pytest.raises(UnsupportedOperationError):
+        verify_spidev_settings(SpiInfo.from_report(identity, 0, bytes(report)), 2)
+
+
+def test_spidev_settings_accept_unsupported_word_delay_sentinel():
+    report = _spidev_info()
+    report[3] &= ~0x10
+    report[31] = 0xFF
+    info = SpiInfo.from_report(DeviceIdentity.from_report(identity_report()), 0, bytes(report))
+    verify_spidev_settings(info, 2)
+    with pytest.raises(ValueError):
+        verify_spidev_settings(info, True)
 
 
 def test_full_duplex_read_write_and_select_settings():
@@ -81,6 +119,14 @@ def test_explicit_clock_and_active_high_required():
         with pytest.raises(ValueError):
             spi.xfer([1])
     assert not channel.calls
+
+
+def test_spidev_rejects_invalid_board_polarity_before_use():
+    channel = FakeSpiChannel()
+    channel.board_polarity_mask = 4
+    with pytest.raises(ValueError, match="polarity mask"):
+        SpiDev(channel, 0)
+    assert channel.calls == []
 
 
 @pytest.mark.parametrize("response", [

@@ -3,8 +3,8 @@
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only.
-CLI bus commands use an unverified session by default; on Linux,
-`--reset-usb-on-start` explicitly requests a USB reset.
+CLI bus commands require an explicit unverified-history choice. USB reset is unavailable
+until adapter-wide SPI safety can be assessed.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
@@ -20,10 +20,14 @@ describes host handling.
 
 ## Project outline
 
+The [Python host architecture](architecture.md) defines the proposed redesign
+and its relationship to the shared host architecture. It is a target, not a
+claim that the redesign is implemented.
+
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional I²C sentinel forms are capability-gated |
-| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
+| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is unavailable |
 | Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
@@ -36,24 +40,18 @@ component for identity and status snapshots. Bus-specific I²C and SPI wrappers
 own channel commands above the raw HID transport.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
-validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
-has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
-package. SPI has its own INFO decoder and exchange codec. Both packages own
-their host channel wrappers; session and backend modules depend on neither bus
-package nor CLI.
+validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally has an `I2cMessage` type. Each bus package groups its pure
+INFO and capability models in `info.py`, and its command and response codecs
+in `commands.py`. Both packages own their host channel wrappers; session and
+backend modules depend on neither bus package nor CLI.
 
 The CLI composes the bus APIs with the adapter facade; it does not import the
 session or backend. `adapter/information.py` owns decoded I²C/SPI status and
 uses the shared session for Feature reports. `session/` owns connection
-lifetime, generic channel dispatch and Linux reset/reopen orchestration;
+lifetime, generic channel dispatch and reset authorization;
 `backends/hidapi.py` integrates HIDAPI discovery and Feature reports.
-`codecs.py` contains pure shared report and stream codecs. `transport/`,
-`adapter.device`, and the bus `hid` modules retain compatibility imports;
-the implementations live in the layer-named modules. Documented public class
-and function imports currently remain available, although their `__module__`
-values reflect their new locations. These shims are not a commitment to retain
-older project APIs in future releases. These boundaries do not mean the
-proposed host architecture is fully implemented.
+`codecs.py` contains pure shared report and stream codecs. These boundaries do
+not mean the proposed host architecture is fully implemented.
 
 ```text
 host/python/
@@ -61,40 +59,35 @@ host/python/
 ├── MANIFEST.in                 Source-distribution test files
 ├── src/openhidbus/
 │   ├── i2c/
-│   │   ├── capabilities.py
 │   │   ├── channel.py
-│   │   ├── clock.py             I²C clock command codec
+│   │   ├── commands.py          Pure I²C clock and transfer codecs
 │   │   ├── host_channel.py      I²C commands over session channels
-│   │   ├── hid.py               Compatibility imports
-│   │   ├── info.py              I²C INFO codec
+│   │   ├── info.py              I²C INFO and capabilities
 │   │   ├── message.py
 │   │   ├── smbus.py            SMBus API facade
-│   │   ├── transfer.py         I²C transfer codec
 │   │   └── validation.py
 │   ├── spi/
-│   │   ├── capabilities.py
 │   │   ├── channel.py
-│   │   ├── clock.py             SPI clock command codec
-│   │   ├── config.py            SPI configuration command codec
+│   │   ├── commands.py          Pure SPI clock, configuration and exchange codecs
 │   │   ├── host_channel.py      SPI commands over session channels
-│   │   ├── hid.py               Compatibility imports
-│   │   ├── info.py              SPI INFO codec
-│   │   ├── transfer.py          SPI exchange codec
+│   │   ├── info.py              SPI INFO and capabilities
 │   │   ├── spidev.py           spidev-style API facade
 │   │   └── validation.py
 │   ├── cli/                    CLI parsing and execution
 │   ├── adapter/
 │   │   ├── __init__.py         Full adapter imports
 │   │   ├── facade.py           Adapter facade and lifetime
-│   │   ├── device.py           Compatibility imports
 │   │   └── information.py      Identity and decoded status snapshots
 │   ├── session/
 │   │   ├── connection.py       Host session lifetime and channel access
 │   │   ├── channels.py         Channel state and report dispatch
-│   │   └── linux_reset.py      Linux USB reset and session reopening
+│   │   ├── lifetime.py         Per-handle admission and close
+│   │   ├── requests.py         Request and delivery state
+│   │   └── reset.py            Disabled adapter-wide reset authorization
 │   ├── backends/
-│   │   └── hidapi.py           HIDAPI selection and Feature report access
-│   ├── transport/              Compatibility imports for prior module paths
+│   │   ├── descriptor.py       HID report declaration validation
+│   │   ├── hidapi.py           HIDAPI selection and Feature report access
+│   │   └── linux_reset.py      Linux USB reset primitive
 │   ├── codecs.py               Identity, framing and stream codecs
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
@@ -105,11 +98,15 @@ host/python/
     ├── adapter/                Full adapter lifecycle and status tests
     ├── session/                Session, reset and dispatch tests
     ├── backends/               HIDAPI integration tests
-    ├── codecs/                 Shared codec tests
     ├── vectors/                Independent current-contract Identity, INFO and transfer vectors
     ├── fixtures.py             Shared report fixtures
+    ├── test_codecs_*.py        Shared codecs.py tests
     └── test_imports.py          Public import tests
 ```
+
+Test directories mirror the source packages. Test names start with the source
+module name; cross-layer integration, distribution checks and shared vectors
+remain at the test root. A source module may have multiple focused test files.
 
 ## Development
 
@@ -189,6 +186,16 @@ probes. Seven-bit addresses outside `0x08..0x77`, unsupported combined
 transfers and out-of-limit requests are rejected before submission. No
 operation is split or retried.
 
+The native channel similarly uses `probe_write` and `probe_read`; an empty
+`transfer` is rejected rather than interpreted as a probe.
+Both native bus channels offer `read_info()` for a validated snapshot. Reading
+INFO does not establish stream synchronization or clear pending recovery.
+Its `set_clock(rate_hz)` explicitly sends and verifies a clock command and
+returns the accepted rate and verified INFO in `I2cClockResult`. An INFO
+failure raises an error carrying `control_result`; it does not replay the
+command. Setting the clock does not reserve it: a later operation uses the
+rate captured by its handle.
+
 ```python
 from openhidbus import SMBus
 from openhidbus.i2c.channel import I2cChannel
@@ -199,10 +206,9 @@ def read_register(channel: I2cChannel) -> int:
 ```
 
 The function accepts an implementation of the channel interface. The built-in
-HIDAPI adapter provides operational channels when opened with
-`reset_usb_on_start=True` or `unverified_bus_io=True`; default `open_adapter()`
-remains read-only. Unverified access can mistake an old response for a new
-result, and old requests may still execute.
+HIDAPI adapter enables channel access with `unverified_bus_io=True` after
+discovery checks; default `open_adapter()` remains read-only. Unverified access
+can mistake an old response for a new result, and old requests may still execute.
 
 `read_block_data` maps one command-byte write to an OHBP count-prefixed read;
 it returns the data bytes without Count. It raises
@@ -263,6 +269,9 @@ the channel call is also distinct.
 An existing `CompletionUnknownError` is re-raised. If the call is interrupted
 or cancelled, the original interruption is re-raised, but completion may be
 unknown. Neither case retries the operation.
+If the dispatcher has already committed a response when it catches the
+interruption, it attaches the decoded response as `request_result` to the
+exception. Any required post-command INFO check still applies.
 If cleanup or channel invalidation also fails, the original exception remains
 primary, and its `cleanup_errors` tuple contains the additional exceptions.
 The library logs the failure type without logging payloads. A failure during
@@ -271,6 +280,21 @@ resolve concurrent use before another operation. A cleanup failure without an
 earlier exception is raised directly.
 
 ## SPI library
+
+The native `SpiChannel.exchange` also accepts `half_duplex=True` and a `fill`
+byte. With both write and read counts, half duplex writes first and then reads
+under one select interval; full duplex remains the default. A `SpiSettings`
+value can request three-wire mode and supported delays for that exchange. Its
+polarity mask must match the board declaration supplied when opening the
+channel. The caller must know the board's bidirectional wiring; the adapter
+does not establish that the peripheral or wiring is suitable. A combined
+three-wire exchange requires half duplex. External selection remains
+unsupported. `board_polarity_mask` is the declared wiring;
+`capabilities.cs_high` reflects the latest validated INFO configuration.
+Standalone `set_config(settings)` and `set_clock(ceiling_hz)` send and verify
+their commands and return the accepted values and verified INFO. They do not
+reserve those settings for a later exchange. An INFO failure raises an error
+carrying `control_result`; the library does not replay the command.
 
 `SpiDev` owns an already-open `SpiChannel` and an explicit chip-select number.
 Set a speed ceiling before the first transfer. The channel implementation
@@ -314,8 +338,8 @@ similar API, not source compatibility with upstream.
 The CLI calls the same library and defaults to the built-in HIDAPI adapter; it
 has no external module/factory option. Install the optional HID dependency
 with
-`python3 -m pip install 'openhidbus[hid]'`. `--device` accepts a
-`path:<hex>` selector shown in the ambiguity error, and may be omitted only
+`python3 -m pip install 'openhidbus[hid]'`. `--device` accepts a literal
+HID backend path, and may be omitted only
 when exactly one OHBP interface is found. The `I2CBUS` positional argument
 selects an OHBP channel, not a Linux `/dev/i2c-*` device.
 
@@ -327,8 +351,9 @@ ohbp device list
 ohbp device info
 ```
 
-Use a listed selector with `--device path:<hex>` when multiple adapters are
-present. Without `--device`, commands select the only candidate; they fail
+Paths are displayed as JSON strings to escape terminal controls; pass the
+decoded path, without JSON quotes, as `--device PATH`. Use a listed path when
+multiple adapters are present. Without `--device`, commands select the only candidate; they fail
 when none or more than one is found. The list shows HID candidates, not
 validated adapter identities. Paths can change or be reused after a
 disconnect; recheck the selected device and board before bus access or reset.
@@ -336,25 +361,44 @@ They are not serial numbers or proof of identity. `device info` is a discovery
 snapshot, not proof of descriptor conformance or a safe session for bus
 traffic.
 
-Bus commands open directly without a reset. On Linux, add
-`--reset-usb-on-start` to request an adapter-wide reset first.
-The current CLI does not assess external SPI selects before resetting, even on
-channels the command does not use. Before requesting a reset, independently
-assess every affected SPI channel and follow the board's safe procedure; do not
-reset if safety cannot be established.
+Bus commands also accept an explicitly named JSON configuration file:
 
-```sh
-ohbp i2cget -y 0 0x50 0x10
-ohbp i2cset -y 0 0x50 0x10 0xab
-ohbp i2ctransfer -y 0 w1@0x50 0x10 r2
-ohbp i2cdetect -y 0
+```json
+{
+  "version": 1,
+  "device": "backend-path",
+  "history": "unverified",
+  "i2c": {"0": {"rate_hz": 100000}},
+  "spi": {"0": {"polarity_mask": 0, "external_selects": "none"}}
+}
 ```
 
-`--device path:<hex>` is optional when exactly one OHBP adapter is present.
+For example, `ohbp i2cdetect --config board.json --confirm-board -y 0` uses
+the saved rate only after the user confirms the board matches its settings.
+With multiple candidates, the command also requires `--device PATH`; the
+saved path does not select an adapter. Command-line rates and history override
+the file; device paths and SPI masks must agree. Saved board settings require
+the device path in the file and `--confirm-board` whenever they are used.
+`-y` does not confirm the board.
+
+Bus commands open directly without a reset. `--reset-usb-on-start` fails
+without resetting until adapter-wide SPI safety assessment is implemented.
+
+```sh
+ohbp i2cget --history unverified --i2c-rate-hz 100000 -y 0 0x50 0x10
+ohbp i2cset --history unverified --i2c-rate-hz 100000 -y 0 0x50 0x10 0xab
+ohbp i2ctransfer --history unverified --i2c-rate-hz 100000 -y 0 w1@0x50 0x10 r2
+ohbp i2cdetect --history unverified --i2c-rate-hz 100000 -y 0
+```
+
+`--device PATH` is optional when exactly one OHBP adapter is present.
 `I2CBUS` is the OHBP I²C channel number, not a Linux
 `/dev/i2c-*` bus. I²C commands ask for confirmation before sending bus
-transactions; `-y` skips the prompt. Accessing a peripheral can change its
-state, even for a read. Without reset, session history is unverified: old
+transactions; `-y` skips the prompt. `--i2c-rate-hz` specifies the intended
+clock rate and must be chosen for the attached peripherals. Accessing a peripheral can change its
+state, even for a read. Bus commands require the explicit
+`--history unverified` decision and warn before opening the adapter for bus
+work. Without reset, session history is unverified: old
 requests may still execute, and stale responses can be mistaken for current
 results, even apparent success. Random initial sequence numbers reduce some
 collisions but cannot prove synchronization. The CLI reports detected errors
@@ -372,6 +416,9 @@ byte values. The first descriptor requires an address; a subsequent
 descriptor may omit it to reuse that address. Read results are printed as
 space-separated `0x`-prefixed bytes; `i2cget` byte and word results are
 printed as a single `0x`-prefixed value.
+If an operation fails after receiving reliable read bytes, those bytes are
+printed individually and the command exits with an error. Diagnostics identify
+partial data and unknown write progress.
 
 `i2cdetect` probes addresses `0x08` through `0x77` by default, using one
 write-direction address probe per address. `--start-address` and
@@ -392,15 +439,14 @@ requests fail without bus I/O; no transaction is split or retried.
 
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
-The CLI defaults the board-wide select polarity mask to `0x00` and can send
-`SET_CONFIG` to apply it before the exchange. A wrong mask can select another
-peripheral. Verify the polarity of every select on the channel, including
-unused selects, and supply `--spi-cs-polarity-mask` when the trusted mask is
-not `0x00`. Use the default only when board wiring confirms all selects are
-active-low.
+The CLI requires a board-wide select polarity mask and confirmation that the
+channel has no external selects. It can send `SET_CONFIG` to apply the mask
+before the exchange. A wrong mask can select another peripheral. Verify the
+polarity of every select on the channel, including unused selects.
 
 ```sh
-ohbp spidev_test --channel 0 --cs 0 \
+ohbp spidev_test --history unverified --channel 0 --cs 0 \
+  --spi-cs-polarity-mask 0 --no-external-selects 0 \
   -s 1000000 -p '\x9f\x00'
 ```
 
@@ -409,9 +455,8 @@ and `--cs` identify the OHBP channel and select line. Unlike
 Linux `spidev_test`, channel, select, speed (`-s` / `--speed`)
 and payload (`-p`) are required: the CLI does not send a default test
 pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument to prevent the shell
-from interpreting it. The current CLI encodes literal text using the Python
-filesystem encoding, which can vary by platform. Use byte escapes when exact
-bytes must be portable.
+from interpreting it. Literal text is encoded as UTF-8; byte escapes specify
+individual bytes.
 
 Mode defaults to 0; `-H` / `--cpha` and `-O` / `--cpol` set its phase
 and polarity bits. Alternatively, `--mode 0` through `--mode 3` explicitly
@@ -429,62 +474,99 @@ ready, multi-lane, repeated transfers and nonzero delays are unsupported.
 Requests exceeding advertised limits fail rather than being split, and failed
 operations are not retried.
 
-Parser errors exit 2; device, transport, capability, validation, and
+Parser errors exit 2; an interruption exits 130; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
-channel INFO only; it does not reset or probe the adapter. With
-`--reset-usb-on-start`, a bus command requests one adapter-wide USB reset and
-waits for a changed session ID. It does not retry bus operations.
+channel INFO only; it does not reset or probe the adapter. The
+`--reset-usb-on-start` option currently reports an error without resetting.
 
-The Python API can keep one reset session open across multiple operations:
+The Python API can keep one unverified session open across multiple operations:
 
 ```python
 from openhidbus import SMBus
 from openhidbus.i2c import open_i2c_channel
 from openhidbus.adapter import open_adapter
 
-with open_adapter(reset_usb_on_start=True) as adapter:
-    with SMBus(open_i2c_channel(adapter, 0)) as bus:
+with open_adapter(unverified_bus_io=True) as adapter:
+    with SMBus(open_i2c_channel(adapter, 0, rate_hz=100_000)) as bus:
         value = bus.read_byte(0x50)
 ```
 
-USB reset interrupts every interface on that adapter and can disrupt unrelated
-users; use it only when that effect is acceptable. The CLI cannot prevent
-other HID programs from accessing the adapter; do not use other bus tools
-concurrently. The CLI does not automatically verify board-wide external-select
-safety before reset.
+The CLI cannot prevent other HID programs from accessing the adapter; do not
+use other bus tools concurrently.
 
 I²C/SPI operations are single transactions, are not split or retried, and
-unknown completion is reported explicitly. Never use quick/probe operations
+unknown completion is reported explicitly. An uncertain I²C clock, SPI clock,
+or SPI configuration outcome blocks further use of that channel in the
+session rather than replaying the preparation. An Input read that overlaps
+another channel's END handoff may be rejected when the observation order
+cannot be established; that channel remains blocked rather than attributing
+the response. If the required INFO check fails after a successful control
+response, the raised exception carries that response as `control_result`.
+Never use quick/probe operations
 unless a known peripheral is connected and its behavior is understood.
 Physical transaction behavior remains unverified until tested with identified
 peripherals; basic adapter discovery does not prove peripheral compatibility.
 
 ## HIDAPI backend status
 
-The backend selects one interface by its OHBP Usage Page and Usage, then reads
-Device Identity and reset status. If multiple matches exist, select one with
-`--device path:<hex>`; selection does not use VID/PID or enumeration order.
+The backend selects one interface by its OHBP Usage Page and Usage. If multiple matches exist, select one with
+`--device PATH`; selection does not use VID/PID or enumeration order.
 On Linux, if HIDAPI returns zero for both usage fields and exposes a USB
 interface path, discovery checks the kernel's report descriptor for the OHBP
-application collection. This identifies candidates only; it is not complete
-report-descriptor validation.
-The adapter layer reads and decodes all advertised channel INFO reports into a
-single `AdapterStatus` snapshot. Default `open_adapter()` provides read-only discovery. On Linux,
-`reset_usb_on_start=True` performs one USB reset and requires a changed session
-ID before enabling Output. `unverified_bus_io=True` enables Output without
-that reset or proof of prior session history; the caller accepts the stale
-traffic risks above. The CLI uses this mode
-unless reset is explicitly requested.
+application collection. This identifies candidates only. Before enabling
+channel Output, the backend validates a conservative byte-field report
+descriptor profile against Device Identity, reads advertised channel INFO,
+and reads reset status last. On Linux it also checks USB interface, speed and
+endpoint properties through sysfs for recognized USB-interface or hidraw
+paths. Unsupported paths, unavailable evidence or descriptor representations
+prevent Output. These checks have fake-backed tests, not hardware evidence.
+The adapter layer exposes the INFO reads as an `AdapterStatus` snapshot;
+they are not atomic. An observed change to a channel's session-fixed
+capabilities or limits invalidates channel use and requires rediscovery.
+Unexpected changes to readiness, clock or SPI settings invalidate cached
+preparation; a later requested operation checks INFO and prepares again when
+safe to do so.
+Default `open_adapter()` provides read-only discovery.
+`unverified_bus_io=True` enables channel access without proof of prior session
+history; the caller accepts the stale traffic risks above. The CLI uses this
+mode. USB reset is unavailable until adapter-wide SPI safety can be assessed.
 The generic adapter serializes access to the shared HID stream; bus wrappers
 read INFO after errors and check clock/configuration results with fresh INFO.
 HIDAPI's synchronous calls are not independently
 cancellable, so deadlines bound channel response waiting but cannot guarantee
-a timeout for a blocked native call. Unverified access on other operating
-systems has not been validated; explicit USB reset is Linux-only.
+a timeout for a blocked native call. Session close rejects new I/O and waits
+for already-entered native calls before closing the HID handle, so close can
+also wait indefinitely. A response observed or committed at or
+after its channel's total-wait limit is reported as completion unknown. Bus
+access also requires a working
+`CLOCK_BOOTTIME` suspend-inclusive clock; it is refused when unavailable.
+Access on other operating systems has not been validated.
+
+If a caller is interrupted or cancelled after Output starts, the current implementation
+continues waiting in that call until the response resolves or the original
+total-wait limit expires. A committed result is retained on the interruption
+as `request_result`; a reconciliation failure is available as
+`completion_error`. If the interruption occurs before submitting the current
+request, `request_not_submitted` is true. An unresolved write remains blocked, and an unattributed
+provisional response is not presented as a completed result. Native calls may
+still block beyond the limit. An interruption during reconciliation of a
+failed Output retains that original failure as `write_error`.
+
+After an uncertain Output failure, the session stops sending fragments and
+continues reading through the original limit unless the session fails first.
+It preserves the write failure and any unattributed response, blocks that
+channel and does not automatically retry.
+
+For native callers, `open_adapter(total_wait_allowance_ms=...)` sets the
+additional total-wait budget beyond the channel's advertised `operation_ms`.
+The default is 31,000 ms; accepted values are 1,001 through 4,294,967,295 ms.
+This budget includes an unmeasured USB-delivery allowance and suspended time,
+and does not guarantee that a response will arrive within it. Choose a value
+that accommodates the backend, other channels and expected suspend periods.
+The CLI uses the default.
 
 Linux bus access requires permission to open the selected HID interface for
-read/write; explicit USB reset also requires access to the corresponding
-`/dev/bus/usb/BBB/DDD` node. This project does not ship a udev rule; configure a narrow,
+read/write. This project does not ship a udev rule; configure a narrow,
 administrator-managed device policy for the selected adapter rather than
 making device nodes world-writable. OS permissions or exclusive opens can help
 where supported, but the library does not guarantee that they prevent other HID
@@ -536,10 +618,15 @@ Clock control and session preparation belong to the channel implementation: I²C
 no clock setter, and `SpiChannel.exchange()` applies the requested SPI clock
 ceiling. Channel reset and adapter-wide System Reset are not exposed by the
 public API; an implementation must refuse an unready channel rather than reset it
-implicitly. `SET_CONFIG` is also outside the current public facade. If a
-channel implementation or application exposes it separately, it must implement the complete
-current replacement semantics and verify the response and INFO; it must not treat
-unsupported fields as silently ignored.
+implicitly. If INFO observes an inhibited channel or a reset in progress, the
+current session keeps that channel blocked even if later INFO reports ready:
+it cannot verify the reset and its required recovery checks. Reopening with
+unverified history does not prove that earlier traffic is absent. A valid
+`INTERNAL` or `CONTROLLER_INHIBITED` response also blocks further requests in
+that session, even if a later INFO snapshot reports ready.
+The native SPI exchange accepts `SpiSettings` and applies complete replacement
+settings when needed, verifying the response and INFO. External selection
+remains unsupported.
 
 Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,

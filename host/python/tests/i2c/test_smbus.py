@@ -47,8 +47,17 @@ def test_raw_operations_and_probe_preserve_boundaries():
         (0x50, b"", 2),
         (0x50, b"\x01\x02", 0),
         (0x50, b"\x03", 2),
-        (0x50, b"", 0),
+        ("write_probe", 0x50),
     ]
+
+
+def test_write_quick_rejects_invalid_probe_progress():
+    channel = FakeI2cChannel()
+    channel.write_probe_response = I2cTransferResult(0, 1, b"")
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError, match="probe response"):
+            bus.write_quick(0x50)
+    assert channel.invalidated == 1
 
 
 def test_smbus_variable_block_read_and_read_quick_use_v1_features():

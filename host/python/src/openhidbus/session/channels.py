@@ -1,11 +1,13 @@
 """Generic concurrent channel streams sharing one HID interface."""
 
 import secrets
+from asyncio import CancelledError as AsyncCancelledError
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import CancelledError
 from contextlib import contextmanager
-from dataclasses import dataclass, field
-from threading import Event, Lock, RLock
-from typing import TYPE_CHECKING, Protocol
+from dataclasses import dataclass
+from threading import Lock, RLock
+from typing import TYPE_CHECKING
 
 from openhidbus.codecs import (
     ResponseReassembler,
@@ -16,26 +18,32 @@ from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
     TransportError,
+    UnsupportedOperationError,
 )
+from openhidbus.session.requests import _ExchangeWaiter, _Pending, _Request
 
 if TYPE_CHECKING:
     from openhidbus.session.connection import HidSession
 
 
 _READ_SLICE_MS = 100
-_TOTAL_WAIT_ALLOWANCE_MS = 31_000
+DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
 
 
-class _Request(Protocol):
-    def encode(self) -> bytes: ...
+def validate_total_wait_allowance(value: int) -> None:
+    if (
+        not isinstance(value, int)
+        or isinstance(value, bool)
+        or not 1_001 <= value <= 0xFFFF_FFFF
+    ):
+        raise ValueError("total_wait_allowance_ms must be an integer from 1001 to 4294967295")
 
-    def parse_response(self, message: bytes) -> object: ...
 
-@dataclass
-class _Pending:
-    request: _Request
-    header: StreamHeader
-    response: ResponseReassembler
+def _require_recovered(status: int) -> None:
+    if status == 0x15:
+        raise UnsupportedOperationError("channel outcome is unknown; recovery is required")
+    if status == 0x0A:
+        raise UnsupportedOperationError("channel was inhibited; recovery is required")
 
 
 @dataclass
@@ -47,6 +55,7 @@ class _ChannelState:
     info_check_pending: bool = False
     info_result: object | None = None
     failure_generation: int = 0
+    recovery_status: int = 0
 
 
 class _RequestTracker:
@@ -84,6 +93,7 @@ class _RequestTracker:
             channel = self._channel(report_id)
             if channel.failed:
                 raise TransportError("channel status must be checked after a transport failure")
+            _require_recovered(channel.recovery_status)
             if channel.pending is not None:
                 raise ValueError("channel already has an outstanding request")
             if channel.info_check_pending:
@@ -148,11 +158,20 @@ class _RequestTracker:
                     "invalid response; completion is unknown"
                 ) from exc
             channel.pending = None
+            if header.status in (0x0A, 0x15):
+                channel.recovery_status = header.status
             channel.info_check_pending = (
                 header.status == 0 and getattr(pending.request, "requires_info", False)
             )
             channel.info_result = result if channel.info_check_pending else None
             return report_id, result
+
+    def cancel_unsubmitted(self, report_id: int) -> None:
+        with self._lock:
+            channel = self._channel(report_id)
+            if channel.pending is None or channel.failed:
+                raise TransportError("unsubmitted request can no longer be released")
+            channel.pending = None
 
     def confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:
         with self._lock:
@@ -181,6 +200,14 @@ class _RequestTracker:
             if not channel.info_check_pending:
                 raise ValueError("no INFO check is pending")
             return channel.info_result
+
+    def has_pending_info(self, report_id: int) -> bool:
+        with self._lock:
+            return self._channel(report_id).info_check_pending
+
+    def recovery_status(self, report_id: int) -> int:
+        with self._lock:
+            return self._channel(report_id).recovery_status
 
     def fail_all(self) -> tuple[int, ...]:
         with self._lock:
@@ -242,19 +269,20 @@ class _RequestTracker:
             raise ValueError("channel is not registered") from exc
 
 
-@dataclass
-class _ExchangeWaiter:
-    event: Event = field(default_factory=Event)
-    result: object | None = None
-    error: CompletionUnknownError | None = None
-
-
 class HidChannels:
     """Generic shared Input/Output dispatcher for one direct HID session."""
 
-    def __init__(self, adapter: "HidSession", *, unverified: bool = False) -> None:
+    def __init__(
+        self,
+        adapter: "HidSession",
+        *,
+        unverified: bool = False,
+        total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    ) -> None:
+        validate_total_wait_allowance(total_wait_allowance_ms)
         self._adapter = adapter
         self._unverified = unverified
+        self._total_wait_allowance_ms = total_wait_allowance_ms
         self._tracker = _RequestTracker()
         self._channel_locks: dict[int, RLock] = {}
         self._write_lock = Lock()
@@ -263,7 +291,16 @@ class HidChannels:
         self._registration_lock = Lock()
         self._waiters: dict[int, _ExchangeWaiter] = {}
         self._info_checks: dict[int, Callable[[], object]] = {}
+        self._info_verifications: set[int] = set()
+        self._info_drift: set[int] = set()
         self._channels: dict[int, HidChannel] = {}
+        self._unresolved_delivery: set[int] = set()
+        self._unresolved_waiters: dict[int, _ExchangeWaiter] = {}
+        self._unresolved_channel_recovery: set[int] = set()
+        self._active_read: int | None = None
+        self._held_input: tuple[bytes, int] | None = None
+        self._read_number = 0
+        self._closed = False
         self._session_failed = False
         self._identity_changed = False
 
@@ -281,10 +318,18 @@ class HidChannels:
                 self._tracker.register(report_id, max_message_size, sequence)
                 if self._session_failed:
                     self._tracker.fail_channel(report_id)
-            self._channel_locks[report_id] = RLock()
+            self._channel_locks.setdefault(report_id, RLock())
             channel = HidChannel(self, report_id, max_message_size, operation_ms)
             self._channels[report_id] = channel
             return channel
+
+    @contextmanager
+    def info_operation(self, report_id: int) -> Iterator[None]:
+        """Order a channel INFO observation with its bus operations."""
+        with self._registration_lock:
+            lock = self._channel_locks.setdefault(report_id, RLock())
+        with lock:
+            yield
 
     def exchange(
         self,
@@ -295,8 +340,15 @@ class HidChannels:
     ) -> object:
         waiter = _ExchangeWaiter()
         with self._waiters_lock:
+            if self._closed:
+                raise TransportError("HID session is closed")
             if self._session_failed:
                 raise TransportError("channel status must be checked after a transport failure")
+            if report_id in self._unresolved_delivery:
+                raise TransportError("response delivery is unresolved; channel cannot be reused")
+            _require_recovered(self._tracker.recovery_status(report_id))
+            if report_id in self._unresolved_channel_recovery:
+                raise TransportError("channel recovery is unresolved; channel cannot be reused")
             frames = self._tracker.start(report_id, make_request)
             self._info_checks.pop(report_id, None)
             if verify_info is not None:
@@ -307,55 +359,118 @@ class HidChannels:
         try:
             try:
                 with self._write_lock:
+                    total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
+                    deadline = self._adapter._boottime() + total_wait
+                    with self._waiters_lock:
+                        waiter.deadline = deadline
                     for frame in frames:
-                        if waiter.event.is_set():
-                            break
+                        with self._waiters_lock:
+                            if waiter.event.is_set():
+                                break
+                            waiter.output_started = True
+                            if frame[1] & 0x02:
+                                waiter.end_handed_off = True
+                                waiter.overlapping_read = self._active_read
                         written = self._adapter._write_report(frame)
                         if written != len(frame):
                             raise OSError("short HID Output write")
-            except Exception as exc:
-                self._fail_session(exc)
+                        if frame[1] & 0x02:
+                            completed_at = self._adapter._boottime()
+                            with self._waiters_lock:
+                                waiter.end_completed = True
+                                if not waiter.event.is_set():
+                                    if completed_at >= deadline:
+                                        if waiter.input_during_write:
+                                            self._unresolved_delivery.add(report_id)
+                                        cause = TimeoutError(
+                                            "HID response total-wait limit expired"
+                                        )
+                                        self._fail_channel_locked(
+                                            report_id,
+                                            self._completion_unknown(
+                                                "HID response timed out; completion is unknown",
+                                                (report_id,),
+                                                cause,
+                                            ),
+                                        )
+                                    elif waiter.provisional:
+                                        waiter.event.set()
+            except CancelledError:
                 raise
-
-            total_wait = (operation_ms + _TOTAL_WAIT_ALLOWANCE_MS) / 1000
-            deadline = self._adapter._boottime() + total_wait
-            while not waiter.event.is_set():
-                remaining = deadline - self._adapter._boottime()
-                if remaining <= 0:
-                    cause = TimeoutError("HID response total-wait limit expired")
-                    error = self._completion_unknown(
-                        "HID response timed out; completion is unknown",
-                        (report_id,),
-                        cause,
-                    )
-                    if not self._timeout_channel(report_id, waiter, error):
-                        if waiter.error is not None:
-                            raise waiter.error
-                        if waiter.event.is_set():
-                            return waiter.result
-                    raise error from cause
-                try:
-                    with self._read_lock:
-                        if waiter.event.is_set():
-                            continue
-                        raw = self._adapter._read_report(
-                            64, min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
-                        )
-                        if raw:
-                            self._dispatch_input(bytes(raw))
-                except Exception as exc:
+            except Exception as exc:
+                with self._waiters_lock:
+                    self._unresolved_delivery.add(report_id)
+                    waiter.write_error = exc
+                if not waiter.output_started or waiter.deadline is None:
                     self._fail_session(exc)
                     raise
+                reconciliation_error: Exception | None = None
+                try:
+                    self._await_response(report_id, waiter, waiter.deadline)
+                except CancelledError:
+                    raise
+                except Exception as failure:
+                    reconciliation_error = waiter.error or failure
+                with self._waiters_lock:
+                    if not self._closed:
+                        self._unresolved_waiters[report_id] = waiter
+                    if self._closed and waiter.error is not None:
+                        raise waiter.error from exc
+                affected = getattr(reconciliation_error, "affected_report_ids", (report_id,))
+                error = self._completion_unknown(
+                    "HID write failed; completion is unknown", affected, exc
+                )
+                if reconciliation_error is not None:
+                    setattr(error, "completion_error", reconciliation_error)
+                raise error from exc
 
-            if waiter.error is not None:
-                raise waiter.error
-            return waiter.result
+            return self._await_response(report_id, waiter, deadline)
         except BaseException as exc:
-            if waiter.error is not None and exc is not waiter.error:
-                raise waiter.error from exc
-            if not isinstance(exc, Exception) or isinstance(
-                exc, CompletionUnknownError
+            if (
+                waiter.error is not None
+                and exc is not waiter.error
+                and not isinstance(exc, CompletionUnknownError)
             ):
+                raise waiter.error from exc
+            if isinstance(exc, CancelledError) or not isinstance(exc, Exception):
+                if waiter.write_error is not None:
+                    setattr(exc, "write_error", waiter.write_error)
+                if waiter.output_started and waiter.deadline is not None:
+                    while not waiter.event.is_set():
+                        try:
+                            self._await_response(report_id, waiter, waiter.deadline)
+                        except (KeyboardInterrupt, SystemExit, CancelledError, AsyncCancelledError):
+                            continue
+                        except Exception as failure:
+                            setattr(exc, "completion_error", failure)
+                            break
+                        else:
+                            break
+                with self._waiters_lock:
+                    if not waiter.output_started and not waiter.event.is_set():
+                        self._tracker.cancel_unsubmitted(report_id)
+                        setattr(exc, "request_not_submitted", True)
+                    elif waiter.event.is_set() and waiter.error is None:
+                        setattr(exc, "request_result", waiter.result)
+                    elif waiter.error is not None:
+                        self._unresolved_delivery.add(report_id)
+                        if not self._closed:
+                            self._unresolved_waiters[report_id] = waiter
+                        setattr(exc, "completion_error", waiter.error)
+                    elif not waiter.event.is_set():
+                        self._unresolved_delivery.add(report_id)
+                        if not self._closed:
+                            self._unresolved_waiters[report_id] = waiter
+                        self._fail_channel_locked(
+                            report_id,
+                            self._completion_unknown(
+                                "HID request interrupted; completion is unknown",
+                                (report_id,),
+                                TransportError("request was interrupted"),
+                            ),
+                        )
+                raise
+            if isinstance(exc, CompletionUnknownError):
                 raise
             error = self._completion_unknown(
                 "HID request failed; completion is unknown",
@@ -369,20 +484,111 @@ class HidChannels:
                 if self._waiters.get(report_id) is waiter:
                     del self._waiters[report_id]
 
-    def _dispatch_input(self, report: bytes) -> None:
-        if len(report) != 64:
-            self._fail_session(TransportError("HID Input report is not 64 bytes"))
-            return
-        report_id = report[0]
-        with self._waiters_lock:
+    def _await_response(
+        self, report_id: int, waiter: _ExchangeWaiter, deadline: float
+    ) -> object:
+        while not waiter.event.is_set():
+            remaining = deadline - self._adapter._boottime()
+            if remaining <= 0:
+                cause = TimeoutError("HID response total-wait limit expired")
+                error = self._completion_unknown(
+                    "HID response timed out; completion is unknown",
+                    (report_id,),
+                    cause,
+                )
+                if not self._timeout_channel(report_id, waiter, error):
+                    if waiter.error is not None:
+                        raise waiter.error
+                    if waiter.event.is_set():
+                        return waiter.result
+                raise error from cause
             try:
+                acquired_immediately = self._read_lock.acquire(blocking=False)
+                if not acquired_immediately:
+                    if not self._read_lock.acquire(
+                        timeout=min(remaining, _READ_SLICE_MS / 1000)
+                    ):
+                        continue
+                try:
+                    if waiter.event.is_set():
+                        continue
+                    if not acquired_immediately:
+                        remaining = deadline - self._adapter._boottime()
+                        if remaining <= 0:
+                            continue
+                    if self._held_input is None:
+                        with self._waiters_lock:
+                            self._read_number += 1
+                            read_number = self._read_number
+                            self._active_read = read_number
+                        try:
+                            raw = self._adapter._read_report(
+                                64, min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
+                            )
+                            if raw:
+                                self._held_input = (bytes(raw), read_number)
+                        finally:
+                            with self._waiters_lock:
+                                if self._active_read == read_number and self._held_input is None:
+                                    self._active_read = None
+                    if self._held_input is not None:
+                        raw, read_number = self._held_input
+                        observed_at = self._adapter._boottime()
+                        self._held_input = None
+                        self._dispatch_input(raw, read_number, observed_at)
+                finally:
+                    self._read_lock.release()
+            except CancelledError:
+                raise
+            except Exception as exc:
+                self._fail_session(exc)
+                raise
+        if waiter.error is not None:
+            raise waiter.error
+        return waiter.result
+
+    def _dispatch_input(
+        self,
+        report: bytes,
+        read_number: int | None = None,
+        observed_at: float | None = None,
+    ) -> None:
+        with self._waiters_lock:
+            if self._active_read == read_number:
+                self._active_read = None
+            if len(report) != 64:
+                self._fail_session_locked(TransportError("HID Input report is not 64 bytes"))
+                return
+            report_id = report[0]
+            try:
+                waiter = self._waiters.get(report_id)
+                if waiter is not None and not waiter.event.is_set():
+                    if observed_at is not None and self._expire_waiter_locked(
+                        report_id, waiter, observed_at
+                    ):
+                        return
+                    if read_number is not None and waiter.overlapping_read == read_number:
+                        self._unresolved_delivery.add(report_id)
+                        raise TransportError("Input observation overlaps END handoff")
+                    if not waiter.end_handed_off:
+                        self._unresolved_delivery.add(report_id)
+                        raise TransportError("Input arrived before END handoff")
+                    if not waiter.end_completed:
+                        waiter.input_during_write = True
                 result = self._tracker.feed(report)
                 if result is not None:
                     completed_report_id, response = result
                     waiter = self._waiters.get(completed_report_id)
                     if waiter is not None and not waiter.event.is_set():
+                        if observed_at is not None and self._expire_waiter_locked(
+                            completed_report_id, waiter, self._adapter._boottime()
+                        ):
+                            return
                         waiter.result = response
-                        waiter.event.set()
+                        if waiter.end_completed:
+                            waiter.event.set()
+                        else:
+                            waiter.provisional = True
             except TransportError as exc:
                 if report_id in self._channel_locks:
                     error = (
@@ -398,6 +604,24 @@ class HidChannels:
                     self._fail_channel_locked(report_id, error)
                 else:
                     self._fail_session_locked(exc)
+
+    def _expire_waiter_locked(
+        self, report_id: int, waiter: _ExchangeWaiter, observed_at: float
+    ) -> bool:
+        if waiter.deadline is None or observed_at < waiter.deadline:
+            return False
+        if not waiter.end_completed:
+            self._unresolved_delivery.add(report_id)
+        cause = TimeoutError("HID response total-wait limit expired")
+        self._fail_channel_locked(
+            report_id,
+            self._completion_unknown(
+                "HID response timed out; completion is unknown",
+                (report_id,),
+                cause,
+            ),
+        )
+        return True
 
     def _fail_channel(
         self, report_id: int, error: CompletionUnknownError
@@ -463,12 +687,48 @@ class HidChannels:
         error.affected_report_ids = (report_id,)
         self._fail_channel(report_id, error)
 
+    def invalidate_observed_channel(
+        self, report_id: int, *, if_no_pending: bool = False, unresolved_reset: bool = False
+    ) -> None:
+        """Invalidate a registered channel after a relevant INFO observation."""
+        with self._registration_lock:
+            with self._waiters_lock:
+                if unresolved_reset:
+                    self._unresolved_channel_recovery.add(report_id)
+                if report_id in self._channels:
+                    if if_no_pending and self._tracker.has_pending_info(report_id):
+                        if report_id not in self._info_verifications:
+                            self._info_drift.add(report_id)
+                        return
+                    self._info_drift.add(report_id)
+                    if self._tracker.recovery_state(report_id) is not None:
+                        return
+                    error = CompletionUnknownError(
+                        "channel invalidated; completion is unknown"
+                    )
+                    error.affected_report_ids = (report_id,)
+                    self._fail_channel_locked(report_id, error)
+
+    def close(self) -> None:
+        with self._waiters_lock:
+            if not self._closed:
+                self._closed = True
+                self._fail_session_locked(TransportError("HID session is closed"))
+                self._unresolved_waiters.clear()
+
     def recover(
         self, report_id: int, read_status: Callable[[], None], observed: int
     ) -> int:
         with self._waiters_lock:
+            if self._closed:
+                raise TransportError("HID session is closed")
             if self._identity_changed:
                 raise SessionMismatchError("session changed; rediscovery is required")
+            if report_id in self._unresolved_delivery:
+                raise TransportError("response delivery is unresolved; channel cannot be reused")
+            _require_recovered(self._tracker.recovery_status(report_id))
+            if report_id in self._unresolved_channel_recovery:
+                raise TransportError("channel recovery is unresolved; channel cannot be reused")
             state = self._tracker.recovery_state(report_id)
             generation = self._tracker.generation(report_id)
             if state is None and generation == observed:
@@ -480,7 +740,7 @@ class HidChannels:
             if info_pending:
                 if verify is None:
                     raise TransportError("post-command INFO check cannot be verified")
-                if verify() is not None:
+                if self._verify_info(report_id, verify) is not None:
                     raise ValueError("INFO verifier must return None or raise on failure")
         except SessionMismatchError as exc:
             self._fail_session(exc)
@@ -500,7 +760,7 @@ class HidChannels:
         with self._waiters_lock:
             self._info_checks[report_id] = verify
         try:
-            self._tracker.confirm_info(report_id, verify)
+            self._tracker.confirm_info(report_id, lambda: self._verify_info(report_id, verify))
         except SessionMismatchError as exc:
             self._fail_session(exc)
             raise
@@ -510,6 +770,15 @@ class HidChannels:
         else:
             with self._waiters_lock:
                 self._info_checks.pop(report_id, None)
+
+    def _verify_info(self, report_id: int, verify: Callable[[], object]) -> object:
+        with self._waiters_lock:
+            self._info_verifications.add(report_id)
+        try:
+            return verify()
+        finally:
+            with self._waiters_lock:
+                self._info_verifications.discard(report_id)
 
 class HidChannel:
     """One independently serialized stream on a shared HID session."""
@@ -531,6 +800,20 @@ class HidChannel:
         self.report_id = report_id
         self.max_message_size = max_message_size
         self.operation_ms = operation_ms
+        self._fixed_settings: dict[str, object] = {}
+        self._bus_state: object | None = None
+
+    def bind_setting(self, name: str, value: object) -> None:
+        with self._owner._channel_locks[self.report_id]:
+            if name in self._fixed_settings and self._fixed_settings[name] != value:
+                raise ValueError(f"conflicting channel setting: {name}")
+            self._fixed_settings[name] = value
+
+    def shared_bus_state(self, initial: object) -> object:
+        with self._owner._channel_locks[self.report_id]:
+            if self._bus_state is None:
+                self._bus_state = initial
+            return self._bus_state
 
     def _validate_limits(
         self, max_message_size: int, operation_ms: int
@@ -564,6 +847,19 @@ class HidChannel:
 
     def generation(self) -> int:
         return self._owner._tracker.generation(self.report_id)
+
+    def take_info_drift(self) -> bool:
+        with self._owner._waiters_lock:
+            if self.report_id not in self._owner._info_drift:
+                return False
+            self._owner._info_drift.remove(self.report_id)
+            return True
+
+    def observe_info(self, *, unresolved_reset: bool = False) -> None:
+        """Invalidate cached state after an external INFO observation."""
+        self._owner.invalidate_observed_channel(
+            self.report_id, if_no_pending=True, unresolved_reset=unresolved_reset
+        )
 
     def recover(self, read_status: Callable[[], None], observed: int) -> int:
         with self._owner._channel_locks[self.report_id]:

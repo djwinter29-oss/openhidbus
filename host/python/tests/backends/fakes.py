@@ -27,6 +27,26 @@ class FakeHidDevice:
     def open_path(self, path):
         self.path = path
 
+    def get_report_descriptor(self):
+        descriptor = bytearray.fromhex("06 4f ff 0a 42 48 a1 01 15 00 26 ff 00 75 08")
+        reports = [
+            (0x01, 0x04, 0xB1),
+            (0x02, 0x07, 0xB1),
+            (0x20, 0x05, 0xB1),
+            (0x21, 0x02, 0x91),
+            (0x21, 0x03, 0x81),
+            (0x22, 0x05, 0xB1),
+            (0x23, 0x02, 0x91),
+            (0x23, 0x03, 0x81),
+            (0x40, 0x06, 0xB1),
+            (0x41, 0x02, 0x91),
+            (0x41, 0x03, 0x81),
+        ]
+        for report_id, usage, tag in reports:
+            descriptor.extend((0x85, report_id, 0x09, usage, 0x95, 0x3F, tag, 0x02))
+        descriptor.append(0xC0)
+        return descriptor
+
     def get_feature_report(self, report_num, max_length):
         report = self.features[report_num]
         assert len(report) == max_length
@@ -67,4 +87,7 @@ class FakeHidModule(ModuleType):
 def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     module = FakeHidModule(paths)
     monkeypatch.setitem(sys.modules, "hid", module)
+    monkeypatch.setattr(
+        "openhidbus.session.connection.validate_usb_interface", lambda path: None
+    )
     return module

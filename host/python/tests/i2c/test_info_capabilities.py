@@ -1,6 +1,6 @@
 import pytest
 
-from openhidbus.i2c.capabilities import I2cCapabilities
+from openhidbus.i2c.info import I2cCapabilities
 
 
 @pytest.mark.parametrize(

@@ -42,7 +42,9 @@ integration wrapper, not a new HID driver. Each language can select an existing
 library that supports the required operations; platform behavior must be
 verified separately. Bus-specific codecs may live with their channel modules
 provided they remain independent of HID and application code. For Python's
-current module layout, see the [Python project](../../host/python/README.md).
+current module layout, see the [Python project](../../host/python/README.md);
+the [Python host architecture](../../host/python/architecture.md) describes
+its proposed redesign.
 
 The OpenHIDBus adapter is the physical USB hardware; the host session is its
 host-side connection. Adapter information is a read-only interface alongside
@@ -395,10 +397,9 @@ and SPI commands and read-only `device list` and `device info` on Linux. The
 device information. Other frontends and the shared profile below are proposed.
 
 Current Python does not verify earlier session history or coordinate other
-processes. Its explicit USB reset does not assess external SPI selects; the
-caller must assess every affected channel before reset. Its default SPI
-polarity mask is zero and may be applied through `SET_CONFIG`, potentially
-selecting another peripheral. Verify the whole board mask before use.
+processes. Its USB reset entry point is unavailable until adapter-wide SPI
+safety can be assessed. SPI requires a board-wide polarity mask and an
+explicit no-external-selects declaration; verify both before use.
 
 ### Boundary
 
@@ -453,8 +454,7 @@ ohbp spidev_test [--reset-usb-on-start] [SPI-OPTIONS] --channel CHANNEL --cs SEL
 [--no-external-selects CHANNEL]...
 ```
 
-`--config`, `--confirm-board`, `--history`, `--no-external-selects` and
-`--i2c-rate-hz` are proposed, not implemented in Python. Put options before
+Python implements these configuration and history options. Put options before
 positional operands, after the subcommand; `-h` displays help without bus
 access. See the [Python README](../../host/python/README.md) for current flags.
 
@@ -511,18 +511,13 @@ provided path, fail before opening an interface.
 Revalidate the selected candidate before use. `device list` needs no path.
 Paths may change or be reused and are not proof of adapter or board identity.
 
-Readable paths are proposed: current Python uses `path:<hex>` selectors for
-`device list` and `--device`. Replacing them is a breaking CLI change: update
-scripts to use the literal path from the new list before using the refactored
-CLI. The target does not decode or translate old selectors. A literal backend
-path that happens to look like `path:<hex>` remains a path, so an unchanged
-script could select a different interface if that exact path exists. Verify
-the intended adapter when migrating; paths are not identity.
+The Python CLI uses literal paths and JSON-safe presentation. A path is not
+proof of identity; verify the intended adapter and board before bus access.
 
 `--channel` and `--cs` select the SPI channel and select line. Scan direction
 and bounds are explicit; read-direction probes can leave the bus stuck. The
 optional `--reset-usb-on-start` on I²C and SPI commands requests an
-adapter-wide USB reset; current Python supports it only on Linux. Device
+adapter-wide USB reset in the target; current Python rejects it. Device
 discovery remains read-only and does not accept this option.
 
 After a requested reset, repeat discovery and establish that the returned
@@ -538,7 +533,7 @@ is ambiguous, stop rather than guess; rediscover and select explicitly without
 automatically repeating the reset. This does not change the normal
 one-candidate default before reset.
 
-#### Proposed CLI configuration
+#### CLI configuration
 
 The target accepts options, an explicitly named JSON file, or both; it does not
 search for a default file. It requires `version: 1` and uses `device`,
@@ -604,7 +599,7 @@ Output or reset until a documented and tested provider can establish the
 boundary described in [verifying history](../reference/openhidbus-host.md#sharing-and-handover),
 including exclusion of earlier requests and mistakable Input. A flag, file
 value, exclusive access, matching session ID or USB reset alone is not that
-evidence. The configuration interface is not yet implemented by current Python.
+evidence.
 
 #### SPI payload bytes
 
@@ -617,10 +612,8 @@ byte, including `\x00` and bytes that are not valid UTF-8. For example, the
 literal `A` followed by U+00E9 and `\xff` produces `41 c3 a9 ff`. Quote
 payloads to prevent shell interpretation.
 
-This is a proposed portable contract. Current Python uses the platform
-filesystem encoding for literal text, so non-ASCII bytes can differ; byte
-escapes avoid that dependency. Do not claim existing cross-platform UTF-8
-compatibility until the implementation and tests are updated.
+The Python CLI applies this UTF-8 rule; its tests cover literal Unicode,
+arbitrary byte escapes and unencodable arguments.
 
 #### Shared output and exit behavior
 
@@ -645,8 +638,9 @@ accepted ACK or NACK `??`, including unattempted addresses, and report an
 incomplete scan on stderr. An interrupted probe may have executed; do not
 retry it automatically. These output guarantees apply while the output streams
 remain writable. `device list` reports candidate paths; `device info` reports
-adapter and channel information. Neither probes peripherals. Current Python
-does not yet provide the target interruption and partial-read behavior.
+adapter and channel information. Neither probes peripherals. Python prints
+reliable partial read data and preserves accepted scan cells on interruption.
+Its session-level interruption handling is not yet complete.
 
 The target exits 0 on success, 2 on parser errors, 130 on interruption and 1
 on other failures.
@@ -692,19 +686,18 @@ ohbp i2cdetect --device 'backend-path-1' --history unverified \
   --i2c-rate-hz 100000 -y --start-address 0x50 --end-address 0x57 0
 ```
 
-Readable paths and the history and rate options above are proposed; they do
-not describe current Python.
-
-These use current Python syntax and assume one candidate; target frontends
-also need the proposed configuration above.
+These examples assume one candidate:
 
 ```sh
-ohbp i2cdetect -y --start-address 0x50 --end-address 0x57 0
-ohbp spidev_test --channel 0 --cs 0 --spi-cs-polarity-mask 0x00 \
+ohbp i2cdetect --history unverified --i2c-rate-hz 100000 \
+  -y --start-address 0x50 --end-address 0x57 0
+ohbp spidev_test --history unverified --channel 0 --cs 0 \
+  --spi-cs-polarity-mask 0x00 --no-external-selects 0 \
   --mode 0 -s 1000000 -p '\x9f\x00'
 ```
 
-The SPI example assumes a board verified to have only active-low selects.
+The SPI example assumes a board verified to have only active-low selects and
+no external selects on channel 0.
 Scan only buses whose peripherals tolerate the chosen probe. Only ADDRESS_NACK
 means no response; other errors stop the scan.
 
@@ -733,8 +726,8 @@ entry is not an unsupported-feature verdict.
 
 | Candidate | Report layout and discovery | Ownership and native waits | Suspend, queue loss and reconnect |
 | --- | --- | --- | --- |
-| Python HIDAPI on Linux | Candidate discovery and INFO decoding exist; complete report-descriptor validation is not established | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
-| Python HIDAPI on Windows or macOS | Direct bus access is unverified | Exclusivity and wait behavior are unverified | Unverified |
+| Python HIDAPI on Linux | Candidate discovery, INFO decoding, conservative report-declaration checks and sysfs interface/endpoint checks have fake-backed tests | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
+| Python HIDAPI on Windows or macOS | Direct bus access is refused without required clock and interface evidence | Exclusivity and wait behavior are unverified | Unverified |
 | .NET HidSharp / Linux hidraw | Read-only candidate listing, report declaration checks and counted Linux x64/arm64 Feature reads implemented; USB interface and endpoint checks remain incomplete | Ownership and native waits are unverified | Unverified |
 | Rust HIDAPI / Linux | Read-only discovery, report declaration checks and counted Feature reads implemented; endpoint checks remain incomplete | Unverified | Unverified |
 | Rust nusb / Linux usbfs | Explicit USB path, report and active interface checks implemented | Claims the interface without detaching its kernel driver; hardware behavior unverified | Queue and ordering logic has fake-backed tests; suspend and reconnect on hardware unverified |

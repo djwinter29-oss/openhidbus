@@ -3,7 +3,7 @@ import struct
 import pytest
 
 from openhidbus import I2cCapabilities, TransportError, UnsupportedOperationError
-from openhidbus.i2c.transfer import I2cTransfer
+from openhidbus.i2c.commands import I2cTransfer
 
 
 def request():

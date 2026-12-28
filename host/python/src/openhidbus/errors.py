@@ -16,6 +16,7 @@ class OpenHidBusError(Exception):
 
     cleanup_errors: tuple[Exception, ...] = ()
     channel_info: "I2cInfo | SpiInfo | None" = None
+    control_result: object | None = None
 
 
 def _cleanup_preserving_error(
@@ -39,7 +40,12 @@ def _invalidate_interrupted_channel(
     invalidate: Callable[[], None], interruption: BaseException
 ) -> None:
     _invalidate_preserving_error(invalidate, interruption)
-    _logger.warning("Channel operation interrupted; completion is unknown")
+    if getattr(interruption, "request_not_submitted", False):
+        _logger.warning("Channel operation interrupted before request submission")
+    elif hasattr(interruption, "request_result"):
+        _logger.warning("Channel operation interrupted; a response was retained")
+    else:
+        _logger.warning("Channel operation interrupted; completion is unknown")
 
 
 def _invalidate_preserving_error(

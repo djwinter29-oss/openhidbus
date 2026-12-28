@@ -1,11 +1,48 @@
-"""Encode I²C requests and validate their correlated v1 responses."""
+"""Pure I²C channel request and response codecs."""
 
 from dataclasses import dataclass
 
-from openhidbus.codecs import StreamHeader
+from openhidbus.codecs import StreamHeader, _control_response
 from openhidbus.errors import TransportError, UnsupportedOperationError
-from openhidbus.i2c.capabilities import I2cCapabilities
+from openhidbus.i2c.info import I2cCapabilities
 from openhidbus.i2c.validation import _address
+
+_CLOCK_STATUSES = frozenset((0, 1, 4, 5, 8, 9, 10, 0x13, 0x14, 0x15))
+
+
+@dataclass(frozen=True)
+class I2cClock:
+    """An exact I²C clock request and its response-correlation context."""
+
+    requires_info = True
+    seq: int
+    rate_hz: int
+
+    def __post_init__(self) -> None:
+        StreamHeader(self.seq, 0x21, 0, 0, 0, 0)
+        if (
+            not isinstance(self.rate_hz, int)
+            or isinstance(self.rate_hz, bool)
+            or not 1 <= self.rate_hz <= 1_000_000
+        ):
+            raise ValueError("invalid I2C clock rate")
+
+    def encode(self) -> bytes:
+        """Return the unframed clock request."""
+        return StreamHeader(self.seq, 0x21, 0, 0, 0, 0).encode() + self.rate_hz.to_bytes(
+            4, "little"
+        )
+
+    def parse_response(self, message: bytes) -> tuple[int, int | None]:
+        """Return peer status and committed rate; callers must check fresh INFO."""
+        status, payload = _control_response(message, self.seq, 0x21, 4, _CLOCK_STATUSES)
+        if status:
+            return status, None
+        committed = int.from_bytes(payload, "little")
+        if committed != self.rate_hz:
+            raise TransportError("I2C clock response does not match requested rate")
+        return status, committed
+
 
 _REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))
 _EXECUTION_ERRORS = frozenset((0x10, 0x11, 0x12, 0x13, 0x14, 0x15))

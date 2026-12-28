@@ -2,10 +2,14 @@
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
-from openhidbus.errors import _cleanup_preserving_error
+from openhidbus.errors import SessionMismatchError, _cleanup_preserving_error
 from openhidbus.i2c import I2cInfo
-from openhidbus.session.channels import HidChannel
-from openhidbus.session.connection import HidSession, discover_selectors, open_session
+from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
+from openhidbus.session.connection import (
+    HidSession,
+    discover_selectors,
+    open_session,
+)
 from openhidbus.spi import SpiInfo
 
 
@@ -16,6 +20,18 @@ class HidAdapter:
         self._session = session
         self.identity = session.identity
         self._information = AdapterInformation(session)
+        status = self._information.status
+        eligible = frozenset(
+            [0x21 + 2 * channel for channel in status.i2c_infos]
+            + [0x41 + 2 * channel for channel in status.spi_infos]
+        )
+        unresolved_resets = frozenset(
+            [0x21 + 2 * channel for channel, info in status.i2c_infos.items()
+             if info.state in (1, 2)]
+            + [0x41 + 2 * channel for channel, info in status.spi_infos.items()
+               if info.state in (1, 2)]
+        )
+        session._complete_discovery(eligible, unresolved_resets)
 
     @property
     def selector(self) -> str:
@@ -48,7 +64,7 @@ class HidAdapter:
     def feature_report(self, report_id: int) -> bytes:
         return self._information.feature_report(report_id)
 
-    def channel(
+    def _channel(
         self, report_id: int, max_message_size: int, operation_ms: int
     ) -> HidChannel:
         return self._session.channel(report_id, max_message_size, operation_ms)
@@ -67,17 +83,28 @@ def open_adapter(
     *,
     reset_usb_on_start: bool = False,
     unverified_bus_io: bool = False,
+    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidAdapter:
-    """Open read-only, reset explicitly, or accept unverified bus I/O.
+    """Open read-only or accept unverified bus I/O.
 
-    Unverified bus I/O can encounter old requests or responses.
+    Unverified bus I/O can encounter old requests or responses. USB reset is
+    unavailable until adapter-wide SPI safety can be assessed. The total-wait
+    allowance is added to each channel's advertised operation time.
     """
-    session = open_session(
-        selector, reset_usb_on_start=reset_usb_on_start,
-        unverified_bus_io=unverified_bus_io,
-    )
-    try:
-        return HidAdapter(session)
-    except BaseException as exc:
-        _cleanup_preserving_error(session.close, exc)
-        raise
+    for attempt in range(3):
+        session = open_session(
+            selector, reset_usb_on_start=reset_usb_on_start,
+            unverified_bus_io=unverified_bus_io,
+            total_wait_allowance_ms=total_wait_allowance_ms,
+        )
+        try:
+            return HidAdapter(session)
+        except SessionMismatchError as exc:
+            _cleanup_preserving_error(session.close, exc)
+            if attempt == 2 or exc.cleanup_errors:
+                raise
+            selector = session.selector
+        except BaseException as exc:
+            _cleanup_preserving_error(session.close, exc)
+            raise
+    raise AssertionError("unreachable discovery retry")

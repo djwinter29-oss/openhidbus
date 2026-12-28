@@ -14,8 +14,8 @@ from openhidbus.errors import (
     _invalidate_preserving_error,
 )
 from openhidbus.i2c.channel import I2cChannel
+from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
-from openhidbus.i2c.transfer import I2cTransferResult
 from openhidbus.i2c.validation import _address, _byte, _force, _length
 
 
@@ -87,17 +87,14 @@ class SMBus:
         """PEC configuration is not implemented."""
         raise UnsupportedOperationError("SMBus PEC is not supported")
 
-    def _transfer(self, address: int, write: bytes, read_length: int, *, probe: bool = False) -> bytes:
+    def _transfer(self, address: int, write: bytes, read_length: int) -> bytes:
         channel = self._require_channel()
         _address(address)
         limits = channel.capabilities
         if len(write) > limits.max_write or read_length > limits.max_read:
             raise ValueError("transfer exceeds channel limits")
         if not write and not read_length:
-            if not probe:
-                raise ValueError("empty transfer is not a probe")
-            if not limits.probe:
-                raise UnsupportedOperationError("address probe is not supported")
+            raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
             raise UnsupportedOperationError("combined write-read is not supported")
         try:
@@ -179,7 +176,17 @@ class SMBus:
 
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         _force(force)
-        self._transfer(i2c_addr, b"", 0, probe=True)
+        channel = self._require_channel()
+        _address(i2c_addr)
+        if not channel.capabilities.probe:
+            raise UnsupportedOperationError("address probe is not supported")
+        result = self._special_transfer("probe_write", i2c_addr)
+        if result.status:
+            raise DeviceError(result.status, result.write_count, result.read_data)
+        if result.write_count or result.read_data:
+            self._invalidate_after_invalid_response(
+                channel, "invalid write-direction probe response"
+            )
 
     def read_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         """Perform the explicitly requested OHBP read-direction address probe."""

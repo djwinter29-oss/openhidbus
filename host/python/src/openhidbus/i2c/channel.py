@@ -1,9 +1,19 @@
 """Interface between I²C operations and the transport layer."""
 
+from dataclasses import dataclass
 from typing import Protocol
 
-from openhidbus.i2c.capabilities import I2cCapabilities
-from openhidbus.i2c.transfer import I2cTransferResult
+from openhidbus.i2c.commands import I2cTransferResult
+from openhidbus.i2c.info import I2cCapabilities, I2cInfo
+
+
+@dataclass(frozen=True)
+class I2cClockResult:
+    """Successful peer clock result and its verified INFO snapshot."""
+
+    status: int
+    accepted_rate_hz: int
+    info: I2cInfo
 
 
 class I2cChannel(Protocol):
@@ -20,11 +30,19 @@ class I2cChannel(Protocol):
     @property
     def capabilities(self) -> I2cCapabilities: ...
 
+    def read_info(self) -> I2cInfo: ...
+
+    def set_clock(self, rate_hz: int) -> I2cClockResult:
+        """Set and verify a clock without reserving it for later calls."""
+        ...
+
     def transfer(self, address: int, write: bytes, read_length: int) -> bytes: ...
 
     def transfer_counted(
         self, address: int, write: bytes, max_read_count: int
     ) -> I2cTransferResult: ...
+
+    def probe_write(self, address: int) -> I2cTransferResult: ...
 
     def probe_read(self, address: int) -> I2cTransferResult: ...
 

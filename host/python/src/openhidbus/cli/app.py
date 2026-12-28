@@ -1,11 +1,13 @@
 """Command-line frontend; all bus operations use the host library."""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 
 from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.cli.arguments import _parser
+from openhidbus.cli.configuration import _apply_settings, _validate_settings_adapter
 from openhidbus.cli.i2c_tools import (
     _execute,
     _prepare,
@@ -20,8 +22,8 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.i2c import I2cInfo, SMBus, open_i2c_channel
-from openhidbus.spi import SpiDev, SpiInfo, open_spi_channel
+from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
+from openhidbus.spi import SpiDev, SpiInfo, SpiTransferResult, open_spi_channel
 from openhidbus.spi.channel import SpiChannel
 
 _DEVICE_STATUS_NAMES = {
@@ -47,6 +49,15 @@ _DEVICE_STATUS_NAMES = {
 
 def _report_error(message: str, exc: BaseException) -> None:
     print(f"ohbp: {message}", file=sys.stderr)
+    write_error = getattr(exc, "write_error", None)
+    if isinstance(write_error, Exception):
+        print(f"ohbp: Output submission failed ({type(write_error).__name__})", file=sys.stderr)
+    completion_error = getattr(exc, "completion_error", None)
+    if isinstance(completion_error, Exception):
+        print(
+            f"ohbp: response reconciliation failed ({type(completion_error).__name__})",
+            file=sys.stderr,
+        )
     info = getattr(exc, "channel_info", None)
     if isinstance(info, (I2cInfo, SpiInfo)):
         states = {0: "ready", 1: "inhibited", 2: "resetting", 3: "clock not set"}
@@ -132,6 +143,12 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
 def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
     if args.reset_usb_on_start:
         return open_adapter(args.device, reset_usb_on_start=True)
+    print(
+        "ohbp: warning: session history is unverified; old requests may execute "
+        "and even successful-looking responses may be stale",
+        file=sys.stderr,
+        flush=True,
+    )
     return open_adapter(args.device, unverified_bus_io=True)
 
 
@@ -146,14 +163,18 @@ def _validate_spi_options(args: argparse.Namespace) -> None:
         args.mode = 2 * args.cpol + args.cpha
     if not 0 <= args.mode <= 3:
         raise ValueError("SPI mode must be between 0 and 3")
+    if args.spi_cs_polarity_mask is None:
+        raise ValueError("SPI requires --spi-cs-polarity-mask")
     if not 0 <= args.spi_cs_polarity_mask <= 0xFF:
         raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
+    if args.channel not in args.no_external_selects:
+        raise ValueError("SPI requires --no-external-selects for the selected channel")
 
 
 def _print_device_info(adapter: HidAdapter) -> None:
     identity = adapter.identity
     version = identity.firmware_version
-    print(f"adapter: {adapter.selector}")
+    print(f"adapter: {json.dumps(adapter.selector)}")
     print(f"board: {identity.board_name or 'unavailable'}")
     print(f"mcu: {identity.mcu_name or 'unavailable'}")
     print(f"firmware: {'.'.join(map(str, version)) if version else 'unavailable'}")
@@ -202,11 +223,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     bus_commands = ("i2cget", "i2cset", "i2ctransfer", "i2cdetect", "spidev_test")
+    settings = None
+    if args.family in bus_commands:
+        try:
+            settings = _apply_settings(args)
+        except (ValueError, OSError) as exc:
+            print(f"ohbp: configuration error: {exc}", file=sys.stderr)
+            return 1
+        if args.history is None:
+            parser.error("bus commands require --history or a configured history")
+        if args.family != "spidev_test" and args.i2c_rate_hz is None:
+            parser.error("I2C commands require --i2c-rate-hz or a configured rate")
     if args.family in bus_commands and not 0 <= args.channel <= 15:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
+    if args.family in ("i2cget", "i2cset", "i2ctransfer", "i2cdetect"):
+        if not 1 <= args.i2c_rate_hz <= 1_000_000:
+            print("ohbp: I2C rate must be between 1 Hz and 1 MHz", file=sys.stderr)
+            return 2
     scan: _ScanState | None = None
     scan_output: _ScanOutput | None = None
+    requested_read = 0
 
     try:
         if args.family == "device":
@@ -215,7 +252,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if selectors:
                     print("OHBP HID interface candidates:")
                     for selector in selectors:
-                        print(f"  {selector}")
+                        print(f"  {json.dumps(selector)}")
                 else:
                     print("No OHBP HID interface candidates found.")
             else:
@@ -233,7 +270,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.reset_usb_on_start:
                 print("ohbp: opening adapter and resetting USB...", file=sys.stderr, flush=True)
             with _open_bus_adapter(args) as adapter:
-                i2c_channel = open_i2c_channel(adapter, args.channel)
+                _validate_settings_adapter(settings, adapter, args.no_external_selects)
+                i2c_channel = open_i2c_channel(
+                    adapter, args.channel, rate_hz=args.i2c_rate_hz
+                )
                 with SMBus(i2c_channel) as bus:
                     supported = (
                         i2c_channel.capabilities.probe
@@ -255,18 +295,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             scan_output = None
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
+            if request.command == "get":
+                requested_read = (
+                    request.length if request.mode == "i" else 2 if request.mode == "w" else 1
+                )
+            elif request.command == "transfer" and request.mode.endswith("r"):
+                requested_read = len(bytes(request.messages[-1]))
             if not args.yes and not _confirm_i2c(args):
                 return 1
             with _open_bus_adapter(args) as adapter:
-                with SMBus(open_i2c_channel(adapter, args.channel)) as bus:
+                _validate_settings_adapter(settings, adapter, args.no_external_selects)
+                with SMBus(
+                    open_i2c_channel(adapter, args.channel, rate_hz=args.i2c_rate_hz)
+                ) as bus:
                     output = _execute(request, bus)
                     if output is not None:
                         print(output)
         else:
             _validate_spi_options(args)
+            requested_read = len(args.tx)
             with _open_bus_adapter(args) as adapter:
+                _validate_settings_adapter(settings, adapter, args.no_external_selects)
                 channel: SpiChannel = open_spi_channel(
-                    adapter, args.channel, args.spi_cs_polarity_mask
+                    adapter, args.channel, args.spi_cs_polarity_mask,
+                    no_external_selects=True,
                 )
                 try:
                     spi = SpiDev(channel, args.cs)
@@ -285,6 +337,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                     else:
                         print(bytes(received).hex())
                     print(f"clock_hz: {spi.committed_speed_hz}", file=sys.stderr)
+    except KeyboardInterrupt as exc:
+        if scan_output is not None:
+            scan_output.finish()
+        result = getattr(exc, "request_result", None)
+        if isinstance(result, (I2cTransferResult, SpiTransferResult)):
+            if result.read_data and requested_read and len(result.read_data) <= requested_read:
+                print(" ".join(f"0x{value:02x}" for value in result.read_data))
+                detail = "partial " if len(result.read_data) < requested_read else ""
+                print(f"ohbp: {detail}read data from interrupted operation", file=sys.stderr)
+            write_count = "unknown" if result.write_count == 0xFFFF else str(result.write_count)
+            message = (
+                f"interrupted; request returned status 0x{result.status:02x} "
+                f"(write count {write_count}, read count {len(result.read_data)})"
+            )
+        elif result is not None:
+            message = "interrupted; a control response was retained"
+        else:
+            message = "interrupted; submitted work may have executed and its completion may be unknown"
+        _report_error(message, exc)
+        return 130
     except CompletionUnknownError as exc:
         if scan_output is not None:
             scan_output.finish()
@@ -293,10 +365,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DeviceError as exc:
         if scan_output is not None:
             scan_output.finish()
+        if exc.read_data and requested_read and len(exc.read_data) <= requested_read:
+            print(" ".join(f"0x{value:02x}" for value in exc.read_data))
+            detail = "partial " if len(exc.read_data) < requested_read else ""
+            print(f"ohbp: {detail}read data from failed operation", file=sys.stderr)
         status_name = _DEVICE_STATUS_NAMES.get(exc.status)
         status_detail = f" ({status_name})" if status_name else ""
+        write_count = "unknown" if exc.write_count == 0xFFFF else str(exc.write_count)
         _report_error(
-            f"device error: {exc}{status_detail} (write count {exc.write_count}, "
+            f"device error: {exc}{status_detail} (write count {write_count}, "
             f"read count {len(exc.read_data)})",
             exc,
         )

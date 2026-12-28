@@ -1,0 +1,218 @@
+"""I²C host channel behavior with a report-level fake HID endpoint."""
+
+from dataclasses import replace
+
+import pytest
+
+from openhidbus.codecs import StreamHeader
+from openhidbus.errors import (
+    CompletionUnknownError,
+    SessionMismatchError,
+    UnsupportedOperationError,
+)
+from openhidbus.i2c.host_channel import HidI2cChannel
+from openhidbus.i2c.info import I2cInfo
+from tests.fixtures import (
+    i2c_info_report,
+)
+from tests.session.fakes import ReportAdapter, _identity
+
+
+def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    result = HidI2cChannel(adapter, info, rate_hz=100_000).transfer(0x50, b"\x10", 0)
+
+    assert result == b""
+    assert adapter.commands == [0x21, 0x20]
+    assert adapter.i2c_infos[0].state == 0
+    assert adapter.i2c_infos[0].clock_hz == 100_000
+    assert not adapter._channels._session_failed
+
+
+def test_standalone_i2c_clock_is_verified_but_does_not_reserve_handle_rate():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
+    result = channel.set_clock(400_000)
+    assert result.status == 0
+    assert result.accepted_rate_hz == 400_000
+    assert result.info == adapter.i2c_infos[0]
+    assert adapter.commands == [0x21]
+    assert adapter.i2c_infos[0].clock_hz == 400_000
+    assert adapter.feature_reads == [0x20]
+
+    channel.set_clock(400_000)
+    assert adapter.commands == [0x21, 0x21]
+
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x21, 0x21, 0x21, 0x20]
+    assert adapter.i2c_infos[0].clock_hz == 100_000
+
+
+def test_standalone_i2c_clock_rejects_invalid_rate_without_output():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(ValueError):
+        channel.set_clock(0)
+    assert adapter.commands == []
+
+
+def test_standalone_i2c_clock_preserves_result_when_info_check_fails():
+    class FailedInfoAdapter(ReportAdapter):
+        fail_info = True
+
+        def feature_report(self, report_id):
+            if self.fail_info:
+                raise OSError("INFO unavailable")
+            return super().feature_report(report_id)
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = FailedInfoAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=400_000)
+    with pytest.raises(OSError, match="INFO unavailable") as caught:
+        channel.set_clock(400_000)
+    assert caught.value.control_result == (0, 400_000)
+    assert adapter.commands == [0x21]
+    adapter.fail_info = False
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x21, 0x20]
+
+
+def test_standalone_i2c_unknown_clock_outcome_blocks_reuse():
+    class MalformedClockAdapter(ReportAdapter):
+        def _write_report(self, report):
+            written = super()._write_report(report)
+            malformed = bytearray(self.responses[0])
+            malformed[1] |= 0x80
+            self.responses[0] = bytes(malformed)
+            return written
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = MalformedClockAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(CompletionUnknownError):
+        channel.set_clock(400_000)
+    with pytest.raises(UnsupportedOperationError, match="clock outcome is unknown"):
+        channel.set_clock(400_000)
+    assert adapter.commands == [0x21]
+
+
+def test_native_i2c_empty_transfer_is_not_a_probe():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(ValueError, match="empty"):
+        channel.transfer(0x50, b"", 0)
+    assert adapter.commands == []
+
+
+def test_native_i2c_write_probe_is_explicit_and_capability_checked():
+    class CaptureAdapter(ReportAdapter):
+        def __init__(self, info):
+            super().__init__(i2c_info=info)
+            self.reports = []
+
+        def _write_report(self, report):
+            self.reports.append(report)
+            return super()._write_report(report)
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = CaptureAdapter(info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    result = channel.probe_write(0x50)
+    assert result.status == result.write_count == 0
+    assert result.read_data == b""
+    assert adapter.commands == [0x21, 0x20]
+    request = StreamHeader.decode(adapter.reports[-1][4:])
+    assert (request.cmd, request.write_count, request.read_count, request.target) == (
+        0x20,
+        0,
+        0,
+        0x50,
+    )
+
+    unsupported = replace(info, capabilities=replace(info.capabilities, probe=False))
+    other = ReportAdapter(i2c_info=unsupported)
+    with pytest.raises(UnsupportedOperationError, match="probe"):
+        HidI2cChannel(other, unsupported, rate_hz=100_000).probe_write(0x50)
+    assert other.commands == []
+
+
+def test_i2c_handles_share_confirmed_channel_state():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    first = HidI2cChannel(adapter, info, rate_hz=100_000)
+    second = HidI2cChannel(adapter, info, rate_hz=100_000)
+
+    assert first.transfer(0x50, b"\x10", 0) == b""
+    assert second.transfer(0x50, b"\x20", 0) == b""
+    assert adapter.commands == [0x21, 0x20, 0x20]
+
+
+def test_i2c_rejects_changed_address_capability_on_new_handle():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(SessionMismatchError, match="capabilities changed"):
+        HidI2cChannel(adapter, replace(info, ten_bit=not info.ten_bit), rate_hz=100_000)
+    assert adapter._channels._session_failed
+    assert adapter.commands == []
+
+
+def test_i2c_rejects_changed_stretch_limit_during_recovery():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    adapter.i2c_infos[0] = replace(info, stretch_ms=info.stretch_ms - 1)
+    channel._transport.invalidate()
+    with pytest.raises(SessionMismatchError, match="capabilities changed"):
+        channel.transfer(0x50, b"\x10", 0)
+    assert adapter._channels._session_failed
+    assert adapter.commands == []
+
+
+def test_i2c_handles_prepare_their_own_rate_even_when_info_is_ready():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+    adapter = ReportAdapter(i2c_info=info)
+    first = HidI2cChannel(adapter, info, rate_hz=100_000)
+    second = HidI2cChannel(adapter, info, rate_hz=400_000)
+
+    first.transfer(0x50, b"\x10", 0)
+    second.transfer(0x50, b"\x20", 0)
+    first.transfer(0x50, b"\x30", 0)
+    assert adapter.commands == [0x21, 0x20, 0x21, 0x20, 0x21, 0x20]
+    assert adapter.i2c_infos[0].clock_hz == 100_000
+
+
+def test_conflicting_i2c_session_snapshot_fails_the_shared_session():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    first = HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(SessionMismatchError):
+        HidI2cChannel(
+            adapter, replace(info, session_id=info.session_id + 1), rate_hz=100_000
+        )
+    with pytest.raises(SessionMismatchError):
+        first.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == []
+
+
+def test_i2c_invalid_transfer_does_not_prepare_clock():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    with pytest.raises(ValueError):
+        channel.transfer(-1, b"", 1)
+    assert adapter.commands == []
+
+
+@pytest.mark.parametrize("rate", [0, 1_000_001, True])
+def test_i2c_rejects_invalid_handle_rate_before_output(rate):
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    with pytest.raises(ValueError, match="I2C rate"):
+        HidI2cChannel(adapter, info, rate_hz=rate)
+    assert adapter.commands == []

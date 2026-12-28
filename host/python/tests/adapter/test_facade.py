@@ -1,16 +1,22 @@
 """Public HID adapter lifetime and fail-closed behavior."""
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from openhidbus.adapter import HidAdapter, open_adapter
-from openhidbus.errors import TransportError, UnsupportedOperationError
+from openhidbus.codecs import StreamHeader, fragment_message
+from openhidbus.errors import (
+    CompletionUnknownError,
+    SessionMismatchError,
+    TransportError,
+    UnsupportedOperationError,
+)
 from openhidbus.i2c import open_i2c_channel, read_i2c_info
-from openhidbus.i2c.clock import I2cClock
+from openhidbus.i2c.commands import I2cClock
 from openhidbus.session import channels
 from openhidbus.spi import open_spi_channel, read_spi_info
-from openhidbus.transport.protocol import StreamHeader, fragment_message
 from tests.backends.fakes import install_fake_hid
 
 
@@ -21,9 +27,112 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
         assert adapter.identity.session_id == 42
         assert adapter.identity.i2c_count == 2
         assert adapter.identity.spi_count == 1
-        assert adapter.selector == "path:6869642d706174682d30"
+        assert adapter.selector == "hid-path-0"
         assert module.handle.path == b"hid-path-0"
     assert module.handle.closed
+
+
+def test_bus_open_requires_suspend_inclusive_clock(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "time", SimpleNamespace())
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
+        open_adapter(unverified_bus_io=True)
+    assert module.opened == []
+    with open_adapter() as adapter:
+        assert adapter.identity.session_id == 42
+
+
+def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+
+    def unavailable(_clock):
+        raise ValueError("clock unavailable")
+
+    monkeypatch.setattr(
+        connection, "time", SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime=unavailable)
+    )
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
+        open_adapter(unverified_bus_io=True)
+    assert module.opened == []
+
+
+def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "time", SimpleNamespace(CLOCK_BOOTTIME=7))
+    with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
+        open_adapter(unverified_bus_io=True)
+    assert module.opened == []
+
+
+@pytest.mark.parametrize("allowance", [True, 0, 1000, -1, 1.5, 0x1_0000_0000])
+def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allowance):
+    module = install_fake_hid(monkeypatch)
+    with pytest.raises(ValueError, match="total_wait_allowance_ms"):
+        open_adapter(unverified_bus_io=True, total_wait_allowance_ms=allowance)
+    assert module.opened == []
+
+
+def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
+    from openhidbus.session.connection import HidSession
+
+    module = install_fake_hid(monkeypatch)
+    ticks = iter((0.0, 0.0, 0.0, 2.0))
+    monkeypatch.setattr(HidSession, "_boottime", staticmethod(lambda: next(ticks)))
+    with open_adapter(unverified_bus_io=True, total_wait_allowance_ms=1001) as adapter:
+        channel = adapter._channel(0x21, 64, 100)
+        with pytest.raises(CompletionUnknownError) as caught:
+            channel.exchange(lambda seq: I2cClock(seq, 100_000))
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert len(module.handle.output) == 1
+
+
+def test_bus_open_refuses_missing_usb_interface_evidence(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    def reject(_path):
+        raise TransportError("USB endpoint evidence unavailable")
+
+    monkeypatch.setattr(connection, "validate_usb_interface", reject)
+    with pytest.raises(TransportError, match="endpoint evidence unavailable"):
+        open_adapter(unverified_bus_io=True)
+    assert module.handle.output == []
+    assert module.handle.closed
+
+
+@pytest.mark.parametrize("mismatches, succeeds", [(1, True), (3, False)])
+def test_discovery_restarts_a_bounded_number_of_times_on_session_change(
+    monkeypatch, mismatches, succeeds
+):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.get_feature_report
+    attempts = 0
+
+    def read(report_id, length):
+        nonlocal attempts
+        report = bytes(original(report_id, length))
+        if report_id == 0x20 and attempts < mismatches:
+            attempts += 1
+            changed = bytearray(report)
+            changed[4:6] = (43).to_bytes(2, "little")
+            return changed
+        return report
+
+    module.handle.get_feature_report = read
+    if succeeds:
+        with open_adapter() as adapter:
+            assert adapter.identity.session_id == 42
+    else:
+        with pytest.raises(SessionMismatchError):
+            open_adapter()
+    assert len(module.opened) == mismatches + int(succeeds)
+    assert module.handle.output == []
 
 
 def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):
@@ -35,23 +144,23 @@ def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):
             read_spi_info(adapter, -1)
 
 
-def test_i2c_bus_io_requires_explicit_fresh_session(monkeypatch):
+def test_i2c_bus_io_requires_explicit_unverified_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(
-            UnsupportedOperationError, match="reset_usb_on_start=True"
+            UnsupportedOperationError, match="unverified_bus_io=True"
         ):
-            open_i2c_channel(adapter, 0)
+            open_i2c_channel(adapter, 0, rate_hz=100_000)
     assert module.handle.output == []
 
 
-def test_spi_bus_io_requires_explicit_fresh_session(monkeypatch):
+def test_spi_bus_io_requires_explicit_unverified_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(
-            UnsupportedOperationError, match="reset_usb_on_start=True"
+            UnsupportedOperationError, match="unverified_bus_io=True"
         ):
-            open_spi_channel(adapter, 0)
+            open_spi_channel(adapter, 0, 0, no_external_selects=True)
     assert module.handle.output == []
 
 
@@ -59,9 +168,9 @@ def test_no_bus_output_is_sent_before_safe_session_is_established(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         with pytest.raises(UnsupportedOperationError):
-            open_i2c_channel(adapter, 0)
+            open_i2c_channel(adapter, 0, rate_hz=100_000)
         with pytest.raises(UnsupportedOperationError):
-            open_spi_channel(adapter, 0)
+            open_spi_channel(adapter, 0, 0, no_external_selects=True)
     assert module.handle.output == []
 
 
@@ -80,16 +189,79 @@ def test_explicit_unverified_sessions_can_exchange_without_reset(monkeypatch):
     sequences = []
     for _ in range(2):
         with open_adapter(unverified_bus_io=True) as adapter:
-            channel = adapter.channel(0x21, 64, 100)
+            channel = adapter._channel(0x21, 64, 100)
             assert channel.exchange(lambda seq: I2cClock(seq, 100_000)) == (0, 100_000)
             frame = module.handle.output[-1]
             sequences.append(StreamHeader.decode(frame[4:4 + frame[3]]).seq)
     assert sequences == [11, 21]
 
 
+def test_bus_discovery_validates_descriptor_and_reads_reset_status_last(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    calls = []
+    original_descriptor = module.handle.get_report_descriptor
+    original_feature = module.handle.get_feature_report
+
+    def descriptor():
+        calls.append("descriptor")
+        return original_descriptor()
+
+    def feature(report_id, length):
+        calls.append(report_id)
+        return original_feature(report_id, length)
+
+    monkeypatch.setattr(module.handle, "get_report_descriptor", descriptor)
+    monkeypatch.setattr(module.handle, "get_feature_report", feature)
+    with open_adapter(unverified_bus_io=True):
+        pass
+    assert calls == ["descriptor", 0x01, 0x20, 0x22, 0x40, 0x02]
+    assert module.handle.output == []
+
+
+@pytest.mark.parametrize("failure", ["missing", "malformed", "wrong-layout"])
+def test_bus_discovery_refuses_unverified_report_layout(monkeypatch, failure):
+    module = install_fake_hid(monkeypatch)
+    descriptor = bytes(module.handle.get_report_descriptor())
+    if failure == "missing":
+        def unavailable():
+            raise OSError("descriptor unavailable")
+        monkeypatch.setattr(module.handle, "get_report_descriptor", unavailable)
+    elif failure == "malformed":
+        monkeypatch.setattr(module.handle, "get_report_descriptor", lambda: descriptor[:-1])
+    else:
+        monkeypatch.setattr(
+            module.handle, "get_report_descriptor",
+            lambda: descriptor.replace(bytes.fromhex("85 40 09 06"), bytes.fromhex("85 40 09 05")),
+        )
+    with pytest.raises(TransportError, match="descriptor|declaration"):
+        open_adapter(unverified_bus_io=True)
+    assert module.handle.closed
+    assert module.handle.output == []
+
+
+def test_invalid_info_channel_is_not_admitted_for_raw_output(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    report = bytearray(module.handle.features[0x20])
+    report[1] = 0xFF
+    module.handle.features[0x20] = bytes(report)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        with pytest.raises(ValueError, match="not advertised"):
+            adapter._channel(0x21, 64, 100)
+        assert adapter._channel(0x23, 64, 100)
+    assert module.handle.output == []
+
+
 def test_unverified_bus_io_cannot_be_combined_with_usb_reset():
     with pytest.raises(ValueError, match="mutually exclusive"):
         open_adapter(reset_usb_on_start=True, unverified_bus_io=True)
+
+
+def test_reset_request_is_refused_before_open_without_safety_assessment(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with pytest.raises(UnsupportedOperationError, match="SPI safety"):
+        open_adapter(reset_usb_on_start=True)
+    assert module.opened == []
+    assert module.handle.output == []
 
 
 def test_missing_hidapi_extra_has_an_install_hint(monkeypatch):
@@ -130,6 +302,15 @@ def test_close_failure_without_primary_error_is_raised(monkeypatch):
         with adapter:
             pass
     assert caught.value.__cause__ is failure
+
+
+def test_closed_adapter_does_not_read_feature_reports(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    adapter.close()
+    with pytest.raises(TransportError, match="closed"):
+        adapter.feature_report(0x01)
+    assert module.handle.output == []
 
 
 def test_cleanup_failure_during_discovery_preserves_primary_error(monkeypatch):

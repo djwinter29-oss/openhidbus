@@ -3,7 +3,29 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from openhidbus.spi.capabilities import SpiCapabilities
+from openhidbus.spi.info import SpiCapabilities, SpiInfo
+
+
+@dataclass(frozen=True)
+class SpiSettings:
+    """Complete channel settings for an SPI exchange."""
+
+    cs_polarity_mask: int
+    automatic_select_disabled: bool = False
+    three_wire: bool = False
+    post_transfer_delay_us: int = 0
+    word_delay_us: int = 0
+
+    def __post_init__(self) -> None:
+        for value, maximum in (
+            (self.cs_polarity_mask, 0xFF),
+            (self.post_transfer_delay_us, 0xFFFF),
+            (self.word_delay_us, 0xFE),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= maximum:
+                raise ValueError("invalid SPI setting")
+        if not isinstance(self.automatic_select_disabled, bool) or not isinstance(self.three_wire, bool):
+            raise ValueError("SPI setting flags must be booleans")
 
 
 @dataclass(frozen=True)
@@ -12,6 +34,24 @@ class SpiExchangeResult:
 
     data: bytes
     clock_hz: int
+
+
+@dataclass(frozen=True)
+class SpiClockResult:
+    """Successful peer clock result and its verified INFO snapshot."""
+
+    status: int
+    accepted_rate_hz: int
+    info: SpiInfo
+
+
+@dataclass(frozen=True)
+class SpiConfigResult:
+    """Successful peer configuration result and its verified INFO snapshot."""
+
+    status: int
+    accepted_settings: SpiSettings
+    info: SpiInfo
 
 
 class SpiChannel(Protocol):
@@ -23,15 +63,14 @@ class SpiChannel(Protocol):
     with all users through this adapter session. The handle does not reserve
     shared hardware from external users. Before bus activity the
     implementation must set the requested ceiling, validate the clock response and
-    confirm INFO, session and readiness. Empty write means a read-only exchange
-    with fill byte zero; zero read length means write-only. With both directions,
-    it must use full duplex. It must not split or retry an exchange.
-    Before each exchange, confirm automatic select is enabled, four-wire mode
-    is active, and both requested delays are zero; an unsupported word-delay
-    field is reported as 0xff in INFO. Verify the complete polarity mask against
-    trusted board wiring, not just the selected line. If these conditions cannot
-    be established, refuse the exchange before bus activity. The
-    :func:`verify_spidev_settings` helper checks one validated INFO snapshot.
+    confirm INFO, session and readiness. Empty write means a read-only exchange;
+    zero read length means write-only. When both counts are nonzero, half-duplex
+    reads after the write; full-duplex reads while writing. The fill byte is used
+    for read clocks without write data. It must not split or retry an exchange.
+    Before each exchange, verify the complete configuration and polarity mask
+    against trusted board wiring. If these conditions cannot be established,
+    refuse the exchange before bus activity. With no settings supplied, use
+    automatic select, four-wire mode and zero delays.
 
     Raise DeviceError only for a valid peer response and UnsupportedOperationError
     only if no bus exchange was submitted. Honor peer-reported inhibited
@@ -41,9 +80,22 @@ class SpiChannel(Protocol):
     @property
     def capabilities(self) -> SpiCapabilities: ...
 
+    @property
+    def board_polarity_mask(self) -> int:
+        """Return the trusted channel-wide mask, fixed for the handle's lifetime."""
+        ...
+
+    def read_info(self) -> SpiInfo: ...
+
+    def set_clock(self, ceiling_hz: int) -> SpiClockResult: ...
+
+    def set_config(self, settings: SpiSettings) -> SpiConfigResult: ...
+
     def exchange(
         self, chip_select: int, mode: int, lsb_first: bool, cs_high: bool,
         speed_hz: int, write: bytes, read_length: int,
+        *, half_duplex: bool = False, fill: int = 0,
+        settings: SpiSettings | None = None,
     ) -> SpiExchangeResult: ...
 
     def invalidate(self) -> None:

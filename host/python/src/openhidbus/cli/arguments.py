@@ -1,7 +1,56 @@
 """Argument parsing for the command-line frontend."""
 
 import argparse
-import os
+
+
+class _StoreOnce(argparse.Action):
+    def __call__(
+        self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+        values: object, option_string: str | None = None,
+    ) -> None:
+        if option_string is not None:
+            used = vars(namespace).setdefault("_used_options", set())
+            if self.dest in used:
+                raise argparse.ArgumentError(self, "option may only be specified once")
+            used.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
+class _StoreTrueOnce(_StoreOnce):
+    def __init__(
+        self, option_strings: list[str], dest: str, default: bool = False,
+        required: bool = False, help: str | None = None,
+    ) -> None:
+        super().__init__(
+            option_strings, dest, nargs=0, default=default, required=required, help=help
+        )
+
+    def __call__(
+        self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
+        values: object, option_string: str | None = None,
+    ) -> None:
+        super().__call__(parser, namespace, True, option_string)
+
+
+def _single_options(parser: argparse.ArgumentParser) -> None:
+    parser.register("action", "store", _StoreOnce)
+    parser.register("action", "store_true", _StoreTrueOnce)
+
+
+def _common_bus_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--config", help="explicit JSON configuration file")
+    parser.add_argument(
+        "--confirm-board", action="store_true",
+        help="confirm that the connected board matches saved settings",
+    )
+    parser.add_argument(
+        "--history", choices=("unverified",),
+        help="explicit session history policy",
+    )
+    parser.add_argument(
+        "--no-external-selects", action="append", type=_number, default=[],
+        metavar="CHANNEL", help="declare that CHANNEL has no external selects",
+    )
 
 
 def _number(value: str) -> int:
@@ -12,18 +61,20 @@ def _number(value: str) -> int:
 
 
 def _spi_payload(value: str) -> bytes:
-    source = os.fsencode(value)
     result = bytearray()
     index = 0
-    while index < len(source):
-        if source[index:index + 2] == b"\\x":
-            digits = source[index + 2:index + 4]
-            if len(digits) != 2 or any(byte not in b"0123456789abcdefABCDEF" for byte in digits):
+    while index < len(value):
+        if value[index:index + 2] == "\\x":
+            digits = value[index + 2:index + 4]
+            if len(digits) != 2 or any(char not in "0123456789abcdefABCDEF" for char in digits):
                 raise argparse.ArgumentTypeError("invalid SPI hexadecimal escape")
             result.append(int(digits, 16))
             index += 4
         else:
-            result.append(source[index])
+            try:
+                result.extend(value[index].encode("utf-8"))
+            except UnicodeEncodeError as exc:
+                raise argparse.ArgumentTypeError("SPI payload must be valid Unicode") from exc
             index += 1
     if not result:
         raise argparse.ArgumentTypeError("SPI data must not be empty")
@@ -37,6 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     device_commands = device.add_subparsers(dest="device_command", required=True)
     device_commands.add_parser("list", help="list candidate OHBP adapter selectors")
     info = device_commands.add_parser("info", help="read adapter identity and channel INFO")
+    _single_options(info)
     info.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
@@ -44,14 +96,20 @@ def _parser() -> argparse.ArgumentParser:
         tool = commands.add_parser(
             name,
             help=f"{name}-style I2C operation",
-            description="USB reset is optional; without it the session history is unverified.",
+            description="USB reset is unavailable; session history is unverified.",
         )
+        _single_options(tool)
+        _common_bus_options(tool)
         tool.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
         )
         tool.add_argument(
             "--reset-usb-on-start", action="store_true",
-            help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
+            help="unavailable until adapter-wide SPI safety can be assessed",
+        )
+        tool.add_argument(
+            "--i2c-rate-hz", type=_number,
+            help="intended I2C clock in Hz",
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -69,14 +127,20 @@ def _parser() -> argparse.ArgumentParser:
     detect = commands.add_parser(
         "i2cdetect",
         help="scan I2C addresses with explicit probes",
-        description="USB reset is optional; without it the session history is unverified.",
+        description="USB reset is unavailable; session history is unverified.",
     )
+    _single_options(detect)
+    _common_bus_options(detect)
     detect.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     detect.add_argument(
         "--reset-usb-on-start", action="store_true",
-        help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
+        help="unavailable until adapter-wide SPI safety can be assessed",
+    )
+    detect.add_argument(
+        "--i2c-rate-hz", type=_number,
+        help="intended I2C clock in Hz",
     )
     detect.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
     detect.add_argument(
@@ -95,20 +159,21 @@ def _parser() -> argparse.ArgumentParser:
     spidev = commands.add_parser(
         "spidev_test",
         help="spidev_test-style full-duplex exchange",
-        description="USB reset is optional; without it the session history is unverified.",
+        description="USB reset is unavailable; session history is unverified.",
     )
+    _single_options(spidev)
+    _common_bus_options(spidev)
     spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     spidev.add_argument(
         "--reset-usb-on-start", action="store_true",
-        help="reset the entire USB adapter before bus I/O; may interrupt other interfaces",
+        help="unavailable until adapter-wide SPI safety can be assessed",
     )
     spidev.add_argument(
         "--spi-cs-polarity-mask",
         type=_number,
-        default=0,
-        help="trusted board-wide active-high select mask (default: all active-low)",
+        help="trusted board-wide active-high select mask",
     )
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")

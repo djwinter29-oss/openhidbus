@@ -23,6 +23,7 @@ class FakeI2cChannel:
         self.response = None
         self.counted_response = None
         self.read_probe_response = None
+        self.write_probe_response = None
 
     def transfer(self, address, write, read_length):
         self.calls.append((address, write, read_length))
@@ -44,6 +45,14 @@ class FakeI2cChannel:
             raise self.read_probe_response
         if self.read_probe_response is not None:
             return self.read_probe_response
+        return I2cTransferResult(0, 0, b"")
+
+    def probe_write(self, address):
+        self.calls.append(("write_probe", address))
+        if isinstance(self.write_probe_response, Exception):
+            raise self.write_probe_response
+        if self.write_probe_response is not None:
+            return self.write_probe_response
         return I2cTransferResult(0, 0, b"")
 
     def close(self):

@@ -1,0 +1,124 @@
+"""Report-level fake endpoint shared by channel and session tests."""
+
+from collections import deque
+from dataclasses import replace
+
+from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
+from openhidbus.session.channels import HidChannels
+from tests.fixtures import i2c_info_report, identity_report, spi_info_report
+
+
+class ReportAdapter:
+    def __init__(self, i2c_info=None, spi_info=None):
+        self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
+        self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}
+        self.responses = deque()
+        self.commands = []
+        self.feature_reads = []
+        self.identity = _identity()
+        self._channels = HidChannels(self)
+
+    def channel(self, report_id, max_message_size, operation_ms):
+        return self._channels.channel(report_id, max_message_size, operation_ms)
+
+    _channel = channel
+
+    def feature_report(self, report_id):
+        self.feature_reads.append(report_id)
+        if report_id < 0x40:
+            channel = (report_id - 0x20) // 2
+            info = self.i2c_infos[channel]
+            report = bytearray(i2c_info_report())
+            report[0] = 0x20 + 2 * channel
+            report[1] = info.state
+            report[2] = (report[2] & ~1) | int(info.ten_bit)
+            report[8:12] = info.clock_hz.to_bytes(4, "little")
+            report[16:18] = info.stretch_ms.to_bytes(2, "little")
+            return bytes(report)
+        channel = (report_id - 0x40) // 2
+        info = self.spi_infos[channel]
+        report = bytearray(spi_info_report())
+        report[0] = 0x40 + 2 * channel
+        report[1] = info.state
+        report[3] = info.config_features
+        report[8:12] = info.clock_hz.to_bytes(4, "little")
+        report[29:34] = bytes(
+            (
+                info.capabilities.cs_high,
+                info.settings,
+                info.word_delay_us,
+                *info.post_transfer_delay_us.to_bytes(2, "little"),
+            )
+        )
+        return bytes(report)
+
+    def _write_report(self, report):
+        report_id = report[0]
+        message = report[4 : 4 + report[3]]
+        request = StreamHeader.decode(message)
+        self.commands.append(request.cmd)
+
+        payload = b""
+        write_count = read_count = 0
+        if request.cmd == 0x21:
+            rate = int.from_bytes(message[10:14], "little")
+            self.i2c_infos[0] = replace(self.i2c_infos[0], state=0, clock_hz=rate)
+            payload = rate.to_bytes(4, "little")
+        elif request.cmd == 0x43:
+            info = self.spi_infos[0]
+            config = message[10:15]
+            self.spi_infos[0] = replace(
+                info,
+                capabilities=replace(info.capabilities, cs_high=config[0]),
+                settings=config[1],
+                post_transfer_delay_us=int.from_bytes(config[2:4], "little"),
+                word_delay_us=config[4],
+            )
+            payload = config
+        elif request.cmd == 0x41:
+            rate = int.from_bytes(message[10:14], "little")
+            self.spi_infos[0] = replace(self.spi_infos[0], state=0, clock_hz=rate)
+            payload = rate.to_bytes(4, "little")
+        elif request.cmd == 0x20:
+            write_count = request.write_count
+            read_count = request.read_count
+            payload = bytes(read_count)
+        elif request.cmd == 0x40:
+            write_count = request.write_count
+            read_count = request.read_count
+            payload = bytes((0xA5,)) * read_count
+        else:
+            raise AssertionError(f"unexpected command 0x{request.cmd:02x}")
+
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                write_count,
+                read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
+        info = (
+            self.i2c_infos[(report_id - 0x21) // 2]
+            if report_id < 0x40
+            else self.spi_infos[(report_id - 0x41) // 2]
+        )
+        self.responses.extend(
+            fragment_message(report_id, response, info.capabilities.max_message_size)
+        )
+        return len(report)
+
+    def _read_report(self, size, timeout_ms):
+        assert size == 64
+        assert timeout_ms > 0
+        return self.responses.popleft()
+
+    def _boottime(self):
+        return 0.0
+
+
+def _identity():
+    return DeviceIdentity.from_report(identity_report())

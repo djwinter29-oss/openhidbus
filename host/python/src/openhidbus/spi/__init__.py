@@ -1,23 +1,33 @@
 """SPI channel abstractions and spidev-style API."""
 
-from openhidbus.spi.capabilities import SpiCapabilities
-from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
-from openhidbus.spi.clock import SpiClock
-from openhidbus.spi.config import SpiConfiguration, verify_spidev_settings
+from openhidbus.spi.channel import (
+    SpiChannel,
+    SpiClockResult,
+    SpiConfigResult,
+    SpiExchangeResult,
+    SpiSettings,
+)
+from openhidbus.spi.commands import (
+    SpiClock,
+    SpiConfiguration,
+    SpiExchange,
+    SpiTransferResult,
+)
 from openhidbus.spi.host_channel import (
     HidSpiChannel,
     SpiHidAdapter,
     open_spi_channel,
     read_spi_info,
 )
-from openhidbus.spi.info import SpiInfo
-from openhidbus.spi.spidev import SpiDev
-from openhidbus.spi.transfer import SpiExchange, SpiTransferResult
+from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.spi.spidev import SpiDev, verify_spidev_settings
 
 __all__ = [
     "SpiCapabilities",
     "SpiChannel",
     "SpiClock",
+    "SpiClockResult",
+    "SpiConfigResult",
     "SpiConfiguration",
     "SpiDev",
     "HidSpiChannel",
@@ -25,6 +35,7 @@ __all__ = [
     "SpiExchange",
     "SpiExchangeResult",
     "SpiInfo",
+    "SpiSettings",
     "SpiTransferResult",
     "open_spi_channel",
     "read_spi_info",

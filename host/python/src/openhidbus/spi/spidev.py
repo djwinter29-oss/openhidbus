@@ -13,7 +13,30 @@ from openhidbus.errors import (
     _invalidate_preserving_error,
 )
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
+from openhidbus.spi.info import SpiInfo
 from openhidbus.spi.validation import _data, _speed
+
+
+def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
+    """Check a validated INFO snapshot against board wiring and SpiDev settings.
+
+    The caller must supply the trusted board-wide polarity mask and ensure
+    the snapshot still represents the committed configuration.
+    """
+    if not isinstance(info, SpiInfo):
+        raise ValueError("validated SPI INFO is required")
+    if (
+        not isinstance(expected_polarity_mask, int)
+        or isinstance(expected_polarity_mask, bool)
+        or not 0 <= expected_polarity_mask < 1 << info.capabilities.cs_count
+    ):
+        raise ValueError("invalid expected SPI polarity mask")
+    if info.capabilities.cs_high != expected_polarity_mask:
+        raise UnsupportedOperationError("SPI polarity does not match board wiring")
+    if info.settings or info.post_transfer_delay_us or info.word_delay_us not in (0, 0xFF):
+        raise UnsupportedOperationError(
+            "SPI configuration does not match SpiDev's four-wire, automatic-select, zero-delay settings"
+        )
 
 
 class SpiDev:
@@ -26,7 +49,7 @@ class SpiDev:
 
     __slots__ = (
         "_channel", "_chip_select", "_closed", "_speed_hz",
-        "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh",
+        "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh", "_polarity_mask",
     )
 
     def __init__(self, channel: SpiChannel | None = None, chip_select: int | None = None):
@@ -35,8 +58,16 @@ class SpiDev:
                 raise ValueError("chip select requires an SPI channel")
         elif not isinstance(chip_select, int) or isinstance(chip_select, bool) or not 0 <= chip_select < channel.capabilities.cs_count:
             raise ValueError("chip select is not advertised")
+        polarity_mask = channel.board_polarity_mask if channel is not None else 0
+        if (
+            not isinstance(polarity_mask, int)
+            or isinstance(polarity_mask, bool)
+            or (channel is not None and not 0 <= polarity_mask < 1 << channel.capabilities.cs_count)
+        ):
+            raise ValueError("invalid board-wide SPI polarity mask")
         self._channel = channel
         self._chip_select = chip_select if chip_select is not None else 0
+        self._polarity_mask = polarity_mask
         self._closed = False
         self._speed_hz = 0
         self._committed_speed_hz: int | None = None
@@ -152,7 +183,8 @@ class SpiDev:
     def cshigh(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise ValueError("cshigh must be a boolean")
-        if value != bool(self._require_channel().capabilities.cs_high & (1 << self._chip_select)):
+        self._require_channel()
+        if value != bool(self._polarity_mask & (1 << self._chip_select)):
             raise UnsupportedOperationError("chip-select polarity does not match the channel")
         self._cshigh = value
 
@@ -185,7 +217,7 @@ class SpiDev:
         caps = channel.capabilities
         if not caps.modes & (1 << self._mode):
             raise UnsupportedOperationError("SPI mode is not supported")
-        if self._cshigh != bool(caps.cs_high & (1 << self._chip_select)):
+        if self._cshigh != bool(self._polarity_mask & (1 << self._chip_select)):
             raise UnsupportedOperationError("chip-select polarity does not match the channel")
         if self._lsbfirst and not caps.lsb_first:
             raise UnsupportedOperationError("LSB-first is not supported")

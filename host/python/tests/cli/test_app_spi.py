@@ -4,13 +4,15 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
+from openhidbus.spi import SpiTransferResult
 from tests.cli.fakes import FakeAdapter
 from tests.spi.fakes import FakeSpiChannel
 
 
 def command(*extra):
     return [
-        "spidev_test", "-D", "adapter", "--reset-usb-on-start", "--channel", "0", "--cs", "0",
+        "spidev_test", "-D", "adapter", "--history", "unverified", "--channel", "0", "--cs", "0",
+        "--spi-cs-polarity-mask", "0", "--no-external-selects", "0",
         "-s", "500000",
         "-p", r"\x9f\x00", *extra,
     ]
@@ -35,8 +37,9 @@ def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags
     assert cli.main(command(*flags)) == 0
     result = capsys.readouterr()
     assert result.out == "0001\n"
-    assert result.err == "clock_hz: 500000\n"
-    assert seen == [("adapter", {"reset_usb_on_start": True})]
+    assert "session history is unverified" in result.err
+    assert result.err.endswith("clock_hz: 500000\n")
+    assert seen == [("adapter", {"unverified_bus_io": True})]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
 
@@ -46,7 +49,8 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     adapter = FakeAdapter(spi=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     args = [
-        "spidev_test", "--device", "adapter", "--reset-usb-on-start",
+        "spidev_test", "--device", "adapter", "--history", "unverified",
+        "--spi-cs-polarity-mask", "2", "--no-external-selects", "0",
         "--channel", "0", "--cs", "1", "--speed", "500000",
         "-p", r"A\x00\xff", "--cpha", "--cpol", "--lsb", "--cs-high",
         "--bpw", "8", "--delay", "0", "--word-delay", "0", "--verbose",
@@ -54,8 +58,67 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     assert cli.main(args) == 0
     result = capsys.readouterr()
     assert result.out == "TX | 41 00 FF\nRX | 00 01 02\n"
-    assert result.err == "clock_hz: 500000\n"
+    assert "session history is unverified" in result.err
+    assert result.err.endswith("clock_hz: 500000\n")
     assert channel.calls == [(1, 3, True, True, 500_000, b"A\x00\xff", 3)]
+
+
+def test_spi_payload_encodes_literal_unicode_as_utf8(monkeypatch):
+    channel = FakeSpiChannel()
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(spi=channel))
+    args = command()
+    args[args.index("-p") + 1] = "Aé\\xff"
+    assert cli.main(args) == 0
+    assert channel.calls[0][-2] == b"A\xc3\xa9\xff"
+
+
+def test_spi_payload_rejects_unpaired_surrogate_before_open(monkeypatch):
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    args = command()
+    args[args.index("-p") + 1] = "\udcff"
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 2
+
+
+def test_spi_failed_exchange_prints_reliable_partial_data(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    channel.response = DeviceError(0x13, 1, b"\xa5")
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(spi=channel))
+    assert cli.main(command()) == 1
+    result = capsys.readouterr()
+    assert result.out == "0xa5\n"
+    assert "partial read data from failed operation" in result.err
+    assert "write count 1" in result.err
+
+
+def test_spi_interruption_prints_reconciled_partial_data(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(spi=channel))
+
+    def interrupt(*args, **kwargs):
+        error = KeyboardInterrupt()
+        error.request_result = SpiTransferResult(0x13, 1, b"\xa5")
+        raise error
+
+    monkeypatch.setattr(cli.SpiDev, "xfer2", interrupt)
+    assert cli.main(command()) == 130
+    result = capsys.readouterr()
+    assert result.out == "0xa5\n"
+    assert "partial read data from interrupted operation" in result.err
+    assert "status 0x13" in result.err
+
+
+@pytest.mark.parametrize("option", ["--spi-cs-polarity-mask", "--no-external-selects"])
+def test_spi_requires_board_safety_before_open(monkeypatch, capsys, option):
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    )
+    args = command()
+    index = args.index(option)
+    del args[index:index + 2]
+    assert cli.main(args) == 1
+    assert option in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("flag", "value"), [
@@ -170,7 +233,7 @@ def test_failures_are_reported_without_retry(monkeypatch, capsys, response):
     assert cli.main(command()) == 1
     result = capsys.readouterr()
     assert ("completion unknown" if isinstance(response, CompletionUnknownError) else "device error") in result.err
-    assert result.out == ""
+    assert result.out == ("" if isinstance(response, CompletionUnknownError) else "0xff\n")
     assert len(channel.calls) == 1 and channel.closed == 1
 
 

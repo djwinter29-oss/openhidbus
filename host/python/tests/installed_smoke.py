@@ -10,17 +10,8 @@ from i2c.fakes import FakeI2cChannel
 from spi.fakes import FakeSpiChannel
 
 import openhidbus
-from openhidbus import I2cClock, SpiClock
+from openhidbus import I2cClock, SpiClock, SpiSettings
 from openhidbus.cli import app
-from openhidbus.codecs import DeviceIdentity
-from openhidbus.i2c.hid import open_i2c_channel as legacy_open_i2c_channel
-from openhidbus.i2c.host_channel import open_i2c_channel
-from openhidbus.session import HidSession, open_session
-from openhidbus.spi.hid import open_spi_channel as legacy_open_spi_channel
-from openhidbus.spi.host_channel import open_spi_channel
-from openhidbus.transport.protocol import DeviceIdentity as LegacyDeviceIdentity
-from openhidbus.transport.session import HidSession as LegacyHidSession
-from openhidbus.transport.session import open_session as legacy_open_session
 
 
 def main() -> None:
@@ -32,16 +23,6 @@ def main() -> None:
         raise AssertionError(f"package imported from {package}, not {target}")
     if not package.with_name("py.typed").is_file():
         raise AssertionError("installed package is missing py.typed")
-    if DeviceIdentity is not LegacyDeviceIdentity:
-        raise AssertionError("legacy and current codec imports differ")
-    if (
-        HidSession is not LegacyHidSession
-        or open_session is not legacy_open_session
-        or open_i2c_channel is not legacy_open_i2c_channel
-        or open_spi_channel is not legacy_open_spi_channel
-    ):
-        raise AssertionError("legacy and current host imports differ")
-
     i2c_clock = I2cClock(1, 100_000)
     if i2c_clock.encode().hex() != "01002100000000000000a0860100":
         raise AssertionError("incorrect installed I2C clock encoding")
@@ -50,33 +31,47 @@ def main() -> None:
         0, 4_000_000
     ):
         raise AssertionError("incorrect installed SPI clock response")
+    SpiSettings(0)
 
     i2c = FakeI2cChannel()
     adapter = FakeAdapter(i2c=i2c)
     app.open_adapter = lambda selector, **kwargs: adapter
-    app.open_i2c_channel = lambda selected, channel: selected.i2c_channel(channel)
+    app.open_i2c_channel = lambda selected, channel, *, rate_hz: selected.i2c_channel(channel)
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         result = app.main(
-            ["i2ctransfer", "--reset-usb-on-start", "-y", "0", "w1@0x50", "0x10", "r2"],
+            ["i2ctransfer", "--history", "unverified", "--i2c-rate-hz", "100000",
+             "-y", "0", "w1@0x50", "0x10", "r2"],
         )
     if result != 0 or output.getvalue() != "0x00 0x01\n":
         raise AssertionError("installed I2C CLI failed")
     if i2c.calls != [(0x50, b"\x10", 2)] or i2c.closed != 1 or adapter.closed != 1:
         raise AssertionError("installed I2C CLI did not perform one combined transfer")
 
+    i2c = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=i2c)
+    with contextlib.redirect_stdout(io.StringIO()):
+        result = app.main(
+            ["i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000",
+             "-y", "0", "--start-address", "0x08", "--end-address", "0x09"],
+        )
+    if result != 0 or i2c.calls != [("write_probe", 0x08), ("write_probe", 0x09)]:
+        raise AssertionError("installed I2C scanner did not use explicit probes")
+
     spi = FakeSpiChannel()
     adapter = FakeAdapter(spi=spi)
     app.open_adapter = lambda selector, **kwargs: adapter
     app.open_spi_channel = (
-        lambda selected, channel, mask: selected.spi_channel(channel)
+        lambda selected, channel, mask, *, no_external_selects: selected.spi_channel(channel)
     )
     output, errors = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         result = app.main(
             [
-                "spidev_test", "--reset-usb-on-start",
+                "spidev_test",
+                "--history", "unverified",
                 "--channel", "0", "--cs", "0", "-s", "500000",
+                "--spi-cs-polarity-mask", "0", "--no-external-selects", "0",
                 "-p", r"\x9f\x00",
             ]
         )

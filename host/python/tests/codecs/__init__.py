@@ -1,1 +1,0 @@
-"""Shared codec tests."""

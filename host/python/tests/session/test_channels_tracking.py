@@ -20,7 +20,7 @@ from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.i2c import I2cTransfer
 from openhidbus.session.channels import _RequestTracker
 from openhidbus.spi import SpiExchange, verify_spidev_settings
-from openhidbus.spi.clock import SpiClock
+from openhidbus.spi.commands import SpiClock
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 

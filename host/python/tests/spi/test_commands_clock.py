@@ -1,7 +1,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.spi.clock import SpiClock
+from openhidbus.spi.commands import SpiClock
 
 
 def test_spi_clock_checks_ceiling_and_known_current_rate():

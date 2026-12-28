@@ -5,19 +5,31 @@ import sys
 
 import pytest
 
-from openhidbus.errors import TransportError
+from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.session import open_session
 from tests.backends.fakes import install_fake_hid
+
+
+def test_linux_reset_rejects_other_platforms_before_resolving_device(monkeypatch):
+    from openhidbus.backends import linux_reset
+
+    def unexpected_node(_):
+        pytest.fail("USB device must not be resolved on a non-Linux platform")
+
+    monkeypatch.setattr(linux_reset, "_usb_device_node", unexpected_node)
+    monkeypatch.setattr(linux_reset.sys, "platform", "win32")
+    with pytest.raises(UnsupportedOperationError, match="requires Linux"):
+        linux_reset._reset_usb_device(b"1-2:1.0")
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
     module = install_fake_hid(monkeypatch, (b"hid-a", b"hid-b"))
     with pytest.raises(ValueError, match="multiple OHBP adapters"):
         open_session()
-    with open_session("path:6869642d61") as adapter:
-        assert adapter.selector == "path:6869642d61"
-    with pytest.raises(ValueError, match="path:<hex>"):
-        open_session("6869642d61")
+    with open_session("hid-a") as adapter:
+        assert adapter.selector == "hid-a"
+    with pytest.raises(ValueError, match="not found"):
+        open_session("path:6869642d61")
     assert len(module.opened) == 1
 
 
@@ -47,7 +59,7 @@ def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, t
     monkeypatch.setattr(backend.sys, "platform", "linux")
 
     with open_session() as adapter:
-        assert adapter.selector == f"path:{b'1-1:1.0'.hex()}"
+        assert adapter.selector == "1-1:1.0"
 
     descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 00 c0"))
     with pytest.raises(ValueError, match="no OHBP HID interfaces"):

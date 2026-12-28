@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from openhidbus.errors import DeviceError
-from openhidbus.i2c import I2cMessage, SMBus
+from openhidbus.i2c import I2cMessage, I2cTransferResult, SMBus
 
 
 @dataclass(frozen=True)
@@ -162,6 +162,14 @@ def _scan_addresses(bus: SMBus, state: _ScanState, on_result: Callable[[int], No
         except DeviceError as exc:
             if exc.status != 0x10:
                 raise
+        except KeyboardInterrupt as exc:
+            result = getattr(exc, "request_result", None)
+            if isinstance(result, I2cTransferResult) and result.status in (0, 0x10):
+                if result.status == 0:
+                    state.found.add(address)
+                state.checked.add(address)
+                on_result(address)
+            raise
         else:
             state.found.add(address)
         state.checked.add(address)

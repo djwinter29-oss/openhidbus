@@ -26,7 +26,10 @@ def test_cli_rejects_removed_backend_factory_option():
 
 
 def test_i2c_tool_accepts_unique_adapter_default():
-    args = _parser().parse_args(["i2cget", "-y", "0", "0x50", "0x10"])
+    args = _parser().parse_args([
+        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
+        "-y", "0", "0x50", "0x10",
+    ])
     assert args.device is None
 
 
@@ -37,17 +40,18 @@ def test_bus_help_explains_explicit_reset(command, capsys):
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "USB reset is optional" in help_text
+    assert "USB reset is unavailable" in help_text
     assert "session history is unverified" in help_text
     assert "--reset-usb-on-start" in help_text
 
 
 @pytest.mark.parametrize("arguments", [
-    ["i2cget", "-y", "0", "0x50"],
-    ["i2cset", "-y", "0", "0x50", "0x10"],
-    ["i2ctransfer", "-y", "0", "r1@0x50"],
-    ["i2cdetect", "-y", "0", "--start-address", "0x08", "--end-address", "0x08"],
-    ["spidev_test", "--channel", "0", "--cs", "0", "-s", "100000", "-p", "x"],
+    ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
+    ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
+    ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
+    ["i2cdetect", "--i2c-rate-hz", "100000", "-y", "0", "--start-address", "0x08", "--end-address", "0x08"],
+    ["spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
+     "--no-external-selects", "0", "-s", "100000", "-p", "x"],
 ])
 def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     from openhidbus.cli import app
@@ -58,10 +62,12 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
         app, "open_adapter",
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
-    assert main(arguments) == 0
+    assert main([arguments[0], "--history", "unverified", *arguments[1:]]) == 0
     assert opened == [(None, {"unverified_bus_io": True})]
     expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
-    assert capsys.readouterr().err == expected_error
+    error = capsys.readouterr().err
+    assert "session history is unverified" in error
+    assert error.endswith(expected_error)
     assert adapter.closed == 1
 
 
@@ -77,19 +83,42 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     channel.response = DeviceError(status, 0)
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
-    assert main(["i2cget", "-y", "0", "0x50"]) == 1
+    assert main([
+        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
+        "-y", "0", "0x50",
+    ]) == 1
     error = capsys.readouterr().err
-    assert error.startswith("ohbp: device error:")
+    assert "ohbp: device error:" in error
     assert f"status 0x{status:02x}" in error
     assert name in error
     assert len(channel.calls) == 1
 
 
 def test_i2cdetect_defaults_to_write_probes_and_legal_address_range():
-    args = _parser().parse_args(["i2cdetect", "0"])
+    args = _parser().parse_args([
+        "i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000", "0",
+    ])
     assert args.probe_mode == "write"
     assert args.start_address == 0x08
     assert args.end_address == 0x77
+
+
+@pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
+def test_bus_commands_require_explicit_history_before_open(command, monkeypatch):
+    from openhidbus.cli import app
+
+    monkeypatch.setattr(app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    args = {
+        "i2cget": ["--i2c-rate-hz", "100000", "-y", "0", "0x50"],
+        "i2cdetect": ["--i2c-rate-hz", "100000", "-y", "0"],
+        "spidev_test": [
+            "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
+            "--no-external-selects", "0", "-s", "100000", "-p", "x",
+        ],
+    }
+    with pytest.raises(SystemExit) as exc:
+        main([command, *args[command]])
+    assert exc.value.code == 2
 
 
 def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
@@ -108,10 +137,10 @@ def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
     ("paths", "expected"),
     [
         ((), "No OHBP HID interface candidates found.\n"),
-        ((b"hid-a",), "OHBP HID interface candidates:\n  path:6869642d61\n"),
+        ((b"hid-a",), 'OHBP HID interface candidates:\n  "hid-a"\n'),
         (
             (b"hid-a", b"hid-b"),
-            "OHBP HID interface candidates:\n  path:6869642d61\n  path:6869642d62\n",
+            'OHBP HID interface candidates:\n  "hid-a"\n  "hid-b"\n',
         ),
     ],
 )
@@ -130,10 +159,23 @@ def test_device_list_shows_selectors_without_opening_interfaces(
 def test_device_list_selector_can_select_one_of_multiple_adapters(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch, (b"hid-a", b"hid-b"))
     assert main(["device", "list"]) == 0
-    assert "path:6869642d62" in capsys.readouterr().out
+    assert '"hid-b"' in capsys.readouterr().out
 
-    assert main(["device", "info", "--device", "path:6869642d62"]) == 0
+    assert main(["device", "info", "--device", "hid-b"]) == 0
     assert module.handle.path == b"hid-b"
+
+
+def test_device_paths_are_json_escaped_and_selected_literally(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch, (b"bus\x1bport", b"path:6869642d61"))
+    assert main(["device", "list"]) == 0
+    output = capsys.readouterr().out
+    assert '"bus\\u001bport"' in output
+    assert "\x1b" not in output
+    assert main(["device", "info", "--device", "path:6869642d61"]) == 0
+    assert module.handle.path == b"path:6869642d61"
+    assert main(["device", "info", "--device", "bus\x1bport"]) == 0
+    assert module.handle.path == b"bus\x1bport"
+    assert "\x1b" not in capsys.readouterr().out
 
 
 def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
