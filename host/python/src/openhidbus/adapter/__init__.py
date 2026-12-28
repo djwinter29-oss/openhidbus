@@ -1,6 +1,6 @@
 """Composed adapter lifecycle and decoded device status."""
 
-from openhidbus.adapter.device import (
+from openhidbus.adapter.facade import (
     AdapterStatus,
     HidAdapter,
     discover_adapters,

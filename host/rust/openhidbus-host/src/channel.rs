@@ -102,6 +102,14 @@ pub trait ChannelBackend: FeatureReader {
     fn start_channel_input(&mut self) -> io::Result<Duration>;
     fn start_output(&mut self, report: &[u8; 64]) -> io::Result<StartOutcome>;
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<BackendEvent>>;
+    /// Check for pending Output, observed Input or a known stream failure.
+    /// A successful check alone does not exclude old host-buffered traffic.
+    fn check_handover(&mut self) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "backend cannot check handover",
+        ))
+    }
 }
 
 #[derive(Debug)]
@@ -242,7 +250,7 @@ pub struct TrackedSession<B: ChannelBackend> {
     spi_polarities: [Option<u8>; 16],
     spi_reset_mismatch: [bool; 16],
     requires_reset: [bool; 32],
-    fresh_history: bool,
+    verified_history: bool,
     clock_set: [bool; 32],
     delivery: OutputDelivery,
 }
@@ -262,6 +270,59 @@ pub struct FreshSessionEvidence {
     /// No earlier work can still execute, no reset is pending, and no old
     /// request, reset write, or mistakable Input can still arrive.
     pub no_old_traffic: bool,
+}
+
+/// Caller-supplied evidence for resuming an existing session after handover.
+pub struct HandoverEvidence {
+    /// The intended physical board and session are unchanged, and no other
+    /// owner has sent requests or reset the adapter since the handover.
+    pub same_board_and_exclusive: bool,
+    /// Earlier requests, reset writes and mistakable Input cannot still arrive.
+    pub no_old_traffic: bool,
+}
+
+/// Opaque, single-use, in-process channel history. This does not itself prove
+/// that buffered traffic is absent or authenticate the returning board.
+pub struct Handover {
+    identity: openhidbus_protocol::DeviceIdentity,
+    previous: [u16; 32],
+    pending: [Option<I2cPending>; 16],
+    spi_pending: [Option<SpiPending>; 16],
+    spi_polarities: [Option<u8>; 16],
+    spi_reset_mismatch: [bool; 16],
+    requires_reset: [bool; 32],
+    clock_set: [bool; 32],
+    snapshots: HandoverSnapshots,
+    invalidated: bool,
+}
+
+/// A failed handover keeps the original session and its restrictions.
+pub struct HandoverFailure<B: ChannelBackend> {
+    pub session: Box<TrackedSession<B>>,
+    pub error: StreamError,
+}
+
+impl<B: ChannelBackend> core::fmt::Debug for HandoverFailure<B> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HandoverFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A failed import returns the token. A contradictory observation or a failed
+/// stream check invalidates it and prevents later imports.
+pub struct HandoverImportFailure {
+    pub handover: Box<Handover>,
+    pub error: StreamError,
+}
+
+impl core::fmt::Debug for HandoverImportFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HandoverImportFailure")
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -310,6 +371,24 @@ struct SpiResetSettings {
     settings: u8,
     post_delay: u16,
     word_delay: u8,
+}
+
+#[derive(Clone, Copy)]
+struct I2cHandoverSnapshot {
+    state: u8,
+    clock: u32,
+}
+
+#[derive(Clone, Copy)]
+struct SpiHandoverSnapshot {
+    state: u8,
+    clock: u32,
+    settings: SpiResetSettings,
+}
+
+struct HandoverSnapshots {
+    i2c: [Option<I2cHandoverSnapshot>; 16],
+    spi: [Option<SpiHandoverSnapshot>; 16],
 }
 
 impl From<&SpiInfo> for SpiResetSettings {
@@ -372,7 +451,7 @@ impl<B: ChannelBackend> TrackedSession<B> {
             spi_polarities: [None; 16],
             spi_reset_mismatch: [false; 16],
             requires_reset: [false; 32],
-            fresh_history: false,
+            verified_history: false,
             clock_set: [false; 32],
             delivery: OutputDelivery::NotSubmitted,
         })
@@ -408,8 +487,151 @@ impl<B: ChannelBackend> TrackedSession<B> {
                 ));
             }
         }
-        tracked.fresh_history = true;
+        tracked.verified_history = true;
         Ok(tracked)
+    }
+
+    fn validate_handover_information(&mut self) -> Result<HandoverSnapshots, StreamError> {
+        let information = self.session.read_information()?;
+        if information.system_status != openhidbus_protocol::SystemStatus::Ready {
+            return Err(StreamError::Blocked("adapter is rebooting"));
+        }
+        let mut snapshots = HandoverSnapshots {
+            i2c: [None; 16],
+            spi: [None; 16],
+        };
+        for (index, info) in information.i2c.into_iter().enumerate() {
+            let info = info?;
+            if info.state == 2 {
+                return Err(StreamError::Blocked("an I2C channel is resetting"));
+            }
+            self.check_history_state(index, info.state)?;
+            snapshots.i2c[index] = Some(I2cHandoverSnapshot {
+                state: info.state,
+                clock: info.clock_hz,
+            });
+        }
+        for (index, info) in information.spi.into_iter().enumerate() {
+            let info = info?;
+            if info.state == 2 {
+                return Err(StreamError::Blocked("an SPI channel is resetting"));
+            }
+            self.check_history_state(16 + index, info.state)?;
+            snapshots.spi[index] = Some(SpiHandoverSnapshot {
+                state: info.state,
+                clock: info.clock_hz,
+                settings: SpiResetSettings::from(&info),
+            });
+        }
+        Ok(snapshots)
+    }
+
+    /// Close this synchronized session and preserve its channel history in an
+    /// opaque in-process token. A subsequent owner must independently exclude
+    /// old buffered traffic and confirm the same physical board and session.
+    pub fn handover(mut self) -> Result<Handover, HandoverFailure<B>> {
+        let check = if !self.verified_history || self.quarantined {
+            Err(StreamError::Blocked(
+                "handover requires synchronized verified history",
+            ))
+        } else {
+            self.validate_handover_information().and_then(|snapshots| {
+                self.session
+                    .reader
+                    .check_handover()
+                    .map(|()| snapshots)
+                    .map_err(|error| StreamError::Session(Error::Transport(error)))
+            })
+        };
+        let snapshots = match check {
+            Ok(snapshots) => snapshots,
+            Err(error) => {
+                return Err(HandoverFailure {
+                    session: Box::new(self),
+                    error,
+                });
+            }
+        };
+        let handover = Handover {
+            identity: self.session.identity.clone(),
+            previous: self.previous,
+            pending: self.pending,
+            spi_pending: self.spi_pending,
+            spi_polarities: self.spi_polarities,
+            spi_reset_mismatch: self.spi_reset_mismatch,
+            requires_reset: self.requires_reset,
+            clock_set: self.clock_set,
+            snapshots,
+            invalidated: false,
+        };
+        drop(self);
+        Ok(handover)
+    }
+
+    /// Resume a trusted in-process handover. Evidence is supplied by the
+    /// caller; opening a handle or matching Identity does not establish it.
+    pub fn from_handover(
+        session: HostSession<B>,
+        mut handover: Handover,
+        evidence: HandoverEvidence,
+    ) -> Result<Self, HandoverImportFailure> {
+        let attempt = (|| {
+            if !evidence.same_board_and_exclusive || !evidence.no_old_traffic {
+                return Err(StreamError::Blocked("handover evidence is incomplete"));
+            }
+            if handover.invalidated {
+                return Err(StreamError::Blocked("handover history is invalidated"));
+            }
+            if session.identity != handover.identity {
+                return Err(StreamError::Session(Error::SessionChanged));
+            }
+            let mut tracked = Self::unverified(session, handover.previous)?;
+            tracked.pending = handover.pending;
+            tracked.spi_pending = handover.spi_pending;
+            tracked.spi_polarities = handover.spi_polarities;
+            tracked.spi_reset_mismatch = handover.spi_reset_mismatch;
+            tracked.requires_reset = handover.requires_reset;
+            tracked.clock_set = handover.clock_set;
+            tracked.verified_history = true;
+            let current = match tracked.validate_handover_information() {
+                Err(error @ StreamError::Session(Error::SessionChanged)) => {
+                    handover.invalidated = true;
+                    return Err(error);
+                }
+                result => result?,
+            };
+            for index in 0..16 {
+                if let (Some(previous), Some(now)) =
+                    (handover.snapshots.i2c[index], current.i2c[index])
+                    && (previous.clock != now.clock || (previous.state == 1 && now.state != 1))
+                {
+                    handover.invalidated = true;
+                    return Err(StreamError::Blocked(
+                        "I2C state or clock changed during handover",
+                    ));
+                }
+                if let (Some(previous), Some(now)) =
+                    (handover.snapshots.spi[index], current.spi[index])
+                    && (previous.clock != now.clock
+                        || previous.settings != now.settings
+                        || (previous.state == 1 && now.state != 1))
+                {
+                    handover.invalidated = true;
+                    return Err(StreamError::Blocked(
+                        "SPI state or settings changed during handover",
+                    ));
+                }
+            }
+            if let Err(error) = tracked.session.reader.check_handover() {
+                handover.invalidated = true;
+                return Err(StreamError::Session(Error::Transport(error)));
+            }
+            Ok(tracked)
+        })();
+        attempt.map_err(|error| HandoverImportFailure {
+            handover: Box::new(handover),
+            error,
+        })
     }
 
     pub fn information(&mut self) -> Result<crate::AdapterInformation, Error> {
@@ -468,8 +690,8 @@ impl<B: ChannelBackend> TrackedSession<B> {
         self.previous[channel]
     }
 
-    fn check_fresh_state(&mut self, channel: usize, state: u8) -> Result<(), Error> {
-        if self.fresh_history
+    fn check_history_state(&mut self, channel: usize, state: u8) -> Result<(), Error> {
+        if self.verified_history
             && ((state == 0 && !self.clock_set[channel]) || (state == 3 && self.clock_set[channel]))
         {
             self.session.invalidated = true;
@@ -900,7 +1122,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
     pub fn reset(&mut self, safe_to_attempt: bool) -> Result<ChannelResetResult, StreamError> {
         let channel = usize::from(self.channel);
         let index = 16 + channel;
-        if !self.session.fresh_history {
+        if !self.session.verified_history {
             return Err(StreamError::Blocked(
                 "SPI reset requires verified session history",
             ));
@@ -927,7 +1149,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
             ));
         }
         let clock_was_set = self.session.clock_set[index];
-        self.session.check_fresh_state(index, info.state)?;
+        self.session.check_history_state(index, info.state)?;
         if info.state == 2 {
             return Err(StreamError::Blocked("SPI channel is resetting"));
         }
@@ -984,7 +1206,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
         }
         let info = self.session.session.read_spi_info(self.channel)?;
         self.session
-            .check_fresh_state(16 + usize::from(self.channel), info.state)?;
+            .check_history_state(16 + usize::from(self.channel), info.state)?;
         if matches!(info.state, 1 | 2) {
             return Err(StreamError::Blocked(
                 "SPI channel is inhibited or resetting",
@@ -997,11 +1219,6 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
         if configuration.cs_polarity_mask != self.safety.polarity_mask {
             return Err(StreamError::Blocked(
                 "SPI configuration conflicts with the trusted board polarity",
-            ));
-        }
-        if configuration.settings & 1 != 0 {
-            return Err(StreamError::Blocked(
-                "external-select operation is not implemented",
             ));
         }
         Ok(())
@@ -1184,6 +1401,11 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
         read: u16,
     ) -> Result<SpiOperationResult, StreamError> {
         self.validate_configuration(configuration)?;
+        if configuration.settings & 1 != 0 {
+            return Err(StreamError::Blocked(
+                "external-select exchanges are not implemented",
+            ));
+        }
         let mut info = self.eligible_info()?;
         // Validate the entire requested exchange before sending any preparation.
         let _ = ControlRequest::configure_spi(1, configuration, &info)?;
@@ -1367,7 +1589,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
     /// establish whether a matching reset response is stale, so it is rejected.
     pub fn reset(&mut self) -> Result<ChannelResetResult, StreamError> {
         let index = usize::from(self.channel);
-        if !self.session.fresh_history {
+        if !self.session.verified_history {
             return Err(StreamError::Blocked(
                 "I2C reset requires verified session history",
             ));
@@ -1379,7 +1601,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         }
         let info = self.session.session.read_i2c_info(self.channel)?;
         let clock_was_set = self.session.clock_set[index];
-        self.session.check_fresh_state(index, info.state)?;
+        self.session.check_history_state(index, info.state)?;
         if info.state == 2 {
             return Err(StreamError::Blocked("I2C channel is resetting"));
         }
@@ -1433,7 +1655,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         }
         let info = self.session.session.read_i2c_info(self.channel)?;
         self.session
-            .check_fresh_state(usize::from(self.channel), info.state)?;
+            .check_history_state(usize::from(self.channel), info.state)?;
         if matches!(info.state, 1 | 2) {
             return Err(StreamError::Blocked(
                 "I2C channel is inhibited or resetting",

@@ -11,7 +11,7 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
 1. For a wire change, open a design discussion in a repository issue.
    Identify the affected specification section, a use case, alternatives and
    impact on existing peers, small controllers and host portability. Use the
-   v1 protocol reference for the authoritative wire rules; keep host and
+   protocol reference for the authoritative wire rules; keep host and
    device implementation guidance in their informative references. Keep these
    references and the conformance plan independent of project-specific
    implementation and architecture details; put project APIs, design
@@ -23,16 +23,26 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
 3. Keep changes focused. Use existing tools where available and justify
    dependencies. Do not commit generated build products, private data or
    proprietary captures.
-4. In the PR, describe what changed, what remains planned, compatibility
-   impact, checks run and limitations. Include before/after byte examples
+4. In the PR, describe what changed, what remains planned, checks run and
+   limitations. Describe effects on current users and supported third-party
+   integrations without requiring backward-compatibility checks against older
+   OpenHIDBus releases. Include before/after byte examples
    for protocol changes. Record platform and fixture details for hardware
    claims. Flag unresolved questions explicitly.
 
-Run the [hardware-free I²C checks](tests/conformance/README.md) for protocol
-changes. They do not replace independent implementation tests. For documentation,
-check links and terminology. For fixtures, parse the JSON, independently
+For protocol changes, run applicable checks against the current contract and
+document any gaps. The [historical corpus](tests/conformance/README.md) is not
+a required compatibility gate. These checks do not replace independent
+implementation tests. For documentation, check links and terminology. For
+fixtures, parse the JSON, independently
 calculate lengths, offsets and padding, and walk the expected bus actions
 and rejection paths. JSON syntax alone does not establish conformance.
+
+Follow the [release policy](README.md#release-policy): update protocol, host
+and device components together and target the current contract. Put the
+protocol release tag only at the beginning of the protocol reference, not in
+companion documentation. Do not remove wire identifiers or the distinction
+between historical and current test evidence.
 
 Unless expressly stated otherwise, intentionally submitted contributions
 are under [Apache-2.0](LICENSE). Submit only material you have permission

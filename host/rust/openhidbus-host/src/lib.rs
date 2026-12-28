@@ -8,9 +8,9 @@ mod channel;
 pub mod usb;
 pub use channel::{
     BackendEvent, BusTransferResult, ChannelBackend, ChannelResetResult, ClockResult,
-    FreshSessionEvidence, I2cChannel, I2cOperationResult, OutputDelivery, SpiBoardSafety,
-    SpiChannel, SpiControlResult, SpiOperationResult, StartOutcome, StreamError, StreamFailure,
-    TrackedSession,
+    FreshSessionEvidence, Handover, HandoverEvidence, HandoverFailure, HandoverImportFailure,
+    I2cChannel, I2cOperationResult, OutputDelivery, SpiBoardSafety, SpiChannel, SpiControlResult,
+    SpiOperationResult, StartOutcome, StreamError, StreamFailure, TrackedSession,
 };
 
 /// A counted, canonical Feature-report reader for one opened HID interface.

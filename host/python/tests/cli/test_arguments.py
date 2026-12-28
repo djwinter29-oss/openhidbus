@@ -3,10 +3,10 @@ import pytest
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
 from openhidbus.cli.arguments import _parser
+from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
 from tests.spi.fakes import FakeSpiChannel
-from tests.transport.fakes import install_fake_hid
 
 
 @pytest.mark.parametrize("family", ["i2c", "spi"])
@@ -151,7 +151,7 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
 
 
 def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
-    from openhidbus.transport import session
+    from openhidbus.session import connection as session
 
     def missing_hid(name):
         raise ImportError("hid is not installed")

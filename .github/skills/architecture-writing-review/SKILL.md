@@ -9,6 +9,13 @@ Produce an architecture that helps its intended readers understand the system,
 make decisions and implement or evaluate the design. Keep the document concise
 without losing important behavior, constraints, safety boundaries or trade-offs.
 
+For OpenHIDBus, follow the repository's coordinated, forward-only release
+policy in `README.md`. Do not require backward compatibility or checks against
+earlier project releases. Refer to the current protocol without a release
+label outside the protocol reference; retain actual wire identifiers and
+distinguish historical test evidence. Separately assess any stated compatibility
+with third-party APIs and supported platforms.
+
 ## Establish context
 
 1. Identify the requested scope, audience and purpose. Determine whether the
@@ -58,7 +65,7 @@ Consider:
 - correctness, internal consistency and ownership of requirements;
 - component boundaries, data and control flow, lifecycle and concurrency;
 - trust, safety, failure modes, partial progress and recovery;
-- API and CLI compatibility, limitations and migration impact;
+- API and CLI contracts, stated third-party interoperability and limitations;
 - implementation status, testability and the quality of supporting evidence;
 - readability, duplication and whether the detail fits the audience.
 

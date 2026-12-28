@@ -269,6 +269,36 @@ fn next_ready<I: InputSource>(
     })
 }
 
+fn check_handover<I: InputSource>(
+    shared: &Mutex<SharedInput<I>>,
+    started: bool,
+    output_pending: usize,
+) -> io::Result<()> {
+    if !started || output_pending != 0 {
+        return Err(io::Error::other(
+            "USB stream has pending Output or has not started",
+        ));
+    }
+    let mut input = shared
+        .lock()
+        .map_err(|_| io::Error::other("USB Input lock poisoned"))?;
+    input.pump();
+    if input.failed {
+        let detail = input
+            .failure
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_else(|| "previously reported failure".to_owned());
+        return Err(io::Error::other(format!(
+            "USB Input stream failed: {detail}"
+        )));
+    }
+    if !input.queue.is_empty() {
+        return Err(io::Error::other("USB Input is pending"));
+    }
+    Ok(())
+}
+
 impl<I: InputSource> SharedInput<I> {
     fn next(&mut self) -> io::Result<Option<Vec<u8>>> {
         self.pump();
@@ -411,6 +441,10 @@ impl ChannelBackend for UsbBackend {
             thread::sleep(remaining.min(READ_POLL));
         }
     }
+
+    fn check_handover(&mut self) -> io::Result<()> {
+        check_handover(&self.input, self.started, self.output.pending())
+    }
 }
 
 impl Drop for UsbBackend {
@@ -533,5 +567,25 @@ mod tests {
         input.lock().unwrap().queue = (0..INPUT_QUEUE_LIMIT).map(|_| vec![0; 64]).collect();
         assert!(handoff(&input, || submitted.set(true)).is_err());
         assert!(!submitted.get());
+    }
+
+    #[test]
+    fn handover_checks_stream_health_without_consuming_observed_input() {
+        let empty = shared(FakeInput::default());
+        assert!(check_handover(&empty, false, 0).is_err());
+        assert!(check_handover(&empty, true, 1).is_err());
+        assert!(check_handover(&empty, true, 0).is_ok());
+
+        let input = shared(FakeInput(VecDeque::from([Ok(vec![0x21; 64])])));
+        assert!(check_handover(&input, true, 0).is_err());
+        assert!(matches!(
+            handoff(&input, || {}).unwrap(),
+            StartOutcome::Input(_)
+        ));
+        let failed = shared(FakeInput(VecDeque::from([Err(io::Error::other(
+            "failure",
+        ))])));
+        assert!(check_handover(&failed, true, 0).is_err());
+        assert!(handoff(&failed, || {}).is_err());
     }
 }

@@ -6,6 +6,7 @@ from threading import Event, Thread
 
 import pytest
 
+from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -15,13 +16,12 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus
 from openhidbus.i2c.clock import I2cClock
-from openhidbus.i2c.hid import HidI2cChannel
+from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.session.channels import HidChannels
 from openhidbus.spi import SpiDev
-from openhidbus.spi.hid import HidSpiChannel
+from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
-from openhidbus.transport.channels import HidChannels
-from openhidbus.transport.protocol import DeviceIdentity, StreamHeader, fragment_message
 from tests.fixtures import (
     i2c_info_report,
     identity_report,

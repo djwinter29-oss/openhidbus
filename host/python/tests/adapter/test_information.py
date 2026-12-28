@@ -4,7 +4,7 @@ import pytest
 
 from openhidbus.adapter import open_adapter
 from openhidbus.errors import SessionMismatchError, TransportError
-from tests.transport.fakes import install_fake_hid
+from tests.backends.fakes import install_fake_hid
 
 
 def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):

@@ -1,7 +1,7 @@
 use openhidbus_host::{
-    BackendEvent, ChannelBackend, FeatureReader, FreshSessionEvidence, HostSession, OutputDelivery,
-    SpiBoardSafety, StartOutcome, StreamError, SystemResetAuthorization, SystemResetOutcome,
-    SystemResetWriter, TrackedSession,
+    BackendEvent, ChannelBackend, FeatureReader, FreshSessionEvidence, HandoverEvidence,
+    HostSession, OutputDelivery, SpiBoardSafety, StartOutcome, StreamError,
+    SystemResetAuthorization, SystemResetOutcome, SystemResetWriter, TrackedSession,
 };
 use openhidbus_protocol::{DeviceIdentity, Frames, I2cRead, SpiConfiguration, SpiOptions};
 use std::{
@@ -61,6 +61,7 @@ struct State {
     fail_info_after_reset: bool,
     spi_clock_set: bool,
     spi_reset_changes_settings: bool,
+    handover_failure: bool,
 }
 
 #[derive(Clone, Default)]
@@ -285,6 +286,14 @@ impl ChannelBackend for Fake {
             .map(Some)
             .ok_or_else(|| io::Error::other("unexpected empty event queue"))
     }
+
+    fn check_handover(&mut self) -> io::Result<()> {
+        let state = self.0.borrow();
+        if state.handover_failure || !state.events.is_empty() {
+            return Err(io::Error::other("stream is not clean"));
+        }
+        Ok(())
+    }
 }
 
 #[test]
@@ -439,6 +448,315 @@ fn fresh_history_detects_an_unexplained_ready_state_before_output() {
     assert!(matches!(
         session.i2c(0).unwrap().write(0x50, false, &[1], 100_000),
         Err(StreamError::Session(openhidbus_host::Error::SessionChanged))
+    ));
+    assert!(fake.0.borrow().output.is_empty());
+}
+
+#[test]
+fn clean_handover_preserves_sequences_and_requires_independent_evidence() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], 100_000)
+        .unwrap();
+    let handover = session.handover().unwrap();
+    let failure = match TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        handover,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: false,
+        },
+    ) {
+        Err(failure) => failure,
+        Ok(_) => panic!("incomplete evidence was accepted"),
+    };
+    assert!(matches!(failure.error, StreamError::Blocked(_)));
+    let mut session = TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        *failure.handover,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    )
+    .unwrap();
+    session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], 100_000)
+        .unwrap();
+    let state = fake.0.borrow();
+    assert_eq!(&state.output[2][4..6], &3u16.to_le_bytes());
+    assert_eq!(&state.output[3][4..6], &4u16.to_le_bytes());
+}
+
+#[test]
+fn handover_preserves_pending_checks_and_does_not_repeat_the_command() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    fake.0.borrow_mut().fail_info_after_clock = true;
+    let result = session.i2c(0).unwrap().set_clock(100_000).unwrap();
+    assert!(result.info_error.is_some());
+    let handover = session.handover().unwrap();
+    let mut session = TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        handover,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    )
+    .unwrap();
+    let mut channel = session.i2c(0).unwrap();
+    assert!(matches!(
+        channel.set_clock(100_000),
+        Err(StreamError::Blocked(_))
+    ));
+    channel.retry_info_check().unwrap();
+    assert_eq!(fake.0.borrow().output.len(), 1);
+}
+
+#[test]
+fn handover_rejects_unverified_or_unclean_stream_without_losing_session() {
+    let fake = Fake::new();
+    let mut failure = match fake.session().handover() {
+        Err(failure) => failure,
+        Ok(_) => panic!("unverified history was accepted"),
+    };
+    assert!(matches!(failure.error, StreamError::Blocked(_)));
+    assert!(failure.session.information().is_ok());
+
+    let session = fake.fresh_session();
+    fake.0.borrow_mut().handover_failure = true;
+    let mut failure = match session.handover() {
+        Err(failure) => failure,
+        Ok(_) => panic!("unclean stream was accepted"),
+    };
+    assert!(matches!(failure.error, StreamError::Session(_)));
+    fake.0.borrow_mut().handover_failure = false;
+    assert!(
+        failure
+            .session
+            .i2c(0)
+            .unwrap()
+            .write(0x50, false, &[1], 100_000)
+            .is_ok()
+    );
+}
+
+#[test]
+fn handover_preserves_spi_reset_mismatch_for_the_session() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    fake.0.borrow_mut().spi_reset_changes_settings = true;
+    assert!(
+        session
+            .spi(0, board())
+            .unwrap()
+            .reset(true)
+            .unwrap()
+            .info_error
+            .is_some()
+    );
+    let count = fake.0.borrow().output.len();
+    let token = session.handover().unwrap();
+    let mut session = TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    )
+    .unwrap();
+    let mut spi = session.spi(0, board()).unwrap();
+    assert!(spi.retry_info_check().is_err());
+    assert!(matches!(spi.reset(true), Err(StreamError::Blocked(_))));
+    assert!(matches!(
+        spi.write(spi_config(), 1_000_000, spi_options(), &[1]),
+        Err(StreamError::Blocked(_))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), count);
+}
+
+#[test]
+fn handover_preserves_spi_pending_info_check() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    fake.0.borrow_mut().fail_info_after_spi_config = true;
+    let result = session
+        .spi(0, board())
+        .unwrap()
+        .exchange(spi_config(), 1_000_000, spi_options(), &[1], 0)
+        .unwrap();
+    assert!(result.info_error.is_some());
+    let count = fake.0.borrow().output.len();
+    let token = session.handover().unwrap();
+    let mut session = TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    )
+    .unwrap();
+    let mut spi = session.spi(0, board()).unwrap();
+    assert!(matches!(
+        spi.exchange(spi_config(), 1_000_000, spi_options(), &[1], 0),
+        Err(StreamError::Blocked(_))
+    ));
+    spi.retry_info_check().unwrap();
+    assert_eq!(fake.0.borrow().output.len(), count);
+}
+
+#[test]
+fn handover_preserves_internal_error_recovery_requirement() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    fake.0.borrow_mut().transfer_status = 0x15;
+    let result = session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], 100_000)
+        .unwrap();
+    assert_eq!(result.transfer.unwrap().status, 0x15);
+    let count = fake.0.borrow().output.len();
+    let token = session.handover().unwrap();
+    let mut session = TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        session.i2c(0).unwrap().write(0x50, false, &[1], 100_000),
+        Err(StreamError::Blocked(_))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), count);
+}
+
+#[test]
+fn changed_handover_settings_invalidate_the_token_even_if_restored() {
+    for (report_id, offset) in [(0x20, 8), (0x40, 31)] {
+        let fake = Fake::new();
+        let token = fake.fresh_session().handover().unwrap();
+        fake.0.borrow_mut().reports.get_mut(&report_id).unwrap()[offset] ^= 1;
+        let failure = match TrackedSession::from_handover(
+            HostSession::open(fake.clone()).unwrap(),
+            token,
+            HandoverEvidence {
+                same_board_and_exclusive: true,
+                no_old_traffic: true,
+            },
+        ) {
+            Err(failure) => failure,
+            Ok(_) => panic!("changed channel information was accepted"),
+        };
+        assert!(matches!(failure.error, StreamError::Blocked(_)));
+        fake.0.borrow_mut().reports.get_mut(&report_id).unwrap()[offset] ^= 1;
+        assert!(matches!(
+            TrackedSession::from_handover(
+                HostSession::open(fake.clone()).unwrap(),
+                *failure.handover,
+                HandoverEvidence {
+                    same_board_and_exclusive: true,
+                    no_old_traffic: true,
+                },
+            ),
+            Err(failure) if matches!(failure.error, StreamError::Blocked("handover history is invalidated"))
+        ));
+        assert!(fake.0.borrow().output.is_empty());
+    }
+}
+
+#[test]
+fn handover_rejects_changed_identity_without_consuming_the_token() {
+    let fake = Fake::new();
+    let token = fake.fresh_session().handover().unwrap();
+    let other = Fake::new();
+    other.0.borrow_mut().reports.get_mut(&1).unwrap()[8] = b'X';
+    let failure = match TrackedSession::from_handover(
+        HostSession::open(other).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    ) {
+        Err(failure) => failure,
+        Ok(_) => panic!("different identity was accepted"),
+    };
+    assert!(matches!(
+        failure.error,
+        StreamError::Session(openhidbus_host::Error::SessionChanged)
+    ));
+    assert!(
+        TrackedSession::from_handover(
+            HostSession::open(fake).unwrap(),
+            *failure.handover,
+            HandoverEvidence {
+                same_board_and_exclusive: true,
+                no_old_traffic: true,
+            },
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn handover_rejects_inhibited_channel_becoming_ready_without_a_request() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    session.i2c(0).unwrap().set_clock(100_000).unwrap();
+    fake.0.borrow_mut().reports.get_mut(&0x20).unwrap()[1] = 1;
+    let token = session.handover().unwrap();
+    fake.0.borrow_mut().reports.get_mut(&0x20).unwrap()[1] = 0;
+    let result = TrackedSession::from_handover(
+        HostSession::open(fake).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    );
+    assert!(matches!(result, Err(failure) if matches!(failure.error, StreamError::Blocked(_))));
+}
+
+#[test]
+fn import_stream_failure_invalidates_the_handover() {
+    let fake = Fake::new();
+    let token = fake.fresh_session().handover().unwrap();
+    fake.0.borrow_mut().handover_failure = true;
+    let failure = match TrackedSession::from_handover(
+        HostSession::open(fake.clone()).unwrap(),
+        token,
+        HandoverEvidence {
+            same_board_and_exclusive: true,
+            no_old_traffic: true,
+        },
+    ) {
+        Err(failure) => failure,
+        Ok(_) => panic!("failed stream check was accepted"),
+    };
+    assert!(matches!(failure.error, StreamError::Session(_)));
+    fake.0.borrow_mut().handover_failure = false;
+    assert!(matches!(
+        TrackedSession::from_handover(
+            HostSession::open(fake.clone()).unwrap(),
+            *failure.handover,
+            HandoverEvidence {
+                same_board_and_exclusive: true,
+                no_old_traffic: true,
+            },
+        ),
+        Err(failure) if matches!(failure.error, StreamError::Blocked("handover history is invalidated"))
     ));
     assert!(fake.0.borrow().output.is_empty());
 }
@@ -882,6 +1200,24 @@ fn spi_clock_requires_board_polarity_to_be_committed_first() {
     assert!(fake.0.borrow().output.is_empty());
     assert_eq!(spi.set_config(spi_config()).unwrap().response.status, 0);
     assert_eq!(spi.set_clock(1_000_000).unwrap().response.status, 0);
+}
+
+#[test]
+fn spi_configuration_can_disable_automatic_select_without_authorizing_an_exchange() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    let mut spi = session.spi(0, board()).unwrap();
+    let mut configuration = spi_config();
+    configuration.settings |= 1;
+    let result = spi.set_config(configuration).unwrap();
+    assert_eq!(result.response.status, 0);
+    assert!(result.info_error.is_none());
+    assert_eq!(fake.0.borrow().output.len(), 1);
+    assert!(matches!(
+        spi.write(configuration, 1_000_000, spi_options(), &[1]),
+        Err(StreamError::Blocked(_))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), 1);
 }
 
 #[test]

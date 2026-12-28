@@ -4,7 +4,7 @@ from openhidbus.spi.capabilities import SpiCapabilities
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
 from openhidbus.spi.clock import SpiClock
 from openhidbus.spi.config import SpiConfiguration, verify_spidev_settings
-from openhidbus.spi.hid import (
+from openhidbus.spi.host_channel import (
     HidSpiChannel,
     SpiHidAdapter,
     open_spi_channel,

@@ -1,16 +1,20 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
+[OHBP specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.
 
-The v1 [I²C transfer](reference/openhidbus-protocol.md#i²c-transfer) includes
+The [I²C transfer](reference/openhidbus-protocol.md#i²c-transfer) includes
 optional count-prefixed reads and read-direction probes within these same
 layers, reports and transaction boundaries. It does not introduce a general
 message-list engine. Specification support is separate from implementation
 support.
+
+The protocol, host libraries and device firmware are developed and released
+together under the [release policy](../README.md#release-policy). Earlier
+OpenHIDBus releases are not a backward-compatibility target.
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
 
@@ -131,6 +135,6 @@ trust boundary; opening a device can grant physical bus access.
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
 and [.NET](../host/dotnet/README.md) projects share [fixtures and plans](../tests/conformance/README.md),
 not a mandatory runtime. The historical corpus targets an older protocol;
-selected v1 vectors provide codec-level evidence only. The [reference board](../firmware/rp2040/README.md)
+selected current-contract vectors provide codec-level evidence only. The [reference board](../firmware/rp2040/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.

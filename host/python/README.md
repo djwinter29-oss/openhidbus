@@ -1,14 +1,14 @@
 # OpenHIDBus Python host (pre-alpha)
 
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
-command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
+command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only.
 CLI bus commands use an unverified session by default; on Linux,
 `--reset-usb-on-start` explicitly requests a USB reset.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
-The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
+The [OHBP specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
 SMBus facade implements `read_block_data` and `read_quick` when the supplied
 channel advertises the corresponding features and provides those operations.
@@ -22,7 +22,7 @@ describes host handling.
 
 | Component | Current scope |
 | --- | --- |
-| Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
+| Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional I²C sentinel forms are capability-gated |
 | CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
 | Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
@@ -39,16 +39,21 @@ The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
 has an `I2cMessage` type and I²C-specific INFO and transfer codecs in its
 package. SPI has its own INFO decoder and exchange codec. Both packages own
-their HID channel wrappers; transport depends on neither bus package or CLI.
+their host channel wrappers; session and backend modules depend on neither bus
+package nor CLI.
 
-The CLI composes the bus APIs with the full adapter facade; it never imports
-transport. The `adapter/information.py` module owns decoded I²C/SPI status
-and uses the shared session for Feature reports. The `transport/` package owns
-HID discovery, the host session, generic channel dispatch and Linux reset
-handling. `codecs.py` contains pure shared report and stream codecs;
-`transport.protocol` remains an import-compatible path for existing callers.
-These module boundaries do not mean the proposed host architecture is fully
-implemented.
+The CLI composes the bus APIs with the adapter facade; it does not import the
+session or backend. `adapter/information.py` owns decoded I²C/SPI status and
+uses the shared session for Feature reports. `session/` owns connection
+lifetime, generic channel dispatch and Linux reset/reopen orchestration;
+`backends/hidapi.py` integrates HIDAPI discovery and Feature reports.
+`codecs.py` contains pure shared report and stream codecs. `transport/`,
+`adapter.device`, and the bus `hid` modules retain compatibility imports;
+the implementations live in the layer-named modules. Documented public class
+and function imports currently remain available, although their `__module__`
+values reflect their new locations. These shims are not a commitment to retain
+older project APIs in future releases. These boundaries do not mean the
+proposed host architecture is fully implemented.
 
 ```text
 host/python/
@@ -59,7 +64,8 @@ host/python/
 │   │   ├── capabilities.py
 │   │   ├── channel.py
 │   │   ├── clock.py             I²C clock command codec
-│   │   ├── hid.py               I²C commands over generic HID channels
+│   │   ├── host_channel.py      I²C commands over session channels
+│   │   ├── hid.py               Compatibility imports
 │   │   ├── info.py              I²C INFO codec
 │   │   ├── message.py
 │   │   ├── smbus.py            SMBus API facade
@@ -70,7 +76,8 @@ host/python/
 │   │   ├── channel.py
 │   │   ├── clock.py             SPI clock command codec
 │   │   ├── config.py            SPI configuration command codec
-│   │   ├── hid.py               SPI commands over generic HID channels
+│   │   ├── host_channel.py      SPI commands over session channels
+│   │   ├── hid.py               Compatibility imports
 │   │   ├── info.py              SPI INFO codec
 │   │   ├── transfer.py          SPI exchange codec
 │   │   ├── spidev.py           spidev-style API facade
@@ -78,15 +85,16 @@ host/python/
 │   ├── cli/                    CLI parsing and execution
 │   ├── adapter/
 │   │   ├── __init__.py         Full adapter imports
-│   │   ├── device.py           Adapter facade and lifetime
+│   │   ├── facade.py           Adapter facade and lifetime
+│   │   ├── device.py           Compatibility imports
 │   │   └── information.py      Identity and decoded status snapshots
-│   ├── transport/
-│   │   ├── __init__.py         Raw session imports
-│   │   ├── backend.py          HIDAPI selection and Feature report access
-│   │   ├── channels.py         Generic channel state and report dispatch
-│   │   ├── linux.py            Linux USB reset and session reopening
-│   │   ├── protocol.py         Compatibility imports for shared codecs
-│   │   └── session.py          Raw HID session lifetime and channel access
+│   ├── session/
+│   │   ├── connection.py       Host session lifetime and channel access
+│   │   ├── channels.py         Channel state and report dispatch
+│   │   └── linux_reset.py      Linux USB reset and session reopening
+│   ├── backends/
+│   │   └── hidapi.py           HIDAPI selection and Feature report access
+│   ├── transport/              Compatibility imports for prior module paths
 │   ├── codecs.py               Identity, framing and stream codecs
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
@@ -95,8 +103,10 @@ host/python/
     ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
     ├── cli/                    CLI tests
     ├── adapter/                Full adapter lifecycle and status tests
-    ├── transport/              Raw session, protocol, backend and dispatch tests
-    ├── vectors/                Independent OHBP v1 Identity, INFO and transfer vectors
+    ├── session/                Session, reset and dispatch tests
+    ├── backends/               HIDAPI integration tests
+    ├── codecs/                 Shared codec tests
+    ├── vectors/                Independent current-contract Identity, INFO and transfer vectors
     ├── fixtures.py             Shared report fixtures
     └── test_imports.py          Public import tests
 ```
@@ -138,14 +148,14 @@ Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
 snapshots from a different session with `SessionMismatchError`, which requires
 rediscovery before bus I/O. HID framing, the shared 10-byte channel-stream
-header, control-response validation, and Device Identity now live together in
-`openhidbus.transport`. Bus-specific codecs remain in `openhidbus.i2c` and
+header, control-response validation, and Device Identity live in
+`openhidbus.codecs`. Bus-specific codecs remain in `openhidbus.i2c` and
 `openhidbus.spi`.
 
 The hardware-independent `I2cClock`, `SpiClock`, and `SpiConfiguration`
 codecs encode control requests and validate their responses. The HID wrappers
 in `openhidbus.i2c` and `openhidbus.spi` perform the I/O and verify subsequent
-INFO reports; transport only coordinates request frames and responses.
+INFO reports; the session coordinates request frames and responses.
 The `openhidbus.spi.verify_spidev_settings` helper checks a validated SPI INFO
 snapshot against a caller-supplied trusted board-wide polarity mask and the
 facade's automatic-select, four-wire, zero-delay settings. The caller must
@@ -497,7 +507,7 @@ caller-directed operation. INFO does not establish synchronization: earlier
 work or responses may remain. A clean boundary requires a new session and
 exclusion of old host-buffered traffic. The caller may instead explicitly
 accept the uncertainty described in the host reference. It must
-implement `transfer_counted()` and `probe_read()` according to the v1
+implement `transfer_counted()` and `probe_read()` according to the
 sentinel forms when advertising those capabilities, return validated
 `I2cTransferResult` values, raise the appropriate errors, and never retry a
 potentially executed operation. The CLI does not load caller-supplied modules
@@ -518,7 +528,7 @@ implementations used by the library:
 | Selection and session | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Serialize operations through this adapter session; external hardware coordination belongs to the caller. |
 | Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
 | Preparation and deadlines | Track outstanding requests, enforce channel readiness, validate clock responses, and confirm required INFO. Report when stale traffic cannot be excluded; INFO and caller authorization do not prove synchronization. Transport applies the supplied finite deadline subject to backend limitations. |
-| I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding v1 sentinel form. |
+| I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding sentinel form. |
 | SPI operations | Apply the requested speed as a clock ceiling, confirm the committed clock, and preserve one select interval per exchange. Keep byte order, mode, polarity and duplex semantics exact; do not split or approximate a transfer. |
 | Failure and recovery | Preserve peer status and reliable partial progress. Treat transport failure or lost/invalid response as potentially unknown completion, invalidate the affected channel, and never retry automatically. Do not implicitly reset a channel or adapter. |
 
@@ -528,13 +538,13 @@ ceiling. Channel reset and adapter-wide System Reset are not exposed by the
 public API; an implementation must refuse an unready channel rather than reset it
 implicitly. `SET_CONFIG` is also outside the current public facade. If a
 channel implementation or application exposes it separately, it must implement the complete
-v1 replacement semantics and verify the response and INFO; it must not treat
+current replacement semantics and verify the response and INFO; it must not treat
 unsupported fields as silently ignored.
 
 Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,
 `openhidbus.spi.SpiExchange`,
-and `openhidbus.codecs` for implemented v1 byte handling.
+and `openhidbus.codecs` for implemented protocol byte handling.
 These codecs do not establish descriptor validity, a clean session, clock
 state, or safe response delivery, nor reserve the adapter from external users.
 A response reassembly or correlation failure must invalidate the affected
@@ -543,13 +553,13 @@ host reference.
 
 An `I2cChannel` implementation exposes `transfer_counted()` and `probe_read()` as
 part of its typed interface. It must not advertise either capability unless
-it implements the corresponding v1 operation. Unsupported operations must
+it implements the corresponding protocol operation. Unsupported operations must
 raise `UnsupportedOperationError` rather than emulate a different transaction.
 
-Tests use fakes; they do not establish HID, OS, firmware, hardware, or full v1
+Tests use fakes; they do not establish HID, OS, firmware, hardware, or full protocol
 conformance. The focused
-[v1 transfer vectors](tests/vectors/ohbp-v1-transfer.json) exercise exact
+[transfer vectors](tests/vectors/) exercise exact
 I²C/SPI request and response bytes, including malformed correlation, status,
 length and progress cases; they are vector-level codec evidence only. The
-repository's historical shared corpus targets the earlier 0.1-era design and
-is not v1 conformance evidence.
+repository's historical shared corpus targets an earlier design and
+is not conformance evidence for the current protocol.

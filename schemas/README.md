@@ -1,12 +1,13 @@
 # Fixture format
 
-> The current schema and seed corpus describe the earlier 0.1-era design;
-> they are not v1 conformance artifacts.
+> The schema and seed corpus describe a historical design; they are not
+> conformance artifacts for the current protocol.
 
 The [seed corpus](../tests/conformance/ohbp-development.json) uses plain JSON
-for portability. This is a test interchange convention, not another
-protocol definition. The [specification](../docs/reference/openhidbus-protocol.md) takes precedence;
-resolve discrepancies before accepting new fixtures.
+for portability. This is a historical test interchange convention, not another
+protocol definition. The [specification](../docs/reference/openhidbus-protocol.md)
+defines the current wire contract; do not treat historical fixtures as current
+requirements.
 [`ohbp-vectors.schema.json`](ohbp-vectors.schema.json) (JSON Schema 2020-12)
 checks the structure only; it cannot check wire semantics.
 
@@ -18,9 +19,8 @@ checks the structure only; it cannot check wire semantics.
   (`accept` or `reject`). Fixtures declare 64-byte Feature reports: ID `0x01`
   for the Device Identity report, `0x20`/`0x22` for I²C INFO on `i2c`/`i2c1`
   and `0x40`/`0x42` for SPI INFO on `spi`/`spi1`. Optional `newer_minor: true`
-  means validate as a host reading a newer minor revision, which ignores
-  bits and bytes defined later; see the
-  [layout extension policy](../docs/reference/openhidbus-protocol.md).
+  describes a historical model that ignored fields defined later. It does not
+  describe the current protocol or impose backward-compatibility requirements.
   Negative reports are malformed host inputs; do not generate them as valid
   device reports.
 * `feature_writes`: independent Feature `SET_REPORT` data for a channel

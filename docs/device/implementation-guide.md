@@ -1,7 +1,7 @@
 # OHBP device implementation guide
 
-> Pre-v1 implementation notes. Review every wire-related detail against the
-> released protocol before applying it to an OHBP v1 adapter.
+> Historical implementation notes. Review every wire-related detail against the
+> current protocol before applying it to an adapter.
 
 This guide is informative. It collects implementation techniques for
 adapters; it adds no requirement and does not override the

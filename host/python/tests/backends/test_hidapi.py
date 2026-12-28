@@ -6,9 +6,8 @@ import sys
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.transport import open_session
-
-from .fakes import install_fake_hid
+from openhidbus.session import open_session
+from tests.backends.fakes import install_fake_hid
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
@@ -34,7 +33,7 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
 def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
-    from openhidbus.transport import backend
+    from openhidbus.backends import hidapi as backend
 
     module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
     module.enumerate = lambda vendor_id=0, product_id=0: [
@@ -68,7 +67,7 @@ def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, t
 def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
     monkeypatch, tmp_path, descriptor
 ):
-    from openhidbus.transport import backend
+    from openhidbus.backends import hidapi as backend
 
     module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
     module.enumerate = lambda vendor_id=0, product_id=0: [

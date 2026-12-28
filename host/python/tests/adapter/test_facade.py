@@ -8,10 +8,10 @@ from openhidbus.adapter import HidAdapter, open_adapter
 from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.i2c import open_i2c_channel, read_i2c_info
 from openhidbus.i2c.clock import I2cClock
+from openhidbus.session import channels
 from openhidbus.spi import open_spi_channel, read_spi_info
-from openhidbus.transport import channels
 from openhidbus.transport.protocol import StreamHeader, fragment_message
-from tests.transport.fakes import install_fake_hid
+from tests.backends.fakes import install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):

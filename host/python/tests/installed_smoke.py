@@ -13,7 +13,14 @@ import openhidbus
 from openhidbus import I2cClock, SpiClock
 from openhidbus.cli import app
 from openhidbus.codecs import DeviceIdentity
+from openhidbus.i2c.hid import open_i2c_channel as legacy_open_i2c_channel
+from openhidbus.i2c.host_channel import open_i2c_channel
+from openhidbus.session import HidSession, open_session
+from openhidbus.spi.hid import open_spi_channel as legacy_open_spi_channel
+from openhidbus.spi.host_channel import open_spi_channel
 from openhidbus.transport.protocol import DeviceIdentity as LegacyDeviceIdentity
+from openhidbus.transport.session import HidSession as LegacyHidSession
+from openhidbus.transport.session import open_session as legacy_open_session
 
 
 def main() -> None:
@@ -27,6 +34,13 @@ def main() -> None:
         raise AssertionError("installed package is missing py.typed")
     if DeviceIdentity is not LegacyDeviceIdentity:
         raise AssertionError("legacy and current codec imports differ")
+    if (
+        HidSession is not LegacyHidSession
+        or open_session is not legacy_open_session
+        or open_i2c_channel is not legacy_open_i2c_channel
+        or open_spi_channel is not legacy_open_spi_channel
+    ):
+        raise AssertionError("legacy and current host imports differ")
 
     i2c_clock = I2cClock(1, 100_000)
     if i2c_clock.encode().hex() != "01002100000000000000a0860100":

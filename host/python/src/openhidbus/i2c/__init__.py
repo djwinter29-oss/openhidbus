@@ -3,7 +3,7 @@
 from openhidbus.i2c.capabilities import I2cCapabilities
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.clock import I2cClock
-from openhidbus.i2c.hid import (
+from openhidbus.i2c.host_channel import (
     HidI2cChannel,
     I2cHidAdapter,
     open_i2c_channel,

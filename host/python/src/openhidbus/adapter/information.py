@@ -2,11 +2,11 @@
 
 from dataclasses import dataclass
 
+from openhidbus.backends.hidapi import InvalidFeatureReportError
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.i2c import I2cInfo
+from openhidbus.session.connection import HidSession
 from openhidbus.spi import SpiInfo
-from openhidbus.transport.backend import InvalidFeatureReportError
-from openhidbus.transport.session import HidSession
 
 
 @dataclass(frozen=True)

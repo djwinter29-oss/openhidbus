@@ -1,7 +1,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.transport.protocol import StreamHeader
+from openhidbus.codecs import StreamHeader
 
 
 def test_stream_header_round_trip_leaves_command_payload_to_codec():

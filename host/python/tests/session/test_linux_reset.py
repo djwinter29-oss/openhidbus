@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from openhidbus.backends.hidapi import Candidate
 from openhidbus.errors import OpenHidBusError
-from openhidbus.transport import session
-from openhidbus.transport.backend import Candidate
-from tests.transport.fakes import install_fake_hid
+from openhidbus.session import connection as session
+from tests.backends.fakes import install_fake_hid
 
 if sys.platform == "linux":
-    from openhidbus.transport import linux
+    from openhidbus.session import linux_reset as linux
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux USB reset tests")
 

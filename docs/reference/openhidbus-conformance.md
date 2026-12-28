@@ -1,10 +1,10 @@
-# OHBP v1 conformance plan
+# OHBP conformance plan
 
-This informative plan maps [v1 requirements](openhidbus-protocol.md) to generic
+This informative plan maps [protocol requirements](openhidbus-protocol.md) to generic
 scenarios and explains test construction and reporting, independently of any
 particular implementation or architecture. The protocol governs any conflict.
 
-This document defines the v1 conformance scenarios and illustrative examples.
+This document defines current conformance scenarios and illustrative examples.
 They are not an executable suite or evidence by themselves. For conformance evidence,
 complete [case construction and independent review](#writing-a-test-case), then
 [record required results](#recording-a-run) for the claimed
@@ -44,7 +44,7 @@ Each profile supports a different claim:
 
 | Profile | What runs | What a full pass shows |
 | --- | --- | --- |
-| `wire` | Exact bytes and state changes, using a fake peer | The implementation matches the tested v1 vectors. Says nothing about an OS or a physical bus |
+| `wire` | Exact bytes and state changes, using a fake peer | The implementation matches the tested protocol vectors. Says nothing about an OS or a physical bus |
 | `host` | Host cases on a named operating system and backend | That host passed the tested cases on that backend |
 | `device` | Device cases on named firmware and a named controller, with bus traces | That firmware passed the tested cases on that controller |
 | `integrated` | Host and device together, with USB and bus traces | That exact combination passed the tested end-to-end cases |
@@ -57,11 +57,11 @@ Tests derived only from the implementation under test are not independent
 evidence. Have someone else write or review the expected results.
 
 **Evidence status.** This document is a scenario catalog, not a run record.
-Do not claim a v1 profile pass until an approved executable suite has been run
+Do not claim a protocol profile pass until an approved executable suite has been run
 and its results recorded.
 
 **HID compatibility claims.** None of the four profiles establishes HID 1.11
-class compliance: v1 deliberately stalls `GET_REPORT(Input)`. A host or
+class compliance: OHBP deliberately stalls `GET_REPORT(Input)`. A host or
 integrated compatibility claim names the tested OS version and backend and
 covers discovery, Feature reports, and interrupt channel traffic. Record any
 OS-issued or deliberately probed `GET_REPORT(Input)`, its result, and whether
@@ -179,7 +179,7 @@ appear in more than one row.
 | [Channel reset](openhidbus-protocol.md#channel-reset) | LC-003, LC-083 to LC-086, LC-100, LC-103, RC-001, RC-002, RC-004, RC-005, RC-007 to RC-010, RC-024, RC-026, RC-033, RC-034, RC-043, RC-047, RC-063, RC-064, SP-044, US-053 |
 | [Device Identity](openhidbus-protocol.md#device-identity-report-0x01) and [discovery](openhidbus-protocol.md#discovery) | DI-003 to DI-006, DI-009, DI-012, DI-014 to DI-020, US-027, RC-029, RC-052 |
 | [System Reset](openhidbus-protocol.md#system-reset-report-0x02) | DI-020, RC-012 to RC-017, RC-020, RC-026, RC-028, RC-032, RC-049, RC-051 to RC-053, RC-056, RC-057, RC-059 to RC-062 |
-| [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, DI-018, DI-019, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
+| [I²C INFO](openhidbus-protocol.md#i²c-info) and [SPI INFO](openhidbus-protocol.md#spi-info) | DI-002, DI-003, DI-010, DI-016, DI-018, LC-069, LC-071, LC-073, LC-082, RC-042, SP-001, SP-002, SP-041, SP-045, SP-053, SP-056, SP-060 |
 | [Counters](openhidbus-protocol.md#counters), including [I²C](openhidbus-protocol.md#i²c-counter-rules) and [SPI](openhidbus-protocol.md#spi-counter-rules) rules | TR-011, TR-023, TR-049, TR-053 to TR-059, LC-001, LC-004, LC-026, LC-027, LC-033, LC-044, LC-059, LC-073, LC-080, LC-082, LC-095, LC-097, LC-098, RC-001, RC-005, RC-007, RC-009, RC-049, RC-054, RC-065, US-011, I2-002, I2-030, I2-031, I2-040, SP-032, SP-033, SP-058, DI-018 |
 | [I²C](openhidbus-protocol.md#i²c) | All `I2` scenarios |
 | [I²C transfer forms](openhidbus-protocol.md#i²c-transfer) and [request validation](openhidbus-protocol.md#checking-a-request) | I2-035, I2-043 to I2-049, I2-069 |
@@ -204,7 +204,7 @@ These examples illustrate encodings.
 
 This 64-byte [Device Identity report](openhidbus-protocol.md#device-identity-report-0x01)
 advertises two I²C channels and one SPI channel. The example uses signature
-`OHB1`, protocol version 1, board name `BOARD`, MCU name `DEMO`, firmware
+`OHB1`, protocol identifier byte `0x01`, board name `BOARD`, MCU name `DEMO`, firmware
 version 1.2.3 and adapter session 1. Zeros pad both names and fill the reserved
 bytes. The session occupies report bytes 6–7 as `01 00`; the board and MCU names
 start at offsets 8 and 16.
@@ -708,7 +708,6 @@ cutoff; record the evidence.
 | DI-016 | A Feature report has the right length and ID but a malformed reserved field, range or arithmetic relation | Reject it before using any dependent field: reject Identity, exclude the affected INFO channel, or treat reset status as unconfirmed |
 | DI-017 | An otherwise valid descriptor declares a reserved report ID, skips a channel number, or gives a channel report the wrong type, usage or size. Test each separately | Reject the interface before any Output or Feature write |
 | DI-018 | Current-layout 64-byte Device Identity, I²C INFO and SPI INFO vectors use valid, distinguishable values wherever fields permit, including nonzero session IDs and mixed-width counter values (`0x1234`, `0x5678`, `0x12345678`, `0x23456789`, `0x3456789a`, `0x6789`) | Device emits each value at the current table offset with little-endian multi-byte encoding and zero reserved bytes. Host decodes each field exactly; it does not truncate 32-bit counters or combine adjacent 16-bit counters |
-| DI-019 | An adapter built before the v1 release can report `OHB1` and version `0x01` with a different layout. Use fixtures generated from repository revision `87f34c89df94e4e91d4d9f487e1ba29b42fb717f`: Identity has names before version (use a printable MCU name); I²C INFO has features before state (set the old address-probe bit); SPI INFO has features before state (advertise mode 0); both INFO layouts use seven `u32` counters. Separately test each INFO parser with a current valid Identity | Reject the pre-release Identity during discovery before reading INFO; independently reject each pre-release INFO under current layout validation before any bus write. Record exact 64-byte fixtures and provenance; do not use the historical 0.1 corpus for these fixtures |
 | DI-020 | Discovery is otherwise valid, but report `0x02` returns `Rebooting`. Separately, the read stalls, or returns a reserved status or a nonzero reserved byte, and a later read returns a valid `Ready` | Send no channel Output in either case. For `Rebooting`, wait a finite time for the adapter to return, then restart discovery. For a failed or invalid read, continue only after a valid `Ready`, and stop at the discovery time limit |
 
 ### I²C

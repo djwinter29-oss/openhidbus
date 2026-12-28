@@ -8,7 +8,7 @@ contract; the [host reference](../reference/openhidbus-host.md) gives
 implementation guidance.
 
 This is a target architecture, not a claim that every language implements it or
-that any backend has passed v1 or hardware conformance tests.
+that any backend has passed protocol or hardware conformance tests.
 
 ## Contents
 
@@ -103,8 +103,10 @@ can disrupt requests and responses or leave outcomes uncertain.
 
 OS permissions or an exclusive open can help prevent competing access, but
 their availability and enforcement depend on the platform. A process-local
-lock or caller declaration does not exclude other programs. The library does
-not provide a broker or handover API.
+lock or caller declaration does not exclude other programs. No host library
+provides a broker. The Rust implementation provides an experimental,
+in-process handover token; it does not coordinate ownership or establish that
+old traffic is absent.
 
 On session change or disconnect, invalidate the old session and its handles.
 Closing one channel handle does not close the others. Opening a host session
@@ -711,21 +713,21 @@ means no response; other errors stop the scan.
 | Language | Intended surface | Current scope |
 | --- | --- | --- |
 | Python | Python-native channels, optional SMBus-style and spidev-style facades, and the CLI | The [Python project](../../host/python/README.md) contains a pre-alpha library, direct HID support and fake-backed tests. It is not a drop-in replacement. |
-| .NET | Idiomatic disposable APIs and optional `System.Device` mappings | The [.NET project](../../host/dotnet/README.md) has a historical codec, v1 codecs, a read-only HidSharp/Linux path and experimental bus APIs requiring a caller-supplied backend and explicitly unverified history. No bundled channel-I/O backend is available. |
-| Rust | A Rust-native host API and optional compatible trait adapters | The [Rust project](../../host/rust/README.md) has unpublished v1 codecs, Linux HIDAPI discovery/Feature access, a read-only CLI subset and experimental tracked I²C and automatic-select SPI APIs. Its explicit-path Linux usbfs backend uses `nusb` rather than HIDAPI writes and has not been hardware-validated. Explicit channel reset requires caller-proven fresh history; an explicitly authorized System Reset write is also available. External-select coordination and automatic recovery are not implemented. |
+| .NET | Idiomatic disposable APIs and optional `System.Device` mappings | The [.NET project](../../host/dotnet/README.md) has a historical codec, current-protocol codecs, a read-only HidSharp/Linux path and experimental bus APIs requiring a caller-supplied backend and explicitly unverified history. No bundled channel-I/O backend is available. |
+| Rust | A Rust-native host API and optional compatible trait adapters | The [Rust project](../../host/rust/README.md) has unpublished current-protocol codecs, Linux HIDAPI discovery/Feature access, a read-only CLI subset and experimental tracked I²C and automatic-select SPI APIs. Its explicit-path Linux usbfs backend uses `nusb` rather than HIDAPI writes and has not been hardware-validated. Channel reset requires caller-evidenced fresh or in-process handed-over history; an explicitly authorized System Reset write is also available. External-select coordination, cross-process handover and automatic recovery are not implemented. |
 
-Use the same protocol scenarios and independently reviewed v1 vectors for each
+Use the same protocol scenarios and independently reviewed current vectors for each
 implementation, with fake backends for framing, concurrency, error, close and
 interruption paths. Separately test each OS/backend combination and hardware
-fixture. The [v1 conformance plan](../reference/openhidbus-conformance.md) is
+fixture. The [conformance plan](../reference/openhidbus-conformance.md) is
 not itself execution evidence; the existing
-[historical corpus](../../tests/conformance/README.md) does not establish v1
+[historical corpus](../../tests/conformance/README.md) does not establish current
 conformance. Record what was actually tested and do not infer cross-language,
 OS or hardware compatibility from another implementation's results.
 
 ### Backend capability and evidence
 
-These are current documentation and investigation targets, not v1 pass
+These are current documentation and investigation targets, not conformance pass
 claims. Record the exact OS, backend and version with each result; an unknown
 entry is not an unsupported-feature verdict.
 

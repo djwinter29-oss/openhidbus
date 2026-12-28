@@ -2,21 +2,35 @@
 
 OpenHIDBus defines a vendor-neutral USB HID protocol for hardware-independent
 I²C and SPI master communication. These are the supported interface families
-in version 1 of the specification. Other families require an explicit future
+in the specification. Other families require an explicit future
 protocol revision. The goal is for an application to switch between
 independently built adapters without learning a new vendor command set.
 
-**Protocol status:** [OpenHIDBus Protocol v1](docs/reference/openhidbus-protocol.md)
+**Protocol status:** [OpenHIDBus Protocol](docs/reference/openhidbus-protocol.md)
 is the released, normative wire specification. OHBP is not an official USB standard.
 This repository does not claim a released host package, reference firmware,
 or verified hardware/OS compatibility. Its existing conformance corpus is
-for an earlier 0.1-era design, not v1.
+for an earlier design, not the current protocol.
 
-The v1 [I²C transfer specification](docs/reference/openhidbus-protocol.md#i²c-transfer)
+The [I²C transfer specification](docs/reference/openhidbus-protocol.md#i²c-transfer)
 includes optional count-prefixed reads (`read_count=0xffff`) and read-direction
 probes (`write_count=0xffff`, `read_count=0`). The Python host implements these
 forms when the adapter advertises the required capabilities. Arbitrary
 multi-message sequences remain out of scope.
+
+## Release policy
+
+The protocol, host libraries, CLI and device firmware are released together.
+Development targets the current release: the project does not promise backward
+compatibility with earlier OpenHIDBus releases or require compatibility checks
+against them. Releases may contain breaking changes; do not assume components
+from different releases interoperate. This policy does not replace validation
+of the current protocol, target-platform testing, or stated interoperability
+with third-party APIs.
+
+The protocol reference carries the protocol release tag at its beginning;
+other documentation refers to the current protocol without a release label.
+Wire identifiers and field values remain defined by the protocol.
 
 ## Python host project
 
@@ -71,14 +85,14 @@ or programming language defines OHBP.
 
 | Path | Purpose |
 | --- | --- |
-| [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP v1 wire specification |
-| [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the v1 contract |
-| [Conformance plan](docs/reference/openhidbus-conformance.md) | v1 test scenarios and how to record results; not an executed conformance suite |
+| [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP wire specification |
+| [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the current contract |
+| [Conformance plan](docs/reference/openhidbus-conformance.md) | Current test scenarios and how to record results; not an executed conformance suite |
 | [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
 | [Shared host architecture](docs/host/architecture.md) | Common host-library design, language APIs and CLI design (informative) |
 | [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
-| [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
+| [tests/conformance/](tests/conformance/README.md) | Historical vectors and verification limits; not evidence for the current contract |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
 | [firmware/rp2350/](firmware/rp2350/README.md) | First-draft RP2350 Pico 2 OHBP HID firmware |

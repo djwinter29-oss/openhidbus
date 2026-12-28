@@ -31,7 +31,7 @@ Numbers marked *unmeasured* are starting points, not test results.
   [interface and endpoint properties](openhidbus-protocol.md#interface-and-endpoints).
 - Use the data report ID to identify a channel. The I²C target address or SPI
   chip select identifies a peripheral on that channel, not the channel itself.
-- This guide covers version 1 only. Reject an unsupported protocol version
+- This guide covers the current protocol. Reject an unsupported protocol version
   during discovery, before reading channel INFO or sending Output.
 - Report why a candidate was rejected. A rejected candidate may be an unrelated
   device, so do not reset or reboot it. A known adapter may need an explicitly
@@ -169,7 +169,7 @@ set this session, so set the clock and check INFO again before bus work.
 INFO cannot synchronize the stream or authorize a reset after a transport
 failure.
 
-Clock values are nominal. OHBP v1 does not report clock tolerance in INFO. If
+Clock values are nominal. OHBP does not report clock tolerance in INFO. If
 the board or deployment documents a tolerance, leave margin for it and for each
 target's electrical limits.
 

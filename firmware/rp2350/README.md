@@ -3,7 +3,7 @@
 This is an early, hardware-unvalidated OHBP firmware baseline for the
 non-wireless Raspberry Pi Pico 2 (`PICO_BOARD=pico2`). It exposes one I²C
 channel and one SPI channel over a single USB HID interface. It is not a
-released or fully conformant OHBP v1 implementation.
+released or fully conformant implementation of the current OHBP protocol.
 
 ## Board wiring
 

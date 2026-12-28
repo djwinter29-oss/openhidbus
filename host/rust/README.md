@@ -2,7 +2,7 @@
 
 The workspace has three unpublished crates:
 
-- `openhidbus-protocol` is a `no_std`, allocation-free OHBP v1 codec. It
+- `openhidbus-protocol` is a `no_std`, allocation-free OHBP codec. It
   validates Device Identity, System Reset status and I²C/SPI INFO, frames and
   reassembles messages in caller-owned storage, and encodes and validates
   I²C transfers, SPI exchanges and channel controls. Encoding a message does
@@ -16,10 +16,11 @@ The workspace has three unpublished crates:
   Alternatively, a caller can supply evidence of a fresh session with no
   outstanding old traffic; the library checks for contradictory channel states
   but cannot establish that evidence itself. Explicit I²C and SPI channel reset
-  is available only in the fresh-history mode, without automatic retries. SPI
-  supports automatic select only, with a caller-supplied board polarity mask and
-  an explicit assertion that no external selects can affect the channel. The
-  current API serializes all channels. An explicitly authorized System Reset
+  is available only with caller-evidenced fresh or handed-over history, without
+  automatic retries. SPI exchanges support automatic select only, with a
+  caller-supplied board polarity mask and an explicit assertion that no external
+  selects can affect the channel. The current API serializes all channels.
+  An explicitly authorized System Reset
   write is also available when the backend supports it; it does not itself
   complete recovery.
   I²C also exposes explicit read-direction probing, count-prefixed reads and
@@ -43,24 +44,35 @@ only read-only `device list` and `device info`. HIDAPI discovery remains read-on
 interface or endpoint descriptors. The usbfs path has fake-backed ordering and
 queue tests but has not been tested with a physical adapter. A supplied channel
 backend must meet the `ChannelBackend` ordering, endpoint and delivery
-contracts; the library cannot verify those claims. The caller must not discard
-known inherited pending INFO checks or channel restrictions. This API cannot
-import them, so it cannot take over that channel in the same session. Backend
-Feature calls can block. No physical hardware, USB implementation, or
+contracts; the library cannot verify those claims. An unverified session cannot
+import inherited pending INFO checks or channel restrictions and must not
+discard them. Backend Feature calls can block. No physical hardware, USB implementation, or
 cross-platform interoperability has been verified. A session ID or successful
 open does not exclude old traffic. Linux channel waits use the total-wait-only
 policy and `CLOCK_BOOTTIME`, which includes system sleep; other targets use
 `std::time::Instant` and may not count system sleep. The total-wait allowance
 is currently fixed.
 
-Channel resets require caller-proven fresh history and a synchronized stream;
-an open handle, quiet time and matching session ID do not prove either. The
+Channel resets require caller-evidenced verified history and a synchronized
+stream; an open handle, quiet time and matching session ID do not prove either. The
 caller must assess whether the reset is safe for the affected hardware; SPI
 also requires an explicit safety assertion. Results retain post-reset INFO
 check errors. A failed check blocks subsequent work until rechecked; an SPI
 settings mismatch after an accepted reset blocks that channel for the session.
 An unverified session cannot use channel reset to clear an `INTERNAL`
 restriction.
+
+For an in-process clean handover, `TrackedSession::handover` consumes a
+synchronized, verified session and returns an opaque single-use token with
+sequence history, pending checks and restrictions. Import requires explicit
+caller evidence of the same physical board and session, exclusive ownership
+and exclusion of old traffic. It compares current channel clocks and SPI
+settings with the handover snapshot and preserves session-long restrictions.
+The library cannot establish the caller's evidence or authenticate a board.
+An observed contradiction or a failed import stream check invalidates the
+history; an identity mismatch can also mean the wrong board was opened. The
+token is not serializable and does not support cross-process handover. The
+backend's stream check cannot rule out late host-buffered traffic.
 
 System Reset requires exclusive ownership, stopped channel Output, exclusion of
 earlier reset writes and a board-specific safety assessment covering all
@@ -90,7 +102,7 @@ cargo check -p openhidbus-protocol --target thumbv7em-none-eabihf
 
 Building the HIDAPI crate on Linux needs the system `hidapi-hidraw` development
 library and `pkg-config`. The last command requires that Rust target to be installed. Tests use selected
-[shared v1 vectors](../../tests/conformance/README.md) and fake readers; they
+[shared current-contract vectors](../../tests/conformance/README.md) and fake readers; they
 are not complete protocol conformance or hardware evidence.
 
 For a read-only example, from this directory:

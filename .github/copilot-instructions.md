@@ -3,6 +3,14 @@
 - Follow the [contribution guidelines](../CONTRIBUTING.md) and existing
   repository patterns. Implement requested changes in the relevant components,
   including host libraries, the CLI, firmware, tests, and documentation.
+- Follow the [release policy](../README.md#release-policy): protocol, hosts,
+  CLI and firmware release together. Target the current contract; do not add
+  backward-compatibility requirements, shims or tests for earlier OpenHIDBus
+  releases unless explicitly requested. Preserve current-contract validation
+  and separately specified third-party interoperability.
+- Put the protocol release tag only at the beginning of the protocol reference.
+  Other documentation refers to the current protocol without release labels;
+  preserve actual wire identifiers, field values and evidence provenance.
 - Read the relevant [protocol](../docs/reference/openhidbus-protocol.md),
   [architecture](../docs/architecture.md), host or device reference, and
   implementation guide before changing behavior. Treat plans and proposals as
@@ -31,9 +39,9 @@
   host and device references for framing, concurrency, and recovery.
 - Add focused tests and run the smallest relevant checks, including applicable
   [conformance cases](../tests/conformance/README.md). Keep hardware checks
-  opt-in and distinguish historical vectors from v1 evidence.
+  opt-in and distinguish historical vectors from current-contract evidence.
 - Update relevant documentation without restricting changes to a particular
-  document or component. Report checks, omissions, compatibility impacts, and
+  document or component. Report checks, omissions, current-user impacts, and
   limitations accurately; never invent implementation or hardware evidence.
 - Do not log bus payloads or target addresses by default. Follow
   [security reporting](../SECURITY.md), preserve third-party notices, and

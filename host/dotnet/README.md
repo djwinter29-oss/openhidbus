@@ -5,11 +5,11 @@ access. The device-information CLI uses a Linux x64/arm64 hidraw reader; other
 platforms do not yet support it. Experimental I²C/SPI APIs require a
 caller-supplied backend and explicitly unverified history; the bundled backend
 cannot perform bus I/O. `System.Device` adapters are not implemented. Do not
-use the historical codec for OHBP v1.
+use the historical codec for the current OHBP protocol.
 
 ## Implemented
 
-- `OpenHidBus.Protocol.V1` decodes Device Identity and I²C/SPI INFO, encodes
+- The current [protocol codec](src/OpenHidBus.Protocol/) decodes Device Identity and I²C/SPI INFO, encodes
   I²C transfers, SPI exchanges and channel controls, validates their responses,
   and fragments and reassembles channel messages. It is not a complete host.
 - `OpenHidBus.Host` owns an injected report reader and exposes sequential
@@ -70,11 +70,11 @@ dotnet build OpenHidBus.slnx
 dotnet test OpenHidBus.slnx
 ```
 
-The v1 tests use the shared Identity, INFO and transfer vectors and fake report readers.
-They are not complete v1 conformance or HID/hardware evidence. The original
-`OpenHidBus.Protocol` types outside the `V1` namespace and their tests target
-the [historical 0.1-era vectors](../../tests/conformance/ohbp-development.json).
-Those tests are not evidence of v1 compatibility.
+Tests for the current codec use the shared Identity, INFO and transfer vectors
+and fake report readers. They are not complete conformance or HID/hardware
+evidence. The original `OpenHidBus.Protocol` types and their tests target
+the [historical vectors](../../tests/conformance/ohbp-development.json).
+Those tests are not evidence for the current protocol.
 
 ## Planned
 

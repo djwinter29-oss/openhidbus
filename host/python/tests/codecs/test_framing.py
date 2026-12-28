@@ -1,7 +1,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.transport.protocol import (
+from openhidbus.codecs import (
     ResponseReassembler,
     fragment_message,
     normalize_report,
