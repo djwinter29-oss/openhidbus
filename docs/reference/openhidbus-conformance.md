@@ -1,7 +1,8 @@
 # OHBP v1 conformance plan
 
-This informative plan maps [v1 requirements](openhidbus-protocol.md) to scenarios
-and explains test construction and reporting. The protocol governs any conflict.
+This informative plan maps [v1 requirements](openhidbus-protocol.md) to generic
+scenarios and explains test construction and reporting, independently of any
+particular implementation or architecture. The protocol governs any conflict.
 
 This document defines the v1 conformance scenarios and illustrative examples.
 They are not an executable suite or evidence by themselves. For conformance evidence,
@@ -35,9 +36,7 @@ not prove that earlier requests or responses are gone.
 | State, counters and shared hardware | I2-064 to I2-066, I2-069 |
 | Unknown completion and recovery limits | I2-067, I2-068 |
 
-Sentinel claims need fixture, host, device and integrated coverage. Internal
-design belongs in the [host](openhidbus-host.md) and
-[device](openhidbus-device.md) guides.
+Sentinel claims need fixture, host, device and integrated coverage.
 
 ## What a result shows
 
@@ -57,11 +56,9 @@ System Reset removal claims also name controller/hubs and the removal observatio
 Tests derived only from the implementation under test are not independent
 evidence. Have someone else write or review the expected results.
 
-**Current v1 evidence status.** This document is a scenario catalog, not a run
-record. The repository's runnable corpus targets historical OHBP 0.1 and does
-not establish v1 conformance. This document reports no completed v1 profile
-pass; make no such claim until an approved executable suite has been run and
-its results recorded.
+**Evidence status.** This document is a scenario catalog, not a run record.
+Do not claim a v1 profile pass until an approved executable suite has been run
+and its results recorded.
 
 **HID compatibility claims.** None of the four profiles establishes HID 1.11
 class compliance: v1 deliberately stalls `GET_REPORT(Input)`. A host or
@@ -625,14 +622,11 @@ response delivery. A fake shows model behavior only, not device conformance. If
 the necessary ordering cannot be observed, record a skip or inconclusive result
 rather than a failure based only on missing instrumentation.
 
-For LC-083 and LC-084, exercise both successful reset states, 0 and 3. In the
-[device guide's strategy](openhidbus-device.md#running-a-request), preparation
-is the atomic commit that marks the response prepared and publishes its state
-and counter changes, not private response assembly or frame delivery. Other
-implementations identify their own preparation event; the protocol does not
-require that strategy. LC-084 is not applicable if completion and response
-preparation are indivisible in the implementation; record the evidence for
-that conclusion.
+For LC-083 and LC-084, exercise both successful reset states, 0 and 3.
+Identify and observe response preparation and its state and counter updates
+separately from private assembly and response delivery. LC-084 is not
+applicable if completion and response preparation are indivisible; record the
+evidence for that conclusion.
 
 **LC-083 steps.**
 
@@ -869,7 +863,7 @@ count.
 | SP-051 | Test zero and positive word delays with one byte, multiple bytes and a half-duplex write-to-read boundary. Also enable both delays together | Every inter-word gap, including that boundary, meets the minimum at CPOL. No word delay follows the last byte. On success the full configured post-transfer minimum still applies there (SP-052). No extra clocks; select stays asserted unless disabled |
 | SP-052 | Post-transfer delay is zero or positive, with automatic select enabled and disabled; separately abort during the wait | The wait follows the last byte with SCK at CPOL, before select release and `OK` preparation, even with automatic select disabled. An abort skips the remaining wait and cleans up within the deadline |
 | SP-053 | `SET_CONFIG` requests supported delays that fail the timing inequality, or pass it but cannot meet the cutoff with setup, scheduling and cleanup | Return `LIMIT`. Use non-wrapping arithmetic, `B=min(max_exchange,max_write+max_read)` and zero for unsupported word delay. Do not shorten delays or split exchanges |
-| SP-054 | USB suspends during an unstarted or executing `SET_CONFIG`, during an exchange delay, or during a CS-polarity update across multiple GPIOs. For the polarity case, inject aborts between pin updates; on RP2040/RP2350 implementations under test, exercise suspend or abort at each update | Keep an unstarted request and its remaining time. Executing work neither pauses nor gains time. After an aborted polarity update, return `BUS_TIMEOUT` if safe state is established, retain old settings in INFO and leave state unchanged. State MAY be 1 instead if the old settings or pin routing can't be confirmed. In either state, do no bus work until the old settings and GPIO levels are restored. Return `INTERNAL` with state 1 if safe state cannot be established. On success, INFO reports the complete new setting; GPIO changes need not be simultaneous. Record transitions without imposing a glitch-free guarantee. Keep a prepared response until resume unless the session ends. This case does not claim support or test results for either board |
+| SP-054 | USB suspends during an unstarted or executing `SET_CONFIG`, during an exchange delay, or during a CS-polarity update across multiple GPIOs. For the polarity case, inject aborts between pin updates; where individual updates can be instrumented, exercise suspend or abort at each update | Keep an unstarted request and its remaining time. Executing work neither pauses nor gains time. After an aborted polarity update, return `BUS_TIMEOUT` if safe state is established, retain old settings in INFO and leave state unchanged. State MAY be 1 instead if the old settings or pin routing can't be confirmed. In either state, do no bus work until the old settings and GPIO levels are restored. Return `INTERNAL` with state 1 if safe state cannot be established. On success, INFO reports the complete new setting; GPIO changes need not be simultaneous. Record transitions without imposing a glitch-free guarantee. Keep a prepared response until resume unless the session ends |
 | SP-055 | A shared controller alternates between channels with different settings, including three-wire mode and delays where supported | Each exchange uses its own channel's clock, routing and settings, without activity on another bus. Switching or resetting one channel does not change another's settings |
 | SP-056 | INFO has reserved configuration bits, unsupported active settings, polarity bits outside `cs_count`, an inconsistent word-delay sentinel or a nonzero unsupported post-transfer delay | Reject that channel's INFO before using it; other channels remain usable |
 | SP-057 | `SET_CONFIG` requests post-transfer delays 0 and 65535 and supported word delays 0 and 254; separately `0xff` or an over-budget value | Boundary values succeed when the timing guarantee permits them, without rounding down. `0xff` is `INVALID`; an over-budget value is `LIMIT` |

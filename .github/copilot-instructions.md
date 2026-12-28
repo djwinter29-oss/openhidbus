@@ -17,6 +17,11 @@
   and transaction boundaries. If behavior is ambiguous or a wire change is
   needed, request an approved specification change; update the specification,
   conformance vectors, tests, and examples together when approved.
+- Keep the host, device, and conformance references independent of project
+  implementation and architecture details. They may give generic implementation
+  guidance and test methods, but project-specific APIs, design scenarios, status
+  claims, and test results belong in architecture, implementation, or evidence
+  documents. References must not depend on those documents.
 - Preserve I²C and SPI transaction boundaries and validate advertised capabilities
   and limits. Never retry a potentially executed operation automatically or
   imply that cancellation rolls it back.

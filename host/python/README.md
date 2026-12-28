@@ -12,6 +12,7 @@ The [OHBP v1 specification](https://github.com/djwinter29-oss/openhidbus/blob/ma
 defines optional count-prefixed I²C reads and read-direction probes. The Python
 SMBus facade implements `read_block_data` and `read_quick` when the supplied
 channel advertises the corresponding features and provides those operations.
+`read_quick` is an OpenHIDBus extension, not an upstream `smbus2` method.
 
 The [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md) defines the wire
 contract; the [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md)
@@ -269,6 +270,10 @@ def read_id(channel: SpiChannel) -> list[int]:
 
 `xfer`, `xfer2`, and `xfer3` each perform one full-duplex exchange;
 `readbytes` uses fill byte `00` and `writebytes` / `writebytes2` write only.
+This current `openhidbus.SpiDev` behavior is not a claim that `xfer` preserves
+upstream `spidev` block-select behavior. The proposed
+[compatibility profile](../../docs/host/architecture.md#python-spidev)
+rejects `xfer` rather than claiming that equivalence.
 Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
 capabilities. Only 8-bit words and zero delay are supported. Set `cshigh`

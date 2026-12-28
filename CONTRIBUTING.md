@@ -12,7 +12,11 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
    Identify the affected specification section, a use case, alternatives and
    impact on existing peers, small controllers and host portability. Use the
    v1 protocol reference for the authoritative wire rules; keep host and
-   device implementation guidance in their informative references.
+   device implementation guidance in their informative references. Keep these
+   references and the conformance plan independent of project-specific
+   implementation and architecture details; put project APIs, design
+   scenarios, status and test evidence in architecture, implementation or
+   run-record documents.
 2. Branch from the current default branch. Specify exact bytes, validation,
    failure behaviour and recovery before changing implementations.
    Update affected tests, fixtures and examples alongside the specification.

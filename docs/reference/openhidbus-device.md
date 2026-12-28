@@ -1,6 +1,7 @@
 # OpenHIDBus device implementation reference
 
-This guide describes one way to implement OHBP adapter firmware. The
+This guide provides generic guidance for OHBP adapters, independently of any
+particular implementation or architecture. The
 [protocol reference](openhidbus-protocol.md) defines the requirements for
 interoperability.
 
@@ -86,7 +87,6 @@ START and cleanup is safe. Distinguish [waiting for shared hardware and
 unsafe cleanup](openhidbus-protocol.md#time-limits). Consider this risk before
 advertising the feature, and document any board-level way to reset or
 power-cycle targets.
-Neither feature is claimed to exist in reference firmware.
 
 `operation_ms` covers validation, waiting, execution, cleanup and preparing the
 response when one is required and the session continues. Stop bus work early

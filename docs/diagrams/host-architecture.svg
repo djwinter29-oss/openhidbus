@@ -1,11 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="770"
-     viewBox="0 0 1080 770" role="img" aria-labelledby="title description">
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1072"
+     viewBox="0 0 1100 1072" role="img" aria-labelledby="title description">
   <title id="title">Shared host architecture</title>
-  <desc id="description">An application or optional CLI calls a language API, which uses adapter information, I2C channels or SPI channels through a shared host session. The session tracks requests, frames channel data and uses an existing HID library for both channel data and Feature reports, with a thin wrapper only if needed. Pure codecs support information, channel and session logic. The HID library communicates with the physical OpenHIDBus adapter through the OS HID and USB stack. Results return through the same paths.</desc>
+  <desc id="description">An application or optional CLI calls a language API.
+    Adapter information, I2C channels and SPI channels share a host session.
+    Pure codecs support information, channel and session logic. The session
+    uses an existing HID library for Feature reports and interrupt channel
+    reports. The library communicates through the operating system HID and USB
+    stack with the physical OpenHIDBus adapter. Requests flow down and results
+    return along the same paths. These are logical responsibilities, not
+    required modules.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
             markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M0 0L10 5 0 10Z" fill="#425d75"/>
+      <path d="M0 0L10 5 0 10Z" fill="#627a91"/>
     </marker>
     <marker id="feature-arrow" viewBox="0 0 10 10" refX="9" refY="5"
             markerWidth="7" markerHeight="7" orient="auto">
@@ -14,75 +21,113 @@
   </defs>
   <style>
     text { font-family: system-ui, sans-serif; fill: #18334b; }
-    .title { font-size: 25px; font-weight: 700; }
+    .title { font-size: 28px; font-weight: 700; }
     .subtitle { font-size: 15px; fill: #52677b; }
-    .heading { font-size: 19px; font-weight: 700; text-anchor: middle; }
-    .compact { font-size: 16px; }
-    .detail { font-size: 15px; fill: #425d75; text-anchor: middle; }
-    .path-label { font-size: 15px; font-weight: 600; fill: #17679c; }
-    .box { fill: #e7f1ff; stroke: #98bce8; }
-    .backend { fill: #fff; stroke: #b6c6d5; }
-    .device { fill: #dcf6ee; stroke: #83c7b6; }
-    .codec { fill: #fff7e8; stroke: #e8cc94; }
-    .flow { fill: none; stroke: #425d75; stroke-width: 2; marker-end: url(#arrow); }
+    .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: 1.1px; fill: #526f8a; }
+    .heading { font-size: 19px; font-weight: 700; }
+    .detail { font-size: 15px; fill: #52677b; }
+    .card-heading { font-size: 17px; font-weight: 700; }
+    .card-detail { font-size: 14px; fill: #52677b; }
+    .badge { font-size: 14px; font-weight: 700; fill: #28639a; text-anchor: middle; }
+    .feature-label { fill: #17679c; }
+    .center { text-anchor: middle; }
+    .flow { fill: none; stroke: #627a91; stroke-width: 2; marker-end: url(#arrow); }
+    .branch { fill: none; stroke: #627a91; stroke-width: 2; }
     .feature { fill: none; stroke: #17679c; stroke-width: 2; stroke-dasharray: 6 5; marker-end: url(#feature-arrow); }
-    .dependency { fill: none; stroke: #8a6c38; stroke-width: 2; stroke-dasharray: 3 5; }
   </style>
 
-  <rect width="1080" height="770" rx="16" fill="#f8fafc"/>
-  <text x="30" y="38" class="title">Shared host architecture</text>
-  <text x="30" y="62" class="subtitle">Logical responsibilities; results return along the same paths.</text>
+  <rect width="1100" height="1072" rx="18" fill="#f8fafc"/>
+  <text x="54" y="52" class="title">Shared host architecture</text>
+  <text x="54" y="78" class="subtitle">Logical responsibilities across Python, .NET and Rust</text>
+  <text x="1046" y="78" class="subtitle" text-anchor="end">Requests down; results return along the same paths</text>
 
-  <g class="box">
-    <rect x="250" y="90" width="530" height="60" rx="10"/>
-    <rect x="250" y="175" width="530" height="60" rx="10"/>
-    <rect x="250" y="260" width="170" height="60" rx="10"/>
-    <rect x="430" y="260" width="170" height="60" rx="10"/>
-    <rect x="610" y="260" width="170" height="60" rx="10"/>
-    <rect x="250" y="345" width="530" height="90" rx="10"/>
+  <rect x="54" y="206" width="992" height="462" rx="18"
+        fill="#f0f6ff" stroke="#bfd3ec" stroke-width="1.5"/>
+
+  <path class="flow" d="M550 178V278"/>
+  <path class="branch" d="M248 374H852"/>
+  <path class="flow" d="M248 374V422"/>
+  <path class="flow" d="M550 354V422"/>
+  <path class="flow" d="M852 374V422"/>
+  <g transform="translate(0 32)">
+  <path class="flow" d="M248 470V502"/>
+  <path class="flow" d="M550 470V502"/>
+  <path class="flow" d="M852 470V502"/>
+  <path class="feature" d="M310 606V728"/>
+  <path class="flow" d="M705 606V728"/>
+  <path class="flow" d="M550 802V829"/>
+  <path class="flow" d="M550 890V917"/>
   </g>
-  <rect x="250" y="500" width="530" height="60" rx="10" class="backend"/>
-  <rect x="250" y="585" width="530" height="60" rx="10" class="backend"/>
-  <rect x="250" y="670" width="530" height="60" rx="10" class="device"/>
-  <rect x="835" y="345" width="210" height="105" rx="10" class="codec"/>
 
-  <text x="515" y="116" class="heading">Application / optional CLI</text>
-  <text x="515" y="138" class="detail">Select operations and present results</text>
-  <text x="515" y="201" class="heading">Language API and optional facades</text>
-  <text x="515" y="223" class="detail">Python, .NET and Rust interfaces</text>
-  <text x="335" y="286" class="heading compact">Adapter information</text>
-  <text x="335" y="308" class="detail">Identity and status</text>
-  <text x="515" y="286" class="heading">I2C channels</text>
-  <text x="515" y="308" class="detail">Transfer and clock</text>
-  <text x="695" y="286" class="heading">SPI channels</text>
-  <text x="695" y="308" class="detail">Exchange and settings</text>
-  <text x="515" y="371" class="heading">Host session</text>
-  <text x="515" y="393" class="detail">Discovery, ownership and channel coordination</text>
-  <text x="515" y="414" class="detail">Framing, request tracking and response routing</text>
-  <text x="515" y="526" class="heading">Existing HID library</text>
-  <text x="515" y="548" class="detail">Thin wrapper only if needed</text>
-  <text x="515" y="611" class="heading">OS HID and USB stack</text>
-  <text x="515" y="696" class="heading">OpenHIDBus adapter</text>
-  <text x="515" y="718" class="detail">Physical USB hardware</text>
-  <text x="940" y="382" class="heading">Pure codecs</text>
-  <text x="940" y="407" class="detail">Encode and validate</text>
-  <text x="940" y="428" class="detail">reports and messages</text>
+  <rect x="100" y="110" width="900" height="68" rx="12"
+        fill="#e7f1ff" stroke="#a9c7eb" stroke-width="1.5"/>
+  <rect x="118" y="125" width="38" height="38" rx="9" fill="#d2e5fc"/>
+  <text x="137" y="150" class="badge">A</text>
+  <text x="174" y="138" class="heading">Application / optional CLI</text>
+  <text x="174" y="159" class="detail">Select operations and present results</text>
+  <text x="977" y="150" class="eyebrow" text-anchor="end">CALLER</text>
 
-  <path class="flow" d="M515 150V171"/>
-  <path class="flow" d="M515 235V245H335V256"/>
-  <path class="flow" d="M515 235V256"/>
-  <path class="flow" d="M515 235V245H695V256"/>
-  <path class="flow" d="M335 320V341"/>
-  <path class="flow" d="M515 320V341"/>
-  <path class="flow" d="M695 320V341"/>
-  <path class="flow" d="M515 435V496"/>
-  <path class="flow" d="M515 560V581"/>
-  <path class="flow" d="M515 645V666"/>
-  <text x="610" y="474" class="detail">Channel data</text>
+  <text x="100" y="239" class="eyebrow">HOST LIBRARY</text>
+  <text x="100" y="260" class="card-detail">Shared logical responsibilities</text>
+  <rect x="688" y="220" width="312" height="46" rx="9"
+        fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="704" y="239" class="card-heading">Pure codecs</text>
+  <text x="704" y="257" class="card-detail">Shared encoding and validation</text>
 
-  <path class="feature" d="M250 375H198V530H246"/>
-  <text x="40" y="465" class="path-label">Feature reports</text>
-  <text x="40" y="486" class="subtitle">Direct to HID library</text>
+  <rect x="100" y="282" width="900" height="72" rx="12"
+        fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="126" y="311" class="heading">Language API and optional facades</text>
+  <text x="126" y="334" class="detail">Idiomatic Python, .NET and Rust interfaces</text>
+  <text x="974" y="323" class="eyebrow" text-anchor="end">PUBLIC API</text>
 
-  <path class="dependency" d="M780 290H810V390H835 M780 390H810"/>
+  <g transform="translate(0 32)">
+  <rect x="100" y="394" width="296" height="76" rx="12"
+        fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <rect x="402" y="394" width="296" height="76" rx="12"
+        fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <rect x="704" y="394" width="296" height="76" rx="12"
+        fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <rect x="116" y="411" width="38" height="38" rx="9" fill="#e7f1ff"/>
+  <rect x="418" y="411" width="38" height="38" rx="9" fill="#e7f1ff"/>
+  <rect x="720" y="411" width="38" height="38" rx="9" fill="#e7f1ff"/>
+  <text x="135" y="436" class="badge">i</text>
+  <text x="437" y="436" class="badge">I2C</text>
+  <text x="739" y="436" class="badge">SPI</text>
+  <text x="166" y="425" class="card-heading">Adapter information</text>
+  <text x="166" y="447" class="card-detail">Identity and status</text>
+  <text x="468" y="425" class="card-heading">I2C channels</text>
+  <text x="468" y="447" class="card-detail">Transfer and clock</text>
+  <text x="770" y="425" class="card-heading">SPI channels</text>
+  <text x="770" y="447" class="card-detail">Exchange and settings</text>
+
+  <rect x="100" y="506" width="900" height="100" rx="12"
+        fill="#dcecff" stroke="#8ab2df" stroke-width="1.5"/>
+  <rect x="100" y="506" width="6" height="100" rx="3" fill="#347ab9"/>
+  <text x="126" y="535" class="heading">Host session</text>
+  <text x="126" y="558" class="detail">Discovery, ownership and per-channel coordination</text>
+  <text x="126" y="580" class="detail">Framing, request tracking and response routing</text>
+  <text x="974" y="535" class="eyebrow" text-anchor="end">SHARED SESSION</text>
+
+  <text x="328" y="666" class="card-heading feature-label">Feature reports</text>
+  <text x="328" y="688" class="card-detail">Control path</text>
+  <text x="723" y="666" class="card-heading">Channel reports</text>
+  <text x="723" y="688" class="card-detail">Interrupt Input / Output</text>
+
+  <rect x="100" y="732" width="900" height="70" rx="12"
+        fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
+  <text x="126" y="760" class="heading">Existing HID library</text>
+  <text x="126" y="782" class="detail">Thin wrapper only if needed</text>
+  <text x="974" y="772" class="eyebrow" text-anchor="end">INTEGRATION</text>
+
+  <rect x="100" y="833" width="900" height="57" rx="12"
+        fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
+  <text x="126" y="868" class="heading">OS HID and USB stack</text>
+  <text x="974" y="868" class="eyebrow" text-anchor="end">PLATFORM</text>
+
+  <rect x="100" y="921" width="900" height="70" rx="12"
+        fill="#dcf6ee" stroke="#83c7b6" stroke-width="1.5"/>
+  <text x="126" y="949" class="heading">OpenHIDBus adapter</text>
+  <text x="126" y="971" class="detail">Physical USB hardware</text>
+  <text x="974" y="961" class="eyebrow" text-anchor="end">DEVICE</text>
+  </g>
 </svg>

@@ -89,6 +89,8 @@ backend I/O deadline distinct as described in
 backend that cannot bound a native call must expose that limitation; the host
 must not claim that its response deadline can interrupt that call.
 
+### Opening and handover
+
 1. Enumerate candidates without bus activity. Validate Device Identity and
    derive channel report IDs from its validated counts. Read and validate
    channel INFO and System Reset status in the
@@ -120,6 +122,49 @@ For example, one open host session can expose adapter information, I2C channel
 validated identity. Closing either channel does not close the shared interface
 while the other still uses it.
 
+An open selects one candidate explicitly and revalidates it; discovery does
+not reserve the interface or prove that it is still the same session. The
+caller either acquires OS-enforced interface exclusivity or declares that it
+has coordinated exclusive access externally. Report if the backend cannot
+enforce exclusivity. An external declaration is the caller's responsibility,
+not proof that other programs are excluded.
+
+For a verified handover, `prepare_handover(channels)` first establishes an
+interface-wide admission barrier. Calls racing the barrier are either admitted
+and tracked before it, or rejected with a handover-in-progress error. No new
+channel operation or INFO read is admitted while handover is in progress.
+Already admitted calls, their required INFO checks and Input dispatch continue
+under their normal deadlines; they are not cancelled, replayed or replaced.
+Use a bounded handover wait and expose any backend call that cannot be bounded.
+
+After admitted calls have resolved, capture the history and freeze further
+Output and INFO reads atomically with respect to admissions and state commits.
+On success the session remains frozen until closed and returns the trusted
+history described in
+[sharing and handover](../reference/openhidbus-host.md#sharing-and-handover).
+It includes session identity, sequence and clock history, session-long
+restrictions, and any pending INFO checks and their expected values for the
+selected channels. The handover fails rather than claiming verified history
+if any earlier request is unanswered or still queued, or earlier Input cannot
+be excluded, or an external select coordinated by the session may still be
+asserted or rearmed by a pending coordinator action. It also fails for a
+selected channel with a transport failure or missing required history. On
+failure, release the admission barrier and report
+the cause unless the session is closing or invalid; never reopen such a
+session. Any still-running calls remain tracked and their channel gates remain
+in force. A session change or close racing the capture prevents a successful
+handover. The caller coordinates transfer of interface ownership and the
+history to the next owner without an intervening writer.
+The new owner validates the identity and fresh INFO and checks the history
+before using the channel. The API does not prescribe how the history is
+transferred or establish that a declaration is trustworthy.
+
+Without verified history, opening and read-only information access do not
+establish a clean stream. The caller must explicitly choose whether to
+proceed under the uncertainty described in the host reference, leave the
+channel unused, or establish a new session and exclude old traffic. Neither
+open nor handover automatically resets the adapter or replays work.
+
 ## Logical host APIs
 
 The following language-neutral signatures describe the proposed shared
@@ -130,6 +175,9 @@ the same host session and validated per-channel state.
 ### Session and adapter information
 
 ```text
+discover()                                    -> AdapterCandidates
+open(candidate, ownership, history)           -> HostSession
+session.prepare_handover(channels)            -> HandoverState
 session.information()                         -> AdapterInformation
 session.i2c(channel)                          -> I2cChannel
 session.spi(channel, board_polarity_mask)     -> SpiChannel
@@ -141,6 +189,15 @@ information.read_i2c_info(channel)             -> I2cInfo
 information.read_spi_info(channel)             -> SpiInfo
 ```
 
+`ownership` identifies OS-enforced exclusivity or caller-coordinated
+exclusivity. `history` supplies verified handover evidence or identifies an
+unverified history; it does not itself prove a clean stream. The precise
+language-specific representations and transfer mechanism are not prescribed.
+`prepare_handover` temporarily blocks new channel operations and INFO reads
+during the attempt and remains frozen only on success; close the old session
+and transfer ownership under the caller's coordination before the new owner
+writes.
+
 `identity()` returns the validated identity for the open session, including
 the session ID and channel counts. `read_system_status()` reads Ready or
 Rebooting. Each channel INFO call reads and validates a fresh report, exposing
@@ -149,6 +206,22 @@ counters. Failed reads are errors, not stale snapshots presented as fresh.
 These reads do not perform bus transactions or request resets. Individual
 snapshots are not an atomic adapter-wide snapshot or evidence of an idle
 stream.
+
+Order INFO reads and state commits per channel. A read that was submitted
+before a command response and completes afterwards is an observation of an
+overlapping interval, not a post-command check: it must not overwrite state
+confirmed by that response or a later check. Its caller may receive the
+validated snapshot, but it does not establish current state. Order overlapping
+reads so that an older observation cannot overwrite a newer committed one.
+Any post-command check uses an INFO read submitted after the validated command
+response, checks the expected session and command-specific values, and
+remains associated with that command. An older or different-session snapshot
+cannot satisfy it. Detecting a session change still invalidates the old
+session. If relative observation order cannot be established, do not install
+the ambiguous snapshot as confirmed state. Implementations may serialize reads
+or use equivalent ordering; neither approach may block the shared Input reader
+while waiting for a channel response. These rules do not make a snapshot proof
+of idleness or stream synchronization.
 
 The channel number is checked against validated Device Identity. SPI channel
 selection takes the trusted board-wide polarity mask, supplied directly or
@@ -161,10 +234,10 @@ session invalidates them.
 ```text
 i2c.read_info()                               -> I2cInfo
 i2c.set_clock(rate_hz)                        -> ControlResult
-i2c.transfer(address, write_data, read_length) -> BusResult
-i2c.read_counted(address, write_data)         -> BusResult
-i2c.probe_write(address)                      -> BusResult
-i2c.probe_read(address)                       -> BusResult
+i2c.transfer(address, write_data, read_length, rate_hz) -> BusResult
+i2c.read_counted(address, write_data, rate_hz) -> BusResult
+i2c.probe_write(address, rate_hz)             -> BusResult
+i2c.probe_read(address, rate_hz)              -> BusResult
 i2c.reset()                                   -> ControlResult
 i2c.close()
 ```
@@ -184,12 +257,24 @@ advertised capabilities; a read-direction probe accepts only seven-bit
 addresses. An address NACK is distinguishable from a transport failure and
 from other bus statuses. `set_clock` requests the exact rate in Hz.
 
+Every bus operation supplies its intended `rate_hz`; a binding may instead
+capture an immutable rate from a configured handle when the call is admitted.
+Validate the complete operation and rate before preparation. Hold the channel
+gate while checking clock history, setting the exact rate if needed, checking
+INFO after a successful clock command and performing the dependent operation.
+Do not let another handle change the clock between preparation and the bus
+operation. If preparation fails, send no bus operation and preserve any clock
+command result and INFO-check failure. A standalone `set_clock` changes the
+shared channel but does not reserve that rate for a later operation. Apply the
+[clock initialization rules](#i²c-api) to transfers, counted reads and probes.
+
 ### SPI channel
 
 ```text
 spi.read_info()                               -> SpiInfo
 spi.set_clock(ceiling_hz)                     -> ControlResult
 spi.set_config(configuration: SpiConfiguration) -> ControlResult
+spi.set_external_select_coordinator(coordinator)
 spi.exchange(request: SpiExchangeRequest)     -> BusResult
 spi.reset()                                   -> ControlResult
 spi.close()
@@ -201,6 +286,7 @@ SpiConfiguration:
     post_transfer_delay_us, word_delay_us
 
 SpiExchangeRequest:
+    configuration: SpiConfiguration, clock_ceiling_hz,
     chip_select, mode, bit_order, select_active_high, duplex,
     write_data, read_length, fill
 ```
@@ -208,18 +294,133 @@ SpiExchangeRequest:
 `configuration` supplies the complete SPI settings, including the trusted
 board-wide polarity mask, automatic-select and three-wire settings, and
 delays. A change replaces the complete configuration and is checked against
-capabilities and fresh INFO. Unsupported fields use the request values defined
-by the [protocol](../reference/openhidbus-protocol.md#spi-configuration);
+capabilities and fresh INFO. Before sending any `SET_CONFIG`, including a
+direct `set_config` call, reject a supplied mask that differs from the trusted
+channel mask. If the trusted mask is unknown, reject the configuration rather
+than guessing it. A polarity change can itself be observed as selection by a
+peripheral, even without an exchange. Unsupported fields use the request values
+defined by the [protocol](../reference/openhidbus-protocol.md#spi-configuration);
 an INFO sentinel is not necessarily a valid request value. `set_clock`
 requests a ceiling and exposes the committed rate.
 
-An exchange request identifies the select, mode 0–3, MSB- or LSB-first bit
-order, expected select polarity, full- or half-duplex mode, write bytes,
-nonnegative read length and fill byte. The fill is an unsigned byte; both
-write and read lengths cannot be zero.
+An exchange request supplies the complete desired channel configuration and
+clock ceiling as well as the select, mode 0–3, MSB- or LSB-first bit order,
+expected select polarity, full- or half-duplex mode, write bytes, nonnegative
+read length and fill byte. The fill is an unsigned byte; both write and read
+lengths cannot be zero. A binding may instead capture equivalent immutable
+settings from a per-device handle at admission. It must not infer the caller's
+intent from the last configuration committed by another handle.
+
+Validate the complete request before preparation. Hold the channel operation
+gate while comparing its desired configuration and clock with confirmed state,
+applying and verifying any required changes, and performing the exchange. No
+other handle may alter them between preparation and exchange. Normalize
+unsupported fields as described by the protocol when comparing request values
+with INFO. If preparation fails, send no exchange and preserve any control
+command result and INFO-check failure. A standalone `set_config` changes the
+shared channel; it does not reserve those settings for a later exchange.
 One call is one exchange and, when automatic select is enabled, one select
 interval. Full-duplex write and read lengths need not be equal. Reject
 unsupported modes, settings and lengths before bus work.
+
+With automatic select disabled, an exchange also requires an external-select
+coordinator supplied by the caller or backend. The logical coordinator contract
+is:
+
+```text
+coordinator.prepare_exchange(request) -> selection and first-edge assurance
+coordinator.finish_exchange(request, outcome) -> success or error
+coordinator.notify(event)             -> success or error
+outcome = not_executed(error) | peer_result(BusResult) | completion_unknown(error)
+```
+
+After channel preparation and before exchange Output, `prepare_exchange`
+confirms that other external selects sharing the bus are inactive and that the
+intended select will be active throughout the exchange's data clocks. It either
+asserts and confirms the intended select before returning, or guarantees that
+external hardware will select it before the first data edge. The assurance
+also identifies one of: the peripheral tolerates an alignment edge; SCK matches
+the requested CPOL and remains there until data starts; or external hardware
+keeps the peripheral deselected through alignment and selects it before the
+first data edge. The latter two support a clean-first-edge peripheral.
+Selecting only after the response is too late. Unknown selection, peripheral
+requirements or unavailable assurances reject the exchange before Output.
+INFO, a previous mode or clock command, and a dummy exchange do not establish
+this assurance. The caller is responsible for the board and peripheral facts
+supplied to its coordinator.
+
+The channel retains exclusive operation ownership from preparation through
+`finish_exchange`. After a validated exchange response, call
+`finish_exchange` with that result and wait for confirmation that the external
+select is inactive and its trigger is disarmed before returning and allowing
+another exchange through any handle, including one using automatic select.
+Disarmed means earlier clocks, delayed Output and pending coordinator actions
+cannot reassert the select without a new, authorized preparation. If
+preparation fails after it may have asserted or armed select or scheduled a
+selection action, or the exchange ends without a valid response, also ask
+the coordinator to finish and report any failure. A transport failure
+still means completion unknown: deselection does not prove that earlier
+adapter work has stopped or synchronize the stream.
+
+If finishing fails or disarming and deselection cannot be confirmed, surface
+that failure alongside the original preparation error, bus result or
+unknown-completion error. Prohibit further exchanges and SPI configuration
+changes on the channel until the external owner confirms select is inactive,
+the trigger is disarmed, pending coordinator actions cannot rearm it, and the
+applicable recovery rules are satisfied. `not_executed` describes the OHBP
+exchange; it does not claim that preparation had no physical effect. A binding's structured
+cleanup error carries both the original `outcome` and the cleanup error. Never
+replace a valid bus result with an unknown outcome solely because external
+cleanup failed. The adapter response arrives after its own exchange, so this
+host-side completion notification does not guarantee prompt deselection or any
+peripheral-specific maximum select duration. Use external hardware if that
+duration cannot tolerate host and USB latency.
+
+Do not arm or assert an external select for another exchange while earlier
+SPI work or host-buffered Output on that channel may still produce clocks.
+This includes an unanswered exchange with automatic select enabled: its clocks
+could select an external peripheral during a later operation. Require a
+verified boundary excluding that work and old Output, such as a new session
+plus exclusion of old host-buffered traffic, or equivalent evidence. Keep
+the restriction across session changes until that boundary is established.
+An inactive, disarmed select, INFO, or caller acceptance of unknown completion
+alone does not provide it. Ordinary caller-directed continuation without
+external selection remains subject to the protocol's transport-failure rules.
+
+Coordinator calls must not block the shared Input reader or hold a
+session-wide state lock. A callback must not call or wait, directly or
+indirectly, for operations on its owning session, including another channel,
+INFO, close or handover. Reject direct same-session re-entry rather than
+waiting; coordinators must also avoid indirect cross-thread dependencies that
+the library cannot detect. Work for the same session may be deferred until
+after the callback returns, without the callback waiting for it. Bound
+coordination waits where possible and expose any unbounded coordinator call.
+A timeout does not prove that a coordinator's physical action did not occur.
+
+The coordinator is shared by the channel's handles. Replace or remove it only
+after the external owner confirms that its select is inactive, its trigger is
+disarmed and pending actions cannot rearm it; serialize registration and
+replacement with channel operations. It remains associated with the channel
+while that select may be asserted or armed. `notify` identifies an
+abort, channel reset or session change. Notify before submitting a
+caller-requested channel reset and promptly upon learning of an abort or
+session change, so the owner can deselect and recheck; after a session change
+it must also wait for settings to be restored. If external select may be
+asserted or armed, pre-reset notification succeeds only when the owner
+confirms it is inactive and disarmed, with no pending action able to rearm it.
+If that notification fails, do not submit the reset. Report any notification
+failure and refuse further exchanges and SPI configuration
+changes until the external owner confirms these conditions and coordination
+is restored. A notification can arrive after an abort cleanup edge; counts do
+not account for that edge or prove replay is safe. The coordinator must account
+for disconnect or process loss independently. If select may remain asserted
+or armed when a session ends, carry that uncertainty into the next session and
+do not exchange or change SPI configuration until the owner confirms it is
+inactive and disarmed and pending actions cannot rearm it. Reopening does not
+deselect or disarm it.
+See the [external-select guidance](../reference/openhidbus-host.md#spi-configuration)
+for the complete requirements. A binding that cannot provide this
+coordination must reject external-select exchanges, not emulate selection.
 
 ### Results and shared rules
 
@@ -227,7 +428,9 @@ unsupported modes, settings and lengths before bus work.
 BusResult:
     status, write_count (known count or unknown), read_count, data
 ControlResult:
-    status, accepted_values (when applicable)
+    status, accepted_values (when applicable), info_check
+info_check:
+    not_required | verified(snapshot) | failed(error)
 ```
 
 `BusResult` preserves the adapter status, confirmed write count, read count and
@@ -238,10 +441,28 @@ may represent a non-OK status as an error, but must retain that status and any
 reliable progress. Transport failure or lost response reports completion
 unknown rather than a fabricated bus result.
 
-`ControlResult` preserves the adapter status and any accepted values. A
-successful clock, reset or SPI configuration requires the protocol's fresh
-INFO check before the next request. If that check fails, expose the check
-failure without losing the successful command result.
+`ControlResult` preserves the adapter status and any accepted values. Before
+returning a successful clock, reset or SPI configuration result, attempt the
+required fresh INFO check and include either its verified snapshot or its
+failure. `not_required` applies only when no check is required. A binding may
+instead raise a structured error containing both the successful command result
+and check failure. A compatibility facade that performs such a command while
+preparing a bus operation must likewise surface both in its error; it may say
+that the bus operation was not submitted, but not that no command executed.
+A failed check does not change `OK` into a failed command, and a later
+successful read does not change the already returned result.
+
+After a failed read while the session remains active, retain the pending check
+and its expectations. A later explicit INFO read may complete it, subject to
+the protocol's restrictions on requests and bounded read retries; never resend
+the successful command. If the session ends before the check completes, return
+the known command result with a session-ended check failure; discard the old
+session's pending state and do not treat the result as confirmed for a new
+session.
+Surface a valid INFO discrepancy separately from a read failure. In
+particular, an SPI reset setting mismatch bars that channel for the rest of
+the session, even if a later read matches. Other command outcomes and
+execution errors follow the applicable protocol and host-reference checks.
 
 Channel `read_info()` and the corresponding adapter-information call use the
 same session state. Explicit `reset()` requests do not occur automatically.
@@ -265,11 +486,13 @@ For a caller-requested operation, the library:
    routes interleaved channel reports to their independent request trackers.
 4. Identifies the Input channel and checks for its outstanding request before
    buffering fragments. It then validates framing, sequence, command, target,
-   status, counts and command-specific data before delivering a result. It
+   status, counts and command-specific data before committing the response. It
    retains reliable partial progress and the original peer status in an error.
-5. Completes any required post-command INFO check before the next request on
-   that channel. Independent channels can progress concurrently, subject to
-   backend capacity and shared-device constraints.
+5. For a successful control command, attempts its required INFO check before
+   returning the combined outcome to the caller. Apply any remaining check and
+   recovery restrictions before the next request on that channel. Independent
+   channels can progress concurrently, subject to backend capacity and
+   shared-device constraints.
 
 Only one request is outstanding per channel during normal operation. An
 explicit caller-directed operation after a transport failure follows the
@@ -315,7 +538,10 @@ SPI settings mismatch the pre-reset snapshot after a successful SPI channel
 reset, leave that channel unused for the rest of the session, even if a later
 INFO matches.
 
-The library does not automatically retry, reset or reboot. The caller decides
+The library does not automatically repeat a channel request, reset or reboot.
+Each new reset after `RESOURCE_BUSY` is separately caller-directed and uses a
+new sequence; `RESOURCE_BUSY` means that reset did not execute. Bounded
+re-reads of INFO are not a replay of the successful command. The caller decides
 whether to continue or request recovery, and a reset cannot undo peripheral
 effects or determine an earlier outcome.
 
@@ -325,11 +551,13 @@ effects or determine an earlier outcome.
 | --- | --- |
 | Rejected locally, before any Output | Report the validation or unsupported-operation error; no bus request was sent. |
 | A write stops before END, and the backend proves END was not delivered and no remaining frames can reach the adapter | The request did not execute. A later START can replace its partial message. |
+| A non-END write times out, END was not submitted, and the earlier frame may still arrive | Do not resend that frame, send END or replace the partial message until delivery and ordering are resolved or old frames are excluded. Report failure at the applicable limit. |
 | END may have arrived or may still arrive | Keep the request tracked until a valid response, transport failure or the applicable deadline. Do not send a replacement merely because a backend call timed out. |
 | A valid response arrives | Record the peer status and reliable progress. Perform any required post-command INFO check before the next request. If that check fails, retain the successful response and report the check failure; observe the protocol's restrictions on subsequent requests. |
+| A validated control response is followed by session close or disconnect before its required INFO check completes | Preserve the command result and report the session-ended check failure separately. Do not treat the known command outcome as unknown or carry the old check into a new session. |
 | A channel-specific transport failure occurs | Report the affected unresolved request as completion unknown, attempt INFO, and notify its waiters. Independently tracked channels may continue. |
 | An endpoint halts, an Input report cannot be attributed, or shared-queue loss is reported | Mark all potentially affected outstanding requests completion unknown and notify their waiters. Attempt the applicable INFO reads and report failures; do not infer which requests ran. |
-| A session change or disconnect is detected | Stop old-session traffic, resolve affected waiters with unknown completion where execution is possible, and rediscover before further writes. |
+| A session change or disconnect is detected | Stop old-session traffic, preserve validated responses, resolve other affected waiters with unknown completion where execution is possible, and rediscover before further writes. |
 
 Use one completion decision per request even if a response, deadline, write
 error or close occurs concurrently. On shared Input overflow, the affected set
@@ -341,12 +569,24 @@ later operation does not determine the earlier operation's outcome.
 ### Close and interruption
 
 The shared architecture does not require a cancellation API or cancellable
-native HID calls. Closing a channel must not close a session still in use by
-another channel. When the host session is closed or a caller is interrupted,
-do not imply that submitted I/O was rolled back: retain a pending request until
-it resolves or its deadline if the session remains open; otherwise report
-unknown completion when it may have reached the adapter. Do not silently release
-the channel for a replacement while still awaiting that request's response.
+native HID calls. Closing a channel handle prevents new calls through that
+handle and waits for calls already admitted through it to reach their normal
+result or an error. Each original caller receives that outcome; close does not
+replace it. Calls racing with close are either admitted and tracked, or
+rejected as closed. Other handles and channels remain usable, subject to the
+same per-channel gate. A backend with an unbounded native call can make close
+unbounded; expose that limitation rather than claiming a deadline can interrupt
+it.
+
+When the host session is closed or a caller is interrupted, do not imply that
+submitted I/O was rolled back: retain a pending request until it resolves or
+its deadline if the session remains open. If the session ends without a
+validated response, report unknown completion to the affected caller when
+execution was possible. A validated response remains known even if a later
+INFO check or external-select cleanup cannot complete; report that separate
+failure as well. Session close prevents new calls and invalidates channel
+handles. Do not silently release the channel for a replacement while still
+awaiting that request's response.
 After a transport failure, only caller-directed continuation may proceed under
 the uncertainty described above.
 
@@ -497,6 +737,34 @@ not itself execution evidence; the existing
 conformance. Record what was actually tested and do not infer cross-language,
 OS or hardware compatibility from another implementation's results.
 
+### Backend capability and evidence
+
+These are current documentation and investigation targets, not v1 pass
+claims. Record the exact OS, backend and version with each result; an unknown
+entry is not an unsupported-feature verdict.
+
+| Candidate | Report layout and discovery | Ownership and native waits | Suspend, queue loss and reconnect |
+| --- | --- | --- | --- |
+| Python HIDAPI on Linux | Candidate discovery and INFO decoding exist; complete report-descriptor validation is not established | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
+| Python HIDAPI on Windows or macOS | Direct bus access is unverified | Exclusivity and wait behavior are unverified | Unverified |
+| .NET and Rust host backends | Planned; no backend behavior established | Unverified | Unverified |
+
+For each claimed combination, record tests for report ID and length
+normalization, interrupt versus Feature I/O, descriptor or OS-parsed
+capabilities, exclusivity, native-call deadlines, suspend timing, queue
+capacity and loss reporting, and disconnect/reconnect with buffered traffic.
+Include the fixture, versions, outcomes and omissions; do not promote a fake
+or one OS result to hardware or cross-platform evidence. See the
+[Python backend status](../../host/python/README.md#hidapi-backend-status)
+and [conformance evidence levels](../../tests/conformance/README.md#evidence-levels).
+
+For the target architecture, missing mandatory report-layout evidence prevents
+Output; OS-parsed capabilities may establish it where the raw descriptor is
+unavailable. If exclusivity is not enforced, require caller-coordinated
+ownership. Follow the [deadline and queue guidance](../reference/openhidbus-host.md#sending-requests)
+when suspend timing, native waits or capacity are unavailable; do not promise
+losslessness or an interruptible deadline without evidence.
+
 ### Design verification scenarios
 
 The following are proposed host-level checks, not a record of executed tests:
@@ -505,14 +773,72 @@ The following are proposed host-level checks, not a record of executed tests:
 | --- | --- |
 | Selection and lifetime | Select two channels on one adapter; closing either channel leaves the other usable. Closing the host session invalidates both. Ambiguous adapter selection fails. |
 | Adapter information | Read identity, reset status and channel INFO through the shared session without a bus transaction or reset. Surface failed reads and distinguish earlier snapshots from fresh results. |
-| Interface ownership | Simulate a backend without OS exclusivity; expose that limitation and require caller coordination before Output. |
-| SPI polarity | With mixed active-low and active-high peripherals, every handle uses the same board mask. An unknown or conflicting mask fails before exchange; a configurable mismatch requires successful configuration and INFO verification. |
+| INFO ordering | Delay a pre-command INFO read until after a control response and its check; it cannot overwrite confirmed settings or satisfy the check. Reverse completion of concurrent reads and reject ambiguous state updates. A different session invalidates the old one. |
+| Interface ownership and handover | Simulate a backend without OS exclusivity; expose that limitation and require caller coordination before Output. Race admission and INFO commits with handover: admitted calls resolve, later calls are rejected, and captured history cannot change before freeze. On failure, release the barrier unless the session ended. Reject verified handover with unanswered work, unexcluded traffic, an external select that may remain asserted, or missing history. Unverified continuation requires the caller's decision. |
+| Clock initialization | Start a new session in state 3 with startup `clock_hz` equal to the requested I2C rate. Send the clock command and verify INFO before the first transfer. Check the same case after a session change or missing trusted clock history; an inhibited channel does not receive a clock command merely to establish history. |
+| I2C rate ownership | Interleave two handles requesting 100 kHz and 400 kHz. For transfers, counted reads and probes, verify that each captures its own rate and holds the gate through clock preparation, INFO and bus work. A standalone clock call does not reserve the rate. Failed preparation sends no bus operation and preserves the clock outcome. |
+| SPI polarity | With mixed active-low and active-high peripherals, every handle uses the same board mask. Reject a conflicting direct `set_config` before any configuration Output, including a mismatch on an unused select. A configurable mismatch with INFO requires successful configuration and verification. |
+| SPI settings ownership | Interleave handles A and B with different three-wire, delay, automatic-select or clock settings. Each exchange uses its own captured settings; hold the gate from preparation through exchange. If configuration or its INFO check fails, send no exchange and preserve the control result. A standalone configuration call does not reserve the channel. |
+| External SPI select | Reject before Output if selection cannot be assured. Cover direct and hardware-coordinated selection and the clean-first-edge rule. On unknown completion, confirm deselection and disarming; simulate delayed clocks and a pending coordinator action that could rearm selection. Block unsafe reuse and verified handover until disarming is confirmed, and block new external selection until old work and Output are excluded. Test the same after an unanswered automatic-select exchange. Preserve the original outcome and cleanup failure. Recheck after abort, reset and session change. |
+| Coordinator re-entry | Attempt same-session channel, INFO, close and handover calls from a callback, including two callbacks on different channels. Reject direct re-entry without deadlock; test the coordinator's obligation not to wait on indirect cross-thread dependencies. Deferred work runs only after the callback returns. |
 | Input dispatch | Route interleaved reports to their channels. On a nonfailed channel with no outstanding request, reject unsolicited Input before buffering; handle late Input on a failed channel according to the host reference. |
 | Shared and local failures | A channel-local response error notifies its waiter without failing an independent request. An unattributable report or proven shared-queue loss notifies every affected waiter with unknown completion. |
-| Request lifetime | Race response, timeout and close; deliver each request's outcome once, retain known progress, and never replace a request while still awaiting its response. Preserve a successful control response when its subsequent INFO check fails. |
-| Recovery | After transport failure, attempt INFO and require caller direction; do not infer idle or synchronization, replay I/O, or reset automatically. |
-| API mapping | Exercise explicit channel selection, I2C frequency, optional counted reads and probes, and unequal-length SPI full duplex. Reject unsupported operations before bus work without changing transaction boundaries. |
-| API results | Preserve peer status, reliable partial progress and unknown completion. Preserve a successful control result if its subsequent INFO read fails. |
+| Request lifetime | Race operation admission, response, timeout, channel close and session close. Reject calls not admitted before close, deliver each admitted call's outcome once, retain known progress, and never replace a request while still awaiting its response. Inject uncertain non-END and END writes; do not resend uncertain frames or continue without delivery and ordering evidence. Closing one handle leaves other handles usable. |
+| Recovery | After transport failure, attempt INFO and require caller direction; do not infer idle or synchronization, replay I/O, or reset automatically. After reset `RESOURCE_BUSY`, send no second reset until separately requested; a new attempt uses a new sequence. |
+| API mapping | Exercise explicit channel selection, I2C frequency, optional counted reads and probes, and unequal-length SPI full duplex. Reject missing or conflicting route rates, SPI masks, ownership or history choices before Output. Reject unsupported operations before bus work without changing transaction boundaries. Against the pinned SPI profile, reject `xfer` and over-limit `xfer3` without bus activity; test single-interval `xfer2` and in-limit `xfer3`. Test pinned upstream APIs and label OpenHIDBus extensions separately. |
+| API results | Preserve peer status, reliable partial progress and unknown completion. Return a successful control result with its failed INFO check; retain the pending check without resending the command. Close or disconnect after validated control `OK` but before INFO: preserve `OK`, report the ended check and discard old-session pending state. Test a later successful read in a still-active session, valid settings discrepancies and the session-long SPI reset restriction. |
+
+Additional proposed variations for this API, not protocol conformance results:
+
+- **Fragment timeouts:** For TR-032 and TR-035, time out a non-END Output
+  fragment. Separately establish that it arrived exactly once in order, was
+  not delivered with no frame still queued, or may still arrive. Continue only
+  in the first case; in the second, abandon the partial message without
+  automatic replay. In the third, submit neither the next fragment nor a
+  replacement START until delivery and ordering are resolved or old frames are
+  excluded. Test delayed delivery after the host limit. With END delivery
+  uncertain, wait for a valid response or the deadline, never resend or
+  replace it, and preserve unknown completion if no response arrives.
+- **Control results:** For LC-101, delay the INFO read after validated `OK`.
+  The combined result is not delivered before the check is attempted. Fail
+  the read or end the session before completion; retain `OK` and report the
+  check failure separately. Do not replay the control command.
+- **I²C rates and routes:** Interleave handles requesting 100 kHz and 400 kHz
+  for transfers, counted reads and both supported probe directions. Inspect
+  the clock and bus trace for each admitted call. Pause between clock `OK`,
+  INFO and bus work; another handle cannot change the rate. A standalone clock
+  call does not reserve a later transfer's rate. Inject a failed clock response
+  and separately a successful response followed by failed INFO: send no
+  dependent operation and retain the control outcome and check failure. Omit
+  or conflict route rates, SPI masks, ownership or history choices and fail
+  before channel Output. Unverified history does not exclude old traffic.
+- **SPI settings and selection:** For SP-065 and SP-067, race handles with
+  different settings and clocks and verify their captured values. Failed
+  configuration or INFO sends no exchange and preserves the control result.
+  Test direct and hardware-coordinated selection: the intended select remains
+  active throughout data clocks and other external selects remain inactive.
+  Unknown or failed assurance sends no exchange. If preparation may have
+  asserted select before failing, attempt cleanup and report any failure
+  alongside the original outcome.
+- **External-select cleanup:** Use a controlled fake or instrumented hardware
+  that can remain armed after select becomes inactive. After unknown
+  completion, inject delayed Output and clocks; verify cleanup disarms the
+  trigger and pending coordinator actions cannot rearm it. If this cannot be
+  confirmed, retain the original outcome and cleanup error, block exchanges
+  and configuration changes, and reject verified handover. Repeat across
+  disconnect and session change. Even after disarming, refuse new external
+  selection while earlier work or old Output can still clock the bus, including
+  after an unanswered automatic-select exchange. Release that restriction only
+  after establishing the [stronger boundary](#spi-channel).
+- **Coordinator callbacks:** Attempt same-session calls on both channels,
+  INFO, close and handover from callbacks. Direct re-entry fails without
+  blocking the shared Input reader; test two concurrent callbacks and deferred
+  work. Separately exercise the coordinator's obligation not to wait on
+  indirect cross-thread dependencies, which a library cannot generally detect.
+- **Reset retry:** After a caller-requested reset returns `RESOURCE_BUSY`
+  (RC-033), send no second reset until separately requested; a new attempt uses
+  a new sequence. Uncertain completion is not `RESOURCE_BUSY` and is not
+  automatically retried.
 
 Use the [transport](../reference/openhidbus-conformance.md#transport),
 [request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle),
@@ -542,8 +868,9 @@ This is a bounded compatibility goal, not a claim that every application
 using every `smbus2` or `spidev` feature will work unchanged. The support
 matrix below describes the proposed profile. Calls outside it MUST fail
 explicitly before bus activity; they MUST NOT appear to succeed or silently
-change bus semantics. The first implementation MUST pin the upstream API
-versions against which it tests source compatibility.
+change bus semantics. The initial proposed test targets are `smbus2` 0.6.1
+and `spidev` 3.8. These version pins are targets, not compatibility evidence:
+test the package versions and the supported methods before making a claim.
 
 The existing constructor and open calls remain unchanged. Their integer or
 path arguments are **logical selectors**, resolved by an explicit host-side
@@ -557,6 +884,24 @@ Each configured I²C or SPI selector resolves to one channel of an
 adapter. Applications may open independent channels and use them
 concurrently; calls sharing one channel remain serialized.
 
+For an I²C selector, the route supplies the requested rate in Hz because
+the upstream constructor does not. For SPI, it supplies the trusted
+board-wide polarity mask for every advertised select; the application supplies
+the speed ceiling through `max_speed_hz` or a per-transfer `speed_hz`. Each
+route also identifies the ownership mode and history policy: verified handover,
+a new session with old traffic excluded, or explicit acceptance of unverified
+history. A declaration of external ownership or unverified history does not
+prove exclusivity or stream synchronization. Multiple routes to the same
+interface share one session and its channel state; their board-wide masks must
+agree. Discovery and INFO remain non-atomic snapshots and do not exclude stale
+traffic.
+
+Reject missing, invalid, conflicting or ambiguous required route information
+before any channel Output, rather than inventing a frequency, mask, ownership
+or history. Validate the selected rate and capabilities before the dependent
+operation. The caller or trusted deployment is responsible for ensuring the
+rate and board configuration are safe for the actual peripherals.
+
 If a selector is ambiguous, absent or unsupported, opening MUST fail rather
 than choosing the first discovered adapter. The route configuration format,
 module distribution/package installation, and coexistence or replacement
@@ -569,12 +914,21 @@ in the tested support matrix.
 
 All handles on a channel share one session, lock and verified clock
 cache, as [channel preparation](../reference/openhidbus-host.md#preparing-a-channel)
-requires. Request the frequency in Hz exactly; a frequency above 1 MHz fails
-locally. Each handle supplies its requested rate; the session serializes clock
+requires. Request the frequency in Hz exactly; a frequency outside 1 Hz to
+1 MHz fails locally. Each handle supplies its requested rate; the session serializes clock
 changes with their dependent transactions. The caller must select rates
-suitable for the devices on the bus. Request a clock change only when the
-cached value differs. Reject
-empty reads, writes and empty phases of combined APIs locally rather than
+suitable for the devices on the bus. Track whether a clock command succeeded
+in the current session independently of the numeric cached rate. When the
+channel is eligible and the caller has chosen to proceed, set the requested
+rate if the channel is in state 3, trusted current-session clock history is
+unavailable, or the verified rate differs. This includes state 3 when its
+startup `clock_hz` already equals the requested rate. Check INFO after the
+command before the transfer. Discard current-session clock evidence after a
+session change or loss of trusted history. Do not send a clock command to an
+inhibited or resetting channel merely to establish history. Reusing the cache
+does not prove that earlier traffic is absent or the channel is idle.
+
+Reject empty reads, writes and empty phases of combined APIs locally rather than
 turning them into probes or different transactions. Only an explicit probe
 API, such as `write_quick`, may submit two zero lengths, and only when
 feature bit 2 is advertised. An ADDRESS_NACK from a probe means no target
@@ -590,7 +944,6 @@ SMBus(bus=None, force=False)
 SMBus.open(bus)
 SMBus.close()
 SMBus.write_quick(i2c_addr, force=None) -> None
-SMBus.read_quick(i2c_addr, force=None) -> None
 SMBus.read_block_data(i2c_addr, register, force=None) -> list[int]
 SMBus.read_byte(i2c_addr, force=None) -> int
 SMBus.write_byte(i2c_addr, value, force=None) -> None
@@ -604,6 +957,11 @@ SMBus.i2c_rdwr(*i2c_msgs) -> None
 i2c_msg.read(address, length)
 i2c_msg.write(address, buf)
 ```
+
+The OpenHIDBus-specific extension
+`SMBus.read_quick(i2c_addr, force=None) -> None` requests a read-direction
+probe. It is not an upstream `smbus2` method and is not part of the
+unchanged-source compatibility claim.
 
 `SMBus` MUST retain context-manager support and normal close behaviour.
 `i2c_msg.read` exposes received bytes through the message object as in the
@@ -623,7 +981,7 @@ explicitly.
 | `i2c_rdwr` with one read message | One `I2C_TRANSFER` with `w=0` |
 | `i2c_rdwr` with one write then one read to the same address | One atomic `I2C_TRANSFER` with both counts positive and repeated START |
 | Other message sequences | Explicit unsupported-operation error; arbitrary multi-message support is out of scope |
-| `read_quick` | Explicit read-direction probe (`write_count=0xffff`, `read_count=0`); feature bit 4 required |
+| `read_quick` (OpenHIDBus extension) | Explicit read-direction probe (`write_count=0xffff`, `read_count=0`); feature bit 4 required |
 | `read_block_data` | One command-byte write followed by a count-prefixed read (`read_count=0xffff`); feature bits 1 and 3 required |
 
 The [v1 transfer specification](../reference/openhidbus-protocol.md#i²c-transfer)
@@ -771,16 +1129,23 @@ than 8 and settings such as `no_cs`, `threewire`, `loop`, `read0` and
 
 For a transfer within the adapter's advertised maximum:
 
-* `xfer` and `xfer2` map to one `SPI_EXCHANGE`; they return one received
-  integer per transmitted integer. The entire exchange uses one chip-select
-  interval. Their platform-specific multi-chunk behaviours are not emulated.
+* `xfer` is unsupported by this profile and MUST fail before any channel Output.
+  Upstream distinguishes its select behavior from `xfer2` between blocks;
+  this profile does not assume those boundaries are equivalent.
+* `xfer2` and in-limit `xfer3` map to one `SPI_EXCHANGE` and return one
+  received integer per transmitted integer, with one chip-select interval.
 * `xfer3`, `writebytes2` and any other arbitrary-length helper MUST reject
-  data exceeding the advertised maximum. They MUST NOT split a logical
-  transaction into multiple selects.
+  data exceeding the advertised maximum before any channel Output. They MUST
+  NOT split a logical transaction into multiple selects.
 * `readbytes(n)` maps to a read-only exchange with fill byte `00`.
   `writebytes(values)` maps to a write-only exchange.
 * Nonzero `delay_usec` is unsupported by this compatibility profile. It MUST
   fail before transfer.
+
+The supported Python and .NET SPI profiles use automatic select, four-wire
+mode and zero configured delays. Capture those settings, the trusted polarity
+mask and the requested clock with each call; prepare them under the channel
+gate. They do not inherit another handle's committed settings.
 
 Example:
 
@@ -875,7 +1240,10 @@ mask; handles for the same channel must agree, and the selected polarity in
 and the committed `clock_hz` is returned in device information. Modes, bit orders, polarity, and
 transfer lengths MUST be validated against discovered capabilities before
 submission. Unsupported delay or multi-operation sequences return an
-explicit error rather than being split or approximated.
+explicit error rather than being split or approximated. This device sketch
+requests automatic select, four-wire mode and zero configured delays for each
+operation; it captures those settings, the board mask and the clock with the
+call rather than inheriting another handle's settings.
 
 The Rust crate MAY later provide optional adapters for `embedded-hal` 1.0
 traits. Such adapters are not the primary API and MUST reject trait
@@ -901,9 +1269,10 @@ merged; only the sequences listed for `smbus2` are supported.
 
 ### Upstream API references
 
+* [`smbus2` 0.6.1 package](https://pypi.org/project/smbus2/0.6.1/)
 * [`smbus2` API reference](https://smbus2.readthedocs.io/en/latest/api.html)
 * [`smbus2` operations](https://smbus2.readthedocs.io/en/latest/operations.html)
-* [py-spidev API documentation](https://github.com/doceme/py-spidev/blob/master/README.md)
+* [py-spidev 3.8 API documentation](https://github.com/doceme/py-spidev/blob/v3.8/README.md)
 * [`.NET I2cDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.i2c.i2cdevice)
 * [`.NET SpiDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.spi.spidevice)
 * [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/)

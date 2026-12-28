@@ -1,6 +1,7 @@
 # OpenHIDBus host implementation reference
 
-This guide describes one way to implement OHBP host software. The
+This guide provides generic guidance for OHBP host software, independently of
+any particular implementation or architecture. The
 [protocol reference](openhidbus-protocol.md) defines the requirements for
 interoperability.
 
@@ -56,11 +57,9 @@ Linux support from a host-library test.
 
 [Count-prefixed reads](openhidbus-protocol.md#count-prefixed-read) and
 [read-direction probes](openhidbus-protocol.md#read-direction-address-probe)
-need explicit library support. The Python SMBus facade implements
-`read_block_data` and `read_quick` through the corresponding channel-provider
-operations when INFO advertises the required features. A provider that cannot
-perform one of these optional operations must reject it explicitly; the
-facade must not substitute a different bus operation.
+need explicit host support. A host that cannot perform one of these optional
+operations must reject it explicitly rather than substitute a different bus
+operation.
 
 **Count-prefixed reads.**
 
@@ -74,9 +73,9 @@ facade must not substitute a different bus operation.
 - `COUNT_ERROR` means the peripheral responded and cleanup was safe. It is not a
   local validation error and does not justify a retry.
 
-A general API can return up to 255 data bytes within INFO limits. An SMBus
-facade enforces 1–32 itself and removes Count only at that boundary. If a target
-returns a valid block longer than 32, report an SMBus API error that keeps the
+A general API can return up to 255 data bytes within INFO limits. An API that
+enforces an SMBus 1–32 byte block limit removes Count at that boundary. If a
+target returns a valid block longer than 32, report an API error that keeps the
 actual result, and do not claim that no bus activity occurred.
 
 **Read-direction probes.** Require feature bit 4 and an explicit request from the
@@ -139,9 +138,9 @@ still be present if their history is unknown.
 | State | Suggested action |
 | --- | --- |
 | 0: Ready | On a channel this host has already cleaned and verified, use the committed clock or set the intended rate. During fresh-session discovery, require proof that no old request or response can still arrive before treating state 0 as usable. |
-| 1: Inhibited | If the stream is synchronized and a reset is safe to try, reset the channel and verify INFO, or leave it unused. |
+| 1: Inhibited | If the stream is synchronized and a reset is safe to try, the caller may request a reset and verify INFO, or leave the channel unused. |
 | 2: Resetting | Send nothing. Wait a bounded time for the reset to finish or stop. Recheck INFO before proceeding. |
-| 3: Clock required | SPI settings may be configured first; configuration leaves state 3 unchanged. Set a rate that suits every device on the bus before bus work. |
+| 3: Clock required | SPI settings may be configured first; configuration leaves state 3 unchanged. Set a rate that suits every device on the bus before bus work, even if INFO already reports that rate. |
 
 State 1 can appear while a reset is still running. If the reset is outstanding,
 keep waiting for its response; do not send another request on that channel.
@@ -178,6 +177,13 @@ checks as a [transport failure](openhidbus-protocol.md#transport-failures).
 For [I²C](openhidbus-protocol.md#i²c-clock), the returned rate must equal the
 requested rate.
 
+Bind an intended I²C rate to every transfer, counted read and probe, or capture
+it from the caller's configured handle. Serialize clock preparation, its
+required INFO check and the dependent bus operation as one channel-gated
+sequence. A separate clock command does not reserve the rate for a later call.
+If preparation fails, send no bus operation and retain the clock result and
+any INFO-check failure.
+
 For [SPI](openhidbus-protocol.md#spi-clock), compare the returned rate with the
 request and the channel's pre-command INFO:
 
@@ -200,13 +206,17 @@ ones that are not in use. For example, with an active-low peripheral on select 0
 and an active-high one on select 1, the mask is `0x02`. Using `0x00` for select
 0's caller would leave the select 1 peripheral selected, and both could drive the
 data line. If the mask differs at the start of a session, correct it before any
-exchange. Refuse a caller whose requested polarity conflicts with it.
+exchange. Refuse a caller whose requested polarity conflicts with it, including
+a conflicting `SET_CONFIG` mask before sending that command.
 
 **Other settings.** Remember which ones each caller and peripheral needs, and
 compare them with the committed settings before every exchange. If any differ,
 send `SET_CONFIG` first, keeping the channel's polarity, or refuse the exchange.
 When several callers share a channel, let no other caller's request run between
-the `SET_CONFIG` and the exchange that depends on it.
+the `SET_CONFIG` and the exchange that depends on it. Capture the caller's
+complete desired configuration and clock with the exchange, or on its
+per-device handle; a separate configuration call does not reserve settings
+for a later exchange. Hold the channel gate through preparation and exchange.
 
 Read the committed settings from INFO at the start of a session and after taking
 over: a new session restores the board defaults, and an earlier owner may have
@@ -248,9 +258,32 @@ For an external select, check the [first-edge requirement](openhidbus-protocol.m
 before submitting the exchange. If the peripheral needs a clean first edge,
 refuse unless SCK is known to stay at the requested CPOL until data starts
 or external hardware coordinates selection. INFO does not report SCK, and
-the exchange response comes too late to select the device. Do not send a
-dummy exchange to set CPOL. Notify the select owner of aborts, resets and
-session changes so it can deselect and recheck before resuming.
+the exchange response comes too late to select the device. Before Output,
+confirm that other external selects sharing the bus are inactive and the
+intended select is asserted, or that external hardware will assert it before
+the first data edge. It must remain selected throughout the data clocks.
+For a clean-first-edge peripheral, hardware-coordinated selection must also
+stay inactive through alignment. Do not send a dummy exchange to set CPOL.
+Notify the select owner of aborts, resets and session changes so it can
+deselect and recheck before resuming.
+
+After a response or uncertain completion, confirm both that select is inactive
+and that its trigger is disarmed: delayed clocks, queued Output and pending
+coordinator actions must not reassert it without a new preparation. If this
+cannot be confirmed, retain the original result and the cleanup error and
+block exchanges and SPI configuration changes. Carry that physical uncertainty
+across disconnect, close, handover and session change; reopening does not
+disarm hardware. An attempted handover is not verified while select can remain
+asserted or be rearmed by a pending action.
+
+Even after disarming, do not prepare a new external selection while earlier
+SPI work or old host-buffered Output can still produce clocks on that channel.
+This also applies after an unanswered automatic-select exchange. Establish a
+boundary excluding both, for example a new session and exclusion of old
+host-buffered traffic, or equivalent evidence. INFO, caller authorization
+and an inactive select do not establish this boundary or resolve the earlier
+outcome. Ordinary caller-directed continuation without external selection
+remains subject to the transport-failure rules.
 
 On abort, the peripheral may see a cleanup edge before the host can notify
 the select owner. For example, with CPHA 1, an abort after 15 data edges
@@ -326,20 +359,39 @@ with a clock that keeps running during USB suspend, and document whether that
 clock also runs while the computer sleeps. When the limit is reached, report
 completion unknown, as for any other transport failure.
 
-A backend timeout ends one read or write call, not the OHBP wait. Keep making
-bounded calls until a response arrives or either host limit expires; then
-declare a transport failure, even if delivery remains possible.
+A backend read timeout ends that read call, not the OHBP wait. Continue
+bounded reads until a valid response, a transport failure or a host limit.
+At the limit, report a transport failure even if delivery remains possible.
+Do not treat a write timeout as permission to repeat the write: a fragment
+may already have arrived or remain queued.
 
 If the device disconnects or the handle becomes invalid, stop waiting at once.
 Every outstanding request on that handle is completion unknown, and a disconnect
 also ends the session. Do not treat reports read through a new handle as
 responses to those requests.
 
-For a write-call timeout, first classify END delivery. If the backend proves
-that END was not submitted and no queued frame can still reach the adapter,
-the request did not run and a fresh request may replace the partial message.
-Otherwise END may be queued or may have reached the adapter: keep waiting and
-do not submit a replacement.
+For a write timeout, account for the timed-out fragment and every prior
+submission:
+
+- Continue with the next fragment only if the backend establishes that all
+  prior fragments arrived exactly once and in order, and no earlier write
+  can still arrive. Otherwise do not submit the next fragment or resend an
+  uncertain one. Await a definitive write completion when available, within
+  the applicable limits; report any backend call that cannot be bounded.
+- If END is proven not delivered and no old frame can still arrive, abandon
+  the partial message and report that the request did not execute. A later
+  caller-directed request may use START to replace that partial message.
+- If END may have arrived or may still arrive, keep tracking the request and
+  reading for a response through its applicable deadline. Never send a
+  replacement merely because the write timed out.
+- If END was not submitted but an earlier non-END fragment may still arrive,
+  submit neither END nor a new START until its delivery and ordering are
+  resolved. At the limit report the failure; keep later START blocked until
+  old frames are excluded, and do not claim a clean stream.
+
+Stop issuing further fragments when abandoning a message; do not assume that
+cancelling a backend call removes a frame already queued. None of these paths
+automatically replays a request.
 
 **Input queue.** Operating systems buffer a limited number of Input reports and
 may drop reports when the buffer is full. If the queue is empty before the
@@ -361,13 +413,6 @@ even one response fits. Read continuously and report the limitation. Do not
 claim losslessness without evidence, or use that backend where losslessness is
 required but unproven.
 
-For example, an opt-in check with a virtual device on one Linux kernel found
-that each `hidraw` handle held 63 unread reports and dropped newer ones. That is
-room for three 18-frame responses. The
-[test notes](../../tests/conformance/README.md#evidence-so-far) record the kernel
-version and what the check covered. Other kernels and backends may differ, so
-check the one you use.
-
 Reported overflow or proven Input loss is a transport failure for every channel
 whose response could occupy that queue. Stop outstanding operations, preserve
 unknown outcomes and read their status. Generic I/O errors alone do not prove
@@ -385,21 +430,27 @@ Process each Input response in this order:
    it contains the full 10-byte header;
 4. compare `seq`, `cmd` and `target`, then validate the status, length, counts
    and data for that command;
-5. commit the result to the application; and
-6. release the host-side channel only after validation succeeds.
+5. record the validated peer result internally; and
+6. complete any required INFO check before the next request.
 
-An unexpected report or a failed check is a transport failure, not a command
-result.
+For a successful clock, reset or SPI configuration, preserve the validated
+command result if the required INFO check fails or the session ends. Complete
+the check before the next request, as required by the protocol, and apply any
+remaining restrictions.
+
+An unexpected report or a failed frame or response validation is a transport
+failure, not a command result. A failed INFO read alone is not.
 
 Use a reader or event loop while requests are outstanding. Backend timeout
 ends only that read call; retain unread Input and the request until:
 
-- **A valid response arrives.** Deliver the result. The channel can take its next
-  request, after an [INFO check](openhidbus-protocol.md#channel-states) if this
-  was a clock, reset or successful SPI configuration command.
-- **The channel has a transport failure or the session ends.** Report completion
-  unknown. Read status after a transport failure; only a caller-requested later
-  operation can proceed. A session change requires rediscovery.
+- **A valid response arrives.** Record the result. Before the next request,
+  perform the required [INFO check](openhidbus-protocol.md#channel-states)
+  after a successful clock, reset or SPI configuration command.
+- **The channel has a transport failure or the session ends before a valid
+  response.** Report completion unknown where execution was possible. Read
+  status after a transport failure; only a caller-requested later operation
+  can proceed. A session change requires rediscovery.
 
 **Interpreting bus results.** I²C `OK` means that the device ACKed. It may still
 be busy inside, for example with an EEPROM write. SPI `OK` does not show that a
@@ -412,8 +463,9 @@ When sending a request fails, what the host knows decides the next step:
 
 | What the host knows | Meaning | Next step |
 | --- | --- | --- |
-| END did not reach the adapter and cannot still arrive; no old frame can arrive after the next START | Not executed | Send a new request; its START replaces any partial message |
-| END may have reached the adapter or may still arrive, or old frames cannot be excluded | Stream not safe to reuse yet | Keep waiting for a valid response; do not send a replacement |
+| END did not reach the adapter and cannot still arrive; no old frame can arrive after the next START | Not executed | A caller may request a new operation; its START replaces any partial message |
+| END may have reached the adapter or may still arrive | Stream not safe to reuse yet | Keep waiting for a valid response; do not send a replacement |
+| END was not submitted but an earlier non-END frame may still arrive | Partial message and ordering are uncertain | Resolve or exclude old frames before continuing or sending a new START; do not resend the uncertain frame |
 | No valid response arrives in time | Completion unknown | Handle as a [transport failure](openhidbus-protocol.md#transport-failures) |
 
 After a transport failure on one channel, the host can keep using independently
@@ -436,7 +488,8 @@ rejected without execution.
 
 `RESOURCE_BUSY` means execution never began. With `BUS_BUSY`, the adapter
 tried to acquire the I²C bus but never sent START. In either case, no bus
-transaction began. The host may submit a new request with a new `seq`.
+transaction began. The caller may request a new operation with a new `seq`;
+do not automatically repeat the request.
 
 After a transfer, exchange, clock or SPI configuration returns `BUS_TIMEOUT`
 or `BUS_ERROR`, read INFO before more work. The adapter
@@ -456,7 +509,7 @@ reset cannot safely be attempted or verified, leave the channel unused.
 
 A USB reset can go unnoticed by the application. An open handle does not prove
 continuity. Test how the chosen backend handles pending writes and buffered
-Input across resets; this behavior is unverified for Linux `hidraw`.
+Input across resets.
 For a System Reset, USB-stack removal does not guarantee that the application
 receives a removal notification.
 
@@ -558,7 +611,7 @@ Use the narrowest recovery boundary that applies:
 | Problem | What helps |
 | --- | --- |
 | State 1, `INTERNAL` or `CONTROLLER_INHIBITED` with a synchronized stream | [Channel reset](openhidbus-protocol.md#channel-reset) if safe to try |
-| Channel reset returns `RESOURCE_BUSY` | Retry with a new `seq` after a bounded delay; the reset did not run |
+| Channel reset returns `RESOURCE_BUSY` | The reset did not run; the caller may request a new attempt with a new `seq` after a bounded delay |
 | Channel reset returns `CONTROLLER_INHIBITED` | Resolve the unsafe condition before considering another reset |
 | Channel reset returns `BUS_TIMEOUT` or `BUS_ERROR` | Leave the channel unused; consider authorized broader recovery if it is needed |
 | Channel reset returns `INTERNAL` | Leave the channel inhibited; consider authorized broader recovery if it is needed |
@@ -575,8 +628,10 @@ clock before resuming transfers. Never replay the write automatically.
 
 Suggested policy:
 
-- Try a channel reset up to three times if it returns `RESOURCE_BUSY`
-  (*unmeasured*).
+- For each channel reset that returns `RESOURCE_BUSY`, report the result; a
+  later attempt requires a separate caller request. A caller may use a bounded
+  delay between attempts; any chosen limit is host policy, not a measured
+  requirement. Do not repeat a reset with uncertain completion.
 - Reboot only when the user asks for it or agreed to it in advance, because it
   interrupts every channel. First let requests on healthy channels finish; if
   every channel is affected, stop them all at once. If channel traffic is
