@@ -78,3 +78,31 @@ def test_malformed_info_report_fails_when_read(monkeypatch):
     with open_adapter() as adapter:
         with pytest.raises(ValueError):
             adapter.i2c_info(0)
+
+
+@pytest.mark.parametrize(
+    ("report_id", "info_method", "unavailable_field"),
+    [(0x20, "i2c_info", "unavailable_i2c"), (0x40, "spi_info", "unavailable_spi")],
+)
+def test_information_refresh_recovers_invalid_snapshot(
+    monkeypatch, report_id, info_method, unavailable_field
+):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.features[report_id]
+    with open_adapter() as adapter:
+        before = adapter.status
+        invalid = bytearray(original)
+        invalid[1] = 0xFF
+        module.handle.features[report_id] = bytes(invalid)
+
+        assert adapter.feature_report(report_id) == bytes(invalid)
+        with pytest.raises(ValueError, match="no valid INFO snapshot"):
+            getattr(adapter, info_method)(0)
+        assert getattr(adapter.status, unavailable_field) == (0,)
+        assert getattr(before, unavailable_field) == ()
+
+        module.handle.features[report_id] = original
+        refreshed = adapter.refresh()
+        assert getattr(adapter, info_method)(0).session_id == adapter.identity.session_id
+        assert getattr(refreshed, unavailable_field) == ()
+        assert module.handle.output == []

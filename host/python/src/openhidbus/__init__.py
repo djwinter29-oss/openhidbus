@@ -1,5 +1,6 @@
 """Hardware-independent OpenHIDBus Python host foundations."""
 
+from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -30,7 +31,6 @@ from openhidbus.spi import (
     SpiInfo,
     SpiTransferResult,
 )
-from openhidbus.transport.protocol import DeviceIdentity
 
 __all__ = [
     "CompletionUnknownError",

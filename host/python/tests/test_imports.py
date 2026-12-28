@@ -21,6 +21,7 @@ from openhidbus import (
     spi,
 )
 from openhidbus.adapter import open_adapter
+from openhidbus.codecs import ResponseReassembler, StreamHeader, fragment_message
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.spi import (
@@ -35,6 +36,11 @@ from openhidbus.spi import (
 from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
 from openhidbus.transport import open_session
 from openhidbus.transport.protocol import DeviceIdentity as LayeredDeviceIdentity
+from openhidbus.transport.protocol import (
+    ResponseReassembler as LegacyResponseReassembler,
+)
+from openhidbus.transport.protocol import StreamHeader as LegacyStreamHeader
+from openhidbus.transport.protocol import fragment_message as legacy_fragment_message
 
 
 def test_public_package_exports():
@@ -53,6 +59,12 @@ def test_public_package_exports():
     assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
     assert open_adapter.__module__ == "openhidbus.adapter.device"
     assert open_session.__module__ == "openhidbus.transport.session"
+
+
+def test_legacy_protocol_imports_share_codec_types():
+    assert ResponseReassembler is LegacyResponseReassembler
+    assert StreamHeader is LegacyStreamHeader
+    assert fragment_message is legacy_fragment_message
 
 
 def test_transport_does_not_import_bus_or_cli_layers():

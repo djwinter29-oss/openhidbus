@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 
+from openhidbus.codecs import StreamHeader, _control_response
 from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.spi.info import SpiInfo
-from openhidbus.transport.protocol import StreamHeader, _control_response
 
 _STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))
 

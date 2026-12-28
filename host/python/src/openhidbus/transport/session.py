@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from importlib import import_module
 from typing import cast
 
+from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
@@ -20,7 +21,6 @@ from openhidbus.transport.backend import (
     select_candidate,
 )
 from openhidbus.transport.channels import HidChannel, HidChannels
-from openhidbus.transport.protocol import DeviceIdentity, _validate_reset_ready
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "

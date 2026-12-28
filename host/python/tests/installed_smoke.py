@@ -12,6 +12,8 @@ from spi.fakes import FakeSpiChannel
 import openhidbus
 from openhidbus import I2cClock, SpiClock
 from openhidbus.cli import app
+from openhidbus.codecs import DeviceIdentity
+from openhidbus.transport.protocol import DeviceIdentity as LegacyDeviceIdentity
 
 
 def main() -> None:
@@ -23,6 +25,8 @@ def main() -> None:
         raise AssertionError(f"package imported from {package}, not {target}")
     if not package.with_name("py.typed").is_file():
         raise AssertionError("installed package is missing py.typed")
+    if DeviceIdentity is not LegacyDeviceIdentity:
+        raise AssertionError("legacy and current codec imports differ")
 
     i2c_clock = I2cClock(1, 100_000)
     if i2c_clock.encode().hex() != "01002100000000000000a0860100":

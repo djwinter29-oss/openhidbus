@@ -24,15 +24,16 @@ describes host handling.
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
 | CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
-| Transport | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
+| Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
+| Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
-transport codecs remain usable without importing the optional HIDAPI binding.
-The adapter package handles device selection, identity/status snapshots, and
-session lifetime. Bus-specific I²C and SPI wrappers own channel commands above
-the raw HID transport.
+shared codecs remain usable without importing the optional HIDAPI binding.
+The adapter package composes the host session with the adapter information
+component for identity and status snapshots. Bus-specific I²C and SPI wrappers
+own channel commands above the raw HID transport.
 
 The I²C and SPI packages share channel interfaces, capabilities, input
 validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally
@@ -41,10 +42,13 @@ package. SPI has its own INFO decoder and exchange codec. Both packages own
 their HID channel wrappers; transport depends on neither bus package or CLI.
 
 The CLI composes the bus APIs with the full adapter facade; it never imports
-transport. The `adapter/` package owns decoded I²C/SPI status and delegates raw
-session I/O to the flat `transport/` package. Transport owns HID discovery,
-Feature reports, generic channel dispatch, Linux reset handling, and shared
-framing.
+transport. The `adapter/information.py` module owns decoded I²C/SPI status
+and uses the shared session for Feature reports. The `transport/` package owns
+HID discovery, the host session, generic channel dispatch and Linux reset
+handling. `codecs.py` contains pure shared report and stream codecs;
+`transport.protocol` remains an import-compatible path for existing callers.
+These module boundaries do not mean the proposed host architecture is fully
+implemented.
 
 ```text
 host/python/
@@ -74,14 +78,16 @@ host/python/
 │   ├── cli/                    CLI parsing and execution
 │   ├── adapter/
 │   │   ├── __init__.py         Full adapter imports
-│   │   └── device.py           Lifecycle and decoded device status
+│   │   ├── device.py           Adapter facade and lifetime
+│   │   └── information.py      Identity and decoded status snapshots
 │   ├── transport/
 │   │   ├── __init__.py         Raw session imports
 │   │   ├── backend.py          HIDAPI selection and Feature report access
 │   │   ├── channels.py         Generic channel state and report dispatch
 │   │   ├── linux.py            Linux USB reset and session reopening
-│   │   ├── protocol.py         OHBP identity, framing, stream and validation
+│   │   ├── protocol.py         Compatibility imports for shared codecs
 │   │   └── session.py          Raw HID session lifetime and channel access
+│   ├── codecs.py               Identity, framing and stream codecs
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
 └── tests/
@@ -528,7 +534,7 @@ unsupported fields as silently ignored.
 Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,
 `openhidbus.spi.SpiExchange`,
-and `openhidbus.transport.protocol` for implemented v1 byte handling.
+and `openhidbus.codecs` for implemented v1 byte handling.
 These codecs do not establish descriptor validity, a clean session, clock
 state, or safe response delivery, nor reserve the adapter from external users.
 A response reassembly or correlation failure must invalidate the affected

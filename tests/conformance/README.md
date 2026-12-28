@@ -36,8 +36,8 @@ The Python host project has focused v1 report vectors in
 and transfer vectors in
 [`host/python/tests/vectors/ohbp-v1-transfer.json`](../../host/python/tests/vectors/ohbp-v1-transfer.json),
 including Device Identity and INFO reports, I²C sentinel forms, SPI exchanges,
-and rejected malformed response cases. Python pytest consumes those fixtures;
-they are reusable byte vectors, not yet a complete cross-implementation v1
+and rejected malformed response cases. Python pytest and the .NET tests consume
+those fixtures; they are reusable byte vectors, not yet a complete cross-implementation v1
 conformance corpus. They provide vector-level host-codec evidence only, not
 backend, device, or hardware evidence. The historical corpus is unchanged and
 must not be presented as testing v1.

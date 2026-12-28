@@ -1,5 +1,8 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/OpenHidBus.Cli/OpenHidBus.Cli.csproj" />
+    <Project Path="src/OpenHidBus.Host/OpenHidBus.Host.csproj" />
+    <Project Path="src/OpenHidBus.HidSharp/OpenHidBus.HidSharp.csproj" />
     <Project Path="src/OpenHidBus.Protocol/OpenHidBus.Protocol.csproj" />
   </Folder>
   <Folder Name="/tests/">

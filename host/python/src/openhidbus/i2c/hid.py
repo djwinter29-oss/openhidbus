@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Protocol
 
+from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
     SessionMismatchError,
@@ -16,7 +17,6 @@ from openhidbus.i2c.clock import I2cClock
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.i2c.transfer import I2cTransfer, I2cTransferResult
 from openhidbus.transport.channels import HidChannel
-from openhidbus.transport.protocol import DeviceIdentity
 
 
 class I2cHidAdapter(Protocol):

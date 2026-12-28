@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 
+from openhidbus.codecs import StreamHeader
 from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.spi.capabilities import SpiCapabilities
-from openhidbus.transport.protocol import StreamHeader
 
 _REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))
 _EXECUTION_ERRORS = frozenset((0x13, 0x14, 0x15))

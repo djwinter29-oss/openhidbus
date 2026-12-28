@@ -19,6 +19,16 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpenHidBus.Protocol\OpenHidBus.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\OpenHidBus.Host\OpenHidBus.Host.csproj" />
+    <ProjectReference Include="..\..\src\OpenHidBus.HidSharp\OpenHidBus.HidSharp.csproj" />
+    <ProjectReference Include="..\..\src\OpenHidBus.Cli\OpenHidBus.Cli.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\..\python\tests\vectors\ohbp-v1-identity-info.json"
+          Link="vectors\ohbp-v1-identity-info.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\..\python\tests\vectors\ohbp-v1-transfer.json"
+          Link="vectors\ohbp-v1-transfer.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

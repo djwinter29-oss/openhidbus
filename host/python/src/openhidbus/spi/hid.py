@@ -4,6 +4,7 @@ from dataclasses import replace
 from functools import partial
 from typing import Protocol
 
+from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
     SessionMismatchError,
@@ -17,7 +18,6 @@ from openhidbus.spi.config import SpiConfiguration, verify_spidev_settings
 from openhidbus.spi.info import SpiInfo
 from openhidbus.spi.transfer import SpiExchange, SpiTransferResult
 from openhidbus.transport.channels import HidChannel
-from openhidbus.transport.protocol import DeviceIdentity
 
 
 class SpiHidAdapter(Protocol):
