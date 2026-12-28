@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """SPI channel behavior over the generic HID transport."""
 
 from collections.abc import Iterator

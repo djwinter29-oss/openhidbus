@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Request correlation and delivery state for a session."""
 
 from dataclasses import dataclass, field

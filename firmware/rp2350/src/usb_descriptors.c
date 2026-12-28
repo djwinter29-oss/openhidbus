@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 #include "tusb.h"
 
 #include "pico/unique_id.h"

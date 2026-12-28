@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """SMBus-style operations over a prepared I²C channel."""
 
 from concurrent.futures import CancelledError

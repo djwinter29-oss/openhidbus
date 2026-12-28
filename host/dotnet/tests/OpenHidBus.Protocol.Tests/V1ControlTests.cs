@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using System.Text.Json;
 using OpenHidBus.Protocol.V1;
 using V1SpiInfo = OpenHidBus.Protocol.V1.SpiInfo;

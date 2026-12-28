@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """I²C channel abstractions and SMBus-style API."""
 
 from openhidbus.i2c.channel import I2cChannel, I2cClockResult

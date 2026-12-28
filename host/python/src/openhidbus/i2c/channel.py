@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Interface between I²C operations and the transport layer."""
 
 from dataclasses import dataclass

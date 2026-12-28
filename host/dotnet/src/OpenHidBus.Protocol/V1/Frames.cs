@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Protocol.V1;
 
 /// <summary>OHBP v1 channel frame encoding.</summary>

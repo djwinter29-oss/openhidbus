@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use crate::{Error, feature, u16le, u32le};
 
 /// An optional informational ASCII name, not an authenticated identity.

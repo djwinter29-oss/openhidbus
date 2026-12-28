@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Hardware-free I²C channel test double."""
 
 from openhidbus import I2cCapabilities, I2cTransferResult

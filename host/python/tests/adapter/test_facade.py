@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Public HID adapter lifetime and fail-closed behavior."""
 
 import sys

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """I²C channel behavior over the generic HID transport."""
 
 from collections.abc import Callable, Iterator

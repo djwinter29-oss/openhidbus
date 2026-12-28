@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using OpenHidBus.Protocol;

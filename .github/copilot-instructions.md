@@ -44,6 +44,12 @@
 - Add focused tests and run the smallest relevant checks, including applicable
   [conformance cases](../tests/conformance/README.md). Keep hardware checks
   opt-in and distinguish historical vectors from current-contract evidence.
+- Add `SPDX-License-Identifier: Apache-2.0` and a copyright notice to new
+  project-owned source files using the language's comment syntax. Use
+  `Copyright (c) 2026 Ji Dong` for Ji Dong's 2026 work; identify the year
+  and copyright holder accurately for other work. Preserve shebangs, encoding
+  declarations, and existing third-party notices. Do not insert comments into
+  formats that forbid them.
 - Update relevant documentation without restricting changes to a particular
   document or component. Report checks, omissions, current-user impacts, and
   limitations accurately; never invent implementation or hardware evidence.

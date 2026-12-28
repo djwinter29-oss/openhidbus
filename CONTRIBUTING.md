@@ -47,3 +47,8 @@ between historical and current test evidence.
 Unless expressly stated otherwise, intentionally submitted contributions
 are under [Apache-2.0](LICENSE). Submit only material you have permission
 to contribute and retain applicable third-party notices.
+
+Add an `SPDX-License-Identifier: Apache-2.0` header and an accurate copyright
+notice to new project-owned source files using the language's comment syntax.
+Keep shebangs and encoding declarations in their required positions; do not
+add comments to formats that forbid them.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Host;
 
 /// <summary>Feature and tracked interrupt access to the same OHBP interface.</summary>

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 import asyncio
 from concurrent.futures import CancelledError
 from dataclasses import replace

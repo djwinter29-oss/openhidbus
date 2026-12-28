@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Validated I²C INFO snapshots and channel capabilities."""
 
 import struct

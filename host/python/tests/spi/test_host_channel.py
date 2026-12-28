@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """SPI host channel behavior with a report-level fake HID endpoint."""
 
 from dataclasses import replace

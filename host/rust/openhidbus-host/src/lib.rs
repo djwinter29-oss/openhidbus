@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 //! OHBP v1 information and tracked I²C/SPI sessions over caller-supplied backends.
 //! The bundled HIDAPI integration provides Feature reads only.
 

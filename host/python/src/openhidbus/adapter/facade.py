@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Full device adapter composed from transport, I²C, and SPI."""
 
 from openhidbus.adapter.information import AdapterInformation

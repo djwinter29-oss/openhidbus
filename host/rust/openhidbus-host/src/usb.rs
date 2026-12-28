@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 //! Validation of a selected USB interface in a configuration descriptor.
 //!
 //! The caller must obtain the active configuration, alternate setting and

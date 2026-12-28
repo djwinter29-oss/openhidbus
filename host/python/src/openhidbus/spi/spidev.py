@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """spidev-style API operations over a prepared SPI channel."""
 
 from collections.abc import Sequence

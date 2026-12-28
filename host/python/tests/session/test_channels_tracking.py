@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Channel request tracking and response correlation."""
 
 from concurrent.futures import ThreadPoolExecutor

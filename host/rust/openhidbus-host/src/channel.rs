@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use crate::{Error, FeatureReader, HostSession};
 use openhidbus_protocol::{
     ChannelFamily, ControlRequest, ControlResult, Frames, I2cInfo, I2cRead, I2cTransfer,

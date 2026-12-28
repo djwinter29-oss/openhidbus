@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Linux USB reset primitive; safety authorization belongs to the session."""
 
 import os

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 //! Explicit Linux usbfs transport for OHBP interrupt and Feature reports.
 //!
 //! The caller must exclusively own the interface and exclude competing

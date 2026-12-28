@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Input validation shared by I²C operations and codecs."""
 
 from openhidbus.errors import UnsupportedOperationError

@@ -116,4 +116,6 @@ reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).
 
+Copyright 2026 Ji Dong.
+
 Licensed under [Apache-2.0](LICENSE).

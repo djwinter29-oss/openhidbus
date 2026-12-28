@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using HidSharp.Reports;
 using OpenHidBus.HidSharp;
 using V1DeviceIdentity = OpenHidBus.Protocol.V1.DeviceIdentity;

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Pure I²C channel request and response codecs."""
 
 from dataclasses import dataclass

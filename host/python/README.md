@@ -742,3 +742,9 @@ I²C/SPI request and response bytes, including malformed correlation, status,
 length and progress cases; they are vector-level codec evidence only. The
 repository's historical shared corpus targets an earlier design and
 is not conformance evidence for the current protocol.
+
+## License
+
+Copyright 2026 Ji Dong.
+
+Licensed under [Apache-2.0](LICENSE).

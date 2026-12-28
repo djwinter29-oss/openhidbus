@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Hardware-free checks for the OHBP development profile, not a host driver."""
 
 import json

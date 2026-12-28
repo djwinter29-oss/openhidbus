@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 cmake_minimum_required(VERSION 3.13)
 project(openhidbus_i2c_probe_tests C)
 

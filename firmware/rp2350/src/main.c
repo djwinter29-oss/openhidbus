@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 #include "hardware/clocks.h"
 #include "hardware/i2c.h"
 #include "hardware/spi.h"

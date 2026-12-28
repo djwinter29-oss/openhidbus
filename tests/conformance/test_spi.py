@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Hardware-free checks of the SPI and Device Identity vectors, not a host driver."""
 
 import json

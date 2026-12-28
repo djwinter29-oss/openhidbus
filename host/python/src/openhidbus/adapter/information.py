@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Validated adapter identity and channel information snapshots."""
 
 from dataclasses import dataclass, replace

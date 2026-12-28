@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use openhidbus_host::usb::{UsbSpeed, validate_interface};
 use std::time::Duration;
 

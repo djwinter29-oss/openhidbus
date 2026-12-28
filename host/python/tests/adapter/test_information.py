@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Feature report discovery behavior through an opened adapter."""
 
 from collections import deque

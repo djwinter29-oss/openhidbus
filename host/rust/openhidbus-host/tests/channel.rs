@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use openhidbus_host::{
     BackendEvent, ChannelBackend, FeatureReader, FreshSessionEvidence, HandoverEvidence,
     HostSession, OutputDelivery, SpiBoardSafety, StartOutcome, StreamError,

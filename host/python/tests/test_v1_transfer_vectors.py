@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Consume independently authored OHBP v1 I²C and SPI transfer vectors."""
 
 import json

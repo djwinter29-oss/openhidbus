@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Opt-in Linux backend check: hidraw buffering and Output lengths.
 
 Creates a virtual vendor-defined (usage page 0xFF00) HID device through
