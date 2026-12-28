@@ -30,7 +30,10 @@ The host has two user-facing layers:
    framing, USB HID access or bus semantics independently.
 
 The [shared host architecture](host/architecture.md) describes the common
-library responsibilities for Python, .NET and Rust.
+library responsibilities for Python, .NET and Rust. Its
+[operating policy](host/architecture.md#normal-operation-and-recovery-guidance)
+uses validated current settings by default and requires actionable, safe
+recovery guidance for faults without automatic reset or replay.
 
 Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature

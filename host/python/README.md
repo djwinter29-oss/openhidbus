@@ -125,9 +125,9 @@ python3 -m build
 The `hid` extra installs the `hidapi` binding. CI is configured for Python
 3.10–3.14 on Linux and Python 3.14 on Windows and macOS. Configuration is not
 evidence of a successful CI run. A previous discovery-only smoke check found a
-reference Pico 2 before the current direct-access implementation. The current
-direct path has not been validated on hardware, and no peripheral I²C/SPI
-transaction has been tested.
+reference Pico 2 before the current direct-access implementation. A later
+Linux/Pico 2 check validated bus-enabled discovery after flashing, without
+issuing bus Output. No peripheral I²C/SPI transaction was tested in that check.
 
 To smoke-test an installed wheel or source distribution separately from the
 source tree, install it into an empty target directory, then run:
@@ -415,7 +415,11 @@ requests may still execute, and stale responses can be mistaken for current
 results, even apparent success. Random initial sequence numbers reduce some
 collisions but cannot prove synchronization. The CLI reports detected errors
 without automatically retrying; users must coordinate access and decide whether
-to reset or retry.
+another operation or board-specific recovery is safe. Reset operations are not
+currently available through the Python adapter. The
+[shared host policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+describes the target for actionable fault and recovery guidance; the CLI does
+not yet provide a recovery suggestion for every fault.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
 (`w`), and fixed-length I²C block (`i`, length 1–32, default 32) reads.
@@ -536,7 +540,8 @@ descriptor profile against Device Identity, reads advertised channel INFO,
 and reads reset status last. On Linux it also checks USB interface, speed and
 endpoint properties through sysfs for recognized USB-interface or hidraw
 paths. Unsupported paths, unavailable evidence or descriptor representations
-prevent Output. These checks have fake-backed tests, not hardware evidence.
+prevent Output. In addition to fake-backed tests, one Linux/Pico 2 discovery
+check exercised the corrected descriptor; it did not test bus transactions.
 If report declarations do not match Device Identity, the error identifies the
 first mismatched report. Install firmware whose HID descriptor conforms to the
 current protocol before retrying; INFO status alone does not establish that the

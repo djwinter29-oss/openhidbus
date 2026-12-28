@@ -40,6 +40,17 @@ def test_installed_wheel_and_sdist(tmp_path):
         )
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(target)
+        script = target / "bin" / ("ohbp.exe" if os.name == "nt" else "ohbp")
+        result = subprocess.run(
+            [str(script), "--help"],
+            check=True,
+            cwd=tmp_path,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert "usage: ohbp" in result.stdout
         command = [sys.executable, str(root / "tests" / "installed_smoke.py"), str(target)]
         subprocess.run(
             command,

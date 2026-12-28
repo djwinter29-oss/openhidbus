@@ -81,7 +81,8 @@ jobs:
               )
               environment = os.environ.copy()
               environment["PYTHONPATH"] = str(target)
-              script_dir = target / ("Scripts" if os.name == "nt" else "bin")
+              # pip --target uses the home scheme, including bin on Windows.
+              script_dir = target / "bin"
               script_name = "ohbp.exe" if os.name == "nt" else "ohbp"
               subprocess.run(
                   [str(script_dir / script_name), "--help"],

@@ -32,6 +32,15 @@ The protocol reference carries the protocol release tag at its beginning;
 other documentation refers to the current protocol without a release label.
 Wire identifiers and field values remain defined by the protocol.
 
+## Host operation
+
+Hosts use validated current channel settings unless the caller requests a
+change. Ordinary differences from earlier settings are not bus faults.
+Report bus failures and appropriate operator actions; suggest a reset only
+when it is safe and supported, never automatically reset or replay work.
+See the [shared host policy](docs/host/architecture.md#normal-operation-and-recovery-guidance)
+for protocol preparation, uncertainty and recovery boundaries.
+
 ## Python host project
 
 The [Python project](host/python/README.md) in `host/python/` is a pre-alpha,
@@ -45,10 +54,10 @@ PyPI-style package with two interfaces:
 It includes hardware-independent protocol codecs, pytest tests, and an
 optional HIDAPI backend for adapter discovery and direct sessions. Library
 sessions open read-only by default; CLI bus commands enable direct I/O without
-resetting the adapter or proving prior traffic is absent. An explicit USB
-reset is available on Linux. Users must prevent other software, including
-WebHID clients, from accessing the same adapter while it is in use; the
-library cannot guarantee this. Users must also accept the documented
+resetting the adapter or proving prior traffic is absent. USB reset is
+currently unavailable through the Python adapter. Users must prevent other
+software, including WebHID clients, from accessing the same adapter while it is
+in use; the library cannot guarantee this. Users must also accept the documented
 stale-traffic risks when a clean boundary is not established.
 There is no released package or claimed
 hardware conformance. Some API entry points raise an unsupported-operation
@@ -68,7 +77,8 @@ commands, examples and current limitations.
    [SPI](docs/reference/openhidbus-protocol.md#spi-info)) for
    capabilities, the current clock and controller state. Check that
    [System Reset](docs/reference/openhidbus-protocol.md#system-reset-report-0x02)
-   reports `Ready`, then set the channel's clock. The full order is in
+   reports `Ready`, then prepare the channel as required by its state and
+   requested operation. The full order is in
    [Discovery](docs/reference/openhidbus-protocol.md#discovery).
 3. Submit a complete transaction, such as an I²C register write followed by
    a repeated START and read, or a full-duplex SPI exchange under one select.

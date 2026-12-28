@@ -34,6 +34,10 @@
   and limits. Never retry a potentially executed operation automatically or
   imply that cancellation rolls it back.
   Follow the documented recovery boundary and do not reset implicitly.
+- Apply the [shared host operating policy](../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+  across host libraries and applications: use validated current settings
+  unless explicitly changed, avoid routine history-difference warnings, and
+  report actual failures with appropriate, safety-qualified recovery guidance.
 - Keep protocol, bus, transport, backend, and CLI responsibilities separate.
   Derive channel IDs from validated Device Identity and follow the relevant
   host and device references for framing, concurrency, and recovery.

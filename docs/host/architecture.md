@@ -14,6 +14,7 @@ that any backend has passed protocol or hardware conformance tests.
 
 - [Layers](#layers)
 - [Host session and channel lifetime](#host-session-and-channel-lifetime)
+- [Normal operation and recovery guidance](#normal-operation-and-recovery-guidance)
 - [Logical host APIs](#logical-host-apis)
 - [Request and response flow](#request-and-response-flow)
 - [Errors and recovery](#errors-and-recovery)
@@ -128,6 +129,39 @@ including unopened ones, and notify their owners as described in
 established, do not reset: release the barrier but keep unsafe channels
 blocked. Notify owners of an externally initiated reset when detected and
 re-establish safety before reuse. Recovery never automatically replays work.
+
+## Normal operation and recovery guidance
+
+This project-wide policy applies to host libraries, applications and CLI
+frontends. It is a design target; the language-specific documents identify
+what is currently implemented.
+
+- Use validated current INFO, state, capabilities and settings for each
+  operation. If the caller does not request a change, retain the current I²C
+  clock and SPI clock and configuration rather than restoring a remembered or
+  startup setting. Honor explicit settings and limits subject to capability
+  and safety checks. Prepare and confirm the clock when the protocol requires
+  it, including state 3, even if the numeric clock is unchanged.
+- A valid current setting that differs from an earlier value is not by itself
+  a bus fault or a reason to warn or reset. Do not emit routine per-command
+  history-difference warnings. Still invalidate cached preparation and enforce
+  session, capability, ownership and recovery checks when required; do not
+  suppress an actual session change, error or unsafe condition.
+- When a bus operation fails, preserve its status, reliable progress and any
+  unknown completion for the caller. Applications and CLIs must explain the
+  failure and suggest an appropriate operator action. For an inhibited
+  channel or persistent fault, explain whether the user can consider a reset
+  at the recovery boundary allowed by the host reference, after assessing the
+  affected hardware. If reset is unsafe or unsupported, report that limitation
+  and leave the affected channel blocked as required. A scan NACK or temporary
+  resource contention does not by itself call for a reset.
+
+Never reset automatically or automatically replay a potentially executed
+operation. INFO, matching settings and a new session do not establish that old
+requests or responses are absent. An accepted unverified-history policy remains
+subject to that uncertainty; avoid routine warnings, but keep the risk in help
+and documentation and expose actual failures. A verified handover must still
+check its stated evidence and reject contradictions.
 
 ## Logical host APIs
 
@@ -759,7 +793,7 @@ The following are proposed host-level checks, not a record of executed tests:
 
 | Area | Proposed checks |
 | --- | --- |
-| Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that unknown earlier history is reported without assuming exclusive access proves synchronization. |
+| Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that history policy and its risks are documented without routine history-difference warnings or assuming exclusive access proves synchronization. |
 | Channel settings | Interleave handles with different I²C rates and SPI settings. Check clock initialization, shared polarity, ceiling reuse and failure before dependent bus work. |
 | External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include a stale matching response accepted under unverified history while the current exchange is still clocking, plus uncertain completion and `INTERNAL`. |
 | Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |

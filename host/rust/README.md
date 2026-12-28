@@ -1,5 +1,11 @@
 # Rust host (pre-alpha)
 
+The [shared host operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+uses validated current settings unless a change is requested and treats
+ordinary setting differences as normal. Applications should present actual
+faults and safety-qualified recovery options; hosts do not automatically
+retry operations or reset. The availability and limitations below still apply.
+
 The workspace has three unpublished crates:
 
 - `openhidbus-protocol` is a `no_std`, allocation-free OHBP codec. It
