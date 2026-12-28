@@ -133,8 +133,8 @@ does not confirm a reboot, refusal or channel state. See
 
 Read INFO after discovery. INFO can change before a response arrives, so no
 state proves that the channel is idle. Before sending any command in the table,
-confirm ownership, exclude old traffic and check that no request is outstanding
-on that channel.
+confirm ownership and check channel state. Earlier requests or responses can
+still be present if their history is unknown.
 
 | State | Suggested action |
 | --- | --- |
@@ -369,8 +369,8 @@ version and what the check covered. Other kernels and backends may differ, so
 check the one you use.
 
 Reported overflow or proven Input loss is a transport failure for every channel
-whose response could occupy that queue. Stop them, preserve unknown outcomes
-and recover through a new session. Generic I/O errors alone do not prove
+whose response could occupy that queue. Stop outstanding operations, preserve
+unknown outcomes and read their status. Generic I/O errors alone do not prove
 overflow or report loss.
 
 ## Reading results
@@ -398,7 +398,8 @@ ends only that read call; retain unread Input and the request until:
   request, after an [INFO check](openhidbus-protocol.md#channel-states) if this
   was a clock, reset or successful SPI configuration command.
 - **The channel has a transport failure or the session ends.** Report completion
-  unknown. Do not use the channel again until a new session.
+  unknown. Read status after a transport failure; only a caller-requested later
+  operation can proceed. A session change requires rediscovery.
 
 **Interpreting bus results.** I²C `OK` means that the device ACKed. It may still
 be busy inside, for example with an EEPROM write. SPI `OK` does not show that a
@@ -415,9 +416,17 @@ When sending a request fails, what the host knows decides the next step:
 | END may have reached the adapter or may still arrive, or old frames cannot be excluded | Stream not safe to reuse yet | Keep waiting for a valid response; do not send a replacement |
 | No valid response arrives in time | Completion unknown | Handle as a [transport failure](openhidbus-protocol.md#transport-failures) |
 
-After a transport failure on one channel, the host can keep using the others and
-start a new session when convenient. Until then, it drops any Input that arrives
-for the failed channel.
+After a transport failure on one channel, the host can keep using independently
+tracked channels. Drop late Input for the failed channel while no new request is
+outstanding. Read fresh INFO before a caller-requested next operation; this
+does not prove that earlier traffic is gone or that the adapter is idle. If the
+adapter is still busy with the earlier request, it drops new Output without a
+response. A delayed earlier response with different correlation fields causes
+another transport failure; one that matches the later request may be mistaken
+for its response. Caller authorization does not resolve either condition.
+
+A new session and exclusion of old host-buffered Input and writes provide a
+cleaner boundary; a new session alone does not clear host-side queues.
 
 Report unknown completion to the application, which decides whether repetition
 is safe. `DUPLICATE` means this copy did not execute; an earlier copy may have.
@@ -463,7 +472,7 @@ On a session change:
 1. stop all channels and forget cached INFO, clocks and committed SPI settings;
 2. cancel or wait for old writes, including System Reset, and discard buffered
    Input;
-3. repeat discovery. Do not send on a channel that changed from state 3 or 1 to
+3. repeat discovery. For verified recovery, do not send on a channel that changed from state 3 or 1 to
    state 0 before this host sent a clock command; that is evidence that old
    Output ran in the new session. Re-establish a clean session, or leave the
    channel unused, unless the backend proves that no old request or response
@@ -474,12 +483,12 @@ On a session change:
    new session starts with board defaults.
 
 A matching `session_id` or a higher `seq` does not prove that old traffic is
-gone. If the backend can't exclude it, leave the channels unused.
+gone. The user decides whether to proceed or request a new session.
 
 ## Sharing and handover
 
 The adapter can't tell programs apart, so only one should own the interface at a
-time. A new owner can continue in the current session only if:
+time. A new owner can continue with verified history in the current session only if:
 
 - no request from an earlier owner is unanswered or still waiting to be sent;
 - no Input from an earlier owner can be mistaken for its own;
@@ -492,7 +501,10 @@ It then checks each channel's state and clock and, on SPI, its
 [settings](#spi-configuration), which an earlier owner may have changed. If
 sequence history is unknown, start a new session and exclude old traffic, or
 leave that channel unused. Do not send a trial request to discover the last
-`seq`: it could execute.
+`seq`: it could execute. If the user directs an operation with unknown history,
+stale traffic or an earlier operation may be mistaken for the current one.
+Randomizing the initial `seq` can reduce repeated sequence
+collisions, but does not establish synchronization or rule out a collision.
 
 Options, simplest first:
 
@@ -513,9 +525,9 @@ For a pending check, pass the command and expected session, state and clock.
 Include the accepted settings for `SET_CONFIG` or the verified pre-reset
 settings for an SPI reset. Compare fresh INFO against those values before
 the next channel request. A known SPI reset mismatch still bars use for the
-rest of the session; do not send corrective `SET_CONFIG`. For either handover
-or crash recovery, if the history needed to establish eligibility is missing,
-leave the channel unused or start a new session and exclude old traffic.
+rest of the session; do not send corrective `SET_CONFIG`. If the history
+needed to establish eligibility is missing, the user decides whether to
+proceed or establish a new session.
 
 **Inhibited channels.** State 1 hides whether the clock was set. Even a
 successful clock command can leave `clock_hz` at the startup rate. Use trusted
@@ -524,12 +536,10 @@ state 0 if set, otherwise 3, absent a later fault. If that history is unknown,
 leave the inhibited channel unused or start a new session and exclude old
 traffic. Do not reset it to guess its history.
 
-**Verified takeover.** Under exclusive access, continue only if the backend
-excludes outstanding/arriving earlier requests and mistakable earlier Input
-on that stream. Never reuse a transport-failed channel. Quiet time, empty Input
-and matching IDs are insufficient: `operation_ms` bounds preparation, not delivery.
-
-Otherwise start a new session and exclude stale reports, or refuse the stream.
+**Verifying history.** Under exclusive access, a backend can establish a
+stronger boundary by excluding outstanding or arriving earlier requests and
+mistakable earlier Input. Quiet time, empty Input and matching IDs are
+insufficient: `operation_ms` bounds preparation, not delivery.
 Independently tracked other-channel requests need not finish first. A new
 session alone does not exclude host-buffered traffic; unresolved earlier
 operations remain completion unknown and are not replayed.
@@ -539,8 +549,8 @@ operations remain completion unknown and are not replayed.
 Use the narrowest recovery boundary that applies:
 
 1. A synchronized state-1 channel may use channel reset, if safe to try.
-2. A channel transport failure requires a new USB session before that channel
-   is reused.
+2. After a channel transport failure, report the error and read INFO. The user
+   decides whether to request another operation or a new USB session.
 3. An adapter-wide failure or failed session recovery may require an
    authorized System Reset or host-driven USB reset.
 4. A device that remains unavailable may require manual power reset.
@@ -552,7 +562,7 @@ Use the narrowest recovery boundary that applies:
 | Channel reset returns `CONTROLLER_INHIBITED` | Resolve the unsafe condition before considering another reset |
 | Channel reset returns `BUS_TIMEOUT` or `BUS_ERROR` | Leave the channel unused; consider authorized broader recovery if it is needed |
 | Channel reset returns `INTERNAL` | Leave the channel inhibited; consider authorized broader recovery if it is needed |
-| Transport failure | A new session, for example through a System Reset |
+| Transport failure | Read INFO; the user may request another operation or a new session |
 | Adapter doesn't respond or doesn't come back | USB reset, then a manual power reset |
 | I²C keeps returning `BUS_BUSY` | A device may be holding the bus, for example after a read-direction probe. No OHBP or USB reset is guaranteed to free it. Reset or power-cycle that device, using a board-specific method, then try again |
 

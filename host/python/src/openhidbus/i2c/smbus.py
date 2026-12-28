@@ -11,6 +11,7 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
+    _invalidate_preserving_error,
 )
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.message import I2cMessage
@@ -35,7 +36,6 @@ class SMBus:
             raise ValueError("specify either channel or bus")
         self._channel: I2cChannel | None = None
         self._closed = False
-        self._failed = False
         selector = bus if bus is not None else channel
         if isinstance(selector, (int, str)):
             self.open(selector)
@@ -89,8 +89,6 @@ class SMBus:
 
     def _transfer(self, address: int, write: bytes, read_length: int, *, probe: bool = False) -> bytes:
         channel = self._require_channel()
-        if self._failed:
-            raise CompletionUnknownError("channel cannot be reused after a transport failure")
         _address(address)
         limits = channel.capabilities
         if len(write) > limits.max_write or read_length > limits.max_read:
@@ -105,28 +103,28 @@ class SMBus:
         try:
             result = channel.transfer(address, write, read_length)
         except (CompletionUnknownError, SessionMismatchError) as exc:
-            self._failed = True
-            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
+            _invalidate_preserving_error(channel.invalidate, exc)
             raise
         except (DeviceError, UnsupportedOperationError):
             raise
         except CancelledError as exc:
-            self._failed = True
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         except Exception as exc:
-            self._failed = True
             error = CompletionUnknownError("channel I/O failed; completion is unknown")
             error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            if hasattr(exc, "channel_info"):
+                setattr(error, "channel_info", exc.channel_info)
+            if hasattr(exc, "_ohbp_invalidated_channel"):
+                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:
-            self._failed = True
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         if not isinstance(result, bytes) or len(result) != read_length:
             self._invalidate_after_invalid_response(
-                channel, "invalid transfer response; channel cannot be reused"
+                channel, "invalid transfer response; completion is unknown"
             )
         return result
 
@@ -140,23 +138,23 @@ class SMBus:
         try:
             result = method(*args)
         except (CompletionUnknownError, SessionMismatchError) as exc:
-            self._failed = True
-            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
+            _invalidate_preserving_error(channel.invalidate, exc)
             raise
         except (DeviceError, UnsupportedOperationError):
             raise
         except CancelledError as exc:
-            self._failed = True
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         except Exception as exc:
-            self._failed = True
             error = CompletionUnknownError("channel I/O failed; completion is unknown")
             error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            if hasattr(exc, "channel_info"):
+                setattr(error, "channel_info", exc.channel_info)
+            if hasattr(exc, "_ohbp_invalidated_channel"):
+                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:
-            self._failed = True
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         if (
@@ -175,7 +173,6 @@ class SMBus:
     def _invalidate_after_invalid_response(
         self, channel: I2cChannel, message: str
     ) -> NoReturn:
-        self._failed = True
         error = CompletionUnknownError(message)
         _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
         raise error
@@ -188,8 +185,6 @@ class SMBus:
         """Perform the explicitly requested OHBP read-direction address probe."""
         _force(force)
         channel = self._require_channel()
-        if self._failed:
-            raise CompletionUnknownError("channel cannot be reused after a transport failure")
         _address(i2c_addr)
         if not channel.capabilities.read_direction_probe:
             raise UnsupportedOperationError("read-direction probe is not supported")
@@ -211,8 +206,6 @@ class SMBus:
         """Read a variable-length SMBus block using the OHBP Count form."""
         _force(force)
         channel = self._require_channel()
-        if self._failed:
-            raise CompletionUnknownError("channel cannot be reused after a transport failure")
         _address(i2c_addr)
         command = bytes([_byte(register)])
         capabilities = channel.capabilities

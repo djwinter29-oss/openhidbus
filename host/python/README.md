@@ -2,9 +2,9 @@
 
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP v1 codecs, and built-in HIDAPI device discovery.
-The optional `hidapi` dependency provides HID access. Discovery is read-only;
-Linux CLI bus commands require an explicit USB reset to establish a fresh
-session. Direct library callers must pass `reset_usb_on_start=True` to do so.
+The optional `hidapi` dependency provides HID access. Discovery is read-only.
+CLI bus commands use an unverified session by default; on Linux,
+`--reset-usb-on-start` explicitly requests a USB reset.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
@@ -22,7 +22,7 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | `device info`, I²C/SPI commands and bounded `i2cdetect`; physical bus operations require an explicit reset flag |
+| CLI | `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
 | Transport | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
@@ -179,8 +179,10 @@ def read_register(channel: I2cChannel) -> int:
 ```
 
 The function accepts an implementation of the channel interface. The built-in
-HIDAPI adapter provides operational channels only when opened with
-`reset_usb_on_start=True`; default `open_adapter()` remains read-only.
+HIDAPI adapter provides operational channels when opened with
+`reset_usb_on_start=True` or `unverified_bus_io=True`; default `open_adapter()`
+remains read-only. Unverified access can mistake an old response for a new
+result, and old requests may still execute.
 
 `read_block_data` maps one command-byte write to an OHBP count-prefixed read;
 it returns the data bytes without Count. It raises
@@ -216,8 +218,22 @@ the documented recovery rules. The library does not reset automatically.
 `UnsupportedOperationError` is also a built-in `NotImplementedError`, so
 callers may catch either the package-specific type or Python's standard
 not-implemented exception.
-A transport failure invalidates the channel: reopening a handle does not prove
-the prior operation was rolled back or that stale traffic is excluded.
+After an error, the HID channel attempts to read INFO. If it succeeds, the
+exception carries `channel_info`; if the read fails, the original error is
+preserved and the read failure is recorded in `cleanup_errors`. A later call
+on the same handle checks fresh INFO before issuing another operation. Neither
+the status read nor reopening proves that earlier work was rolled back or
+stale traffic excluded. The library never automatically retries or resets.
+
+A ready INFO state does not show whether an earlier request is still busy.
+While it is busy, the adapter can drop a later request. A delayed response with
+different correlation fields causes another transport failure; a response
+that matches a later request can be mistaken for it. Choosing to continue
+does not synchronize the stream.
+
+A later explicit bus operation may perform clock or SPI configuration
+preparation if its current INFO requires it; a preparation already confirmed
+by INFO is not repeated unnecessarily.
 Once a channel operation is called, an unexpected exception is wrapped as
 `CompletionUnknownError`, preserving the original as its cause. Channel
 implementations must raise `UnsupportedOperationError` only when no bus
@@ -226,13 +242,12 @@ these exceptions remain distinct. Validation performed by the facade before
 the channel call is also distinct.
 An existing `CompletionUnknownError` is re-raised. If the call is interrupted
 or cancelled, the original interruption is re-raised, but completion may be
-unknown and the facade blocks further channel use. Neither case retries the
-operation.
+unknown. Neither case retries the operation.
 If cleanup or channel invalidation also fails, the original exception remains
 primary, and its `cleanup_errors` tuple contains the additional exceptions.
 The library logs the failure type without logging payloads. A failure during
 invalidation means other users of that channel may not have been stopped;
-discard the channel and prevent its reuse. A cleanup failure without an
+resolve concurrent use before another operation. A cleanup failure without an
 earlier exception is raised directly.
 
 ## SPI library
@@ -290,21 +305,26 @@ Use `--device path:<hex>` to select an adapter when discovery is ambiguous.
 The output is a discovery snapshot, not proof of descriptor conformance or a
 safe session for bus traffic.
 
-On Linux, each bus command requires `--reset-usb-on-start`. It resets the
-adapter once and opens a fresh HID session directly.
+Bus commands open directly without a reset. On Linux, add
+`--reset-usb-on-start` to request an adapter-wide reset first.
 
 ```sh
-ohbp i2cget --reset-usb-on-start -y 0 0x50 0x10
-ohbp i2cset --reset-usb-on-start -y 0 0x50 0x10 0xab
-ohbp i2ctransfer --reset-usb-on-start -y 0 w1@0x50 0x10 r2
-ohbp i2cdetect --reset-usb-on-start -y 0
+ohbp i2cget -y 0 0x50 0x10
+ohbp i2cset -y 0 0x50 0x10 0xab
+ohbp i2ctransfer -y 0 w1@0x50 0x10 r2
+ohbp i2cdetect -y 0
 ```
 
 `--device path:<hex>` is optional when exactly one OHBP adapter is present.
 `I2CBUS` is the OHBP I²C channel number, not a Linux
 `/dev/i2c-*` bus. I²C commands ask for confirmation before sending bus
 transactions; `-y` skips the prompt. Accessing a peripheral can change its
-state, even for a read.
+state, even for a read. Without reset, session history is unverified: old
+requests may still execute, and stale responses can be mistaken for current
+results, even apparent success. Random initial sequence numbers reduce some
+collisions but cannot prove synchronization. The CLI reports detected errors
+without automatically retrying; users must coordinate access and decide whether
+to reset or retry.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
 (`w`), and fixed-length I²C block (`i`, length 1–32, default 32) reads.
@@ -338,7 +358,7 @@ requests fail without bus I/O; no transaction is split or retried.
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
 ```sh
-ohbp spidev_test --reset-usb-on-start --channel 0 --cs 0 \
+ohbp spidev_test --channel 0 --cs 0 \
   -s 1000000 -p '\x9f\x00'
 ```
 
@@ -408,16 +428,20 @@ report-descriptor validation.
 The adapter layer reads and decodes all advertised channel INFO reports into a
 single `AdapterStatus` snapshot. Default `open_adapter()` provides read-only discovery. On Linux,
 `reset_usb_on_start=True` performs one USB reset and requires a changed session
-ID before enabling Output. Each CLI bus command performs that bootstrap.
-The generic adapter serializes access to the shared HID stream and invalidates
-the session after transport failure; bus wrappers check clock/configuration
-results with fresh INFO. HIDAPI's synchronous calls are not independently
+ID before enabling Output. `unverified_bus_io=True` enables Output without
+that reset or proof of prior session history; the caller accepts the stale
+traffic risks above. The CLI uses this mode
+unless reset is explicitly requested.
+The generic adapter serializes access to the shared HID stream; bus wrappers
+read INFO after errors and check clock/configuration results with fresh INFO.
+HIDAPI's synchronous calls are not independently
 cancellable, so deadlines bound channel response waiting but cannot guarantee
-a timeout for a blocked native call. Other operating systems remain read-only.
+a timeout for a blocked native call. Unverified access on other operating
+systems has not been validated; explicit USB reset is Linux-only.
 
 Linux bus access requires permission to open the selected HID interface for
-read/write and the corresponding `/dev/bus/usb/BBB/DDD` node for the explicit
-USB reset. This project does not ship a udev rule; configure a narrow,
+read/write; explicit USB reset also requires access to the corresponding
+`/dev/bus/usb/BBB/DDD` node. This project does not ship a udev rule; configure a narrow,
 administrator-managed device policy for the selected adapter rather than
 making device nodes world-writable. The host library does not prevent another
 process from opening the adapter; callers are responsible for coordinating

@@ -144,9 +144,16 @@ def open_adapter(
     selector: str | None = None,
     *,
     reset_usb_on_start: bool = False,
+    unverified_bus_io: bool = False,
 ) -> HidAdapter:
-    """Open a raw session and build the full decoded adapter view."""
-    session = open_session(selector, reset_usb_on_start=reset_usb_on_start)
+    """Open read-only, reset explicitly, or accept unverified bus I/O.
+
+    Unverified bus I/O can encounter old requests or responses.
+    """
+    session = open_session(
+        selector, reset_usb_on_start=reset_usb_on_start,
+        unverified_bus_io=unverified_bus_io,
+    )
     try:
         return HidAdapter(session)
     except BaseException as exc:

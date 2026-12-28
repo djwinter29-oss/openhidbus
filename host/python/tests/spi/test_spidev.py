@@ -96,9 +96,10 @@ def test_invalid_or_uncertain_completion_invalidates_without_retry(response):
         spi.max_speed_hz = 500_000
         with pytest.raises(CompletionUnknownError):
             spi.xfer([1])
-        with pytest.raises(CompletionUnknownError):
-            spi.xfer([1])
-    assert len(channel.calls) == 1
+        assert len(channel.calls) == 1
+        channel.response = None
+        assert spi.xfer([1]) == [0]
+    assert len(channel.calls) == 2
     assert channel.invalidated == 1 and channel.closed == 1
 
 
@@ -109,8 +110,6 @@ def test_plain_transport_error_after_spi_call_means_unknown_completion():
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 500_000
         with pytest.raises(CompletionUnknownError) as caught:
-            spi.xfer([1])
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             spi.xfer([1])
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
@@ -128,8 +127,6 @@ def test_session_mismatch_preserves_type_and_affected_channels():
             spi.xfer([1])
         assert caught.value is failure
         assert caught.value.affected_report_ids == (0x21,)
-        with pytest.raises(CompletionUnknownError):
-            spi.xfer([1])
     assert channel.invalidated == 1
     assert len(channel.calls) == 1
 
@@ -142,8 +139,6 @@ def test_unexpected_spi_failure_invalidates_and_preserves_cause(failure_type):
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 500_000
         with pytest.raises(CompletionUnknownError) as caught:
-            spi.xfer([1])
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             spi.xfer([1])
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
@@ -165,7 +160,7 @@ def test_known_spi_unsupported_operation_keeps_type_and_does_not_invalidate():
 @pytest.mark.parametrize(
     "interruption_type", [KeyboardInterrupt, asyncio.CancelledError, CancelledError]
 )
-def test_interrupted_spi_call_invalidates_and_blocks_reuse(monkeypatch, interruption_type):
+def test_interrupted_spi_call_invalidates_without_retry(monkeypatch, interruption_type):
     channel = FakeSpiChannel()
     failure = interruption_type()
     calls = []
@@ -180,8 +175,6 @@ def test_interrupted_spi_call_invalidates_and_blocks_reuse(monkeypatch, interrup
         with pytest.raises(interruption_type) as caught:
             spi.xfer([1])
         assert channel.invalidated == 1
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
-            spi.xfer([1])
     assert caught.value is failure
     assert channel.invalidated == 1
     assert len(calls) == 1
@@ -228,7 +221,7 @@ def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
         SessionMismatchError("session changed"), b"",
     ]
 )
-def test_invalidation_failure_preserves_spi_error_and_blocks_reuse(monkeypatch, failure):
+def test_invalidation_failure_preserves_spi_error(monkeypatch, failure):
     channel = FakeSpiChannel()
     channel.response = failure
     invalidate_error = OSError("invalidation failed")
@@ -243,8 +236,6 @@ def test_invalidation_failure_preserves_spi_error_and_blocks_reuse(monkeypatch, 
         spi.max_speed_hz = 500_000
         expected = SessionMismatchError if isinstance(failure, SessionMismatchError) else CompletionUnknownError
         with pytest.raises(expected) as caught:
-            spi.xfer([1])
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             spi.xfer([1])
     assert caught.value.cleanup_errors == (invalidate_error,)
     if isinstance(failure, (CompletionUnknownError, SessionMismatchError)):

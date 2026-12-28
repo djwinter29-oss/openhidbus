@@ -4,8 +4,7 @@ OpenHIDBus Protocol (OHBP) is a vendor-neutral protocol for carrying I²C and
 SPI transactions over USB HID. A host sends requests to an adapter, which
 performs the transactions and returns the results.
 
-This document defines the released version 1 specification. The
-[host](openhidbus-host.md) and [device](openhidbus-device.md) guides offer
+The [host](openhidbus-host.md) and [device](openhidbus-device.md) guides offer
 practical implementation advice.
 
 ## Contents
@@ -66,10 +65,10 @@ OHBP state.
 
 HID 1.11 section 7.2 requires devices to support
 [`GET_REPORT`](https://www.usb.org/sites/default/files/hid1_11.pdf), but OHBP
-v1 requires the adapter to stall `GET_REPORT(Input)`. An OHBP v1 adapter
-therefore does not meet that HID requirement. This stall is part of v1, not an
+requires the adapter to stall `GET_REPORT(Input)`. An OHBP adapter therefore
+does not meet that HID requirement. This stall is part of OHBP, not an
 implementation choice. OHBP supports `GET_REPORT` for Feature reports only.
-OHBP v1 has no control-endpoint path for channel responses; they are delivered
+OHBP has no control-endpoint path for channel responses; they are delivered
 only through interrupt IN. Keeping one response path prevents control reads
 from duplicating or reordering frames. This binding is intended for host
 software that uses the interrupt endpoints for channel traffic; it does not
@@ -149,7 +148,7 @@ Each data report carries one frame. A sender splits a message across frames
 when it is too large for one report. The receiver reassembles frames separately
 for each channel and direction.
 
-![A sender divides a message into HID frames, and the receiver reassembles the complete message before passing it to the channel stream protocol.](../diagrams/hid-message-flow.svg)
+![A message is split into HID frames, then validated and reassembled by the receiver.](../diagrams/hid-message-flow.svg)
 
 ### Frame layout
 
@@ -251,12 +250,13 @@ startup rate chosen by the adapter. Rates are nominal.
 
 ## Requests and responses
 
-![Normal channel request and response: the host validates the Input response to its Output request. After clock, channel reset or SET_CONFIG succeeds, it also reads and checks fresh INFO before the next request on that channel.](../diagrams/channel-request-response.svg)
+![Normal exchange: the host sends an Output request and validates the adapter's Input response. After a successful clock, channel reset or SET_CONFIG, it checks fresh INFO.](../diagrams/channel-request-response.svg)
 
 Each channel handles one request at a time. During a session, the host MUST wait
-for a valid response before sending the next request. The only exception is a
-request that the host knows was never fully delivered and has no frames that can
-still reach the adapter.
+for a valid response before sending the next request, except when it knows the
+request was never fully delivered and no remaining frames can reach the adapter,
+or the caller directs another operation after a [transport
+failure](#transport-failures).
 
 A channel is busy from the time the adapter has a complete request until it
 commits the final response frame to the IN endpoint, drops the request, or the
@@ -271,7 +271,7 @@ passed every [check](#checking-a-request), including controller setup. Checking
 a request and waiting for shared hardware come before execution; waiting for a
 free I²C bus is part of it.
 
-![Channel stream lifecycle: a complete request is discarded, rejected or executed. The host validates the response and, after a successful clock, channel reset or SET_CONFIG, checks fresh INFO before the next request on that channel.](../diagrams/channel-stream-lifecycle.svg)
+![Request lifecycle: a short or zero-sequence request is discarded, another may be rejected or executed, and the host validates any response. A missing or invalid response may leave the outcome unknown.](../diagrams/channel-stream-lifecycle.svg)
 
 ### Checking a request
 
@@ -349,9 +349,10 @@ failed STOP remains a NACK if the adapter then reaches the safe state.
 
 ### Sequence numbers
 
-`seq` matches each response to its request. It MUST be nonzero, and each
-request on a channel MUST use a value different from the previous request.
-After `0xffff`, the next value may be 1.
+`seq` matches each response to its request. It MUST be nonzero. When the
+previous request's `seq` is known, each request on a channel MUST use a
+different value. After `0xffff`, the next value may be 1. If the previous
+sequence is unknown, the first request can receive `DUPLICATE`.
 
 The adapter remembers the last `seq` it answered with a status other than
 `DUPLICATE`. If a request repeats that value, the adapter returns `DUPLICATE`
@@ -434,8 +435,25 @@ when:
 
 It affects one channel, or all channels if an endpoint halts or the host cannot
 identify the channel. The outcome of an outstanding request is then **completion
-unknown**: it may or may not have run. The host MUST NOT resend it automatically
-and MUST wait for a new session before using the affected channel.
+unknown**: it may or may not have run. The host MUST report the failure and
+MUST NOT automatically resend the request or reset the adapter. The host MUST
+attempt to read INFO for an affected outstanding operation and report a failure
+to read it. Before a later caller-requested operation, the host MUST validate a
+fresh INFO snapshot and any known pending post-command INFO check. The caller
+decides whether to request another operation or a reset.
+
+INFO does not establish whether an unanswered operation ran, whether the
+channel is idle, or whether earlier traffic is gone. State 0 means ready, not
+necessarily idle: while the earlier request is busy, the adapter drops a later
+request without a response, which may then time out.
+
+A delayed response with mismatched correlation fields causes another transport
+failure. One that matches the later request and passes its response checks may
+be mistaken for the later response, including after sequence reuse: channel
+messages carry no `session_id` or transaction-generation identifier. The
+caller's decision to proceed does not synchronize the stream. The host MUST NOT
+describe the outcome of an unanswered operation as known merely because INFO was
+read or another operation succeeded.
 
 If the adapter cannot process Output in order or deliver a complete response for
 a channel, it sets that channel to state 1. Until the session ends, it sends no
@@ -481,26 +499,26 @@ NOT send old responses in a new session. Messages carry no `session_id`, so
 the adapter applies the new session's normal checks to a stale request unless
 an accepted System Reset still requires it to drop Output.
 
-Before writing, the host MUST exclusively own the interface. Before using a
-channel, at session start or after taking over from another owner, it MUST
-exclude:
+Before writing, the host MUST exclusively own the interface. Earlier traffic
+can include:
 
 - earlier requests that could still arrive or execute; and
 - earlier responses that it could mistake for its own.
 
 Changing owners does not clear [channel restrictions or pending INFO
 checks](#channel-states). Before sending the next request in the same session,
-the new owner MUST establish that the channel is eligible for that request
-and complete any outstanding check against the original expected values.
+the host MUST validate the channel's eligibility and complete any known
+outstanding check against the original expected values.
 In particular, a mismatch already found after an SPI reset bars use for the
-rest of the session, even if a later INFO shows state 0. If the necessary
-history is unavailable, the new owner MUST leave the channel unused, or start a
-new session and exclude old traffic.
+rest of the session, even if a later INFO shows state 0.
 
-Rediscovery and matching IDs are not enough. If the host cannot establish a
-clean channel, it MUST start a new session and exclude old traffic, or refuse
-that channel. Independently tracked requests on other channels may continue.
-Unanswered requests have unknown outcomes.
+Rediscovery and matching IDs do not exclude old traffic. A new session stops
+old adapter work and responses, but does not by itself exclude writes or Input
+buffered by the host. A clean boundary also requires excluding that host-side
+traffic. If earlier history is unavailable, the caller decides whether to
+proceed or request a new session; neither choice alone proves synchronization.
+Independently tracked requests on other channels may continue. Unanswered
+requests have unknown outcomes.
 
 An exclusive owner MAY use System Reset before excluding earlier channel
 traffic, if its own policy allows; OHBP provides no authentication or
@@ -548,9 +566,9 @@ shared hardware can replace it with state 1 before the reset finishes. The
 normal [busy-channel rules](#requests-and-responses) still apply.
 
 After a host-detected transport failure, the host cannot infer the adapter's
-state from the failure alone. It MUST NOT try to recover that channel with a
-channel reset; the state-1 entry in the table applies only while the stream is
-synchronized. [Transport failures](#transport-failures) covers adapter-side
+state from the failure alone. A channel reset does not flush old traffic or
+establish the outcome of an earlier operation. [Transport
+failures](#transport-failures) covers the host's status check and adapter-side
 failures.
 
 For a synchronized state-1 channel, whether reset is safe to attempt depends on
@@ -644,7 +662,7 @@ does not.
 
 **Resuming USB.** The host is responsible for resuming USB. While a request is
 outstanding, it SHOULD keep USB active, or resume it to receive the response.
-Version 1 does not rely on USB remote wakeup. An adapter MAY support it, but the
+OHBP does not rely on USB remote wakeup. An adapter MAY support it, but the
 host and adapter MUST NOT depend on it to deliver a response.
 
 ### Counters

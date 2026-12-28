@@ -24,7 +24,7 @@ from openhidbus.transport.protocol import DeviceIdentity, _validate_reset_ready
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; reopen with reset_usb_on_start=True "
-    "to establish a fresh bus session"
+    "or explicitly allow unverified_bus_io=True"
 )
 
 
@@ -45,6 +45,7 @@ class HidSession:
         path: bytes,
         *,
         bus_io: bool = False,
+        unverified_bus_io: bool = False,
     ) -> None:
         self._device = device
         self.identity = identity
@@ -55,7 +56,9 @@ class HidSession:
             for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
             for _, data_id in report_ids
         )
-        self._channels = HidChannels(self) if bus_io else None
+        self._channels = (
+            HidChannels(self, unverified=unverified_bus_io) if bus_io else None
+        )
 
     def __enter__(self) -> "HidSession":
         if self._closed:
@@ -88,7 +91,7 @@ class HidSession:
     def channel(
         self, report_id: int, max_message_size: int, operation_ms: int
     ) -> HidChannel:
-        """Return a generic serialized data stream in a fresh live session."""
+        """Return a generic serialized data stream in a live session."""
         if self._channels is None:
             raise UnsupportedOperationError(_BUS_IO_LIMITATION)
         if report_id not in self._data_report_ids:
@@ -128,10 +131,15 @@ def open_session(
     selector: str | None = None,
     *,
     reset_usb_on_start: bool = False,
+    unverified_bus_io: bool = False,
 ) -> HidSession:
-    """Open read-only, or explicitly reset and open a live Linux bus session."""
+    """Open read-only, reset explicitly, or allow unverified bus I/O."""
     if not isinstance(reset_usb_on_start, bool):
         raise ValueError("reset_usb_on_start must be a boolean")
+    if not isinstance(unverified_bus_io, bool):
+        raise ValueError("unverified_bus_io must be a boolean")
+    if reset_usb_on_start and unverified_bus_io:
+        raise ValueError("reset_usb_on_start and unverified_bus_io are mutually exclusive")
     try:
         hid_module = cast(HidModule, import_module("hid"))
     except ImportError as exc:
@@ -149,6 +157,8 @@ def open_session(
         from openhidbus.transport.linux import open_direct_session
 
         return open_direct_session(hid_module, candidate)
+    if unverified_bus_io:
+        return _open_candidate(hid_module, candidate, bus_io=True, unverified_bus_io=True)
     return _open_candidate(hid_module, candidate)
 
 
@@ -157,6 +167,7 @@ def _open_candidate(
     candidate: Candidate,
     *,
     bus_io: bool = False,
+    unverified_bus_io: bool = False,
 ) -> HidSession:
     try:
         device = hid_module.device()
@@ -182,6 +193,7 @@ def _open_candidate(
             identity,
             candidate.path,
             bus_io=bus_io,
+            unverified_bus_io=unverified_bus_io,
         )
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="900" height="240"
      viewBox="0 0 900 240" role="img" aria-labelledby="title description">
   <title id="title">HID message framing</title>
-  <desc id="description">A sender's channel stream protocol supplies a complete message, which is split into HID frames. The receiver validates and buffers the frames before delivering the complete message to its channel stream protocol, which need not handle HID framing. Output reports travel from host to adapter; Input reports travel from adapter to host.</desc>
+  <desc id="description">A sender divides a message into HID frames. The receiver validates and buffers the frames, then reassembles the message. Output reports travel from host to adapter; Input reports travel from adapter to host.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
@@ -21,8 +21,8 @@
 
   <rect x="30" y="85" width="180" height="86" rx="9" fill="#eef5ff" stroke="#bfd3eb"/>
   <text x="120" y="111" class="heading">Sender</text>
-  <text x="120" y="135" class="body">Stream protocol</text>
-  <text x="120" y="154" class="body">provides a message</text>
+  <text x="120" y="135" class="body">Provides a</text>
+  <text x="120" y="154" class="body">complete message</text>
 
   <rect x="250" y="85" width="180" height="86" rx="9" fill="#fff" stroke="#d7e1ea"/>
   <text x="340" y="111" class="heading">HID frames</text>
@@ -36,8 +36,8 @@
 
   <rect x="690" y="85" width="180" height="86" rx="9" fill="#eaf8f3" stroke="#bce2d2"/>
   <text x="780" y="111" class="heading">Receiver</text>
-  <text x="780" y="135" class="body">Deliver complete</text>
-  <text x="780" y="154" class="body">message to protocol</text>
+  <text x="780" y="135" class="body">Receives the</text>
+  <text x="780" y="154" class="body">complete message</text>
 
   <path d="M210 128H247" class="arrow"/>
   <path d="M430 128H467" class="arrow"/>

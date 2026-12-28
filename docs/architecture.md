@@ -94,7 +94,7 @@ bytes because it also carries `fill`. Larger messages are fragmented and
 reassembled before dispatch. This adds framing work while avoiding a dependency
 on larger transport-specific report sizes. A channel reset is a normal
 10-byte channel-data command. The host cannot use that reset as a transport
-flush or fence: a transport failure requires a new USB session.
+flush or fence.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space
@@ -105,7 +105,9 @@ Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as proof of
 recovery. A synchronized state-1 channel can use a
 [channel reset](reference/openhidbus-protocol.md#channel-reset). A transport
-failure instead requires a new USB session and exclusion of old traffic.
+failure requires a status check and an explicit caller decision before another
+operation. Old work or responses can still be mistaken for the new operation;
+a new session and exclusion of old traffic provide a stronger boundary.
 Some failures cannot be recovered from the host at all; the
 [host recovery guidance](reference/openhidbus-host.md#recovery) says when to
 stop and report.

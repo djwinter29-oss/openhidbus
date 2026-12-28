@@ -43,7 +43,7 @@ def _parser() -> argparse.ArgumentParser:
         tool = commands.add_parser(
             name,
             help=f"{name}-style I2C operation",
-            description="Bus I/O requires an explicit adapter-wide USB reset.",
+            description="USB reset is optional; without it the session history is unverified.",
         )
         tool.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
@@ -68,7 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     detect = commands.add_parser(
         "i2cdetect",
         help="scan I2C addresses with explicit probes",
-        description="Bus I/O requires an explicit adapter-wide USB reset.",
+        description="USB reset is optional; without it the session history is unverified.",
     )
     detect.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
@@ -94,7 +94,7 @@ def _parser() -> argparse.ArgumentParser:
     spidev = commands.add_parser(
         "spidev_test",
         help="spidev_test-style full-duplex exchange",
-        description="Bus I/O requires an explicit adapter-wide USB reset.",
+        description="USB reset is optional; without it the session history is unverified.",
     )
     spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"

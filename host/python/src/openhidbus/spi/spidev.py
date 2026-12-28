@@ -10,6 +10,7 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
+    _invalidate_preserving_error,
 )
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
 from openhidbus.spi.validation import _data, _speed
@@ -24,7 +25,7 @@ class SpiDev:
     """
 
     __slots__ = (
-        "_channel", "_chip_select", "_closed", "_failed", "_speed_hz",
+        "_channel", "_chip_select", "_closed", "_speed_hz",
         "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh",
     )
 
@@ -37,7 +38,6 @@ class SpiDev:
         self._channel = channel
         self._chip_select = chip_select if chip_select is not None else 0
         self._closed = False
-        self._failed = False
         self._speed_hz = 0
         self._committed_speed_hz: int | None = None
         self._mode = 0
@@ -182,8 +182,6 @@ class SpiDev:
 
     def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
         channel = self._require_channel()
-        if self._failed:
-            raise CompletionUnknownError("channel cannot be reused after a transport failure")
         caps = channel.capabilities
         if not caps.modes & (1 << self._mode):
             raise UnsupportedOperationError("SPI mode is not supported")
@@ -205,23 +203,30 @@ class SpiDev:
                 speed, write, read_length,
             )
         except (CompletionUnknownError, SessionMismatchError) as exc:
-            self._failed = True
-            _cleanup_preserving_error(channel.invalidate, exc, action="Channel invalidation")
+            self._committed_speed_hz = None
+            _invalidate_preserving_error(channel.invalidate, exc)
             raise
-        except (DeviceError, UnsupportedOperationError):
+        except DeviceError:
+            self._committed_speed_hz = None
+            raise
+        except UnsupportedOperationError:
             raise
         except CancelledError as exc:
-            self._failed = True
+            self._committed_speed_hz = None
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         except Exception as exc:
-            self._failed = True
+            self._committed_speed_hz = None
             error = CompletionUnknownError("channel I/O failed; completion is unknown")
             error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            if hasattr(exc, "channel_info"):
+                setattr(error, "channel_info", exc.channel_info)
+            if hasattr(exc, "_ohbp_invalidated_channel"):
+                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:
-            self._failed = True
+            self._committed_speed_hz = None
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         if (
@@ -233,8 +238,8 @@ class SpiDev:
             or not caps.min_hz <= result.clock_hz <= min(speed, caps.max_hz)
             or (speed >= caps.max_hz and result.clock_hz != caps.max_hz)
         ):
-            self._failed = True
-            error = CompletionUnknownError("invalid SPI response; channel cannot be reused")
+            self._committed_speed_hz = None
+            error = CompletionUnknownError("invalid SPI response; completion is unknown")
             _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
             raise error
         self._committed_speed_hz = result.clock_hz

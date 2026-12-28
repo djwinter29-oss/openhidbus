@@ -2,6 +2,11 @@
 
 import logging
 from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from openhidbus.i2c.info import I2cInfo
+    from openhidbus.spi.info import SpiInfo
 
 _logger = logging.getLogger(__name__)
 
@@ -10,6 +15,7 @@ class OpenHidBusError(Exception):
     """Base class for OpenHIDBus errors."""
 
     cleanup_errors: tuple[Exception, ...] = ()
+    channel_info: "I2cInfo | SpiInfo | None" = None
 
 
 def _cleanup_preserving_error(
@@ -32,8 +38,16 @@ def _cleanup_preserving_error(
 def _invalidate_interrupted_channel(
     invalidate: Callable[[], None], interruption: BaseException
 ) -> None:
-    _cleanup_preserving_error(invalidate, interruption, action="Channel invalidation")
+    _invalidate_preserving_error(invalidate, interruption)
     _logger.warning("Channel operation interrupted; completion is unknown")
+
+
+def _invalidate_preserving_error(
+    invalidate: Callable[[], None], primary: BaseException
+) -> None:
+    channel = getattr(primary, "_ohbp_invalidated_channel", None)
+    if channel is None or channel is not getattr(invalidate, "__self__", None):
+        _cleanup_preserving_error(invalidate, primary, action="Channel invalidation")
 
 
 class UnsupportedOperationError(OpenHidBusError, NotImplementedError):

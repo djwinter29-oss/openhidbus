@@ -1,11 +1,14 @@
 import io
+from dataclasses import replace
 
 import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
-from openhidbus.i2c import SMBus
+from openhidbus.i2c import I2cInfo, SMBus
+from openhidbus.transport.protocol import DeviceIdentity
 from tests.cli.fakes import FakeAdapter
+from tests.fixtures import i2c_info_report, identity_report
 from tests.i2c.fakes import FakeI2cChannel
 
 
@@ -377,6 +380,26 @@ def test_i2c_reports_unknown_completion_and_cleanup_failure(monkeypatch, capsys)
     error = capsys.readouterr().err
     assert "completion unknown" in error
     assert "cleanup failed (OSError)" in error
+    assert len(channel.calls) == 1
+
+
+def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    failure = CompletionUnknownError("timeout")
+    identity = DeviceIdentity.from_report(identity_report())
+    failure.channel_info = replace(
+        I2cInfo.from_report(identity, 0, i2c_info_report()), state=1
+    )
+    status_error = OSError("status read failed")
+    setattr(status_error, "_ohbp_status_check_failure", True)
+    failure.cleanup_errors = (status_error,)
+    channel.response = failure
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
+    assert cli.main(command("i2cget", "0x50")) == 1
+    output = capsys.readouterr().err
+    assert "completion unknown" in output
+    assert "channel state: inhibited" in output
+    assert "status check failed (OSError)" in output
     assert len(channel.calls) == 1
 
 

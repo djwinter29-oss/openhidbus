@@ -1,7 +1,11 @@
 import pytest
 
+from openhidbus import DeviceError
 from openhidbus.cli.app import main
 from openhidbus.cli.arguments import _parser
+from tests.cli.fakes import FakeAdapter
+from tests.i2c.fakes import FakeI2cChannel
+from tests.spi.fakes import FakeSpiChannel
 from tests.transport.fakes import install_fake_hid
 
 
@@ -33,7 +37,8 @@ def test_bus_help_explains_explicit_reset(command, capsys):
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "explicit adapter-wide USB reset" in help_text
+    assert "USB reset is optional" in help_text
+    assert "session history is unverified" in help_text
     assert "--reset-usb-on-start" in help_text
 
 
@@ -41,17 +46,43 @@ def test_bus_help_explains_explicit_reset(command, capsys):
     ["i2cget", "-y", "0", "0x50"],
     ["i2cset", "-y", "0", "0x50", "0x10"],
     ["i2ctransfer", "-y", "0", "r1@0x50"],
-    ["i2cdetect", "-y", "0"],
+    ["i2cdetect", "-y", "0", "--start-address", "0x08", "--end-address", "0x08"],
     ["spidev_test", "--channel", "0", "--cs", "0", "-s", "100000", "-p", "x"],
 ])
-def test_bus_command_requires_explicit_reset_before_open(monkeypatch, capsys, arguments):
+def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     from openhidbus.cli import app
 
+    adapter = FakeAdapter(i2c=FakeI2cChannel(), spi=FakeSpiChannel())
+    opened = []
     monkeypatch.setattr(
-        app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+        app, "open_adapter",
+        lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
-    assert main(arguments) == 1
-    assert "--reset-usb-on-start" in capsys.readouterr().err
+    assert main(arguments) == 0
+    assert opened == [(None, {"unverified_bus_io": True})]
+    expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
+    assert capsys.readouterr().err == expected_error
+    assert adapter.closed == 1
+
+
+@pytest.mark.parametrize(("status", "name"), [
+    (0x07, "BUS_BUSY"),
+    (0x08, "DUPLICATE"),
+    (0x13, "BUS_TIMEOUT"),
+])
+def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, status, name):
+    from openhidbus.cli import app
+
+    channel = FakeI2cChannel()
+    channel.response = DeviceError(status, 0)
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
+    assert main(["i2cget", "-y", "0", "0x50"]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("ohbp: device error:")
+    assert f"status 0x{status:02x}" in error
+    assert name in error
+    assert len(channel.calls) == 1
 
 
 def test_i2cdetect_defaults_to_write_probes_and_legal_address_range():

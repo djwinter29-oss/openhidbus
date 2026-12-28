@@ -86,8 +86,6 @@ def test_counted_response_exceeding_channel_limit_invalidates(status):
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError):
             bus.read_block_data(0x50, 0x10)
-        with pytest.raises(CompletionUnknownError):
-            bus.read_block_data(0x50, 0x10)
     assert len(channel.calls) == 1
     assert channel.invalidated == 1
 
@@ -155,15 +153,16 @@ def test_invalid_or_unsupported_requests_never_touch_bus():
 
 
 @pytest.mark.parametrize("response", [b"", b"\x01\x02", CompletionUnknownError("timeout"), OSError("disconnected")])
-def test_uncertain_or_invalid_response_is_not_retried_and_invalidates_handle(response):
+def test_uncertain_or_invalid_response_is_not_retried_and_allows_next_call(response):
     channel = FakeI2cChannel()
     channel.response = response
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError):
             bus.read_byte(0x50)
-        with pytest.raises(CompletionUnknownError):
-            bus.read_byte(0x50)
-    assert len(channel.calls) == 1
+        assert len(channel.calls) == 1
+        channel.response = None
+        assert bus.read_byte(0x50) == 0
+    assert len(channel.calls) == 2
     assert channel.closed == 1
     assert channel.invalidated == 1
 
@@ -188,8 +187,6 @@ def test_plain_transport_error_after_i2c_call_means_unknown_completion(operation
 
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError) as caught:
-            perform(bus)
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             perform(bus)
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
@@ -218,8 +215,6 @@ def test_session_mismatch_preserves_type_and_affected_channels(operation):
             perform(bus)
         assert caught.value is failure
         assert caught.value.affected_report_ids == (0x41,)
-        with pytest.raises(CompletionUnknownError):
-            perform(bus)
     assert channel.invalidated == 1
     assert len(channel.calls) == 1
 
@@ -245,8 +240,6 @@ def test_unexpected_i2c_failure_invalidates_and_preserves_cause(operation, failu
 
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError) as caught:
-            perform(bus)
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             perform(bus)
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
@@ -283,7 +276,7 @@ def test_i2c_internal_status_preserves_progress_and_reports_unknown_outcome():
 @pytest.mark.parametrize(
     "interruption_type", [KeyboardInterrupt, asyncio.CancelledError, CancelledError]
 )
-def test_interrupted_i2c_call_invalidates_and_blocks_reuse(
+def test_interrupted_i2c_call_invalidates_without_retry(
     monkeypatch, operation, interruption_type
 ):
     channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
@@ -308,8 +301,6 @@ def test_interrupted_i2c_call_invalidates_and_blocks_reuse(
         with pytest.raises(interruption_type) as caught:
             perform(bus)
         assert channel.invalidated == 1
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
-            perform(bus)
     assert caught.value is failure
     assert channel.invalidated == 1
     assert len(calls) == 1
@@ -330,8 +321,6 @@ def test_interrupted_i2c_call_preserves_invalidation_failure(monkeypatch, caplog
     monkeypatch.setattr(channel, "invalidate", fail_invalidate)
     with SMBus(channel) as bus:
         with pytest.raises(KeyboardInterrupt) as caught:
-            bus.read_byte(0x50)
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             bus.read_byte(0x50)
     assert caught.value is interruption
     assert caught.value.cleanup_errors == (invalidation_error,)
@@ -389,7 +378,7 @@ def test_cleanup_failure_preserves_unknown_completion_and_original_cause(monkeyp
 
 @pytest.mark.parametrize("special", [False, True])
 @pytest.mark.parametrize("kind", ["oserror", "unknown", "mismatch", "invalid"])
-def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
+def test_invalidation_failure_preserves_i2c_error(
     monkeypatch, caplog, special, kind
 ):
     channel = FakeI2cChannel(count_prefixed_read=True)
@@ -420,8 +409,6 @@ def test_invalidation_failure_preserves_i2c_error_and_blocks_reuse(
     with SMBus(channel) as bus:
         expected = SessionMismatchError if isinstance(failure, SessionMismatchError) else CompletionUnknownError
         with pytest.raises(expected) as caught:
-            operation(bus)
-        with pytest.raises(CompletionUnknownError, match="cannot be reused"):
             operation(bus)
     assert caught.value.cleanup_errors == (invalidate_error,)
     if isinstance(failure, (CompletionUnknownError, SessionMismatchError)):

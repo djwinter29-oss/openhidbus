@@ -5,10 +5,12 @@ import sys
 import pytest
 
 from openhidbus.adapter import HidAdapter, open_adapter
-from openhidbus.cli.app import main
 from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.i2c import open_i2c_channel, read_i2c_info
+from openhidbus.i2c.clock import I2cClock
 from openhidbus.spi import open_spi_channel, read_spi_info
+from openhidbus.transport import channels
+from openhidbus.transport.protocol import StreamHeader, fragment_message
 from tests.transport.fakes import install_fake_hid
 
 
@@ -63,11 +65,31 @@ def test_no_bus_output_is_sent_before_safe_session_is_established(monkeypatch):
     assert module.handle.output == []
 
 
-def test_cli_reports_fail_closed_without_sending_output(monkeypatch, capsys):
+def test_explicit_unverified_sessions_can_exchange_without_reset(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    assert main(["i2cget", "-y", "0", "0x50", "0x10"]) == 1
-    assert "--reset-usb-on-start" in capsys.readouterr().err
-    assert module.handle.output == []
+    seeds = iter((10, 20))
+    monkeypatch.setattr(channels.secrets, "randbelow", lambda bound: next(seeds))
+
+    def response(size, timeout):
+        frame = module.handle.output[-1]
+        request = StreamHeader.decode(frame[4:4 + frame[3]])
+        message = StreamHeader(request.seq, 0x21, 0, 0, 0, 0).encode()
+        return fragment_message(0x21, message + (100_000).to_bytes(4, "little"), 64)[0]
+
+    monkeypatch.setattr(module.handle, "read", response, raising=False)
+    sequences = []
+    for _ in range(2):
+        with open_adapter(unverified_bus_io=True) as adapter:
+            channel = adapter.channel(0x21, 64, 100)
+            assert channel.exchange(lambda seq: I2cClock(seq, 100_000)) == (0, 100_000)
+            frame = module.handle.output[-1]
+            sequences.append(StreamHeader.decode(frame[4:4 + frame[3]]).seq)
+    assert sequences == [11, 21]
+
+
+def test_unverified_bus_io_cannot_be_combined_with_usb_reset():
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        open_adapter(reset_usb_on_start=True, unverified_bus_io=True)
 
 
 def test_missing_hidapi_extra_has_an_install_hint(monkeypatch):

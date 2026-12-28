@@ -20,15 +20,42 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.i2c import SMBus, open_i2c_channel
-from openhidbus.spi import SpiDev, open_spi_channel
+from openhidbus.i2c import I2cInfo, SMBus, open_i2c_channel
+from openhidbus.spi import SpiDev, SpiInfo, open_spi_channel
 from openhidbus.spi.channel import SpiChannel
+
+_DEVICE_STATUS_NAMES = {
+    0x01: "MALFORMED",
+    0x03: "UNKNOWN_COMMAND",
+    0x04: "UNSUPPORTED",
+    0x05: "INVALID",
+    0x06: "LIMIT",
+    0x07: "BUS_BUSY",
+    0x08: "DUPLICATE",
+    0x09: "RESOURCE_BUSY",
+    0x0A: "CONTROLLER_INHIBITED",
+    0x0B: "CLOCK_NOT_SET",
+    0x10: "ADDRESS_NACK",
+    0x11: "DATA_NACK",
+    0x12: "ARBITRATION_LOST",
+    0x13: "BUS_TIMEOUT",
+    0x14: "BUS_ERROR",
+    0x15: "INTERNAL",
+    0x16: "COUNT_ERROR",
+}
 
 
 def _report_error(message: str, exc: BaseException) -> None:
     print(f"ohbp: {message}", file=sys.stderr)
+    info = getattr(exc, "channel_info", None)
+    if isinstance(info, (I2cInfo, SpiInfo)):
+        states = {0: "ready", 1: "inhibited", 2: "resetting", 3: "clock not set"}
+        print(f"ohbp: channel state: {states.get(info.state, 'invalid')}", file=sys.stderr)
+    elif info is not None:
+        print("ohbp: status check returned an invalid snapshot", file=sys.stderr)
     for error in getattr(exc, "cleanup_errors", ()):
-        print(f"ohbp: cleanup failed ({type(error).__name__})", file=sys.stderr)
+        action = "status check" if getattr(error, "_ohbp_status_check_failure", False) else "cleanup"
+        print(f"ohbp: {action} failed ({type(error).__name__})", file=sys.stderr)
 
 
 class _ScanOutput:
@@ -89,19 +116,23 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
             "WARNING: scanning sends one address probe to each selected I2C "
             "address; targets may react, and ACK does not identify a device."
             + mode_warning
-            + " USB reset interrupts every adapter interface. Continue? [y/N] "
         )
     else:
-        warning = (
-            "WARNING: USB reset interrupts every adapter interface; "
-            "this I2C operation may alter the selected device. "
-            "Continue? [y/N] "
-        )
+        warning = "WARNING: this I2C operation may alter the selected device."
+    if args.reset_usb_on_start:
+        warning += " USB reset interrupts every adapter interface."
+    warning += " Continue? [y/N] "
     print(warning, end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() in ("y", "yes"):
         return True
     print("Aborted.", file=sys.stderr)
     return False
+
+
+def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
+    if args.reset_usb_on_start:
+        return open_adapter(args.device, reset_usb_on_start=True)
+    return open_adapter(args.device, unverified_bus_io=True)
 
 
 def _validate_spi_options(args: argparse.Namespace) -> None:
@@ -188,12 +219,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("end address must be between 0x08 and 0x77")
             if args.start_address > args.end_address:
                 raise ValueError("start address must not exceed end address")
-            if not args.reset_usb_on_start:
-                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
             if not args.yes and not _confirm_i2c(args):
                 return 1
-            print("ohbp: opening adapter and resetting USB...", file=sys.stderr, flush=True)
-            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
+            if args.reset_usb_on_start:
+                print("ohbp: opening adapter and resetting USB...", file=sys.stderr, flush=True)
+            with _open_bus_adapter(args) as adapter:
                 i2c_channel = open_i2c_channel(adapter, args.channel)
                 with SMBus(i2c_channel) as bus:
                     supported = (
@@ -216,20 +246,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             scan_output = None
         elif args.family in ("i2cget", "i2cset", "i2ctransfer"):
             request = _prepare(args)
-            if not args.reset_usb_on_start:
-                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
             if not args.yes and not _confirm_i2c(args):
                 return 1
-            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
+            with _open_bus_adapter(args) as adapter:
                 with SMBus(open_i2c_channel(adapter, args.channel)) as bus:
                     output = _execute(request, bus)
                     if output is not None:
                         print(output)
         else:
             _validate_spi_options(args)
-            if not args.reset_usb_on_start:
-                raise ValueError("bus I/O requires --reset-usb-on-start to establish a fresh session")
-            with open_adapter(args.device, reset_usb_on_start=True) as adapter:
+            with _open_bus_adapter(args) as adapter:
                 channel: SpiChannel = open_spi_channel(
                     adapter, args.channel, args.spi_cs_polarity_mask
                 )
@@ -258,8 +284,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except DeviceError as exc:
         if scan_output is not None:
             scan_output.finish()
+        status_name = _DEVICE_STATUS_NAMES.get(exc.status)
+        status_detail = f" ({status_name})" if status_name else ""
         _report_error(
-            f"device error: {exc} (write count {exc.write_count}, "
+            f"device error: {exc}{status_detail} (write count {exc.write_count}, "
             f"read count {len(exc.read_data)})",
             exc,
         )

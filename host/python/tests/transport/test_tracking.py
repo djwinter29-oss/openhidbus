@@ -82,7 +82,7 @@ def test_invalid_response_blocks_only_its_channel(field):
     with pytest.raises(CompletionUnknownError):
         for frame in frames:
             tracker.feed(frame)
-    with pytest.raises(TransportError, match="cannot be reused"):
+    with pytest.raises(TransportError, match="status must be checked"):
         tracker.start(0x21, _i2c)
     spi_message = StreamHeader(1, 0x41, 0, 0, 0, 0).encode() + (1_000_000).to_bytes(4, "little")
     assert tracker.feed(fragment_message(0x41, spi_message, 64)[0]) == (0x41, (0, 1_000_000))
@@ -94,7 +94,7 @@ def test_unsolicited_input_fails_channel_but_input_for_failed_channel_is_dropped
     with pytest.raises(TransportError, match="unsolicited"):
         tracker.feed(report)
     assert tracker.feed(report) is None
-    with pytest.raises(TransportError, match="cannot be reused"):
+    with pytest.raises(TransportError, match="status must be checked"):
         tracker.start(0x21, _i2c)
     tracker.start(0x41, _spi)
 
@@ -108,7 +108,7 @@ def test_unidentifiable_input_invalidates_all_channels(report):
         tracker.feed(report)
     assert caught.value.affected_report_ids == (0x21, 0x41)
     for report_id, make_request in ((0x21, _i2c), (0x41, _spi)):
-        with pytest.raises(TransportError, match="cannot be reused"):
+        with pytest.raises(TransportError, match="status must be checked"):
             tracker.start(report_id, make_request)
 
 
@@ -131,7 +131,7 @@ def test_timeout_invalidates_only_affected_channel_without_retry():
     tracker.start(0x21, _i2c)
     assert tracker.fail_channel(0x21) is True
     assert tracker.fail_channel(0x21) is False
-    with pytest.raises(TransportError, match="cannot be reused"):
+    with pytest.raises(TransportError, match="status must be checked"):
         tracker.start(0x21, _i2c)
     tracker.start(0x41, _spi)
 
@@ -174,9 +174,9 @@ def test_failed_channel_cannot_be_released_by_in_flight_info_check():
     def fail_during_verification():
         tracker.fail_channel(0x21)
 
-    with pytest.raises(TransportError, match="cannot be reused"):
+    with pytest.raises(TransportError, match="status must be checked"):
         tracker.confirm_info(0x21, fail_during_verification)
-    with pytest.raises(TransportError, match="cannot be reused"):
+    with pytest.raises(TransportError, match="status must be checked"):
         tracker.start(0x21, lambda seq: I2cClock(seq, 100_000))
 
 
@@ -197,7 +197,7 @@ def test_info_session_mismatch_stops_all_channels_and_reports_pending():
         tracker.confirm_info(0x21, verify)
     assert caught.value.affected_report_ids == (0x23,)
     for report_id in (0x21, 0x23, 0x41):
-        with pytest.raises(TransportError, match="cannot be reused"):
+        with pytest.raises(TransportError, match="status must be checked"):
             tracker.start(report_id, lambda seq: I2cClock(seq, 100_000))
 
 
