@@ -178,7 +178,7 @@ class HidSpiChannel:
         mode: int,
         lsb_first: bool,
         cs_high: bool,
-        speed_hz: int,
+        speed_hz: int | None,
         write: bytes,
         read_length: int,
         *,
@@ -245,7 +245,7 @@ class HidSpiChannel:
         mode: int,
         lsb_first: bool,
         cs_high: bool,
-        speed_hz: int,
+        speed_hz: int | None,
         write: bytes,
         read_length: int,
         half_duplex: bool,
@@ -253,8 +253,19 @@ class HidSpiChannel:
         settings: SpiSettings | None,
     ) -> SpiExchangeResult:
         self._require_known_preparation()
+        if speed_hz is None:
+            speed_hz = self._info.clock_hz
         if settings is None:
-            settings = SpiSettings(self._expected_cs_high)
+            info = self._info
+            if info.capabilities.cs_high != self._expected_cs_high:
+                raise UnsupportedOperationError("SPI polarity does not match board wiring")
+            settings = SpiSettings(
+                info.capabilities.cs_high,
+                automatic_select_disabled=bool(info.settings & 0x01),
+                three_wire=bool(info.settings & 0x02),
+                post_transfer_delay_us=info.post_transfer_delay_us,
+                word_delay_us=0 if info.word_delay_us == 0xFF else info.word_delay_us,
+            )
         configuration = self._configuration(settings)
         if settings.three_wire and write and read_length and not half_duplex:
             raise ValueError("three-wire SPI requires half duplex for combined exchanges")

@@ -20,6 +20,11 @@ use the historical codec for the current OHBP protocol.
   The backend must satisfy the interface's USB validation, interrupt delivery,
   ordering, error and lifecycle contract; declaring it does not prove that it
   does. A successful-looking response may belong to earlier traffic.
+  I²C operations without a rate use the current validated channel clock. SPI
+  exchange requests with a null configuration or clock ceiling use the current
+  validated settings or clock, respectively. Explicit values prepare those
+  settings for the operation. Current SPI settings that conflict with the
+  trusted board mask or require external selection are rejected.
 - The tracked dispatcher permits one request at a time and quarantines the
   session after uncertain traffic. Its total-wait allowance includes maximum
   request and response frame polling time, an unmeasured 100 ms scheduling

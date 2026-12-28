@@ -125,6 +125,21 @@ public class I2cChannelCoreTests
     }
 
     [Fact]
+    public async Task OmittedRateFollowsCurrentClockAfterExplicitChange()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader);
+        var (backend, _, channel) = Open(reader, information);
+        uint initial = BinaryPrimitives.ReadUInt32LittleEndian(reader.Reports[0x20].AsSpan(8));
+        await channel.TransferAsync(0x50, new byte[] { 1 }, 0);
+        Assert.Equal(initial, BinaryPrimitives.ReadUInt32LittleEndian(backend.Requests[0].AsSpan(10)));
+        await channel.SetClockAsync(200_000);
+        await channel.TransferAsync(0x50, new byte[] { 2 }, 0);
+        Assert.Equal(200_000u, BinaryPrimitives.ReadUInt32LittleEndian(reader.Reports[0x20].AsSpan(8)));
+        Assert.Equal(new byte[] { 0x21, 0x20, 0x21, 0x20 }, backend.Commands);
+    }
+
+    [Fact]
     public async Task UnverifiedHistoryDoesNotReuseClockPreparation()
     {
         var reader = new FeatureReader();

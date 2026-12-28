@@ -44,7 +44,7 @@ verified separately. Bus-specific codecs may live with their channel modules
 provided they remain independent of HID and application code. For Python's
 current module layout, see the [Python project](../../host/python/README.md);
 the [Python host architecture](../../host/python/architecture.md) describes
-its proposed redesign.
+its current implementation and remaining design targets.
 
 The OpenHIDBus adapter is the physical USB hardware; the host session is its
 host-side connection. Adapter information is a read-only interface alongside
@@ -220,10 +220,10 @@ The two reset kinds have different recovery boundaries:
 ```text
 i2c.read_info()                               -> I2cInfo
 i2c.set_clock(rate_hz)                        -> ControlResult
-i2c.transfer(address, write_data, read_length, rate_hz) -> BusResult
-i2c.read_counted(address, write_data, rate_hz) -> BusResult
-i2c.probe_write(address, rate_hz)             -> BusResult
-i2c.probe_read(address, rate_hz)              -> BusResult
+i2c.transfer(address, write_data, read_length, rate_hz?) -> BusResult
+i2c.read_counted(address, write_data, rate_hz?) -> BusResult
+i2c.probe_write(address, rate_hz?)            -> BusResult
+i2c.probe_read(address, rate_hz?)             -> BusResult
 i2c.reset()                                   -> ControlResult
 i2c.close()
 ```
@@ -234,8 +234,10 @@ probes require the corresponding capabilities. Validate addresses and limits
 as specified by the [protocol](../reference/openhidbus-protocol.md#i²c-transfer).
 
 Capture an exact I²C rate with each operation and hold the channel gate through
-clock preparation, INFO and bus work. A standalone `set_clock` does not reserve
-the rate. If preparation fails, preserve its result and send no bus operation.
+clock preparation, INFO and bus work. An omitted rate uses the current
+validated clock under the gate. A standalone `set_clock` does not reserve the
+rate for handles with an explicit rate. If preparation fails, preserve its
+result and send no bus operation.
 Apply the [clock initialization rules](#i²c-api) to transfers and probes.
 
 ### SPI channel
@@ -256,12 +258,15 @@ SpiConfiguration:
     post_transfer_delay_us, word_delay_us
 
 SpiExchangeRequest:
-    configuration: SpiConfiguration, clock_ceiling_hz,
+    configuration?: SpiConfiguration, clock_ceiling_hz?,
     chip_select, mode, bit_order, select_active_high, duplex,
     write_data, read_length, fill
 ```
 
-Capture the complete configuration and clock ceiling with each exchange.
+Capture the complete configuration and clock ceiling with each exchange. If
+configuration is omitted, use the validated current settings under the channel
+gate without changing them. If a ceiling is omitted, use the reported current
+clock. An unsupported or unsafe current configuration must be rejected.
 Validate the request and trusted board-wide polarity mask before preparation;
 reject a conflicting direct `set_config` as well. Hold the channel gate
 through setting changes, their INFO checks and the exchange. A standalone
@@ -440,7 +445,7 @@ ohbp i2cdetect [--reset-usb-on-start] [I2C-OPTIONS] [--probe-mode write|read]
                [--start-address ADDRESS] [--end-address ADDRESS] I2CBUS
 
 ohbp spidev_test [--reset-usb-on-start] [SPI-OPTIONS] --channel CHANNEL --cs SELECT
-                  -s HZ -p PAYLOAD
+                  [-s HZ] -p PAYLOAD
 ```
 
 `I2C-OPTIONS` stands for `COMMON-OPTIONS [-y] [--i2c-rate-hz HZ]`.
@@ -465,7 +470,7 @@ access. See the [Python README](../../host/python/README.md) for current flags.
 | `i2cset` | `DATA` without values writes one byte (`c`). With values, `b` is the default; `b` and `w` take one value, and `i` takes 1–32 bytes. Words use SMBus little-endian order. |
 | `i2ctransfer` | A descriptor is `rLENGTH[@CHIP]` or `wLENGTH[@CHIP]`, with a positive decimal length. The first descriptor supplies `CHIP`; a following descriptor may reuse it. Supply exactly `LENGTH` explicit bytes after a write descriptor. Support one read, one write, or one write followed by one read to the same address; the pair is one combined transaction. |
 | `i2cdetect` | Scan `0x08`–`0x77` by default, using write-direction probes. The OpenHIDBus range and probe-mode options select a narrower range or read-direction probes; they do not enable reserved addresses or substitute a different probe. |
-| `spidev_test` | `--channel`, `--cs`, speed and payload are required. Speed is a ceiling in Hz. `-p` accepts literal text and `\xHH` byte escapes. Mode defaults to 0; `-H` sets CPHA and `-O` sets CPOL. `--mode` cannot be combined with either. `-L` requests least-significant-bit first; `-C` expects an active-high select and must agree with the board mask. Only 8-bit words and zero delays are supported. |
+| `spidev_test` | `--channel`, `--cs` and payload are required. Speed is an optional ceiling in Hz. `-p` accepts literal text and `\xHH` byte escapes. Mode defaults to 0; `-H` sets CPHA and `-O` sets CPOL. `--mode` cannot be combined with either. `-L` requests least-significant-bit first; `-C` expects an active-high select and must agree with the board mask. Only 8-bit words and zero explicitly requested delays are supported; existing channel delays remain in effect. |
 
 `CHIP` and scan bounds are seven-bit addresses in `0x08`–`0x77`.
 `DATA` is an 8-bit register or short-write byte; numeric operands accept
@@ -576,12 +581,15 @@ safety.
 
 Reject invalid or duplicate keys, repeated scalar
 options, unadvertised channels, and missing, conflicting or already-unverifiable
-requirements before Output or reset. History is required for bus work; I²C
-also needs a rate, and SPI needs the board-wide mask and physical-safety
-assurance. The user must ensure exclusive access. An explicit `unverified`
-history choice acknowledges the risk of stale traffic and uncertain earlier
-work; it does not establish synchronization. For every bus command using
-unverified history, including when selected by the file, print a warning to
+requirements before Output or reset. Bus work defaults to unverified history.
+An omitted I²C rate or SPI ceiling uses the current validated INFO clock,
+which may differ from the startup rate; print it and prepare it before bus
+work. The user must verify that the rate is safe for the attached devices.
+SPI also needs the board-wide mask and physical-safety assurance. The user
+must ensure exclusive access. Unverified history carries the risk of stale
+traffic and uncertain earlier work; it does not establish synchronization.
+For every bus command using unverified history, including when selected by the
+file, print a warning to
 stderr before the first Output or requested reset. State that earlier traffic
 can be mistaken for this operation and that even a successful-looking result
 may be stale. A reset does not suppress the warning. Read-only discovery and
@@ -815,8 +823,9 @@ Package coexistence and the route format remain to be designed.
 All handles on a channel share one session, lock and verified clock
 cache, as [channel preparation](../reference/openhidbus-host.md#preparing-a-channel)
 requires. Request the frequency in Hz exactly; a frequency outside 1 Hz to
-1 MHz fails locally. Each handle supplies its requested rate; the session serializes clock
-changes with their dependent transactions. The caller must select rates
+1 MHz fails locally. Each operation captures its explicit rate or the current
+validated clock; the session serializes clock changes with their dependent
+transactions. The caller must select rates
 suitable for the devices on the bus. Track whether a clock command succeeded
 in the current session independently of the numeric cached rate. When the
 channel is eligible and the caller has chosen to proceed, set the requested
@@ -895,9 +904,12 @@ version. `readbytes` and `writebytes` use one exchange.
 **OpenHIDBus extensions:** Routing and board-wide polarity and safety
 configuration are supplied separately from the `spidev` API.
 
-**Limits and differences:** `xfer`, nonzero delays and oversized transfers
-fail without bus activity rather than being split. The Python and .NET
-profiles use automatic select, four-wire mode and zero configured delays.
+**Limits and differences:** The target rejects `xfer`, explicitly requested
+nonzero delays and oversized transfers instead of splitting them. The current
+Python facade preserves existing channel settings, including delays, and
+rejects an unsafe polarity or unsupported selection rather than reconfiguring
+them. The .NET target profile uses automatic select, four-wire mode and zero
+configured delays.
 
 #### C# / .NET: `System.Device.Spi`
 

@@ -317,6 +317,28 @@ fn clock_is_checked_before_one_combined_transfer() {
 }
 
 #[test]
+fn omitted_i2c_rate_follows_the_current_clock() {
+    let fake = Fake::new();
+    let mut session = fake.fresh_session();
+    let mut channel = session.i2c(0).unwrap();
+    let initial = channel.read_info().unwrap().clock_hz;
+    channel.write(0x50, false, &[1], None).unwrap();
+    channel.set_clock(200_000).unwrap();
+    channel.write(0x50, false, &[2], None).unwrap();
+    let state = fake.0.borrow();
+    assert_eq!(&state.output[0][14..18], &initial.to_le_bytes());
+    assert_eq!(&state.output[3][14..18], &200_000u32.to_le_bytes());
+    assert_eq!(
+        state
+            .output
+            .iter()
+            .map(|frame| frame[6])
+            .collect::<Vec<_>>(),
+        [0x21, 0x20, 0x21, 0x21, 0x20]
+    );
+}
+
+#[test]
 fn standalone_i2c_clock_does_not_reserve_a_later_transfer() {
     let fake = Fake::new();
     let mut session = fake.fresh_session();
@@ -1243,6 +1265,63 @@ fn spi_configures_checks_and_clocks_before_one_exchange() {
             .collect::<Vec<_>>(),
         [(0x41, 0x43), (0x41, 0x41), (0x41, 0x40)]
     );
+}
+
+#[test]
+fn omitted_spi_settings_follow_the_current_configuration_and_clock() {
+    let fake = Fake::new();
+    fake.0.borrow_mut().reports.get_mut(&0x40).unwrap()[30] = 0;
+    let mut session = fake.fresh_session();
+    let mut spi = session.spi(0, board()).unwrap();
+    let initial = spi.read_info().unwrap();
+    let first = spi.exchange(None, None, spi_options(), &[1], 1).unwrap();
+    assert!(first.configuration.is_none());
+    assert_eq!(first.clock.unwrap().clock_hz, Some(initial.clock_hz));
+
+    let mut configuration = spi_config();
+    configuration.settings = 2;
+    configuration.word_delay_us = 6;
+    configuration.post_transfer_delay_us = 12;
+    spi.set_config(configuration).unwrap();
+    spi.set_clock(500_000).unwrap();
+    let mut options = spi_options();
+    options.half_duplex = true;
+    let result = spi.exchange(None, None, options, &[2], 1).unwrap();
+    assert!(result.configuration.is_none());
+    assert_eq!(result.clock.unwrap().clock_hz, Some(500_000));
+    let info = spi.read_info().unwrap();
+    assert_eq!(info.settings, 2);
+    assert_eq!(info.word_delay_us, 6);
+    assert_eq!(info.post_transfer_delay_us, 12);
+    assert_eq!(
+        fake.0
+            .borrow()
+            .output
+            .iter()
+            .map(|frame| frame[6])
+            .collect::<Vec<_>>(),
+        [0x41, 0x40, 0x43, 0x41, 0x41, 0x40]
+    );
+}
+
+#[test]
+fn omitted_spi_settings_reject_unsafe_current_configuration() {
+    for (polarity, settings) in [(0, 0), (2, 1)] {
+        let fake = Fake::new();
+        {
+            let mut state = fake.0.borrow_mut();
+            let info = state.reports.get_mut(&0x40).unwrap();
+            info[29] = polarity;
+            info[30] = settings;
+        }
+        let mut session = fake.fresh_session();
+        let mut spi = session.spi(0, board()).unwrap();
+        assert!(matches!(
+            spi.exchange(None, None, spi_options(), &[1], 0),
+            Err(StreamError::Blocked(_))
+        ));
+        assert!(fake.0.borrow().output.is_empty());
+    }
 }
 
 #[test]

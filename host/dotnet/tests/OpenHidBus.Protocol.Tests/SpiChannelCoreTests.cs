@@ -136,6 +136,45 @@ public class SpiChannelCoreTests
     }
 
     [Fact]
+    public async Task OmittedSettingsFollowCurrentConfigurationAndClock()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader);
+        var (backend, _, channel) = Open(reader, information);
+        var request = Request() with { Configuration = null, ClockCeilingHz = null };
+        await channel.ExchangeAsync(request, new byte[] { 1 }, 1);
+        await channel.SetConfigurationAsync(new SpiConfiguration(2, 2, 12, 6));
+        await channel.SetClockAsync(500_000);
+        var result = await channel.ExchangeAsync(request, new byte[] { 2 }, 1);
+        Assert.Null(result.Configuration);
+        Assert.Null(result.Clock);
+        Assert.NotNull(result.Exchange);
+        Assert.Equal(2, reader.Reports[0x40][30]);
+        Assert.Equal(6, reader.Reports[0x40][31]);
+        Assert.Equal(12, BinaryPrimitives.ReadUInt16LittleEndian(reader.Reports[0x40].AsSpan(32)));
+        Assert.Equal(500_000u, BinaryPrimitives.ReadUInt32LittleEndian(reader.Reports[0x40].AsSpan(8)));
+        Assert.Equal(new byte[] { 0x41, 0x40, 0x43, 0x41, 0x40 }, backend.Commands);
+    }
+
+    [Theory]
+    [InlineData(0, 0)]
+    [InlineData(2, 1)]
+    public async Task OmittedSettingsRejectUnsafeCurrentConfiguration(byte polarity, byte settings)
+    {
+        var reader = new FeatureReader();
+        reader.Reports[0x40][29] = polarity;
+        reader.Reports[0x40][30] = settings;
+        using var information = HostSession.Open(reader);
+        var (backend, _, channel) = Open(reader, information);
+        var request = Request() with { Configuration = null, ClockCeilingHz = null };
+        if (polarity != 2)
+            await Assert.ThrowsAsync<ArgumentException>(() => channel.ExchangeAsync(request, new byte[] { 1 }, 0));
+        else
+            await Assert.ThrowsAsync<NotSupportedException>(() => channel.ExchangeAsync(request, new byte[] { 1 }, 0));
+        Assert.Empty(backend.Commands);
+    }
+
+    [Fact]
     public async Task UnverifiedHistoryRequiresClockPreparationForEachExchange()
     {
         var reader = new FeatureReader();
@@ -152,7 +191,7 @@ public class SpiChannelCoreTests
         var reader = new FeatureReader();
         using var information = HostSession.Open(reader);
         var (backend, _, channel) = Open(reader, information);
-        var configured = await channel.SetConfigurationAsync(Request(settings: 2).Configuration);
+        var configured = await channel.SetConfigurationAsync(Request(settings: 2).Configuration!);
         Assert.Equal(0, configured.Result.Status);
         var clock = await channel.SetClockAsync(1_000_000);
         Assert.Equal(0, clock.Result.Status);

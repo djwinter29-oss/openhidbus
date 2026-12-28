@@ -69,8 +69,9 @@ class SpiChannel(Protocol):
     for read clocks without write data. It must not split or retry an exchange.
     Before each exchange, verify the complete configuration and polarity mask
     against trusted board wiring. If these conditions cannot be established,
-    refuse the exchange before bus activity. With no settings supplied, use
-    automatic select, four-wire mode and zero delays.
+    refuse the exchange before bus activity. With no settings supplied,
+    preserve the current channel configuration. A ``None`` speed captures
+    the current clock under the channel gate.
 
     Raise DeviceError only for a valid peer response and UnsupportedOperationError
     only if no bus exchange was submitted. Honor peer-reported inhibited
@@ -93,7 +94,7 @@ class SpiChannel(Protocol):
 
     def exchange(
         self, chip_select: int, mode: int, lsb_first: bool, cs_high: bool,
-        speed_hz: int, write: bytes, read_length: int,
+        speed_hz: int | None, write: bytes, read_length: int,
         *, half_duplex: bool = False, fill: int = 0,
         settings: SpiSettings | None = None,
     ) -> SpiExchangeResult: ...

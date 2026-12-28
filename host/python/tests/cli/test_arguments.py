@@ -62,7 +62,7 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
         app, "open_adapter",
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
-    assert main([arguments[0], "--history", "unverified", *arguments[1:]]) == 0
+    assert main(arguments) == 0
     assert opened == [(None, {"unverified_bus_io": True})]
     expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
     error = capsys.readouterr().err
@@ -101,24 +101,6 @@ def test_i2cdetect_defaults_to_write_probes_and_legal_address_range():
     assert args.probe_mode == "write"
     assert args.start_address == 0x08
     assert args.end_address == 0x77
-
-
-@pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
-def test_bus_commands_require_explicit_history_before_open(command, monkeypatch):
-    from openhidbus.cli import app
-
-    monkeypatch.setattr(app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
-    args = {
-        "i2cget": ["--i2c-rate-hz", "100000", "-y", "0", "0x50"],
-        "i2cdetect": ["--i2c-rate-hz", "100000", "-y", "0"],
-        "spidev_test": [
-            "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
-            "--no-external-selects", "0", "-s", "100000", "-p", "x",
-        ],
-    }
-    with pytest.raises(SystemExit) as exc:
-        main([command, *args[command]])
-    assert exc.value.code == 2
 
 
 def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):

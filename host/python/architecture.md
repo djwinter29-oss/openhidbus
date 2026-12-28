@@ -1,39 +1,45 @@
 # Python host architecture
 
-This is the proposed redesign of the Python host library and `ohbp` frontend,
-not a description of completed implementation or conformance. It applies the
+This document describes the current pre-alpha Python host and the remaining
+design targets for its library and `ohbp` frontend. It applies the
 [shared host architecture](../../docs/host/architecture.md) to Python. The
 [protocol](../../docs/reference/openhidbus-protocol.md) owns the wire contract;
 the [host reference](../../docs/reference/openhidbus-host.md) owns generic
 host guidance. Neither this document nor a Python API changes those rules.
-The [Python README](README.md) describes the currently available project.
+The [Python README](README.md) describes the available API and CLI in detail.
 
-The target is one Python distribution containing a native library and CLI.
-An application opens one session per adapter and shares its channel handles.
-The user remains responsible for preventing competing access by other
-software. No broker or cross-process exclusion is implied.
+One Python distribution contains the native library and CLI, with HIDAPI as
+an optional dependency. An application opens one session per adapter and
+shares its channel handles. The user remains responsible for preventing
+competing access by other software. No broker or cross-process exclusion is
+provided.
 
-## Current gaps driving the redesign
+## Implementation status and remaining gaps
 
-These are observations of the current code, not a complete conformance audit:
+These observations are not a complete conformance audit:
 
 | Area | Current behavior | Target consequence |
 | --- | --- | --- |
-| Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates; Linux bus access checks sysfs interface and endpoint properties, a conservative descriptor profile and INFO before the final reset-status check. Other backend and hardware evidence is incomplete. | Validate all required discovery evidence before Output and fail closed when it is unavailable. |
-| Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock history under the channel gate. I²C handles capture a rate and require explicit probes. Native SPI exchanges can capture duplex, fill and supported channel settings. | Verify ordered INFO and complete settings and failure handling across handles. |
+| Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates. Bus access requires Linux sysfs interface and endpoint checks, a conservative report descriptor matching Device Identity, validated INFO and a final reset-status check. Invalid INFO excludes that channel; a session mismatch restarts discovery with bounded attempts. | Expand backend evidence and supported descriptor representations without bypassing validation. |
+| Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock history under the channel gate. Omitted rates and SPI settings use current validated values; explicit settings are prepared for the operation. Probes are explicit and capability-gated. Clock preparation can be reused even when history is unverified. | The shared design requires trusted current-session history for clock reuse; resolve this gap and verify ordered INFO and failure handling across handles. |
 | Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts its wait before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original deadline; unattributed writes remain blocked. Other delivery races still require work. | Establish delivery and response attribution under the prescribed deadlines and races. |
 | Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. Native calls may remain blocked; not all close races are covered. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
-| Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses reset until all SPI select owners can be assessed. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
-| CLI and bindings | The CLI uses literal paths, explicit unverified history and explicitly confirmed saved board settings; logical routes are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
+| Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses USB reset; channel reset and System Reset writes are not implemented. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
+| CLI and bindings | The CLI uses literal paths, warns about its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
 
 The current Python package is pre-alpha. Existing tests and codec vectors are
 useful regression evidence, not proof that the target design or a physical
-adapter is conformant.
+adapter is conformant. Bus I/O currently requires a suspend-inclusive
+`CLOCK_BOOTTIME` clock and Linux USB-interface validation; it is refused when
+that evidence is unavailable. A management-only open can still be used for
+information reads where supported. The sections below distinguish current
+behavior from design requirements; an architecture requirement alone does not
+establish that it has been implemented or verified.
 
-## Target boundaries and layout
+## Boundaries and layout
 
-These are Python implementation responsibilities, not additions to the shared
-wire contract. Retain the existing layer names where they already fit:
+This is the current source layout, abbreviated to its principal modules.
+These responsibilities do not add to the shared wire contract:
 
 ```text
 src/openhidbus/
@@ -44,14 +50,14 @@ src/openhidbus/
     facade.py          Discovery/open composition and adapter information API
     information.py     Decoded, non-atomic information snapshots
   i2c/
-    channel.py         Native I²C handle and channel contract
+    channel.py         Native I²C channel contract
     commands.py        Pure I²C command and response codecs
     host_channel.py    I²C preparation, commands and result interpretation
     info.py            Pure I²C INFO and capability models
     smbus.py           Optional SMBus-style mapping
     ...                I²C messages and shared input validation
   spi/
-    channel.py         Native SPI handle and channel contract
+    channel.py         Native SPI channel contract
     commands.py        Pure SPI command and response codecs
     host_channel.py    SPI preparation, commands and result interpretation
     info.py            Pure SPI INFO and capability models
@@ -62,19 +68,16 @@ src/openhidbus/
     channels.py        Channel state, gates, request tracking and ordered INFO checks
     lifetime.py        Per-handle admission and close coordination
     requests.py        Request and delivery state
-    reset.py           Explicit adapter-wide reset coordination
+    reset.py           Adapter-wide reset refusal pending safety coordination
   backends/
     descriptor.py      Conservative report declaration validation
     hidapi.py          HIDAPI integration and report normalization
-    linux_reset.py     Linux-specific USB reset primitive, if available
+    linux_reset.py     Linux-specific USB reset primitive, not enabled by the adapter
   cli/                 Parsing, selection, presentation and library composition
 ```
 
-The tree is a target, not a claim that every file exists. Split a module only
-when its responsibility warrants it; bus codecs may remain in their bus
-packages. Remove obsolete forwarding modules as part of the refactor rather
-than maintaining old OpenHIDBus import paths. Update project imports, tests,
-examples and packaging together. Third-party API compatibility remains a
+The layout is not a claim that every target capability is implemented.
+Bus codecs remain in their bus packages. Third-party API compatibility is a
 separate, explicitly tested target.
 
 Dependency direction is `CLI / compatibility facade -> native adapter and bus
@@ -87,15 +90,17 @@ what it can establish; it must not decide bus safety or initiate recovery.
 ## Native API and ownership
 
 The native API exposes discovery, explicit open and close, validated adapter
-information, I²C and SPI channel handles, and caller-directed recovery. Use
+information, I²C and SPI channel handles, and failure details for
+caller-directed continuation. Recovery resets are not currently exposed. Use
 Python context managers for lifetime. Exact method signatures are an
 implementation detail, but they must support the
 [shared logical operations](../../docs/host/architecture.md#logical-host-apis):
 
-- A management-only open permits information reads and explicitly authorized
-  reset, not channel Output. A bus-capable open needs a history decision and
-  the required backend evidence. Do not equate opening or resetting with
-  verified history.
+- A management-only open permits information reads, not channel Output.
+  The current bus-capable open requires explicit acceptance of unverified
+  history and the required backend evidence. USB reset is refused, and
+  channel and System Reset writes are not implemented. A future authorized
+  reset must not be equated with verified history.
 - Session identity and the channel IDs are derived from validated Device
   Identity. Channel handles share the session's state and gate, but each has
   its own closed/admitted-call lifetime. Closing one handle must not close
@@ -115,6 +120,10 @@ implementation detail, but they must support the
 
 The `SMBus` and `SpiDev` facades map only the supported upstream-style subset
 onto these native handles. They do not own transport or invent bus operations.
+The current `SpiDev` facade supports 8-bit words and only zero explicitly
+requested delay, but retains channel delays that were already configured.
+Its `xfer`, `xfer2` and `xfer3` currently each issue one full-duplex exchange;
+this is not a claim of upstream block-select compatibility.
 The [shared Python profiles](../../docs/host/architecture.md#python-compatibility-goal)
 are targets, not a present drop-in compatibility claim. Package coexistence
 and logical route format remain unresolved; do not publish replacement
@@ -133,9 +142,10 @@ host reference. Do not substitute control-endpoint Input for interrupt Input.
 One session owns a single Input dispatch path and one state record per
 advertised channel. A per-channel gate covers preparation, ordered INFO checks
 and the dependent operation; independently tracked channels can progress while
-one waits. The reader does not run INFO reads or user callbacks. Serialize
-Output as needed to establish fragment ordering without holding a global
-state lock while awaiting a response.
+one waits. Current callers cooperatively read under a shared read lock rather
+than using a dedicated reader thread. Input dispatch does not run INFO reads or
+user callbacks. Output is serialized as needed to establish fragment ordering
+without holding a global state lock while awaiting a response.
 
 For each request, register the sequence and expected correlation before
 Output. Coordinate Input dispatch with END handoff: reject an early response;
@@ -158,23 +168,39 @@ deadline, interruption and close races so each caller receives one outcome.
 
 ## I²C and SPI preparation
 
-Each I²C operation captures its exact intended rate. Under the shared channel
-gate, validate capability and limits, set the rate when required, verify INFO
+Each I²C operation captures its exact intended rate. When the handle has no
+explicit rate, capture the current validated clock under the shared channel
+gate. Validate capability and limits, set the rate when required, verify INFO
 and issue one bus transaction. Track successful current-session clock
-preparation independently of the numeric clock. Explicit probes and
+preparation independently of the numeric clock: state 3 still needs a clock
+command and INFO confirmation even when the requested rate is unchanged. An
+explicit handle rate remains bound to its operations; a handle without one
+follows later clock changes confirmed under the chosen history policy. Explicit probes and
 count-prefixed reads remain capability-gated; empty transfers are not probes.
 Failed preparation prevents the dependent transfer and retains its outcome.
 The implemented standalone `set_clock` sends a command and returns its
 accepted rate and verified INFO; it does not reserve the rate for later work.
 
 Each SPI exchange captures the complete configuration and clock ceiling.
+When settings are omitted, capture the current validated channel settings
+under the gate rather than changing them. An omitted native exchange speed or
+`SpiDev` speed lets the channel capture the current clock under the same gate.
+Current polarity that conflicts with the trusted board mask, or disabled
+automatic selection, is rejected rather than silently reconfigured.
+Existing delays and three-wire state are retained; a combined three-wire
+exchange requires half duplex. SPI mode and bit order are exchange fields,
+not persistent settings inferred from INFO.
 The session owns one trusted board-wide polarity mask for each channel; a
 conflicting handle or direct configuration is rejected before Output. Board
 evidence must also establish the required physical safety, including external
 selects. Hold the channel gate through configuration, clock, required INFO,
-exchange and external-select completion. Reuse a confirmed clock only for the
-same requested ceiling with trusted current-session history. One exchange is
-one select interval; never split it.
+exchange and external-select completion. The shared target permits clock reuse
+only with trusted current-session history and, for SPI, the same requested
+ceiling. The current I²C and SPI implementations can reuse a locally confirmed
+clock even with unverified history. In that mode a matching response may be
+stale, so the confirmation does not prove that the current command executed;
+this is an implementation gap against the shared target. One exchange is one
+select interval; never split it.
 The implemented standalone SPI configuration and clock methods send their
 commands and return accepted values and verified INFO without reserving them.
 
@@ -220,31 +246,52 @@ Record report-layout and I/O conventions, ordering and queue-loss behavior,
 native wait bounds, suspend behavior and reconnect handling for each claimed
 OS/backend combination. If a necessary guarantee is unavailable, reject the
 affected operation or use only a permitted fallback, such as the total-wait
-limit when suspend intervals cannot be determined. Fake tests do not establish
-hardware behavior.
+limit when suspend intervals cannot be determined. The current backend instead
+refuses bus access without `CLOCK_BOOTTIME`; its default total-wait allowance is
+31,000 ms beyond the channel's advertised operation time. HIDAPI native calls
+can block beyond that budget, including while closing. Fake tests do not
+establish hardware behavior.
 
 ## CLI and delivery
 
 The CLI parses and validates its options, selects a candidate and calls the
-native library; it must not bypass session safety for resets or bus work.
-Implement the [shared CLI contract](../../docs/host/architecture.md#host-command-line-tools),
-including literal backend paths, a mandatory per-invocation path when multiple
-candidates exist, explicit history and board settings, and safe JSON path
-presentation. Saved configuration does not select an adapter implicitly when
-multiple candidates exist. Read-only discovery remains available without
-claiming an idle stream. Warn before Output or reset under unverified history.
-Preserve accepted scan cells and reliable partial read data, and distinguish
-unknown completion in diagnostics. Do not log addresses or payloads by default.
+native library; it does not bypass session safety for resets or bus work.
+It currently offers `device list`, `device info`, `i2cget`, `i2cset`,
+`i2ctransfer`, `i2cdetect` and `spidev_test`. See the
+[CLI reference and examples](README.md#cli) for supported options and
+limitations.
 
-Implement the redesign in dependency order: first establish backend discovery
-evidence and safe admission; then session request, lifetime and ordered INFO
-handling; then shared bus preparation and physical-safety coordination; finally
-adapt facades and CLI. While a target capability lacks its required evidence,
-keep it unavailable rather than routing around the boundary. This changes
-current direct-I/O and reset availability and CLI options where necessary;
-update the README and examples when those changes actually ship.
+Bus commands warn that history is unverified. If a rate or speed is omitted,
+the CLI displays a validated clock snapshot and the operation uses the current
+clock under the channel gate; the snapshot may have changed before use. The
+user must ensure that clock is safe for the attached peripherals. SPI also
+requires a board-wide polarity mask and confirmation that no external selects
+are present. Its mode defaults to 0 per exchange; it is not read from INFO.
+
+`i2cdetect` issues explicit address probes only when the adapter advertises
+the chosen direction. Probes can affect peripherals; the caller must establish
+that scanning is safe. The default firmware configuration does not advertise
+probes. Scanning preserves confirmed cells and marks unfinished cells rather
+than retrying; errors and interruptions can leave the last probe's completion
+unknown.
+
+The [shared CLI contract](../../docs/host/architecture.md#host-command-line-tools)
+also specifies literal backend paths, per-invocation selection when multiple
+candidates exist, saved-board confirmation and safe JSON path presentation.
+Saved configuration does not select an adapter implicitly when multiple
+candidates exist. Preserve reliable partial results and distinguish unknown
+completion in diagnostics. Do not log addresses or payloads by default.
+
+Further work on backend evidence, session admission, bus safety coordination,
+facades and CLI must keep unavailable capabilities blocked until their
+requirements are met. Update the README and examples when capabilities ship.
 
 ## Verification gates
+
+The current [session](tests/session/), [I²C](tests/i2c/), [SPI](tests/spi/),
+[backend](tests/backends/) and [CLI](tests/cli/) tests exercise fake-backed
+behavior. They do not establish native USB ordering, physical bus behavior or
+hardware conformance.
 
 Before calling a part complete, add focused fake-backend tests and run the
 relevant Python checks. At minimum:
@@ -261,7 +308,7 @@ relevant Python checks. At minimum:
   unverified response attribution, cleanup failure, uncertain clocks and
   reset affecting an unopened SPI channel. Assert blocked operations and no
   unauthorized reset.
-- CLI and facades: path ambiguity and escaping, explicit history warnings,
+- CLI and facades: path ambiguity and escaping, unverified-history warnings,
   configured-board confirmation, unsupported operations, partial reads,
   interrupted scans and exit behavior. Compare any claimed upstream subset
   against the pinned versions in the shared architecture.

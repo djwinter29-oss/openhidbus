@@ -43,7 +43,7 @@ class SpiDev:
     """SPI device on an explicitly supplied channel and chip select.
 
     This is not a drop-in ``spidev`` replacement. The instance owns the
-    supplied channel; ``max_speed_hz`` must be set before an exchange.
+    supplied channel. Without a speed, an exchange uses the reported clock.
     An unbound instance can be created, but routing is not implemented.
     """
 
@@ -225,10 +225,8 @@ class SpiDev:
             raise ValueError("empty SPI exchange")
         if len(write) > caps.max_write or read_length > caps.max_read or max(len(write), read_length) > caps.max_exchange:
             raise ValueError("SPI exchange exceeds channel limits")
-        speed = _speed(
-            speed_hz if speed_hz else self._speed_hz,
-            caps.min_hz,
-        )
+        requested_speed = speed_hz or self._speed_hz
+        speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
             result = channel.exchange(
                 self._chip_select, self._mode, self._lsbfirst, self._cshigh,
@@ -267,8 +265,10 @@ class SpiDev:
             or len(result.data) != read_length
             or not isinstance(result.clock_hz, int)
             or isinstance(result.clock_hz, bool)
-            or not caps.min_hz <= result.clock_hz <= min(speed, caps.max_hz)
-            or (speed >= caps.max_hz and result.clock_hz != caps.max_hz)
+            or not caps.min_hz <= result.clock_hz <= (
+                min(speed, caps.max_hz) if speed is not None else caps.max_hz
+            )
+            or (speed is not None and speed >= caps.max_hz and result.clock_hz != caps.max_hz)
         ):
             self._committed_speed_hz = None
             error = CompletionUnknownError("invalid SPI response; completion is unknown")

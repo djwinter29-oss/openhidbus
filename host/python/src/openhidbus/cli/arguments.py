@@ -44,8 +44,8 @@ def _common_bus_options(parser: argparse.ArgumentParser) -> None:
         help="confirm that the connected board matches saved settings",
     )
     parser.add_argument(
-        "--history", choices=("unverified",),
-        help="explicit session history policy",
+        "--history", action="store", choices=("unverified",),
+        help="session history policy (default: unverified)",
     )
     parser.add_argument(
         "--no-external-selects", action="append", type=_number, default=[],
@@ -108,8 +108,8 @@ def _parser() -> argparse.ArgumentParser:
             help="unavailable until adapter-wide SPI safety can be assessed",
         )
         tool.add_argument(
-            "--i2c-rate-hz", type=_number,
-            help="intended I2C clock in Hz",
+            "--i2c-rate-hz", action="store", type=_number,
+            help="intended I2C clock in Hz (default: current INFO clock)",
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
         tool.add_argument("channel", type=_number, metavar="I2CBUS", help="OHBP I2C channel number")
@@ -139,8 +139,8 @@ def _parser() -> argparse.ArgumentParser:
         help="unavailable until adapter-wide SPI safety can be assessed",
     )
     detect.add_argument(
-        "--i2c-rate-hz", type=_number,
-        help="intended I2C clock in Hz",
+        "--i2c-rate-hz", action="store", type=_number,
+        help="intended I2C clock in Hz (default: current INFO clock)",
     )
     detect.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
     detect.add_argument(
@@ -177,7 +177,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")
-    spidev.add_argument("-s", "--speed", dest="max_speed", type=_number, required=True, help="clock ceiling in Hz")
+    spidev.add_argument(
+        "-s", "--speed", dest="max_speed", action="store", type=_number,
+        help="clock ceiling in Hz (default: current INFO clock)",
+    )
     spidev.add_argument("-p", dest="tx", type=_spi_payload, required=True, help=r"data, with optional \xHH escapes")
     spidev.add_argument("--mode", type=_number, help="SPI mode 0 to 3 (alternative to -H/-O)")
     spidev.add_argument("-H", "--cpha", action="store_true", help="set clock phase")

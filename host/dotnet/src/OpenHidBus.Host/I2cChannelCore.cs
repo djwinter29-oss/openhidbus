@@ -42,7 +42,7 @@ internal sealed class I2cChannelCore
     }
 
     internal Task<I2cOperationResult> TransferAsync(int address, ReadOnlyMemory<byte> write, int readLength,
-        uint rateHz, bool tenBit = false)
+        uint? rateHz = null, bool tenBit = false)
     {
         if (write.IsEmpty && readLength == 0)
             throw new ArgumentException("Use an explicit probe for an empty transfer");
@@ -50,13 +50,13 @@ internal sealed class I2cChannelCore
     }
 
     internal Task<I2cOperationResult> ReadCountedAsync(int address, ReadOnlyMemory<byte> write,
-        uint rateHz, bool tenBit = false) =>
+        uint? rateHz = null, bool tenBit = false) =>
         ExecuteAsync(Form.Counted, address, write.ToArray(), 0, rateHz, tenBit);
 
-    internal Task<I2cOperationResult> ProbeWriteAsync(int address, uint rateHz) =>
+    internal Task<I2cOperationResult> ProbeWriteAsync(int address, uint? rateHz = null) =>
         ExecuteAsync(Form.WriteProbe, address, [], 0, rateHz, false);
 
-    internal Task<I2cOperationResult> ProbeReadAsync(int address, uint rateHz) =>
+    internal Task<I2cOperationResult> ProbeReadAsync(int address, uint? rateHz = null) =>
         ExecuteAsync(Form.ReadProbe, address, [], 0, rateHz, false);
 
     internal async Task<TrackedChannelResult<ControlResult>> SetClockAsync(uint rateHz)
@@ -136,9 +136,9 @@ internal sealed class I2cChannelCore
     }
 
     private async Task<I2cOperationResult> ExecuteAsync(Form form, int address, byte[] write,
-        int readLength, uint rateHz, bool tenBit)
+        int readLength, uint? rateHz, bool tenBit)
     {
-        ValidateRate(rateHz);
+        if (rateHz.HasValue) ValidateRate(rateHz.Value);
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -146,13 +146,15 @@ internal sealed class I2cChannelCore
             EnsureNoPendingInfo();
             I2cInfo info = ReadInfo();
             EnsureClockEligible(info);
+            uint rate = rateHz ?? info.ClockHz;
+            ValidateRate(rate);
 
             int capacity = form == Form.Counted ? Math.Min(256, (int)info.MaxRead) : readLength;
             _ = CreateTransfer(1, address, write, capacity, info, tenBit, form);
             ControlResult? preparation = null;
-            if (!_trustedHistory || _confirmedClock != rateHz || info.State == 3 || info.ClockHz != rateHz)
+            if (!_trustedHistory || _confirmedClock != rate || info.State == 3 || info.ClockHz != rate)
             {
-                var (clock, verified) = await SetClockCoreAsync(info, rateHz).ConfigureAwait(false);
+                var (clock, verified) = await SetClockCoreAsync(info, rate).ConfigureAwait(false);
                 preparation = clock.Result;
                 if (preparation.Status != 0 || clock.InfoError is not null)
                     return new I2cOperationResult(preparation, null, clock.InfoError);
@@ -167,13 +169,13 @@ internal sealed class I2cChannelCore
                     response => request.ParseResponse(response));
             }, TotalWait(info), result =>
             {
-                VerifyTransferInfo(rateHz, result.Status);
+                VerifyTransferInfo(rate, result.Status);
             }, () => _ = ReadInfo()).ConfigureAwait(false);
             if (transfer.InfoError is not null || transfer.Result.Status is 0x0b or 0x13 or 0x14 or 0x15)
                 _confirmedClock = null;
             if (transfer.InfoError is not null)
             {
-                _pendingInfoCheck = () => VerifyTransferInfo(rateHz, transfer.Result.Status);
+                _pendingInfoCheck = () => VerifyTransferInfo(rate, transfer.Result.Status);
                 _clockAfterInfoCheck = null;
                 _setClockAfterInfoCheck = false;
             }

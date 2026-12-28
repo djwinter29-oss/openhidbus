@@ -31,23 +31,23 @@ public sealed class I2cChannel : IDisposable
         _lifetime.RunAsync(async () => Convert(await _core.ResetAsync().ConfigureAwait(false)));
 
     public Task<I2cOperationResult> TransferAsync(int address, ReadOnlyMemory<byte> write, int readLength,
-        uint rateHz, bool tenBit = false)
+        uint? rateHz = null, bool tenBit = false)
     {
         byte[] captured = CaptureWrite(write);
         return _lifetime.RunAsync(() => _core.TransferAsync(address, captured, readLength, rateHz, tenBit));
     }
 
     public Task<I2cOperationResult> ReadCountedAsync(int address, ReadOnlyMemory<byte> write,
-        uint rateHz, bool tenBit = false)
+        uint? rateHz = null, bool tenBit = false)
     {
         byte[] captured = CaptureWrite(write);
         return _lifetime.RunAsync(() => _core.ReadCountedAsync(address, captured, rateHz, tenBit));
     }
 
-    public Task<I2cOperationResult> ProbeWriteAsync(int address, uint rateHz) =>
+    public Task<I2cOperationResult> ProbeWriteAsync(int address, uint? rateHz = null) =>
         _lifetime.RunAsync(() => _core.ProbeWriteAsync(address, rateHz));
 
-    public Task<I2cOperationResult> ProbeReadAsync(int address, uint rateHz) =>
+    public Task<I2cOperationResult> ProbeReadAsync(int address, uint? rateHz = null) =>
         _lifetime.RunAsync(() => _core.ProbeReadAsync(address, rateHz));
 
     /// <summary>Retry a failed INFO check without repeating the committed command.</summary>

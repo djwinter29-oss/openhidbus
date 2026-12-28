@@ -925,20 +925,21 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
 
     /// Perform one transaction. Nonempty write and read are one combined transfer.
     /// This explicitly unverified history may produce a stale matching result.
+    /// A `None` rate uses the current validated channel clock.
     pub fn transfer(
         &mut self,
         address: u16,
         ten_bit: bool,
         write: &[u8],
         read: I2cRead,
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
         if write.is_empty() && read == I2cRead::Bytes(0) {
             return Err(StreamError::Blocked(
                 "use an explicit write-direction probe",
             ));
         }
-        self.transfer_inner(address, ten_bit, write, read, rate_hz)
+        self.transfer_inner(address, ten_bit, write, read, rate_hz.into())
     }
 
     pub fn read(
@@ -946,7 +947,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         address: u16,
         ten_bit: bool,
         length: u16,
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
         self.transfer(address, ten_bit, &[], I2cRead::Bytes(length), rate_hz)
     }
@@ -956,7 +957,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         address: u16,
         ten_bit: bool,
         bytes: &[u8],
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
         self.transfer(address, ten_bit, bytes, I2cRead::Bytes(0), rate_hz)
     }
@@ -968,7 +969,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         ten_bit: bool,
         bytes: &[u8],
         length: u16,
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
         if bytes.is_empty() || length == 0 {
             return Err(StreamError::Blocked(
@@ -1335,8 +1336,8 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
 
     pub fn read(
         &mut self,
-        configuration: SpiConfiguration,
-        ceiling_hz: u32,
+        configuration: impl Into<Option<SpiConfiguration>>,
+        ceiling_hz: impl Into<Option<u32>>,
         options: SpiOptions,
         length: u16,
     ) -> Result<SpiOperationResult, StreamError> {
@@ -1345,8 +1346,8 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
 
     pub fn write(
         &mut self,
-        configuration: SpiConfiguration,
-        ceiling_hz: u32,
+        configuration: impl Into<Option<SpiConfiguration>>,
+        ceiling_hz: impl Into<Option<u32>>,
         options: SpiOptions,
         bytes: &[u8],
     ) -> Result<SpiOperationResult, StreamError> {
@@ -1356,8 +1357,8 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
     /// Perform one full-duplex exchange with equal write and read lengths.
     pub fn transfer(
         &mut self,
-        configuration: SpiConfiguration,
-        ceiling_hz: u32,
+        configuration: impl Into<Option<SpiConfiguration>>,
+        ceiling_hz: impl Into<Option<u32>>,
         options: SpiOptions,
         bytes: &[u8],
     ) -> Result<SpiOperationResult, StreamError> {
@@ -1372,8 +1373,8 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
     /// Replace the completed read prefix in place; preserve untouched bytes on partial progress.
     pub fn transfer_in_place(
         &mut self,
-        configuration: SpiConfiguration,
-        ceiling_hz: u32,
+        configuration: impl Into<Option<SpiConfiguration>>,
+        ceiling_hz: impl Into<Option<u32>>,
         options: SpiOptions,
         bytes: &mut [u8],
     ) -> Result<SpiOperationResult, StreamError> {
@@ -1392,21 +1393,26 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
 
     /// Perform one automatic-select exchange. A matching result may be stale.
     /// `configuration` is captured with this exchange, not reserved separately.
+    /// `None` configuration or ceiling preserves the current settings or clock.
     pub fn exchange(
         &mut self,
-        configuration: SpiConfiguration,
-        ceiling_hz: u32,
+        configuration: impl Into<Option<SpiConfiguration>>,
+        ceiling_hz: impl Into<Option<u32>>,
         options: SpiOptions,
         write: &[u8],
         read: u16,
     ) -> Result<SpiOperationResult, StreamError> {
+        let mut info = self.eligible_info()?;
+        let configuration = configuration
+            .into()
+            .unwrap_or_else(|| spi_configuration(&info));
+        let ceiling_hz = ceiling_hz.into().unwrap_or(info.clock_hz);
         self.validate_configuration(configuration)?;
         if configuration.settings & 1 != 0 {
             return Err(StreamError::Blocked(
                 "external-select exchanges are not implemented",
             ));
         }
-        let mut info = self.eligible_info()?;
         // Validate the entire requested exchange before sending any preparation.
         let _ = ControlRequest::configure_spi(1, configuration, &info)?;
         let _ = ControlRequest::spi_clock(1, ceiling_hz, &info)?;
@@ -1508,9 +1514,9 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
     pub fn probe_write(
         &mut self,
         address: u16,
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
-        self.transfer_inner(address, false, &[], I2cRead::Bytes(0), rate_hz)
+        self.transfer_inner(address, false, &[], I2cRead::Bytes(0), rate_hz.into())
     }
 
     /// Send an address-only read-direction probe. It can affect the target or
@@ -1518,9 +1524,9 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
     pub fn probe_read(
         &mut self,
         address: u16,
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
-        self.transfer_inner(address, false, &[], I2cRead::Probe, rate_hz)
+        self.transfer_inner(address, false, &[], I2cRead::Probe, rate_hz.into())
     }
 
     /// Read a count-prefixed response in one transaction, optionally preceded
@@ -1530,9 +1536,15 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         address: u16,
         ten_bit: bool,
         write: &[u8],
-        rate_hz: u32,
+        rate_hz: impl Into<Option<u32>>,
     ) -> Result<I2cOperationResult, StreamError> {
-        self.transfer_inner(address, ten_bit, write, I2cRead::CountPrefixed, rate_hz)
+        self.transfer_inner(
+            address,
+            ten_bit,
+            write,
+            I2cRead::CountPrefixed,
+            rate_hz.into(),
+        )
     }
 
     /// Retry the outstanding INFO check without sending the committed command again.
@@ -1736,9 +1748,10 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         ten_bit: bool,
         write: &[u8],
         read: I2cRead,
-        rate_hz: u32,
+        rate_hz: Option<u32>,
     ) -> Result<I2cOperationResult, StreamError> {
         let info = self.eligible_info()?;
+        let rate_hz = rate_hz.unwrap_or(info.clock_hz);
         let _ = I2cTransfer::new(1, address, ten_bit, write, read, &info)?;
         let (clock, after) = self.set_clock_checked(rate_hz, &info)?;
         let result = clock.response;

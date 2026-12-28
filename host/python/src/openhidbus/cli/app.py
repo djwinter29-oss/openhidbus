@@ -22,8 +22,20 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
-from openhidbus.spi import SpiDev, SpiInfo, SpiTransferResult, open_spi_channel
+from openhidbus.i2c import (
+    I2cInfo,
+    I2cTransferResult,
+    SMBus,
+    open_i2c_channel,
+    read_i2c_info,
+)
+from openhidbus.spi import (
+    SpiDev,
+    SpiInfo,
+    SpiTransferResult,
+    open_spi_channel,
+    read_spi_info,
+)
 from openhidbus.spi.channel import SpiChannel
 
 _DEVICE_STATUS_NAMES = {
@@ -152,6 +164,30 @@ def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
     return open_adapter(args.device, unverified_bus_io=True)
 
 
+def _i2c_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
+    if args.i2c_rate_hz is not None:
+        return int(args.i2c_rate_hz)
+    rate = read_i2c_info(adapter, args.channel).clock_hz
+    print(
+        f"ohbp: reported I2C clock {rate} Hz; operation uses the current clock; "
+        "ensure it is safe for the bus",
+        file=sys.stderr,
+    )
+    return None
+
+
+def _spi_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
+    if args.max_speed is not None:
+        return int(args.max_speed)
+    rate = read_spi_info(adapter, args.channel).clock_hz
+    print(
+        f"ohbp: reported SPI clock {rate} Hz; operation uses the current clock; "
+        "ensure it is safe for the bus",
+        file=sys.stderr,
+    )
+    return None
+
+
 def _validate_spi_options(args: argparse.Namespace) -> None:
     if args.bpw != 8:
         raise ValueError("only 8-bit SPI words are supported")
@@ -230,15 +266,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (ValueError, OSError) as exc:
             print(f"ohbp: configuration error: {exc}", file=sys.stderr)
             return 1
-        if args.history is None:
-            parser.error("bus commands require --history or a configured history")
-        if args.family != "spidev_test" and args.i2c_rate_hz is None:
-            parser.error("I2C commands require --i2c-rate-hz or a configured rate")
     if args.family in bus_commands and not 0 <= args.channel <= 15:
         print("ohbp: channel must be between 0 and 15", file=sys.stderr)
         return 2
     if args.family in ("i2cget", "i2cset", "i2ctransfer", "i2cdetect"):
-        if not 1 <= args.i2c_rate_hz <= 1_000_000:
+        if args.i2c_rate_hz is not None and not 1 <= args.i2c_rate_hz <= 1_000_000:
             print("ohbp: I2C rate must be between 1 Hz and 1 MHz", file=sys.stderr)
             return 2
     scan: _ScanState | None = None
@@ -272,7 +304,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             with _open_bus_adapter(args) as adapter:
                 _validate_settings_adapter(settings, adapter, args.no_external_selects)
                 i2c_channel = open_i2c_channel(
-                    adapter, args.channel, rate_hz=args.i2c_rate_hz
+                    adapter, args.channel, rate_hz=_i2c_rate(adapter, args)
                 )
                 with SMBus(i2c_channel) as bus:
                     supported = (
@@ -306,7 +338,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             with _open_bus_adapter(args) as adapter:
                 _validate_settings_adapter(settings, adapter, args.no_external_selects)
                 with SMBus(
-                    open_i2c_channel(adapter, args.channel, rate_hz=args.i2c_rate_hz)
+                    open_i2c_channel(adapter, args.channel, rate_hz=_i2c_rate(adapter, args))
                 ) as bus:
                     output = _execute(request, bus)
                     if output is not None:
@@ -316,6 +348,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             requested_read = len(args.tx)
             with _open_bus_adapter(args) as adapter:
                 _validate_settings_adapter(settings, adapter, args.no_external_selects)
+                speed = _spi_rate(adapter, args)
                 channel: SpiChannel = open_spi_channel(
                     adapter, args.channel, args.spi_cs_polarity_mask,
                     no_external_selects=True,
@@ -327,7 +360,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise
                 with spi:
                     spi.mode = args.mode
-                    spi.max_speed_hz = args.max_speed
+                    if speed is not None:
+                        spi.max_speed_hz = speed
                     spi.lsbfirst = args.lsb_first
                     spi.cshigh = args.cs_high
                     received = spi.xfer2(args.tx)

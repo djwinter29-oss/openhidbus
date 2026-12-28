@@ -95,5 +95,23 @@ def validate_report_declarations(
         expected[(11, 0x40 + 2 * channel)] = 6
         expected[(9, 0x41 + 2 * channel)] = 2
         expected[(8, 0x41 + 2 * channel)] = 3
-    if reports != expected:
-        raise TransportError("HID report declarations do not match Device Identity")
+    for report_type, report_id in sorted(reports.keys() | expected.keys()):
+        key = (report_type, report_id)
+        actual_usage = reports.get(key)
+        expected_usage = expected.get(key)
+        if actual_usage == expected_usage:
+            continue
+        type_name = {8: "Input", 9: "Output", 11: "Feature"}.get(
+            report_type, f"type 0x{report_type:02x}"
+        )
+        report_name = f"{type_name} report 0x{report_id:02x}"
+        if actual_usage is None:
+            detail = f"missing {report_name}"
+        elif expected_usage is None:
+            detail = f"unexpected {report_name}"
+        else:
+            detail = (
+                f"{report_name} has usage 0x{actual_usage:02x}; "
+                f"expected 0x{expected_usage:02x}"
+            )
+        raise TransportError(f"HID report declarations do not match Device Identity: {detail}")

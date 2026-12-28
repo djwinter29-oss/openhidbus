@@ -27,7 +27,7 @@ def test_spi_first_use_configures_clock_and_keeps_exchange_single():
     adapter = ReportAdapter(spi_info=info)
 
     result = HidSpiChannel(adapter, info, 0, no_external_selects=True).exchange(
-        0, 0, False, False, 1_000_000, b"\x9f", 1
+        0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
     )
 
     assert result.data == b"\xa5"
@@ -59,9 +59,9 @@ def test_standalone_spi_controls_verify_info_without_reserving_settings():
     channel.set_clock(1_000_000)
     assert adapter.commands == [0x43, 0x41, 0x43, 0x41]
 
-    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
-    assert adapter.commands == [0x43, 0x41, 0x43, 0x41, 0x43, 0x40]
-    assert adapter.spi_infos[0].settings == 0
+    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, half_duplex=True)
+    assert adapter.commands == [0x43, 0x41, 0x43, 0x41, 0x40]
+    assert adapter.spi_infos[0].settings == 2
 
 
 @pytest.mark.parametrize(
@@ -118,7 +118,7 @@ def test_standalone_spi_info_failure_preserves_result_and_does_not_replay(
     assert caught.value.control_result == control_result
     assert adapter.commands == [command]
     adapter.fail_info = False
-    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands.count(command) == 1
     assert adapter.commands[-1] == 0x40
 
@@ -166,7 +166,8 @@ def test_native_spi_half_duplex_and_fill_are_sent_in_one_exchange():
     adapter = CaptureAdapter(info)
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
     result = channel.exchange(
-        0, 0, False, False, 1_000_000, b"\x9f", 2, half_duplex=True, fill=0xFF
+        0, 0, False, False, 1_000_000, b"\x9f", 2,
+        half_duplex=True, fill=0xFF, settings=SpiSettings(0),
     )
 
     assert result.data == b"\xa5\xa5"
@@ -193,6 +194,7 @@ def test_native_spi_rejects_invalid_exchange_options_before_output(half_duplex, 
             1,
             half_duplex=half_duplex,
             fill=fill,
+            settings=SpiSettings(0),
         )
     assert adapter.commands == []
 
@@ -204,12 +206,123 @@ def test_native_spi_half_duplex_checks_total_clocks_before_output():
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
     with pytest.raises(ValueError, match="exchange exceeds"):
         channel.exchange(
-            0, 0, False, False, 1_000_000, b"\x00" * 8, 1, half_duplex=True
+            0, 0, False, False, 1_000_000, b"\x00" * 8, 1,
+            half_duplex=True, settings=SpiSettings(0),
         )
     assert adapter.commands == []
 
 
-def test_native_spi_captures_settings_and_restores_facade_defaults():
+def test_native_spi_preserves_current_settings_when_not_specified():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    info = replace(
+        info,
+        capabilities=replace(info.capabilities, cs_high=0),
+        settings=2,
+        post_transfer_delay_us=7,
+        word_delay_us=3,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
+    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, half_duplex=True)
+    assert adapter.commands == [0x41, 0x40]
+    assert adapter.spi_infos[0].settings == 2
+    assert adapter.spi_infos[0].post_transfer_delay_us == 7
+    assert adapter.spi_infos[0].word_delay_us == 3
+
+
+def test_spidev_without_speed_uses_reported_clock_and_settings():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+    with SpiDev(channel, 0) as spi:
+        assert spi.xfer2([0x9F]) == [0xA5]
+        assert spi.committed_speed_hz == info.clock_hz
+    assert adapter.commands == [0x41, 0x40]
+    assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
+    assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
+
+
+def test_spidev_without_speed_follows_later_clock_change():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    first = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+    second = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+    with SpiDev(first, 0) as current, SpiDev(second, 0) as configured:
+        current.xfer2([0x9F])
+        configured.max_speed_hz = 500_000
+        configured.xfer2([0x9F])
+        current.xfer2([0x9F])
+        assert current.committed_speed_hz == 500_000
+    assert adapter.spi_infos[0].clock_hz == 500_000
+    assert adapter.commands == [0x41, 0x40, 0x41, 0x40, 0x40]
+
+
+def test_spidev_selects_current_clock_at_exchange(monkeypatch):
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    first = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+    second = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+    exchange = first.exchange
+
+    def change_clock_before_exchange(*args, **kwargs):
+        second.set_clock(500_000)
+        return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(first, "exchange", change_clock_before_exchange)
+    with SpiDev(first, 0) as spi:
+        spi.xfer2([0x9F])
+        assert spi.committed_speed_hz == 500_000
+    assert adapter.spi_infos[0].clock_hz == 500_000
+
+
+def test_native_spi_does_not_change_unmatched_polarity_without_settings():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
+    with pytest.raises(UnsupportedOperationError, match="polarity"):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    assert adapter.commands == []
+
+
+def test_native_spi_preserves_unsupported_word_delay_sentinel():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    info = replace(
+        info,
+        capabilities=replace(info.capabilities, cs_high=0),
+        config_features=info.config_features & ~0x10,
+        settings=0,
+        word_delay_us=0xFF,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    assert adapter.commands == [0x41, 0x40]
+    assert adapter.spi_infos[0].word_delay_us == 0xFF
+
+
+def test_native_spi_does_not_change_three_wire_for_full_duplex():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    info = replace(info, capabilities=replace(info.capabilities, cs_high=0), settings=2)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    with pytest.raises(ValueError, match="three-wire SPI requires half duplex"):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    assert adapter.commands == []
+
+
+def test_native_spi_does_not_disable_external_selection_implicitly():
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+
+    with pytest.raises(UnsupportedOperationError, match="external SPI selection"):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    assert adapter.commands == []
+
+
+def test_native_spi_preserves_explicit_settings_across_handles():
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
     adapter = ReportAdapter(spi_info=info)
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
@@ -234,17 +347,17 @@ def test_native_spi_captures_settings_and_restores_facade_defaults():
     assert adapter.spi_infos[0].post_transfer_delay_us == 7
     assert adapter.spi_infos[0].word_delay_us == 3
 
-    other.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
-    assert adapter.spi_infos[0].settings == 0
-    assert adapter.spi_infos[0].post_transfer_delay_us == 0
-    assert adapter.spi_infos[0].word_delay_us == 0
-    assert adapter.commands == [0x43, 0x41, 0x40, 0x43, 0x40]
+    other.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, half_duplex=True)
+    assert adapter.spi_infos[0].settings == 2
+    assert adapter.spi_infos[0].post_transfer_delay_us == 7
+    assert adapter.spi_infos[0].word_delay_us == 3
+    assert adapter.commands == [0x43, 0x41, 0x40, 0x40]
 
 
 @pytest.mark.parametrize(
     ("mask", "chip_select", "active_high"), [(0, 1, False), (1, 0, True)]
 )
-def test_spidev_uses_board_polarity_before_initial_configuration(
+def test_spidev_uses_explicitly_configured_board_polarity(
     mask, chip_select, active_high
 ):
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
@@ -252,6 +365,7 @@ def test_spidev_uses_board_polarity_before_initial_configuration(
     channel = HidSpiChannel(adapter, info, mask, no_external_selects=True)
     assert channel.capabilities.cs_high == 2
     assert channel.board_polarity_mask == mask
+    channel.set_config(SpiSettings(mask))
     with SpiDev(channel, chip_select) as spi:
         spi.cshigh = active_high
         spi.max_speed_hz = 1_000_000
@@ -343,8 +457,8 @@ def test_spi_handles_share_confirmed_channel_state():
     first = HidSpiChannel(adapter, info, 0, no_external_selects=True)
     second = HidSpiChannel(adapter, info, 0, no_external_selects=True)
 
-    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
-    second.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
+    second.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands == [0x43, 0x41, 0x40, 0x40]
 
 
@@ -354,9 +468,9 @@ def test_spi_reuses_clock_only_for_the_confirmed_ceiling():
     first = HidSpiChannel(adapter, info, 0, no_external_selects=True)
     second = HidSpiChannel(adapter, info, 0, no_external_selects=True)
 
-    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
-    second.exchange(0, 0, False, False, 2_000_000, b"\x9f", 1)
-    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
+    second.exchange(0, 0, False, False, 2_000_000, b"\x9f", 1, settings=SpiSettings(0))
+    first.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands == [0x43, 0x41, 0x40, 0x41, 0x40, 0x41, 0x40]
 
 
@@ -365,7 +479,7 @@ def test_spi_rejects_invalid_exchange_before_any_preparation():
     adapter = ReportAdapter(spi_info=info)
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
     with pytest.raises(ValueError):
-        channel.exchange(-1, 0, False, False, 1_000_000, b"\x9f", 1)
+        channel.exchange(-1, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands == []
 
 
@@ -411,6 +525,6 @@ def test_spi_existing_clock_does_not_skip_speed_validation():
     adapter = ReportAdapter(spi_info=info)
     with pytest.raises(ValueError, match="clock"):
         HidSpiChannel(adapter, info, 0, no_external_selects=True).exchange(
-            0, 0, False, False, 2**40, b"\x9f", 1
+            0, 0, False, False, 2**40, b"\x9f", 1, settings=SpiSettings(0)
         )
     assert 0x40 not in adapter.commands

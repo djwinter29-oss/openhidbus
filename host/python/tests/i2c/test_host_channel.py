@@ -10,7 +10,7 @@ from openhidbus.errors import (
     SessionMismatchError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c.host_channel import HidI2cChannel
+from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel
 from openhidbus.i2c.info import I2cInfo
 from tests.fixtures import (
     i2c_info_report,
@@ -28,6 +28,27 @@ def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
     assert adapter.i2c_infos[0].state == 0
     assert adapter.i2c_infos[0].clock_hz == 100_000
     assert not adapter._channels._session_failed
+
+
+def test_i2c_channel_without_rate_uses_reported_clock():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=3)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0)
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x21, 0x20]
+    assert adapter.i2c_infos[0].clock_hz == info.clock_hz
+
+
+def test_i2c_channel_without_rate_follows_later_clock_change():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=3)
+    adapter = ReportAdapter(i2c_info=info)
+    current = open_i2c_channel(adapter, 0)
+    configured = open_i2c_channel(adapter, 0, rate_hz=400_000)
+    current.transfer(0x50, b"\x10", 0)
+    configured.transfer(0x50, b"\x20", 0)
+    current.transfer(0x50, b"\x30", 0)
+    assert adapter.i2c_infos[0].clock_hz == 400_000
+    assert adapter.commands == [0x21, 0x20, 0x21, 0x20, 0x20]
 
 
 def test_standalone_i2c_clock_is_verified_but_does_not_reserve_handle_rate():

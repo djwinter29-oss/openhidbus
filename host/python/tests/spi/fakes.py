@@ -13,6 +13,7 @@ class FakeSpiChannel:
         self.closed = 0
         self.invalidated = 0
         self.response = None
+        self.current_clock_hz = 100_000
 
     def exchange(self, chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length):
         self.calls.append((chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length))
@@ -20,7 +21,8 @@ class FakeSpiChannel:
             raise self.response
         if self.response is not None:
             return self.response
-        return SpiExchangeResult(bytes(range(read_length)), min(speed_hz, self.capabilities.max_hz))
+        clock_hz = self.current_clock_hz if speed_hz is None else speed_hz
+        return SpiExchangeResult(bytes(range(read_length)), min(clock_hz, self.capabilities.max_hz))
 
     def invalidate(self):
         self.invalidated += 1

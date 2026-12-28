@@ -1,11 +1,14 @@
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
-from openhidbus.spi import SpiTransferResult
+from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
 from tests.cli.fakes import FakeAdapter
+from tests.fixtures import spi_info_report
+from tests.session.fakes import ReportAdapter, _identity
 from tests.spi.fakes import FakeSpiChannel
 
 
@@ -16,6 +19,71 @@ def command(*extra):
         "-s", "500000",
         "-p", r"\x9f\x00", *extra,
     ]
+
+
+def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
+    monkeypatch.setattr(
+        cli, "read_spi_info", lambda selected, index: SimpleNamespace(clock_hz=200_000)
+    )
+    args = command()
+    index = args.index("-s")
+    del args[index:index + 2]
+    assert cli.main(args) == 0
+    assert channel.calls[0][4] is None
+    assert "200000" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("state", [0, 3])
+def test_spi_prepares_reported_clock_before_exchange(monkeypatch, capsys, state):
+    class Adapter(ReportAdapter):
+        selector = "adapter"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state, settings=0)
+    adapter = Adapter(spi_info=info)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
+    assert cli.main([
+        "spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "2",
+        "--no-external-selects", "0", "-p", "x",
+    ]) == 0
+    assert adapter.commands == [0x41, 0x40]
+    assert adapter.spi_infos[0].clock_hz == info.clock_hz
+    assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
+    assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
+    assert "session history is unverified" in capsys.readouterr().err
+
+
+def test_spi_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+
+    def invalid_info(*args):
+        raise ValueError("invalid SPI INFO")
+
+    monkeypatch.setattr(cli, "read_spi_info", invalid_info)
+    args = command()
+    index = args.index("-s")
+    del args[index:index + 2]
+    assert cli.main(args) == 1
+    assert "invalid SPI INFO" in capsys.readouterr().err
+    assert not channel.calls
+    assert adapter.closed == 1
+
+
+def test_repeated_spi_speed_is_rejected_before_open(monkeypatch):
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    with pytest.raises(SystemExit) as exc:
+        cli.main([*command(), "--speed", "200000"])
+    assert exc.value.code == 2
 
 
 @pytest.mark.parametrize(("flags", "mode"), [
@@ -162,7 +230,7 @@ def test_unsupported_options_are_rejected(monkeypatch, option):
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize("option", ["--channel", "--cs", "-s", "-p"])
+@pytest.mark.parametrize("option", ["--channel", "--cs", "-p"])
 def test_selection_and_payload_are_explicit(option):
     args = command()
     index = args.index(option)

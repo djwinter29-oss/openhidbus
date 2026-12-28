@@ -3,8 +3,8 @@
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only.
-CLI bus commands require an explicit unverified-history choice. USB reset is unavailable
-until adapter-wide SPI safety can be assessed.
+CLI bus commands use unverified history by default and warn about stale traffic.
+USB reset is unavailable until adapter-wide SPI safety can be assessed.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
@@ -20,9 +20,9 @@ describes host handling.
 
 ## Project outline
 
-The [Python host architecture](architecture.md) defines the proposed redesign
-and its relationship to the shared host architecture. It is a target, not a
-claim that the redesign is implemented.
+The [Python host architecture](architecture.md) describes the current
+implementation, its remaining design targets and its relationship to the
+shared host architecture. Neither document claims protocol conformance.
 
 | Component | Current scope |
 | --- | --- |
@@ -51,7 +51,7 @@ uses the shared session for Feature reports. `session/` owns connection
 lifetime, generic channel dispatch and reset authorization;
 `backends/hidapi.py` integrates HIDAPI discovery and Feature reports.
 `codecs.py` contains pure shared report and stream codecs. These boundaries do
-not mean the proposed host architecture is fully implemented.
+not mean every target in the host architecture is implemented.
 
 ```text
 host/python/
@@ -155,7 +155,7 @@ in `openhidbus.i2c` and `openhidbus.spi` perform the I/O and verify subsequent
 INFO reports; the session coordinates request frames and responses.
 The `openhidbus.spi.verify_spidev_settings` helper checks a validated SPI INFO
 snapshot against a caller-supplied trusted board-wide polarity mask and the
-facade's automatic-select, four-wire, zero-delay settings. The caller must
+automatic-select, four-wire, zero-delay profile. The caller must
 ensure the snapshot is current; the helper does not read or change the device.
 
 The internal request tracker reserves sequences per channel, reassembles
@@ -193,8 +193,9 @@ INFO does not establish stream synchronization or clear pending recovery.
 Its `set_clock(rate_hz)` explicitly sends and verifies a clock command and
 returns the accepted rate and verified INFO in `I2cClockResult`. An INFO
 failure raises an error carrying `control_result`; it does not replay the
-command. Setting the clock does not reserve it: a later operation uses the
-rate captured by its handle.
+command. Setting the clock does not reserve it. An I²C handle opened with an
+explicit rate uses that rate for each operation; without one, it uses the
+current validated channel clock under the channel gate.
 
 ```python
 from openhidbus import SMBus
@@ -291,14 +292,18 @@ does not establish that the peripheral or wiring is suitable. A combined
 three-wire exchange requires half duplex. External selection remains
 unsupported. `board_polarity_mask` is the declared wiring;
 `capabilities.cs_high` reflects the latest validated INFO configuration.
+Without an explicit `SpiSettings`, exchanges retain the current configuration;
+if its polarity conflicts with the board declaration or external selection is
+enabled, they fail rather than changing it.
 Standalone `set_config(settings)` and `set_clock(ceiling_hz)` send and verify
 their commands and return the accepted values and verified INFO. They do not
 reserve those settings for a later exchange. An INFO failure raises an error
 carrying `control_result`; the library does not replay the command.
 
 `SpiDev` owns an already-open `SpiChannel` and an explicit chip-select number.
-Set a speed ceiling before the first transfer. The channel implementation
-applies and verifies the clock as part of the serialized exchange.
+Without an explicit speed, it uses the current validated INFO clock. The channel
+implementation prepares and verifies the clock as part of the serialized
+exchange.
 
 ```python
 from openhidbus import SpiDev
@@ -319,7 +324,9 @@ upstream `spidev` block-select behavior. The proposed
 rejects `xfer` rather than claiming that equivalence.
 Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
-capabilities. Only 8-bit words and zero delay are supported. Set `cshigh`
+capabilities. Only 8-bit words and zero explicitly requested delay are
+supported; existing channel delays are retained. Current three-wire settings
+cannot be used for a full-duplex exchange. Set `cshigh`
 to `True` for an advertised active-high select. Unsupported settings such as
 `no_cs`, `threewire`, `loop`, `read0`, and `mosi_idle_low` raise
 `UnsupportedOperationError` on both read and assignment.
@@ -385,6 +392,7 @@ Bus commands open directly without a reset. `--reset-usb-on-start` fails
 without resetting until adapter-wide SPI safety assessment is implemented.
 
 ```sh
+ohbp i2cdetect -y 0
 ohbp i2cget --history unverified --i2c-rate-hz 100000 -y 0 0x50 0x10
 ohbp i2cset --history unverified --i2c-rate-hz 100000 -y 0 0x50 0x10 0xab
 ohbp i2ctransfer --history unverified --i2c-rate-hz 100000 -y 0 w1@0x50 0x10 r2
@@ -395,10 +403,13 @@ ohbp i2cdetect --history unverified --i2c-rate-hz 100000 -y 0
 `I2CBUS` is the OHBP I²C channel number, not a Linux
 `/dev/i2c-*` bus. I²C commands ask for confirmation before sending bus
 transactions; `-y` skips the prompt. `--i2c-rate-hz` specifies the intended
-clock rate and must be chosen for the attached peripherals. Accessing a peripheral can change its
-state, even for a read. Bus commands require the explicit
-`--history unverified` decision and warn before opening the adapter for bus
-work. Without reset, session history is unverified: old
+clock rate. If omitted and no rate is configured, the CLI prints a validated
+clock snapshot and uses the current clock when each operation begins. This can
+be a previously changed rate, not the firmware's startup
+rate. The user must ensure the chosen rate is safe for every attached
+peripheral. Accessing a peripheral can change its state, even for a read.
+Bus commands default to unverified history and warn before opening the adapter
+for bus work; `--history unverified` remains available explicitly. Old
 requests may still execute, and stale responses can be mistaken for current
 results, even apparent success. Random initial sequence numbers reduce some
 collisions but cannot prove synchronization. The CLI reports detected errors
@@ -429,7 +440,8 @@ indicates ACK, `--` indicates ADDRESS_NACK, and `??` indicates an address
 without a confirmed result when the scan stops; the interrupted probe may have
 executed. The scanner never substitutes a probe mode or retries.
 Only scan buses whose attached peripherals are known to tolerate the selected
-probe. An ACK does not identify a device.
+probe. An ACK does not identify a device. The adapter must advertise the
+requested probe direction; the default RP2350 firmware does not advertise probes.
 
 This is a subset, not a drop-in replacement for i2c-tools: Linux bus names,
 `i2cdump`, force access (`-f`), reserved addresses (`-a`), PEC, SMBus block
@@ -440,9 +452,10 @@ requests fail without bus I/O; no transaction is split or retried.
 For SPI, `spidev_test` accepts a subset of the Linux utility's options:
 
 The CLI requires a board-wide select polarity mask and confirmation that the
-channel has no external selects. It can send `SET_CONFIG` to apply the mask
-before the exchange. A wrong mask can select another peripheral. Verify the
-polarity of every select on the channel, including unused selects.
+channel has no external selects. It preserves current settings and rejects a
+polarity mismatch rather than changing the mask. A wrong mask can select
+another peripheral. Verify the polarity of every select on the channel,
+including unused selects.
 
 ```sh
 ohbp spidev_test --history unverified --channel 0 --cs 0 \
@@ -452,11 +465,10 @@ ohbp spidev_test --history unverified --channel 0 --cs 0 \
 
 `-D` selects an adapter path, **not** a Linux spidev device node. `--channel`
 and `--cs` identify the OHBP channel and select line. Unlike
-Linux `spidev_test`, channel, select, speed (`-s` / `--speed`)
-and payload (`-p`) are required: the CLI does not send a default test
-pattern. `-p` accepts literal text and `\xHH` byte escapes; quote the argument to prevent the shell
-from interpreting it. Literal text is encoded as UTF-8; byte escapes specify
-individual bytes.
+Linux `spidev_test`, channel, select and payload (`-p`) are required: the CLI
+does not send a default test pattern. `-p` accepts literal text and `\xHH`
+byte escapes; quote the argument to prevent the shell from interpreting it.
+Literal text is encoded as UTF-8; byte escapes specify individual bytes.
 
 Mode defaults to 0; `-H` / `--cpha` and `-O` / `--cpol` set its phase
 and polarity bits. Alternatively, `--mode 0` through `--mode 3` explicitly
@@ -464,13 +476,17 @@ selects a mode and cannot be combined with those flags. `-L` / `--lsb`
 requests LSB-first and `-C` / `--cs-high` expects an active-high select;
 both are checked against the channel capabilities. `-b` / `--bpw` accepts
 only 8, and `-d` / `--delay` and `-w` / `--word-delay` accept only 0.
-The speed is a ceiling; the committed clock is printed to stderr. By default
-received bytes are printed as lowercase hexadecimal on stdout; `-v` /
+The speed is a ceiling. If `-s` / `--speed` is omitted, the CLI prints a
+validated clock snapshot and uses the current SPI clock at exchange time. It
+may differ from the startup rate or the printed snapshot. Check that it is
+safe for the connected peripherals.
+The CLI still prepares the clock and prints the committed value to stderr.
+By default received bytes are printed as lowercase hexadecimal on stdout; `-v` /
 `--verbose` explicitly prints the transmitted and received bytes instead.
 
 This is not a drop-in replacement for Linux `spidev_test` or `spi-tools`.
 File input/output, automatic test patterns, loopback, three-wire, no-CS,
-ready, multi-lane, repeated transfers and nonzero delays are unsupported.
+ready, multi-lane, repeated transfers and requesting nonzero delays are unsupported.
 Requests exceeding advertised limits fail rather than being split, and failed
 operations are not retried.
 
@@ -520,6 +536,10 @@ and reads reset status last. On Linux it also checks USB interface, speed and
 endpoint properties through sysfs for recognized USB-interface or hidraw
 paths. Unsupported paths, unavailable evidence or descriptor representations
 prevent Output. These checks have fake-backed tests, not hardware evidence.
+If report declarations do not match Device Identity, the error identifies the
+first mismatched report. Install firmware whose HID descriptor conforms to the
+current protocol before retrying; INFO status alone does not establish that the
+descriptor is valid.
 The adapter layer exposes the INFO reads as an `AdapterStatus` snapshot;
 they are not atomic. An observed change to a channel's session-fixed
 capabilities or limits invalidates channel use and requires rediscovery.

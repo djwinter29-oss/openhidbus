@@ -66,7 +66,8 @@ write-direction probes, but the waveform, timing, clock stretching, fault
 handling and safe cleanup have not been verified on hardware. Use only a
 known-safe test bus and a logic analyzer; do not treat it as production-ready.
 
-Run the host-native probe simulation tests separately:
+Run the host-native tests separately. When Python 3 is available, they also
+check the firmware HID report descriptor against the protocol:
 
 ```sh
 cmake -S firmware/rp2350/tests -B /tmp/openhidbus-probe-tests
@@ -97,7 +98,9 @@ The simplest route is the Pico 2 BOOTSEL drive:
 
 The descriptor has one HID interface, with Feature reports `0x01`, `0x02`,
 `0x20` and `0x40`, plus Input/Output reports `0x21` and `0x41`. Each report is
-64 bytes including its report ID.
+64 bytes including its report ID. The I²C INFO and SPI INFO reports use HID
+usages `0x05` and `0x06`, respectively. If the running descriptor differs,
+rebuild and flash the firmware rather than bypassing host validation.
 
 ## Flash over SWD
 

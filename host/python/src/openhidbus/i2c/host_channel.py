@@ -45,10 +45,11 @@ def read_i2c_info(adapter: I2cHidAdapter, channel: int) -> I2cInfo:
 
 
 def open_i2c_channel(
-    adapter: I2cHidAdapter, channel: int, *, rate_hz: int
+    adapter: I2cHidAdapter, channel: int, *, rate_hz: int | None = None
 ) -> I2cChannel:
     """Create an I²C channel from a validated INFO snapshot."""
-    _validate_rate(rate_hz)
+    if rate_hz is not None:
+        _validate_rate(rate_hz)
     info = read_i2c_info(adapter, channel)
     return HidI2cChannel(adapter, info, rate_hz=rate_hz)
 
@@ -73,9 +74,10 @@ class HidI2cChannel:
     """Apply I²C clock, transaction, and recovery rules over HID."""
 
     def __init__(
-        self, adapter: I2cHidAdapter, info: I2cInfo, *, rate_hz: int
+        self, adapter: I2cHidAdapter, info: I2cInfo, *, rate_hz: int | None
     ) -> None:
-        _validate_rate(rate_hz)
+        if rate_hz is not None:
+            _validate_rate(rate_hz)
         if info.state not in (0, 3):
             raise UnsupportedOperationError("I2C channel is inhibited or resetting")
         self._adapter = adapter
@@ -175,7 +177,8 @@ class HidI2cChannel:
         with self._operation():
             make_request(1)
             self._recover()
-            self._prepare_clock(self._rate_hz)
+            rate_hz = self._info.clock_hz if self._rate_hz is None else self._rate_hz
+            self._prepare_clock(rate_hz)
             result = self._transport.exchange(make_request)
             if not isinstance(result, I2cTransferResult):
                 raise TransportError("invalid I2C result type")

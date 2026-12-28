@@ -24,9 +24,12 @@ The workspace has three unpublished crates:
   write is also available when the backend supports it; it does not itself
   complete recovery.
   I²C also exposes explicit read-direction probing, count-prefixed reads and
-  standalone clock setting; a later transaction still prepares its own clock.
-  SPI exposes standalone configuration and clock controls; later exchanges
-  still prepare their own settings.
+  standalone clock setting. A `None` operation rate uses the current validated
+  clock. SPI exposes standalone configuration and clock controls; an exchange
+  with `None` configuration or ceiling uses the current validated settings or
+  clock, respectively. Explicit values prepare those settings for the
+  operation. Current settings that conflict with the board polarity or require
+  external selection are rejected.
 - `openhidbus-hidapi` provides Linux read-only discovery and Feature access
   using HIDAPI. Discovery inspects each enumerated HID descriptor and fails if
   it cannot inspect one, so permissions on unrelated HID devices can prevent

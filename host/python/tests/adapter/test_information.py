@@ -12,6 +12,7 @@ from openhidbus.errors import (
     TransportError,
 )
 from openhidbus.i2c.host_channel import HidI2cChannel
+from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.host_channel import HidSpiChannel
 from tests.backends.fakes import install_fake_hid
 
@@ -408,7 +409,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
         monkeypatch.setattr(channel._transport, "confirm_info", interrupt_clock)
         with pytest.raises(KeyboardInterrupt):
-            channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+            channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
         monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
         info = bytearray(module.handle.features[0x40])
         info[8:12] = (500_000).to_bytes(4, "little")
@@ -417,7 +418,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
         info[8:12] = (1_000_000).to_bytes(4, "little")
         module.handle.features[0x40] = bytes(info)
         adapter.feature_report(0x40)
-        channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0)
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
     assert commands == [0x43, 0x41, 0x41, 0x40]
 
@@ -453,8 +454,8 @@ def test_public_spi_settings_drift_requires_repreparation(
     monkeypatch.setattr(module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False)
     with open_adapter(unverified_bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
-        channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
-        channel.exchange(0, 0, False, False, 1_000_000, b"\x11", 0)
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x11", 0, settings=SpiSettings(0))
         changed = bytearray(module.handle.features[0x40])
         changed[31] = 4
         module.handle.features[0x40] = bytes(changed)
@@ -463,7 +464,7 @@ def test_public_spi_settings_drift_requires_repreparation(
             changed[31] = 0
             module.handle.features[0x40] = bytes(changed)
             adapter.feature_report(0x40)
-        channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0)
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
     expected = [0x43, 0x41, 0x40, 0x40]
     if not restore_before_operation:

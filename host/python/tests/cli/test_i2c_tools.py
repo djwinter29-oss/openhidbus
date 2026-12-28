@@ -1,15 +1,18 @@
 import io
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.codecs import DeviceIdentity
-from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus
+from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
+from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import i2c_info_report, identity_report
 from tests.i2c.fakes import FakeI2cChannel
+from tests.session.fakes import ReportAdapter, _identity
 
 
 def command(tool, *args):
@@ -17,6 +20,90 @@ def command(tool, *args):
         tool, "--device", "adapter", "--history", "unverified",
         "--i2c-rate-hz", "100000", "-y", "0", *args
     ]
+
+
+def test_i2cdetect_reports_spi_descriptor_mismatch_without_bus_output(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    descriptor = bytes(module.handle.get_report_descriptor())
+    monkeypatch.setattr(
+        module.handle,
+        "get_report_descriptor",
+        lambda: descriptor.replace(bytes.fromhex("85 40 09 06"), bytes.fromhex("85 40 09 05")),
+    )
+    assert cli.main(["i2cdetect", "-y", "0"]) == 1
+    assert "Feature report 0x40 has usage 0x05; expected 0x06" in capsys.readouterr().err
+    assert module.handle.output == []
+
+
+@pytest.mark.parametrize(("tool", "arguments"), [
+    ("i2cget", ["-y", "0", "0x50"]),
+    ("i2cset", ["-y", "0", "0x50", "0x10"]),
+    ("i2ctransfer", ["-y", "0", "r1@0x50"]),
+    ("i2cdetect", ["-y", "0"]),
+])
+def test_i2c_uses_reported_clock_without_rate_or_history(
+    monkeypatch, capsys, tool, arguments
+):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    opened, rates = [], []
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda selector, **kwargs: opened.append(kwargs) or adapter
+    )
+    monkeypatch.setattr(
+        cli, "read_i2c_info", lambda selected, index: SimpleNamespace(clock_hz=400_000)
+    )
+    monkeypatch.setattr(
+        cli, "open_i2c_channel",
+        lambda selected, index, *, rate_hz: rates.append(rate_hz) or selected.i2c_channel(index),
+    )
+    assert cli.main([tool, *arguments]) == 0
+    assert opened == [{"unverified_bus_io": True}]
+    assert rates == [None]
+    assert len(channel.calls) == (112 if tool == "i2cdetect" else 1)
+    error = capsys.readouterr().err
+    assert "session history is unverified" in error
+    assert "400000" in error
+
+
+def test_i2c_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+
+    def invalid_info(*args):
+        raise ValueError("invalid I2C INFO")
+
+    monkeypatch.setattr(cli, "read_i2c_info", invalid_info)
+    assert cli.main(["i2cdetect", "-y", "0"]) == 1
+    assert "invalid I2C INFO" in capsys.readouterr().err
+    assert not channel.calls
+    assert adapter.closed == 1
+
+
+@pytest.mark.parametrize("state", [0, 3])
+def test_i2cdetect_prepares_reported_clock_before_probe(monkeypatch, capsys, state):
+    class Adapter(ReportAdapter):
+        selector = "adapter"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    info = replace(info, state=state)
+    adapter = Adapter(i2c_info=info)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+    monkeypatch.setattr(cli, "open_i2c_channel", open_i2c_channel)
+
+    assert cli.main([
+        "i2cdetect", "-y", "0", "--start-address", "0x08", "--end-address", "0x08",
+    ]) == 0
+    assert adapter.commands == [0x21, 0x20]
+    assert adapter.i2c_infos[0].clock_hz == info.clock_hz
+    assert "session history is unverified" in capsys.readouterr().err
 
 
 def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(

@@ -2,8 +2,9 @@ using OpenHidBus.Protocol.V1;
 
 namespace OpenHidBus.Host;
 
+/// <summary>Null configuration or ceiling uses the current validated channel value.</summary>
 public sealed record SpiOperationRequest(
-    SpiConfiguration Configuration, uint ClockCeilingHz, int ChipSelect, int Mode,
+    SpiConfiguration? Configuration, uint? ClockCeilingHz, int ChipSelect, int Mode,
     bool LsbFirst, bool CsHigh, bool HalfDuplex, byte Fill);
 
 public sealed record SpiOperationResult(
@@ -162,7 +163,6 @@ internal sealed class SpiChannelCore
         ReadOnlyMemory<byte> write, int readLength)
     {
         ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.Configuration);
         return ExecuteAsync(request, write.ToArray(), readLength);
     }
 
@@ -173,19 +173,23 @@ internal sealed class SpiChannelCore
         {
             _session.EnsureOpen();
             EnsureUsable();
-            ValidateBoardConfiguration(request.Configuration);
             SpiInfo info = ReadInfo();
             EnsureClockEligible(info);
+            SpiConfiguration requested = request.Configuration ?? new SpiConfiguration(
+                info.CsPolarityMask, info.Settings, info.PostTransferDelayUs,
+                info.WordDelayUs == 0xff ? (byte)0 : info.WordDelayUs);
+            uint ceiling = request.ClockCeilingHz ?? info.ClockHz;
+            ValidateBoardConfiguration(requested);
 
-            _ = ControlRequest.ConfigureSpi(1, request.Configuration, info);
-            _ = ControlRequest.SpiClock(1, request.ClockCeilingHz, info);
-            _ = CreateExchange(1, request, write, readLength, Configured(info, request.Configuration));
+            _ = ControlRequest.ConfigureSpi(1, requested, info);
+            _ = ControlRequest.SpiClock(1, ceiling, info);
+            _ = CreateExchange(1, request, write, readLength, Configured(info, requested));
 
             ControlResult? configuration = null;
             ControlResult? clock = null;
-            if (!SettingsMatch(info, request.Configuration))
+            if (!SettingsMatch(info, requested))
             {
-                var (configured, verified) = await SetConfigurationCoreAsync(info, request.Configuration)
+                var (configured, verified) = await SetConfigurationCoreAsync(info, requested)
                     .ConfigureAwait(false);
                 configuration = configured.Result;
                 if (configuration.Status != 0 || configured.InfoError is not null)
@@ -193,10 +197,10 @@ internal sealed class SpiChannelCore
                 info = verified ?? throw new InvalidOperationException("SPI configuration INFO was not verified");
             }
 
-            if (!_trustedHistory || _confirmedCeiling != request.ClockCeilingHz
+            if (!_trustedHistory || _confirmedCeiling != ceiling
                 || _confirmedClock != info.ClockHz || info.State == 3)
             {
-                var (prepared, verified) = await SetClockCoreAsync(info, request.ClockCeilingHz)
+                var (prepared, verified) = await SetClockCoreAsync(info, ceiling)
                     .ConfigureAwait(false);
                 clock = prepared.Result;
                 if (clock.Status != 0 || prepared.InfoError is not null)

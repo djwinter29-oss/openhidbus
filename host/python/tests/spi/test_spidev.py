@@ -110,15 +110,21 @@ def test_unsupported_and_invalid_requests_do_not_touch_bus():
     assert channel.calls == []
 
 
-def test_explicit_clock_and_active_high_required():
+def test_active_high_must_match_board_wiring():
     channel = FakeSpiChannel()
     with SpiDev(channel, 1) as spi:
         with pytest.raises(UnsupportedOperationError):
             spi.xfer([1])
-        spi.cshigh = True
-        with pytest.raises(ValueError):
-            spi.xfer([1])
     assert not channel.calls
+
+
+def test_omitted_speed_is_resolved_by_channel():
+    channel = FakeSpiChannel()
+    channel.current_clock_hz = 300_000
+    with SpiDev(channel, 0) as spi:
+        assert spi.xfer([1]) == [0]
+        assert spi.committed_speed_hz == 300_000
+    assert channel.calls[0][4] is None
 
 
 def test_spidev_rejects_invalid_board_polarity_before_use():

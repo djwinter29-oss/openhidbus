@@ -120,7 +120,9 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
             return channel.set_clock(1_000_000)
 
         def finish():
-            return channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+            return channel.exchange(
+                0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
+            )
         clock_command = 0x41
 
     with pytest.raises(OSError, match="INFO unavailable"):
@@ -254,7 +256,9 @@ def test_inhibited_or_internal_status_blocks_reuse_even_if_info_reports_ready(
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
 
         def invoke():
-            return channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+            return channel.exchange(
+                0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0)
+            )
 
     if interrupted:
         with pytest.raises(KeyboardInterrupt) as caught:
@@ -633,6 +637,7 @@ def test_spi_user_can_issue_another_operation_after_transport_failure():
             return written
 
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    info = replace(info, settings=0, capabilities=replace(info.capabilities, cs_high=0))
     adapter = MalformedOnceAdapter(spi_info=info)
     with SpiDev(HidSpiChannel(adapter, info, 0, no_external_selects=True), 0) as spi:
         spi.max_speed_hz = 1_000_000
@@ -657,13 +662,12 @@ def test_uncertain_spi_preparation_blocks_reuse_without_replay(command):
 
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
     adapter = MalformedPreparationAdapter(spi_info=info)
-    with SpiDev(HidSpiChannel(adapter, info, 0, no_external_selects=True), 0) as spi:
-        spi.max_speed_hz = 1_000_000
-        with pytest.raises(CompletionUnknownError):
-            spi.xfer([0x9F])
-        assert adapter.commands.count(command) == 1
-        with pytest.raises(UnsupportedOperationError, match="outcome is unknown"):
-            spi.xfer([0x00])
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    with pytest.raises(CompletionUnknownError):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
+    assert adapter.commands.count(command) == 1
+    with pytest.raises(UnsupportedOperationError, match="outcome is unknown"):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0))
     assert adapter.commands.count(command) == 1
 
 
@@ -711,7 +715,9 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         adapter = FailedPreparationAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
         def invoke():
-            return channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+            return channel.exchange(
+                0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
+            )
 
     with pytest.raises(DeviceError) as caught:
         invoke()
@@ -747,7 +753,9 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
         spi = HidSpiChannel(adapter, spi_info, 0, no_external_selects=True)
 
         def invoke():
-            return spi.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
+            return spi.exchange(
+                0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
+            )
 
     with pytest.raises(OSError, match="INFO unavailable") as caught:
         invoke()
@@ -823,7 +831,9 @@ def test_interruption_before_first_output_does_not_poison_channel(bus):
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
 
         def invoke():
-            return channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+            return channel.exchange(
+                0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0)
+            )
 
     with pytest.raises(KeyboardInterrupt) as caught:
         invoke()
@@ -1259,7 +1269,9 @@ def test_interrupted_control_response_is_verified_before_later_bus_work(command)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
 
         def invoke():
-            return channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+            return channel.exchange(
+                0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0)
+            )
 
     with pytest.raises(KeyboardInterrupt) as caught:
         invoke()
@@ -1324,13 +1336,13 @@ def test_interrupted_spi_info_check_can_be_completed_on_next_call(monkeypatch, c
         return confirm_info(verify)
 
     monkeypatch.setattr(channel._transport, "confirm_info", interrupt_once)
-    with SpiDev(channel, 0) as spi:
-        spi.max_speed_hz = 1_000_000
-        with pytest.raises(KeyboardInterrupt):
-            spi.xfer([0x9F])
-        assert adapter.commands.count(command) == 1
-        monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
-        assert spi.xfer([0x00]) == [0xA5]
+    with pytest.raises(KeyboardInterrupt):
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
+    assert adapter.commands.count(command) == 1
+    monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
+    assert channel.exchange(
+        0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0)
+    ).data == b"\xa5"
     assert adapter.commands.count(command) == 1
 
 
