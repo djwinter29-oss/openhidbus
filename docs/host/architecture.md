@@ -139,10 +139,12 @@ host session and validated per-channel state.
 
 ```text
 discover()                                    -> AdapterCandidates
-open(candidate, history)                      -> HostSession
+open(candidate, history | management_only)    -> HostSession
 session.information()                         -> AdapterInformation
 session.i2c(channel)                          -> I2cChannel
 session.spi(channel, board_polarity_mask, selection_safety) -> SpiChannel
+session.reset_usb(reset_safety)               -> ResetOutcome
+session.request_system_reset(reset_safety)    -> ResetOutcome
 session.close()
 
 information.identity()                        -> DeviceIdentity
@@ -152,17 +154,62 @@ information.read_spi_info(channel)             -> SpiInfo
 ```
 
 `history` selects the handling of earlier session traffic; the user is
-responsible for [exclusive access](#opening-and-ownership). Information calls
-return validated snapshots, not proof that the stream is idle. Order INFO reads
-and state commits per
-channel: an older or ambiguously ordered observation cannot overwrite a newer
-confirmed state or satisfy a post-command check. Submit each such check after
-the command response without blocking the shared Input reader.
+responsible for [exclusive access](#opening-and-ownership). A `management_only`
+open permits information reads and an explicitly requested adapter-wide reset,
+but no channel Output. It is not a guarantee that the session cannot change
+device state: a reset affects the adapter. Information calls themselves do not
+reset it. They return validated snapshots, not proof that the stream is idle.
+Order INFO reads and state commits per channel: an older or
+ambiguously ordered observation cannot overwrite a newer confirmed state or
+satisfy a post-command check. Submit each such check after the command response
+without blocking the shared Input reader.
 
 Validate channel numbers against Device Identity. SPI handles share a trusted
 board-wide polarity mask and require separate
 [physical-safety evidence](../reference/openhidbus-host.md#spi-configuration);
 unverified safety does not permit exchanges, configuration changes or resets.
+
+For an adapter-wide reset, `reset_safety` supplies board-specific assurance for
+every affected SPI channel, including channels without open handles. A
+declaration of no external selects covers only the declared channel; otherwise
+the caller or backend supplies the corresponding owner and safety evidence.
+The session performs the interface-wide barrier and assessment described in
+[opening and ownership](#opening-and-ownership); the CLI passes the evidence
+through the library rather than resetting the backend directly.
+
+At startup, discover and validate the selected adapter with a `management_only`
+open, collect and check the assurances, then issue the explicitly requested
+reset. Report refusal, accepted request or uncertain outcome without repeating
+it. Keep channel Output stopped through recovery. On session change or
+disconnect invalidate old handles; after an uncertain reset, do not treat them
+as safe to reuse. Rediscover and identify the intended adapter before admitting
+channel Output. A new session alone neither excludes old host-buffered traffic
+nor resolves an earlier operation's outcome.
+
+The two reset kinds have different recovery boundaries:
+
+- **USB reset:** An accepted request does not itself prove a usable new session.
+  Follow the caller's history policy and the
+  [recovery guidance](../reference/openhidbus-host.md#recovery); a reset alone
+  does not establish verified history.
+- **System Reset:** Before writing, stop channel Output and exclude earlier
+  System Reset writes, including writes that could still arrive. The protocol
+  permits this reset before excluding earlier channel traffic, but requires
+  excluding old traffic before using the new session. An `unverified` history
+  choice cannot waive that boundary. Follow the
+  [ownership rules](../reference/openhidbus-protocol.md#usb-sessions).
+
+  A completed reset write confirms acceptance, not completion. A later valid
+  `Ready` from the same adapter confirms restart after an accepted write or an
+  observation of `Rebooting`. A changed session ID alone does not. If
+  acceptance is uncertain, `Ready` alone does not prove that the write was
+  accepted or completed. Keep Output stopped until completion is confirmed, or
+  reliable evidence establishes that the write was not accepted and cannot
+  still arrive. Otherwise stop and report the uncertainty; a separate
+  caller-authorized recovery must follow the
+  [reboot guidance](../reference/openhidbus-host.md#recovery). Do not
+  automatically repeat the write or assume a USB reset cancels an accepted
+  reboot. See the [System Reset contract](../reference/openhidbus-protocol.md#system-reset-report-0x02).
 
 ### I2C channel
 
@@ -232,7 +279,10 @@ is:
 coordinator.prepare_exchange(request) -> selection and first-edge assurance
 coordinator.finish_exchange(request, outcome) -> success or error
 coordinator.notify(event)             -> success or error
-outcome = not_executed(error) | peer_result(BusResult) | completion_unknown(error)
+outcome = not_executed(error) |
+          peer_result(BusResult, attribution) |
+          completion_unknown(error)
+attribution = established | unverified
 ```
 
 `prepare_exchange` provides the selection and first-edge assurances in the
@@ -240,7 +290,20 @@ outcome = not_executed(error) | peer_result(BusResult) | completion_unknown(erro
 channel gate through `finish_exchange`, including cleanup after potentially
 effective preparation or an uncertain result. Preserve the original outcome
 and any cleanup failure; block reuse when safety cannot be confirmed.
-`not_executed` describes the exchange, not physical effects of preparation.
+`not_executed` describes the exchange, not physical effects of preparation;
+use it only when execution is excluded by delivery and ordering evidence,
+including any stale Output. For an outstanding request that fails or loses
+its session, still report completion unknown to its caller as required by the
+host reference; delivery evidence is separate.
+Pass `established` only when available evidence attributes the committed
+response to this exchange; otherwise pass `unverified`. A peer result with
+unverified attribution, including `OK` or a no-execution status, may be stale
+and does not establish that the current exchange has stopped. A valid
+`INTERNAL` response also does not establish that clocks stopped. In either
+case the coordinator needs independent board-specific evidence or the
+uncertain-completion safety procedure before cleanup. Preserve the peer result
+under the selected history policy and report physical or cleanup uncertainty
+separately; do not silently retry or force deselection.
 
 The coordinator is shared by channel handles and notified of aborts, resets
 and session changes, including before a requested reset. Serialize replacement
@@ -359,7 +422,7 @@ compatibility. Brackets below mean optional arguments; `...` means one or more
 repeated values.
 
 ```text
-ohbp device info [--device SELECTOR]
+ohbp device info [--device PATH]
 ohbp device list
 
 ohbp i2cget [--reset-usb-on-start] [I2C-OPTIONS]
@@ -376,17 +439,17 @@ ohbp spidev_test [--reset-usb-on-start] [SPI-OPTIONS] --channel CHANNEL --cs SEL
 ```
 
 `I2C-OPTIONS` stands for `COMMON-OPTIONS [-y] [--i2c-rate-hz HZ]`.
-`SPI-OPTIONS` stands for `COMMON-OPTIONS [-D SELECTOR]`
+`SPI-OPTIONS` stands for `COMMON-OPTIONS [-D PATH]`
 `[--spi-cs-polarity-mask MASK] [--mode MODE | [-H] [-O]]`
 `[-L] [-C] [-b BITS] [-d US] [-w US] [-v]`. `COMMON-OPTIONS` is:
 
 ```text
-[--device SELECTOR] [--config FILE]
-[--history verified|unverified]
+[--device PATH] [--config FILE] [--confirm-board]
+[--history unverified]
 [--no-external-selects CHANNEL]...
 ```
 
-`--config`, `--history`, `--no-external-selects` and
+`--config`, `--confirm-board`, `--history`, `--no-external-selects` and
 `--i2c-rate-hz` are proposed, not implemented in Python. Put options before
 positional operands, after the subcommand; `-h` displays help without bus
 access. See the [Python README](../../host/python/README.md) for current flags.
@@ -410,16 +473,66 @@ SPI file I/O, automatic test patterns and nonzero SPI delays are outside this
 profile. The upstream `i2cdetect` positional range and `-q` / `-r` switches
 are not aliases for the OpenHIDBus scan options.
 
-`--device` selects an OHBP interface (`path:<hex>` in current Python), not a
-Linux device node; `-D` is its SPI alias. Without a selector, use the sole
-candidate or fail if there are none or multiple. `device list` shows candidate
-selectors without opening interfaces. Paths may change or be reused and are not
-proof of adapter or board identity. `--channel` and `--cs` select the SPI
-channel and select line. Scan direction and bounds are explicit;
-read-direction probes can leave the bus stuck. The optional
-`--reset-usb-on-start` on I²C and SPI commands requests an adapter-wide USB
-reset; current Python supports it only on Linux. Device discovery remains
-read-only and does not accept this option.
+In the target, `--device PATH` selects the readable HID backend path shown by
+`device list`; `-D PATH` is its SPI alias. A backend path is not necessarily a
+Linux device node. Listing is read-only candidate discovery, not validation of
+adapter identity. Display each path as a JSON string: escape quotes and
+backslashes as required by JSON, and use JSON escapes for nonprinting or
+terminal-control characters. Printable Unicode may be shown directly when the
+output encoding supports it, or escaped otherwise. The quotes and escapes are
+presentation, not part of the path.
+`--device` takes the literal path, not its JSON representation. Quote it as
+required by the user's shell; for example, the listed path `"adapter 1"` is
+passed as `--device 'adapter 1'` in a POSIX shell. For paths containing control
+characters, decode the JSON string and pass the resulting literal argument
+using the shell's facilities or a subprocess API. For example, the displayed
+JSON string `"bus\u001bport"` can be passed by Python without shell parsing:
+
+```python
+import subprocess
+
+subprocess.run(["ohbp", "device", "info", "--device", "bus\u001bport"], check=True)
+```
+
+Support a path only when the frontend can represent it and pass it to the
+backend without loss. If a candidate path cannot be represented, report the
+limitation without printing unsafe bytes; `device list` exits with an error.
+Such a candidate still counts when deciding whether selection is ambiguous.
+Do not silently select a different candidate or open an unrepresentable path.
+With exactly one candidate, a command may omit the path. With multiple
+candidates, every command that opens an adapter must specify the path on that
+invocation; a configuration file must not choose one implicitly. With no
+candidates, a missing path when several exist, or an invalid or ambiguous
+provided path, fail before opening an interface.
+Revalidate the selected candidate before use. `device list` needs no path.
+Paths may change or be reused and are not proof of adapter or board identity.
+
+Readable paths are proposed: current Python uses `path:<hex>` selectors for
+`device list` and `--device`. Replacing them is a breaking CLI change: update
+scripts to use the literal path from the new list before using the refactored
+CLI. The target does not decode or translate old selectors. A literal backend
+path that happens to look like `path:<hex>` remains a path, so an unchanged
+script could select a different interface if that exact path exists. Verify
+the intended adapter when migrating; paths are not identity.
+
+`--channel` and `--cs` select the SPI channel and select line. Scan direction
+and bounds are explicit; read-direction probes can leave the bus stuck. The
+optional `--reset-usb-on-start` on I²C and SPI commands requests an
+adapter-wide USB reset; current Python supports it only on Linux. Device
+discovery remains read-only and does not accept this option.
+
+After a requested reset, repeat discovery and establish that the returned
+adapter is the intended one before any channel Output or applying saved
+board settings. A matching path, session ID, protocol identity or a sole
+candidate alone does not establish board continuity. Earlier `--confirm-board`
+confirmation may carry across the reset only if board-specific evidence or
+the operator's observation establishes that the same board remains connected;
+otherwise obtain fresh explicit confirmation of the returned board and
+settings, or stop if confirmation is unavailable. `-y` does not supply it.
+Reassess safety after reset before affected SPI work. If the returned candidate
+is ambiguous, stop rather than guess; rediscover and select explicitly without
+automatically repeating the reset. This does not change the normal
+one-candidate default before reset.
 
 #### Proposed CLI configuration
 
@@ -427,23 +540,67 @@ The target accepts options, an explicitly named JSON file, or both; it does not
 search for a default file. It requires `version: 1` and uses `device`,
 `history`, `i2c[CHANNEL].rate_hz`,
 `spi[CHANNEL].polarity_mask` and `spi[CHANNEL].external_selects`. Channel
-keys are canonical decimal `0`–`15`; board data requires a device selector.
-Rates and masks are integers; the only external-select declaration is `none`.
+keys are canonical decimal `0`–`15`. Saved I²C rates, SPI masks and
+external-select declarations are board-specific settings and require a device
+path. Rates and masks are integers; the only external-select declaration is
+the string `"none"`. For example:
 
-CLI rate and history override file values; device selectors and
-SPI masks must agree. Reject invalid or duplicate keys, repeated scalar
+```json
+{
+  "version": 1,
+  "device": "backend-path-1",
+  "history": "unverified",
+  "i2c": {"0": {"rate_hz": 100000}},
+  "spi": {"0": {"polarity_mask": 0, "external_selects": "none"}}
+}
+```
+
+This example assumes channel 0 exists in both families, its I²C devices
+tolerate 100 kHz, and the SPI channel has only active-low selects and no
+external selects. It is not evidence that any connected board meets those
+conditions. JSON string escaping applies to `device`; its decoded value is the
+literal backend path. For example, when the file is named `board.json`,
+`ohbp i2cdetect --config board.json --confirm-board -y 0` uses the saved
+settings only after the user checks the connected board. With multiple
+candidates, that command also needs `--device PATH`.
+
+CLI rate and history override file values; device paths and
+SPI masks must agree. If the file supplies a path, it must match the selected
+candidate but does not identify the connected board: it may have been reused.
+Before applying saved board-specific settings, including before an
+adapter-wide reset that depends on them, require `--confirm-board` on that
+invocation. It explicitly declares that the user has checked that the
+connected board and saved settings match. Neither a matching path nor `-y`
+counts as confirmation; never persist or infer it. Confirmation is not
+authentication or a substitute for assessing current external-select and reset
+safety.
+
+Reject invalid or duplicate keys, repeated scalar
 options, unadvertised channels, and missing, conflicting or already-unverifiable
 requirements before Output or reset. History is required for bus work; I²C
 also needs a rate, and SPI needs the board-wide mask and physical-safety
-assurance. The user must ensure exclusive access. `verified` requires evidence,
-not just a flag or file value.
+assurance. The user must ensure exclusive access. An explicit `unverified`
+history choice acknowledges the risk of stale traffic and uncertain earlier
+work; it does not establish synchronization. For every bus command using
+unverified history, including when selected by the file, print a warning to
+stderr before the first Output or requested reset. State that earlier traffic
+can be mistaken for this operation and that even a successful-looking result
+may be stale. A reset does not suppress the warning. Read-only discovery and
+information commands do not need it.
 
 A reset requires explicit intent and safety assurance for every SPI channel,
 including unopened channels. A `none` declaration covers only its channel;
 otherwise a trusted owner or backend must provide assurance. A safe explicit
-reset may help establish verified history, but old host-buffered traffic must
-also be excluded. There is no implicit reset or retry. This configuration
-interface is not yet implemented by the current Python CLI.
+reset may establish a new session, but cannot by itself exclude old
+host-buffered traffic. There is no implicit reset or retry.
+
+Verified CLI history is deferred: no evidence source or backend check is
+specified for the proposed CLI. Reject `verified` in a file or option before
+Output or reset until a documented and tested provider can establish the
+boundary described in [verifying history](../reference/openhidbus-host.md#sharing-and-handover),
+including exclusion of earlier requests and mistakable Input. A flag, file
+value, exclusive access, matching session ID or USB reset alone is not that
+evidence. The configuration interface is not yet implemented by current Python.
 
 #### SPI payload bytes
 
@@ -463,24 +620,79 @@ compatibility until the implementation and tests are updated.
 
 #### Shared output and exit behavior
 
-Frontends use the same output and exit behavior. Print requested read
-data to stdout and diagnostics to stderr. Scan results distinguish ACK, NACK
-(`--`) and unconfirmed addresses (`??`); an interrupted probe may have
-executed. `device list` reports candidate selectors; `device info` reports
-adapter and channel information. Neither probes peripherals.
+Frontends use the same output and exit behavior. Print requested read data to
+stdout and diagnostics to stderr. If a validated error response contains
+reliable data for an explicitly requested read, print only those bytes to
+stdout as lowercase `0xNN` values separated by single spaces and followed by a
+newline, for I²C and SPI alike. For example, one byte of an incomplete word
+read is `0x12`, not a padded word. This also applies if all requested read
+bytes arrived but the operation later failed. Identify the data as belonging
+to a failed operation on stderr, explicitly saying when it is partial, and
+return a failure exit code. If no read bytes are reliable, print no read data.
+Report the peer status and reliable read and write counts on stderr; display
+unknown write progress as `unknown`, not as a byte count. Do not invent data
+for unknown completion or print unsolicited payloads.
 
-The target exits 0 on success, 2 on parser errors and 1 on other failures.
+Scan results distinguish accepted ACK, accepted NACK (`--`) and addresses
+without an accepted result (`??`). An accepted response follows the selected
+history policy; with unverified history even an ACK or NACK may be stale. On
+an error or interruption, retain accepted results, mark addresses without an
+accepted ACK or NACK `??`, including unattempted addresses, and report an
+incomplete scan on stderr. An interrupted probe may have executed; do not
+retry it automatically. These output guarantees apply while the output streams
+remain writable. `device list` reports candidate paths; `device info` reports
+adapter and channel information. Neither probes peripherals. Current Python
+does not yet provide the target interruption and partial-read behavior.
+
+The target exits 0 on success, 2 on parser errors, 130 on interruption and 1
+on other failures.
 Diagnostics distinguish peer errors, transport failures and unknown completion,
 preserving known status and progress. Do not log addresses or payloads by
 default; explicit read results and verbose SPI output are caller-requested.
 See the [Python README](../../host/python/README.md) for current output.
-Exact cross-language formatting for proposed commands and error cases remains
-to be specified and tested.
+
+For successful operations, these stdout examples are shared-profile targets;
+each shown line ends in a newline. Warnings and clock diagnostics are separate
+on stderr.
+
+| Operation | Example stdout |
+| --- | --- |
+| I²C byte read | `0x12` |
+| I²C word read of bytes `34 12` | `0x1234` |
+| I²C block or `i2ctransfer` read of bytes `12 34` | `0x12 0x34` |
+| I²C write without a read | empty |
+| Non-verbose SPI exchange receiving bytes `12 34` | `1234` |
+
+Verbose SPI prints `TX |` and `RX |` lines with uppercase, space-separated
+bytes. A scan prints columns `0`–`f` and rows `00:`–`70:` with one cell per
+address: lowercase two-digit address for accepted ACK, `--` for accepted NACK,
+`??` for no accepted result and blanks outside the requested range. For
+example, the populated part of a row may read `08 -- 0a ??`. Flush accepted
+cells as they become available.
+
+`device list` prints candidate paths as the JSON strings described above;
+ordering is not identity. `device info` prints the selected path, protocol and
+session, channel counts, and each channel's information or an explicit
+unavailable indication. These examples and output shapes are test targets, not
+evidence that all frontends implement them.
 
 ### Examples and discovery
 
-These use current Python syntax; target frontends also need the proposed
-configuration above.
+In the target, a user with multiple candidates selects a path for each
+adapter-opening command. Replace `backend-path-1` with a path from the list:
+
+```sh
+ohbp device list
+ohbp device info --device 'backend-path-1'
+ohbp i2cdetect --device 'backend-path-1' --history unverified \
+  --i2c-rate-hz 100000 -y --start-address 0x50 --end-address 0x57 0
+```
+
+Readable paths and the history and rate options above are proposed; they do
+not describe current Python.
+
+These use current Python syntax and assume one candidate; target frontends
+also need the proposed configuration above.
 
 ```sh
 ohbp i2cdetect -y --start-address 0x50 --end-address 0x57 0
@@ -545,14 +757,24 @@ The following are proposed host-level checks, not a record of executed tests:
 | --- | --- |
 | Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that unknown earlier history is reported without assuming exclusive access proves synchronization. |
 | Channel settings | Interleave handles with different I²C rates and SPI settings. Check clock initialization, shared polarity, ceiling reuse and failure before dependent bus work. |
-| External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include uncertain completion and `INTERNAL` with clocks still running. |
+| External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include a stale matching response accepted under unverified history while the current exchange is still clocking, plus uncertain completion and `INTERNAL`. |
 | Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |
-| Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. |
-| API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare the supported compatibility APIs against their pinned upstream versions. |
-| CLI contract | Test configuration precedence and errors, explicit reset, UTF-8 and escaped payloads, output streams, partial scans and exit classes across frontends. |
+| Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. Include changed, reused and ambiguous paths on return, fresh board confirmation and unattended failure without another reset. Verify `management_only` information reads do not reset or send channel Output; a reset needs explicit intent and safety assurance. |
+| API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare supported compatibility APIs against their pinned upstream versions, including SPI failure-time select behavior. |
+| CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test file and option history warnings, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
 
 These are proposed checks, not evidence that the API or CLI profile is
 implemented.
+
+For System Reset, also exercise these proposed host-level scenarios:
+
+| Situation | Expected host behavior |
+| --- | --- |
+| Earlier System Reset write may still arrive | Do not submit a new System Reset write. |
+| Reset is accepted with earlier channel traffic not yet excluded; the caller selects `unverified` | Keep new-session Output blocked until old traffic is excluded, even after restart and re-identification. |
+| Reset write completes, then `session_id` changes before detach | Keep Output blocked; the changed ID does not confirm reboot completion. A subsequent valid `Ready` from the same adapter confirms restart; still apply the old-traffic boundary. |
+| Reset write times out, followed by `Ready`, with acceptance and delivery unresolved | Report the reset outcome as uncertain; do not resume Output or repeat the write. A subsequent `Rebooting` observation followed by valid `Ready` from the same adapter can confirm restart; still apply the old-traffic boundary. |
+| Reset write fails and reliable delivery evidence shows it was not accepted and cannot still arrive | Report the failure; do not claim a reboot occurred. Any continuation or separate recovery remains caller-directed and subject to the applicable safety and history rules. |
 
 Use the [transport](../reference/openhidbus-conformance.md#transport),
 [request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle),
@@ -700,13 +922,32 @@ full-duplex buffers must match. These names resemble
 [`embedded-hal` SPI methods](https://docs.rs/embedded-hal/1.0.0/embedded_hal/spi/trait.SpiDevice.html)
 but do not make the native API an `embedded-hal` implementation.
 
-**Optional upstream adapters:** Proposed
-[`embedded-hal` 1.0 adapters](https://docs.rs/embedded-hal/1.0.0/embedded_hal/)
-for I²C and SPI preserve the respective trait transaction boundaries.
+**Optional upstream adapters:** A proposed
+[`embedded-hal` 1.0 I²C adapter](https://docs.rs/embedded-hal/1.0.0/embedded_hal/i2c/trait.I2c.html)
+preserves the trait's transaction boundaries for a bounded subset. A
+[`SpiDevice` adapter](https://docs.rs/embedded-hal/1.0.0/embedded_hal/spi/trait.SpiDevice.html)
+is deferred until its failure-time behavior can be reconciled with and
+validated against the trait contract; the native SPI API remains the target.
 
 **Limits and differences:** Adjacent I²C operations of the same kind may be
 combined into a read, write or capability-gated write-read; read-then-write,
-other unsupported sequences and empty buffers fail without bus access.
+other unsupported sequences and empty buffers fail without bus access. A
+future SPI adapter's candidate subset is exactly one nonempty `Read`, `Write`,
+`Transfer` or `TransferInPlace` operation; `Transfer` requires equal buffer
+lengths. `DelayNs`, multiple operations, empty operations and empty
+transactions would be rejected before Output or select assertion, rather than
+split or approximated. This is narrower than the trait's general transaction
+and unequal-length transfer semantics.
+
+A timeout or `INTERNAL` result can leave an SPI exchange physically active
+after the host reports an error. Do not claim that select is inactive or that
+the transaction has finished. Preserve the original outcome and any cleanup
+failure, block affected exchanges and configuration changes until safety is
+established, and follow the [external-select safety procedure](../reference/openhidbus-host.md#spi-configuration).
+Do not force deselection or retry automatically. Before implementing or
+claiming a `SpiDevice` adapter, verify whether its required transaction and cleanup
+semantics can be met under those failure conditions without violating that
+procedure. No such compatibility has been established.
 
 ### Upstream API references
 

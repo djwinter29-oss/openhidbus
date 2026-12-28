@@ -22,7 +22,9 @@ the same interface while it is in use. OS permissions or exclusive opens may
 help where supported; the library cannot control independent HID clients.
 
 Optional `embedded-hal` 1.0 adapters may be added when whole transactions
-are representable; they are not the primary host API. Reject unsupported
-operation sequences, delays or select lifetimes before I/O; never emulate
-them by silently splitting transfers. Test with a no-std build, fake buses and the
+are representable; they are not the primary host API. The SPI `SpiDevice`
+adapter is deferred until its failure-time behavior is validated against the
+[shared architecture](../../docs/host/architecture.md#spi-api). Reject unsupported
+operation sequences, delays or select lifetimes before I/O; never emulate them
+by silently splitting transfers. Test with a no-std build, fake buses and the
 [shared vectors](../../tests/conformance/README.md).

@@ -34,8 +34,10 @@ Numbers marked *unmeasured* are starting points, not test results.
 - This guide covers version 1 only. Reject an unsupported protocol version
   during discovery, before reading channel INFO or sending Output.
 - Report why a candidate was rejected. A rejected candidate may be an unrelated
-  device, so do not reset or reboot it. A USB reset is reasonable only for an
-  adapter you already know that has stopped responding.
+  device, so do not reset or reboot it. A known adapter may need an explicitly
+  authorized USB reset for recovery or to help establish a new session.
+  Follow the [adapter-wide reset safety procedure](#recovery); a new session
+  alone does not exclude old host-buffered traffic.
 - Read report `0x02` last and require `Ready` before any channel Output.
   `Rebooting` usually means that another program requested a reboot just before
   this one opened the adapter.
@@ -271,6 +273,12 @@ After a committed response that establishes the exchange has stopped, confirm th
 select is inactive and its trigger is disarmed before allowing another
 exchange. Disarmed means delayed clocks, queued Output and pending actions
 cannot reassert select without a new preparation.
+
+An accepted response with unverified history may be stale and cannot alone
+establish that this exchange has stopped, regardless of its status. The
+caller may receive that response under the chosen history policy, but select
+cleanup still needs independent board-specific evidence or the uncertain
+completion procedure below.
 
 After uncertain completion or a committed `INTERNAL` response, the exchange may
 still be clocking. Immediately deasserting select, or disarming a trigger that
