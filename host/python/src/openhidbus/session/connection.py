@@ -205,7 +205,7 @@ class HidSession:
     def _boottime() -> float:
         if sys.platform == "win32":
             try:
-                info = time.get_clock_info("monotonic")
+                info = time.get_clock_info("perf_counter")
                 if (
                     info.implementation != "QueryPerformanceCounter()"
                     or not info.monotonic
@@ -214,7 +214,7 @@ class HidSession:
                     raise UnsupportedOperationError(
                         "bus I/O requires a suspend-inclusive monotonic clock"
                     )
-                return time.monotonic()
+                return time.perf_counter()
             except (OSError, ValueError, AttributeError) as exc:
                 raise UnsupportedOperationError(
                     "suspend-inclusive monotonic clock is unavailable"

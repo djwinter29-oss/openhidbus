@@ -624,7 +624,7 @@ manager's automatic close has no timeout. A response observed or committed at or
 after its channel's total-wait limit is reported as completion unknown. Bus
 access also requires a working suspend-inclusive monotonic clock: Linux
 `CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC_RAW`, or Windows
-`QueryPerformanceCounter` as identified by Python's monotonic clock. Access is
+`QueryPerformanceCounter` as identified by Python's performance counter. Access is
 refused if the required clock is unavailable. Package and mock checks do not
 establish native HID or bus compatibility on any platform.
 

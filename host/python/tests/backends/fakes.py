@@ -100,7 +100,7 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
             get_clock_info=lambda _name: SimpleNamespace(
                 implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
             ),
-            monotonic=time.monotonic,
+            perf_counter=time.perf_counter,
         ),
     )
     return module

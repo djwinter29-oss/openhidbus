@@ -35,7 +35,7 @@ useful regression evidence, not proof that the target design or a physical
 adapter is conformant. Bus I/O requires a suspend-inclusive monotonic clock
 and validated HID report declarations. On Linux, mapped paths also require
 valid USB interface and endpoint properties. The clock implementation selects Linux `CLOCK_BOOTTIME`, macOS
-`CLOCK_MONOTONIC_RAW`, or Windows Python's monotonic clock when it identifies
+`CLOCK_MONOTONIC_RAW`, or Windows Python's performance counter when it identifies
 `QueryPerformanceCounter`. Windows and macOS USB interface properties are not
 checked by this backend. A management-only open can still be used for
 information reads where supported. The sections below distinguish current

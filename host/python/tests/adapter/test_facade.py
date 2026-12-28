@@ -113,17 +113,30 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
     assert calls == [getattr(clock, clock_name)]
 
 
-def test_windows_deadline_clock_uses_query_performance_counter(monkeypatch):
+@pytest.mark.parametrize("monotonic_implementation", [
+    "GetTickCount64()",
+    "QueryPerformanceCounter()",
+])
+def test_windows_deadline_clock_uses_query_performance_counter(monkeypatch, monotonic_implementation):
     from openhidbus.session import connection
+
+    def clock_info(name):
+        return SimpleNamespace(
+            implementation=(
+                "QueryPerformanceCounter()" if name == "perf_counter"
+                else monotonic_implementation
+            ),
+            monotonic=True,
+            adjustable=False,
+        )
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
         connection, "time",
         SimpleNamespace(
-            get_clock_info=lambda name: SimpleNamespace(
-                implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
-            ),
-            monotonic=lambda: 42.5,
+            get_clock_info=clock_info,
+            monotonic=lambda: 1.0,
+            perf_counter=lambda: 42.5,
         ),
     )
     assert connection.HidSession._boottime() == 42.5
@@ -139,7 +152,7 @@ def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
             get_clock_info=lambda name: SimpleNamespace(
                 implementation="unknown", monotonic=True, adjustable=False
             ),
-            monotonic=lambda: 42.5,
+            perf_counter=lambda: 42.5,
         ),
     )
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
@@ -168,7 +181,7 @@ def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
             get_clock_info=lambda _: SimpleNamespace(
                 implementation="QueryPerformanceCounter()", monotonic=True, adjustable=False
             ),
-            monotonic=unavailable,
+            perf_counter=unavailable,
         ),
     )
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive") as caught:
