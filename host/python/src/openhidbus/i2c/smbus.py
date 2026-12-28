@@ -1,6 +1,7 @@
 """SMBus-style operations over a prepared I²C channel."""
 
 from concurrent.futures import CancelledError
+from enum import IntFlag
 from typing import NoReturn, Sequence
 
 from openhidbus.errors import (
@@ -12,11 +13,28 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
     _invalidate_preserving_error,
+    _unknown_channel_error,
 )
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
 from openhidbus.i2c.validation import _address, _byte, _force, _length
+
+
+class _Functionality(IntFlag):
+    BLOCK_PROCESS_CALL = 0x00008000
+    QUICK = 0x00010000
+    READ_BYTE = 0x00020000
+    WRITE_BYTE = 0x00040000
+    READ_BYTE_DATA = 0x00080000
+    WRITE_BYTE_DATA = 0x00100000
+    READ_WORD_DATA = 0x00200000
+    WRITE_WORD_DATA = 0x00400000
+    PROCESS_CALL = 0x00800000
+    READ_BLOCK_DATA = 0x01000000
+    WRITE_BLOCK_DATA = 0x02000000
+    READ_I2C_BLOCK = 0x04000000
+    WRITE_I2C_BLOCK = 0x08000000
 
 
 class SMBus:
@@ -80,8 +98,37 @@ class SMBus:
 
     @property
     def funcs(self) -> int:
-        """Linux I2C functionality flags are not available."""
-        raise UnsupportedOperationError("SMBus functionality flags are not implemented")
+        """Return a conservative Linux-compatible SMBus functionality mask."""
+        channel = self._require_channel()
+        caps = channel.capabilities
+        flags = _Functionality.READ_BYTE | _Functionality.WRITE_BYTE
+        if caps.probe and callable(getattr(channel, "probe_write", None)):
+            flags |= _Functionality.QUICK
+        if caps.max_write >= 2:
+            flags |= _Functionality.WRITE_BYTE_DATA
+        if caps.max_write >= 3:
+            flags |= _Functionality.WRITE_WORD_DATA
+        if caps.max_write >= 33:
+            flags |= _Functionality.WRITE_I2C_BLOCK
+        if caps.max_write >= 34:
+            flags |= _Functionality.WRITE_BLOCK_DATA
+        if caps.write_read:
+            flags |= _Functionality.READ_BYTE_DATA
+            if caps.max_read >= 2:
+                flags |= _Functionality.READ_WORD_DATA
+                if caps.max_write >= 3:
+                    flags |= _Functionality.PROCESS_CALL
+            if caps.max_read >= 32:
+                flags |= _Functionality.READ_I2C_BLOCK
+            if (
+                caps.count_prefixed_read
+                and caps.max_read >= 33
+                and callable(getattr(channel, "transfer_counted", None))
+            ):
+                flags |= _Functionality.READ_BLOCK_DATA
+                if caps.max_write >= 34:
+                    flags |= _Functionality.BLOCK_PROCESS_CALL
+        return int(flags)
 
     def enable_pec(self, enable: bool = True) -> None:
         """PEC configuration is not implemented."""
@@ -108,12 +155,7 @@ class SMBus:
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         except Exception as exc:
-            error = CompletionUnknownError("channel I/O failed; completion is unknown")
-            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            if hasattr(exc, "channel_info"):
-                setattr(error, "channel_info", exc.channel_info)
-            if hasattr(exc, "_ohbp_invalidated_channel"):
-                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            error = _unknown_channel_error(exc)
             _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:
@@ -143,12 +185,7 @@ class SMBus:
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         except Exception as exc:
-            error = CompletionUnknownError("channel I/O failed; completion is unknown")
-            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            if hasattr(exc, "channel_info"):
-                setattr(error, "channel_info", exc.channel_info)
-            if hasattr(exc, "_ohbp_invalidated_channel"):
-                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            error = _unknown_channel_error(exc)
             _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:
@@ -204,17 +241,23 @@ class SMBus:
             )
 
     def process_call(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> int:
-        """SMBus process calls are not implemented."""
-        raise UnsupportedOperationError("SMBus process call is not supported")
+        """Write a word and read a word in one combined transaction."""
+        _force(force)
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
+            raise ValueError("value must be a 16-bit word")
+        write = bytes([_byte(register)]) + value.to_bytes(2, "little")
+        return int.from_bytes(self._transfer(i2c_addr, write, 2), "little")
 
     def read_block_data(
         self, i2c_addr: int, register: int, force: bool | None = None
     ) -> list[int]:
         """Read a variable-length SMBus block using the OHBP Count form."""
         _force(force)
+        return self._read_counted_block(i2c_addr, bytes([_byte(register)]))
+
+    def _read_counted_block(self, address: int, write: bytes) -> list[int]:
         channel = self._require_channel()
-        _address(i2c_addr)
-        command = bytes([_byte(register)])
+        _address(address)
         capabilities = channel.capabilities
         if not capabilities.count_prefixed_read:
             raise UnsupportedOperationError("count-prefixed reads are not supported")
@@ -222,12 +265,12 @@ class SMBus:
             raise UnsupportedOperationError(
                 "combined write-read is not supported for block reads"
             )
-        if len(command) > capabilities.max_write:
-            raise ValueError("register command exceeds channel limits")
+        if len(write) > capabilities.max_write:
+            raise ValueError("block write exceeds channel limits")
         result = self._special_transfer(
             "transfer_counted",
-            i2c_addr,
-            command,
+            address,
+            write,
             min(256, capabilities.max_read),
         )
         if len(result.read_data) > min(256, capabilities.max_read):
@@ -237,7 +280,7 @@ class SMBus:
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if (
-            result.write_count != len(command)
+            result.write_count != len(write)
             or len(result.read_data) < 2
             or result.read_data[0] != len(result.read_data) - 1
         ):
@@ -251,12 +294,18 @@ class SMBus:
         return list(data)
 
     def write_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
-        """SMBus block writes are not implemented."""
-        raise UnsupportedOperationError("SMBus block write is not supported")
+        """Write a command, byte count and data in one transaction."""
+        _force(force)
+        length = _length(len(data), 32)
+        write = bytes([_byte(register), length, *(_byte(value) for value in data)])
+        self._transfer(i2c_addr, write, 0)
 
     def block_process_call(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> list[int]:
-        """SMBus block process calls are not implemented."""
-        raise UnsupportedOperationError("SMBus block process call is not supported")
+        """Write and read counted blocks in one combined transaction."""
+        _force(force)
+        length = _length(len(data), 32)
+        write = bytes([_byte(register), length, *(_byte(value) for value in data)])
+        return self._read_counted_block(i2c_addr, write)
 
     def read_byte(self, i2c_addr: int, force: bool | None = None) -> int:
         _force(force)

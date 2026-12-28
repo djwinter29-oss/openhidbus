@@ -175,7 +175,7 @@ processes or reserve exclusive use of the adapter.
 ## I²C library
 
 `SMBus` accepts an already-open `I2cChannel`; it owns that channel and closes
-it on context exit. It provides byte, word,
+it on context exit. It provides byte, word, SMBus process call and block write,
 and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
@@ -219,6 +219,14 @@ preserving both Count and data. `read_quick` performs an explicit
 read-direction probe. Neither method substitutes another operation when its
 capability is absent. `SMBusBlockLengthError` is raised after a successful bus
 operation and does not invalidate the channel.
+`process_call` writes a command and little-endian word, then reads a
+little-endian word in one combined transaction. `write_block_data` writes a
+command, count and 1–32 data bytes in one transaction. Channel transfer limits
+include the command and count bytes. `block_process_call` writes a command,
+count and 1–32 data bytes, followed by a count-prefixed read in the same
+transaction; it requires both combined-transfer and count-prefixed-read support.
+It preserves successful responses longer than 32 bytes in
+`SMBusBlockLengthError`, rather than truncating them.
 
 The following entry points exist for API shape but raise
 `UnsupportedOperationError` without bus activity:
@@ -226,14 +234,17 @@ The following entry points exist for API shape but raise
 * `open`, and `SMBus` construction with an integer or path selector: logical
   bus routing is not implemented. `SMBus()` creates an unbound instance;
   operations requiring a channel fail until routing exists.
-* `process_call`, `write_block_data`, and `block_process_call`.
-* `enable_pec`, reading or setting `pec`, and reading `funcs`.
+* `enable_pec` and reading or setting `pec`.
 
 The `i2c_msg` name aliases this project's `I2cMessage`; it does not provide
 the upstream type's full interface. This project does not provide the
 `smbus2` import name, ten-bit addresses, or host-notify semantics. `force=True`
 is unsupported. Fixed block lengths are limited to
 1–32 bytes and to the channel's advertised limits.
+`funcs` provides a conservative Linux-compatible SMBus functionality bitmask
+derived from the supplied channel, not a Linux ioctl result. Block flags require
+capacity for the full 32-byte API limit; smaller transfers can still work.
+It does not advertise unrestricted I²C message lists, PEC or ten-bit addressing.
 
 `DeviceError` exposes the peer status, confirmed write count (which can be
 `0xffff` when unknown), and reliable partial read data. `TransportError` and
@@ -268,6 +279,12 @@ implementations must raise `UnsupportedOperationError` only when no bus
 transfer was submitted, and `DeviceError` only for a valid peer response;
 these exceptions remain distinct. Validation performed by the facade before
 the channel call is also distinct.
+The facade preserves a control response carried as `control_result`. When
+`bus_operation_not_submitted` is true, the native channel did not submit the
+requested dependent transfer or exchange because preparation failed or the
+operation was refused before submission. This does not say that a preparation
+command or earlier traffic had no effect; false does not establish that the bus
+operation was submitted.
 An existing `CompletionUnknownError` is re-raised. If the call is interrupted
 or cancelled, the original interruption is re-raised, but completion may be
 unknown. Neither case retries the operation.
@@ -300,11 +317,18 @@ Standalone `set_config(settings)` and `set_clock(ceiling_hz)` send and verify
 their commands and return the accepted values and verified INFO. They do not
 reserve those settings for a later exchange. An INFO failure raises an error
 carrying `control_result`; the library does not replay the command.
+After a configuration command has been accepted and its INFO check completed,
+an error in a later part of the same exchange carries
+`spi_configuration_result`, a `SpiConfigResult` containing the accepted
+settings and that INFO snapshot. It is separate from any later control result
+or error. Under unverified history, neither the response nor snapshot excludes
+stale traffic; the snapshot is not a reservation or proof of current settings.
 
 `SpiDev` owns an already-open `SpiChannel` and an explicit chip-select number.
 Without an explicit speed, it uses the current validated INFO clock. The channel
-implementation prepares and verifies the clock as part of the serialized
-exchange.
+implementation prepares and verifies the clock when required as part of the
+serialized exchange. A ready channel with no requested speed needs no clock
+command; state 3 still requires one.
 
 ```python
 from openhidbus import SpiDev
@@ -327,7 +351,8 @@ Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
 capabilities. Only 8-bit words and zero explicitly requested delay are
 supported; existing channel delays are retained. Current three-wire settings
-cannot be used for a full-duplex exchange. Set `cshigh`
+cannot be used for a full-duplex exchange; that operation raises
+`UnsupportedOperationError` before submission. Set `cshigh`
 to `True` for an advertised active-high select. Unsupported settings such as
 `no_cs`, `threewire`, `loop`, `read0`, and `mosi_idle_low` raise
 `UnsupportedOperationError` on both read and assignment.
@@ -415,11 +440,11 @@ requests may still execute, and stale responses can be mistaken for current
 results, even apparent success. Random initial sequence numbers reduce some
 collisions but cannot prove synchronization. The CLI reports detected errors
 without automatically retrying; users must coordinate access and decide whether
-another operation or board-specific recovery is safe. Reset operations are not
-currently available through the Python adapter. The
+another operation or board-specific recovery is safe. For common bus failures,
+the CLI reports relevant next steps; it does not automatically retry or reset.
+Reset operations are not currently available through the Python adapter. The
 [shared host policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
-describes the target for actionable fault and recovery guidance; the CLI does
-not yet provide a recovery suggestion for every fault.
+describes the recovery and hardware-safety boundaries.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
 (`w`), and fixed-length I²C block (`i`, length 1–32, default 32) reads.
@@ -523,6 +548,10 @@ another channel's END handoff may be rejected when the observation order
 cannot be established; that channel remains blocked rather than attributing
 the response. If the required INFO check fails after a successful control
 response, the raised exception carries that response as `control_result`.
+The CLI reports retained control status and any accepted clock, identifies a
+dependent bus operation that was not submitted, and reports when INFO
+confirmation remains incomplete. It gives fault-specific guidance for a
+retained interrupted result as well as an ordinary device error.
 Never use quick/probe operations
 unless a known peripheral is connected and its behavior is understood.
 Physical transaction behavior remains unverified until tested with identified
@@ -562,11 +591,21 @@ HIDAPI's synchronous calls are not independently
 cancellable, so deadlines bound channel response waiting but cannot guarantee
 a timeout for a blocked native call. Session close rejects new I/O and waits
 for already-entered native calls before closing the HID handle, so close can
-also wait indefinitely. A response observed or committed at or
+also wait indefinitely. A native caller may use
+`adapter.close(native_wait_timeout=seconds)` to bound the wait for active
+native I/O and a concurrent close. If it expires while waiting for active I/O,
+`TimeoutError` is raised, the adapter rejects new I/O, and the handle remains
+open until a later explicit `close()` after the calls finish. If another close
+is in progress, timeout does not cancel it; wait for its result before reusing
+the interface. Do not reopen or use the interface while old I/O remains active;
+its completion may be unknown. This option does not cancel I/O or bound the
+backend's own close call. A context
+manager's automatic close has no timeout. A response observed or committed at or
 after its channel's total-wait limit is reported as completion unknown. Bus
 access also requires a working
 `CLOCK_BOOTTIME` suspend-inclusive clock; it is refused when unavailable.
-Access on other operating systems has not been validated.
+Direct bus access on other operating systems is refused because the required
+USB interface validation is unavailable; package checks do not establish it.
 
 If a caller is interrupted or cancelled after Output starts, the current implementation
 continues waiting in that call until the response resolves or the original
@@ -622,11 +661,12 @@ potentially executed operation. The CLI does not load caller-supplied modules
 or factories; these interfaces are used by the library facades and test fakes.
 
 `SpiChannel` has the same request-serialization and recovery obligations. Its
-`exchange` must serialize clock setup and exchange against other users through
-the adapter session, validate the clock response and INFO before bus activity,
-and preserve a single chip-select interval. It returns `SpiExchangeResult` with
-the verified clock and received bytes. It performs read-only exchanges with
-zero fill and full-duplex exchanges when both directions are nonempty.
+`exchange` must serialize clock preparation and exchange against other users
+through the adapter session, validate any clock response and its required INFO
+check before bus activity, and preserve a single chip-select interval. It
+returns `SpiExchangeResult` with the accepted clock and received bytes under
+the chosen history policy. It performs read-only exchanges with zero fill and
+full-duplex exchanges when both directions are nonempty.
 
 The following requirements define the integration contract for channel
 implementations used by the library:
@@ -635,15 +675,16 @@ implementations used by the library:
 | --- | --- |
 | Selection and session | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Serialize operations through this adapter session; external hardware coordination belongs to the caller. |
 | Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
-| Preparation and deadlines | Track outstanding requests, enforce channel readiness, validate clock responses, and confirm required INFO. Report when stale traffic cannot be excluded; INFO and caller authorization do not prove synchronization. Transport applies the supplied finite deadline subject to backend limitations. |
+| Preparation and deadlines | Track outstanding requests, enforce channel readiness, validate clock responses, and confirm required INFO. Document when stale traffic cannot be excluded; INFO and caller authorization do not prove synchronization. Transport applies the supplied finite deadline subject to backend limitations. |
 | I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding sentinel form. |
 | SPI operations | Apply the requested speed as a clock ceiling, confirm the committed clock, and preserve one select interval per exchange. Keep byte order, mode, polarity and duplex semantics exact; do not split or approximate a transfer. |
 | Failure and recovery | Preserve peer status and reliable partial progress. Treat transport failure or lost/invalid response as potentially unknown completion, invalidate the affected channel, and never retry automatically. Do not implicitly reset a channel or adapter. |
 
-Clock control and session preparation belong to the channel implementation: I²C callers have
-no clock setter, and `SpiChannel.exchange()` applies the requested SPI clock
-ceiling. Channel reset and adapter-wide System Reset are not exposed by the
-public API; an implementation must refuse an unready channel rather than reset it
+Clock control and session preparation belong to the channel implementation:
+the native I²C and SPI channels expose `set_clock()`, and
+`SpiChannel.exchange()` applies an explicitly requested SPI clock ceiling.
+Channel reset and adapter-wide System Reset are not exposed by the public API;
+an implementation must refuse an unready channel rather than reset it
 implicitly. If INFO observes an inhibited channel or a reset in progress, the
 current session keeps that channel blocked even if later INFO reports ready:
 it cannot verify the reset and its required recovery checks. Reopening with

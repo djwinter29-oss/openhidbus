@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import CancelledError
+from dataclasses import replace
 
 import pytest
 
@@ -34,6 +35,82 @@ def test_smbus_register_operations_are_single_transactions():
         (0x50, b"\x14\x01\x02", 0),
     ]
     assert channel.closed == 1
+
+
+def test_smbus_functionality_mask_requires_complete_supported_operations():
+    channel = FakeI2cChannel(write_read=False, probe=False)
+    channel.capabilities = replace(
+        channel.capabilities, max_write=1, max_read=1, max_message_size=14
+    )
+    with SMBus(channel) as bus:
+        assert bus.funcs == 0x00060000
+        channel.capabilities = replace(
+            channel.capabilities, max_write=34, max_read=33, max_message_size=44,
+            write_read=True, probe=True, count_prefixed_read=True,
+        )
+        assert bus.funcs == 0x0FFF8000
+        channel.transfer_counted = None
+        assert bus.funcs == 0x0EFF0000
+    assert channel.calls == []
+    with pytest.raises(ValueError, match="closed"):
+        _ = bus.funcs
+
+
+def test_smbus_functionality_mask_does_not_claim_unsupported_block_limits():
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    with SMBus(channel) as bus:
+        flags = bus.funcs
+        assert flags & 0x04000000
+        assert not flags & (0x00008000 | 0x01000000 | 0x02000000 | 0x08000000)
+    assert channel.calls == []
+
+
+def test_process_call_and_block_write_preserve_wire_format():
+    channel = FakeI2cChannel()
+    channel.capabilities = replace(channel.capabilities, max_write=34, max_message_size=44)
+    with SMBus(channel) as bus:
+        assert bus.process_call(0x50, 0x10, 0xABCD) == 0x0100
+        bus.write_block_data(0x50, 0x11, [1, 2, 255])
+        bus.write_block_data(0x50, 0x12, list(range(32)))
+    assert channel.calls == [
+        (0x50, b"\x10\xcd\xab", 2),
+        (0x50, b"\x11\x03\x01\x02\xff", 0),
+        (0x50, b"\x12\x20" + bytes(range(32)), 0),
+    ]
+
+
+@pytest.mark.parametrize("operation", [
+    lambda bus: bus.process_call(0x50, 0x10, 0xABCD),
+    lambda bus: bus.write_block_data(0x50, 0x10, [1]),
+])
+def test_new_smbus_operations_preserve_peer_errors_without_retry(operation):
+    channel = FakeI2cChannel()
+    failure = DeviceError(0x10, 1)
+    channel.response = failure
+    with SMBus(channel) as bus:
+        with pytest.raises(DeviceError) as caught:
+            operation(bus)
+    assert caught.value is failure
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 0
+
+
+def test_process_call_and_block_write_reject_invalid_requests_without_io():
+    channel = FakeI2cChannel(write_read=False)
+    with SMBus(channel) as bus:
+        for operation, error in [
+            (lambda: bus.process_call(0x50, 0x10, 1), UnsupportedOperationError),
+            (lambda: bus.process_call(0x50, 0x10, True), ValueError),
+            (lambda: bus.process_call(0x50, 0x10, 0x10000), ValueError),
+            (lambda: bus.write_block_data(0x50, 0x10, []), ValueError),
+            (lambda: bus.write_block_data(0x50, 0x10, [0] * 33), ValueError),
+            (lambda: bus.write_block_data(0x50, 0x10, [True]), ValueError),
+            (lambda: bus.write_block_data(0x50, 0x10, [0] * 31), ValueError),
+            (lambda: bus.write_block_data(0x50, 0x10, [1], force=True), UnsupportedOperationError),
+        ]:
+            with pytest.raises(error):
+                operation()
+    assert channel.calls == []
 
 
 def test_raw_operations_and_probe_preserve_boundaries():
@@ -71,6 +148,40 @@ def test_smbus_variable_block_read_and_read_quick_use_v1_features():
         ("counted", 0x50, b"\x10", 32),
         ("read_probe", 0x50),
     ]
+
+
+def test_block_process_call_is_one_counted_combined_transaction():
+    channel = FakeI2cChannel(count_prefixed_read=True)
+    with SMBus(channel) as bus:
+        assert bus.block_process_call(0x50, 0x10, [0xAA, 0xBB]) == [0x10, 0x20, 0x30]
+    assert channel.calls == [("counted", 0x50, b"\x10\x02\xaa\xbb", 32)]
+
+
+@pytest.mark.parametrize("capabilities, data, error", [
+    ({}, [1], UnsupportedOperationError),
+    ({"count_prefixed_read": True, "write_read": False}, [1], UnsupportedOperationError),
+    ({"count_prefixed_read": True}, [], ValueError),
+    ({"count_prefixed_read": True}, [0] * 33, ValueError),
+    ({"count_prefixed_read": True}, [0] * 31, ValueError),
+    ({"count_prefixed_read": True}, [256], ValueError),
+])
+def test_block_process_call_rejects_unsupported_or_invalid_without_io(capabilities, data, error):
+    channel = FakeI2cChannel(**capabilities)
+    with SMBus(channel) as bus:
+        with pytest.raises(error):
+            bus.block_process_call(0x50, 0x10, data)
+    assert channel.calls == []
+
+
+def test_block_process_call_preserves_successful_oversize_response():
+    channel = FakeI2cChannel(count_prefixed_read=True, max_read=34)
+    channel.counted_response = I2cTransferResult(0, 3, bytes([33]) + bytes(range(33)))
+    with SMBus(channel) as bus:
+        with pytest.raises(SMBusBlockLengthError) as exc:
+            bus.block_process_call(0x50, 0x10, [1])
+    assert (exc.value.count, exc.value.data) == (33, bytes(range(33)))
+    assert len(channel.calls) == 1
+    assert channel.invalidated == 0
 
 
 def test_smbus_block_read_keeps_successful_oversize_result_on_error():
@@ -199,6 +310,32 @@ def test_plain_transport_error_after_i2c_call_means_unknown_completion(operation
             perform(bus)
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("operation", ["transfer", "counted", "probe"])
+def test_facade_preserves_preparation_result_and_unsubmitted_bus_operation(operation):
+    channel = FakeI2cChannel(count_prefixed_read=True, read_direction_probe=True)
+    failure = TransportError("INFO unavailable")
+    failure.control_result = (0, 100_000)
+    failure.bus_operation_not_submitted = True
+    if operation == "transfer":
+        channel.response = failure
+    elif operation == "counted":
+        channel.counted_response = failure
+    else:
+        channel.read_probe_response = failure
+    with SMBus(channel) as bus:
+        with pytest.raises(CompletionUnknownError) as caught:
+            if operation == "transfer":
+                bus.read_byte(0x50)
+            elif operation == "counted":
+                bus.read_block_data(0x50, 0x10)
+            else:
+                bus.read_quick(0x50)
+    assert caught.value.control_result == (0, 100_000)
+    assert caught.value.bus_operation_not_submitted
+    assert caught.value.__cause__ is failure
     assert len(channel.calls) == 1
 
 
@@ -537,32 +674,22 @@ def test_i2c_rdwr_keeps_read_buffer_on_failure():
 
 @pytest.mark.parametrize("operation", [
     lambda bus: bus.open(1),
-    lambda bus: bus.process_call(0x50, 0x10, 0x1234),
-    lambda bus: bus.write_block_data(0x50, 0x10, [1, 2]),
-    lambda bus: bus.block_process_call(0x50, 0x10, [1, 2]),
     lambda bus: bus.enable_pec(),
     lambda bus: bus.enable_pec(False),
     lambda bus: bus.pec,
     lambda bus: setattr(bus, "pec", True),
     lambda bus: setattr(bus, "pec", False),
-    lambda bus: bus.funcs,
 ])
 def test_unimplemented_smbus_entry_points_fail_without_io_or_closing(operation):
     channel = FakeI2cChannel()
     with SMBus(channel) as bus:
-        with pytest.raises(UnsupportedOperationError):
+        with pytest.raises(UnsupportedOperationError) as caught:
             operation(bus)
+        assert isinstance(caught.value, NotImplementedError)
         assert channel.calls == []
         assert channel.closed == 0
         assert bus.read_byte(0x50) == 0
     assert len(channel.calls) == 1
-
-
-def test_unimplemented_operations_are_not_implemented_errors():
-    channel = FakeI2cChannel()
-    with SMBus(channel) as bus:
-        with pytest.raises(NotImplementedError):
-            bus.process_call(0x50, 0x10, 0x1234)
 
 
 def test_unbound_smbus_and_logical_selectors_fail_explicitly():

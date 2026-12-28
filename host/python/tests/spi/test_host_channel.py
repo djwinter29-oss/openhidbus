@@ -4,15 +4,17 @@ from dataclasses import replace
 
 import pytest
 
-from openhidbus.codecs import StreamHeader
+from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
+    DeviceError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
 )
+from openhidbus.session.channels import HidChannels
 from openhidbus.spi import SpiDev
-from openhidbus.spi.channel import SpiSettings
+from openhidbus.spi.channel import SpiConfigResult, SpiSettings
 from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
 from tests.fixtures import (
@@ -62,6 +64,132 @@ def test_standalone_spi_controls_verify_info_without_reserving_settings():
     channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, half_duplex=True)
     assert adapter.commands == [0x43, 0x41, 0x43, 0x41, 0x40]
     assert adapter.spi_infos[0].settings == 2
+
+
+@pytest.mark.parametrize("state", [0, 3])
+@pytest.mark.parametrize("standalone", [False, True])
+def test_spi_configuration_clock_drift_blocks_further_output(state, standalone):
+    class ClockDriftAdapter(ReportAdapter):
+        def _write_report(self, report):
+            written = super()._write_report(report)
+            if self.commands[-1] == 0x43:
+                self.spi_infos[0] = replace(self.spi_infos[0], clock_hz=500_000)
+            return written
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state)
+    adapter = ClockDriftAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
+    def invoke():
+        if standalone:
+            return channel.set_config(SpiSettings(0))
+        return channel.exchange(0, 0, False, False, None, b"\x9f", 1, settings=SpiSettings(0))
+
+    with pytest.raises(TransportError, match="INFO does not confirm") as caught:
+        invoke()
+    assert caught.value.control_result == 0
+    assert caught.value.spi_configuration_result is None
+    if not standalone:
+        assert caught.value.bus_operation_not_submitted
+    with pytest.raises(TransportError, match="INFO does not confirm"):
+        invoke()
+    assert adapter.commands == [0x43]
+    adapter.spi_infos[0] = replace(adapter.spi_infos[0], clock_hz=info.clock_hz)
+    channel.exchange(0, 0, False, False, None, b"\x9f", 1, settings=SpiSettings(0))
+    assert adapter.commands == ([0x43, 0x40] if state == 0 else [0x43, 0x41, 0x40])
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_spi_preserves_confirmed_configuration_after_clock_failure(interrupted):
+    class BusyClockAdapter(ReportAdapter):
+        interrupted = False
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == 0x41:
+                self.commands.append(request.cmd)
+                response = StreamHeader(request.seq, request.cmd, 9, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+        def _read_report(self, size, timeout_ms):
+            if interrupted and self.commands[-1] == 0x41 and not self.interrupted:
+                self.interrupted = True
+                raise KeyboardInterrupt()
+            return super()._read_report(size, timeout_ms)
+
+        def feature_report(self, report_id):
+            if self.commands and self.commands[-1] == 0x41:
+                raise OSError("status unavailable")
+            return super().feature_report(report_id)
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = BusyClockAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    settings = SpiSettings(0)
+    with pytest.raises(KeyboardInterrupt if interrupted else DeviceError) as caught:
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=settings)
+    error = caught.value
+    if interrupted:
+        assert error.request_result == (9, None)
+    else:
+        assert error.status == 9
+    assert error.bus_operation_not_submitted
+    assert error.spi_configuration_result == SpiConfigResult(
+        0, settings, adapter.spi_infos[0]
+    )
+    assert len(error.cleanup_errors) == 1
+    assert adapter.commands == [0x43, 0x41]
+
+
+def test_spi_preserves_confirmed_configuration_after_exchange_failure():
+    class FailedExchangeAdapter(ReportAdapter):
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == 0x40:
+                self.commands.append(request.cmd)
+                response = StreamHeader(request.seq, request.cmd, 9, 0, 0, request.target).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=0)
+    adapter = FailedExchangeAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+    with pytest.raises(DeviceError) as caught:
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1, settings=SpiSettings(0))
+    assert caught.value.status == 9
+    assert caught.value.spi_configuration_result == SpiConfigResult(
+        0, SpiSettings(0), adapter.spi_infos[0]
+    )
+    assert not caught.value.bus_operation_not_submitted
+    assert adapter.commands == [0x43, 0x40]
+
+
+def test_spidev_preserves_configuration_and_clock_result_when_clock_info_fails():
+    class FailedClockInfoAdapter(ReportAdapter):
+        def feature_report(self, report_id):
+            if self.commands and self.commands[-1] == 0x41:
+                raise TransportError("clock INFO unavailable")
+            return super().feature_report(report_id)
+
+    class ConfiguringSpiChannel(HidSpiChannel):
+        def exchange(self, *args, **kwargs):
+            kwargs["settings"] = SpiSettings(0)
+            return super().exchange(*args, **kwargs)
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = FailedClockInfoAdapter(spi_info=info)
+    channel = ConfiguringSpiChannel(adapter, info, 0, no_external_selects=True)
+    with SpiDev(channel, 0) as spi, pytest.raises(CompletionUnknownError) as caught:
+        spi.xfer2([0x9f])
+    assert caught.value.control_result == (0, 1_000_000)
+    assert caught.value.spi_configuration_result is not None
+    assert caught.value.spi_configuration_result.accepted_settings == SpiSettings(0)
+    assert caught.value.spi_configuration_result.info.state == 3
+    assert caught.value.bus_operation_not_submitted
+    assert adapter.commands == [0x43, 0x41]
 
 
 @pytest.mark.parametrize(
@@ -243,6 +371,33 @@ def test_spidev_without_speed_uses_reported_clock_and_settings():
     assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
 
 
+@pytest.mark.parametrize("unverified", [False, True])
+def test_spidev_ready_channel_without_speed_does_not_send_clock(unverified):
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=0, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    adapter._channels = HidChannels(adapter, unverified=unverified)
+    channel = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+
+    with SpiDev(channel, 0) as spi:
+        assert spi.xfer2([0x9F]) == [0xA5]
+        assert spi.committed_speed_hz == info.clock_hz
+
+    assert adapter.commands == [0x40]
+    assert adapter.spi_infos[0].clock_hz == info.clock_hz
+
+
+@pytest.mark.parametrize("state", [1, 2])
+def test_spi_unready_channel_exposes_state_without_output(state):
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state)
+    adapter = ReportAdapter(spi_info=info)
+
+    with pytest.raises(UnsupportedOperationError) as caught:
+        HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
+
+    assert caught.value.channel_info.state == state
+    assert adapter.commands == []
+
+
 def test_spidev_without_speed_follows_later_clock_change():
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3, settings=0)
     adapter = ReportAdapter(spi_info=info)
@@ -307,7 +462,7 @@ def test_native_spi_does_not_change_three_wire_for_full_duplex():
     info = replace(info, capabilities=replace(info.capabilities, cs_high=0), settings=2)
     adapter = ReportAdapter(spi_info=info)
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
-    with pytest.raises(ValueError, match="three-wire SPI requires half duplex"):
+    with pytest.raises(UnsupportedOperationError, match="three-wire SPI requires half duplex"):
         channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1)
     assert adapter.commands == []
 

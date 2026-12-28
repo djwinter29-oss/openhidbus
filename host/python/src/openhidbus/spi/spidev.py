@@ -11,6 +11,7 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
     _invalidate_preserving_error,
+    _unknown_channel_error,
 )
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
 from openhidbus.spi.info import SpiInfo
@@ -247,12 +248,7 @@ class SpiDev:
             raise
         except Exception as exc:
             self._committed_speed_hz = None
-            error = CompletionUnknownError("channel I/O failed; completion is unknown")
-            error.cleanup_errors = getattr(exc, "cleanup_errors", ())
-            if hasattr(exc, "channel_info"):
-                setattr(error, "channel_info", exc.channel_info)
-            if hasattr(exc, "_ohbp_invalidated_channel"):
-                setattr(error, "_ohbp_invalidated_channel", exc._ohbp_invalidated_channel)
+            error = _unknown_channel_error(exc)
             _invalidate_preserving_error(channel.invalidate, error)
             raise error from exc
         except BaseException as exc:

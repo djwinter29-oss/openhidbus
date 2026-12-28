@@ -69,8 +69,12 @@ class HidAdapter:
     ) -> HidChannel:
         return self._session.channel(report_id, max_message_size, operation_ms)
 
-    def close(self) -> None:
-        self._session.close()
+    def close(self, *, native_wait_timeout: float | None = None) -> None:
+        """Close the adapter, optionally bounding native I/O and close coordination waits."""
+        if native_wait_timeout is None:
+            self._session.close()
+        else:
+            self._session.close(native_wait_timeout=native_wait_timeout)
 
 
 def discover_adapters() -> tuple[str, ...]:

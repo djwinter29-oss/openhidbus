@@ -5,7 +5,8 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from importlib import import_module
-from threading import Condition, Lock
+from threading import TIMEOUT_MAX, Condition, Lock
+from time import monotonic
 from typing import cast
 
 from openhidbus.backends.descriptor import (
@@ -215,8 +216,22 @@ class HidSession:
                 "suspend-inclusive monotonic clock is unavailable"
             ) from exc
 
-    def close(self) -> None:
-        with self._close_lock:
+    def close(self, *, native_wait_timeout: float | None = None) -> None:
+        """Close after native I/O ends, optionally bounding close coordination."""
+        if native_wait_timeout is not None and (
+            not isinstance(native_wait_timeout, (int, float))
+            or isinstance(native_wait_timeout, bool)
+            or not 0 <= native_wait_timeout <= TIMEOUT_MAX
+        ):
+            raise ValueError("native_wait_timeout must be finite and nonnegative")
+        deadline = None if native_wait_timeout is None else monotonic() + native_wait_timeout
+        if native_wait_timeout is None:
+            self._close_lock.acquire()
+        elif not self._close_lock.acquire(timeout=native_wait_timeout):
+            raise TimeoutError(
+                "another HID close is still in progress; the interface may remain open"
+            )
+        try:
             if self._close_attempted:
                 if self._close_error is not None:
                     raise self._close_error
@@ -226,14 +241,22 @@ class HidSession:
             if self._channels is not None:
                 self._channels.close()
             with self._native_condition:
-                while self._native_active:
-                    self._native_condition.wait()
+                remaining = None if deadline is None else max(0.0, deadline - monotonic())
+                if not self._native_condition.wait_for(
+                    lambda: self._native_active == 0, timeout=remaining
+                ):
+                    raise TimeoutError(
+                        "native HID I/O is still active; the interface remains open "
+                        "and operation completion may be unknown"
+                    )
             self._close_attempted = True
             try:
                 _close_device(self._device)
             except BaseException as exc:
                 self._close_error = exc
                 raise
+        finally:
+            self._close_lock.release()
 
 
 def _load_hid() -> HidModule:

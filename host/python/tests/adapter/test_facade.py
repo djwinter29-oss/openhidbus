@@ -33,6 +33,21 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
     assert module.handle.closed
 
 
+def test_adapter_close_passes_native_wait_timeout(monkeypatch):
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    original_close = adapter._session.close
+    calls = []
+
+    def close(*, native_wait_timeout=None):
+        calls.append(native_wait_timeout)
+        original_close(native_wait_timeout=native_wait_timeout)
+
+    monkeypatch.setattr(adapter._session, "close", close)
+    adapter.close(native_wait_timeout=0.25)
+    assert calls == [0.25]
+
+
 def test_bus_open_requires_suspend_inclusive_clock(monkeypatch):
     from openhidbus.session import connection
 

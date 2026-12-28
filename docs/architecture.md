@@ -77,9 +77,11 @@ status and partial counts even when mapping to a narrower language API.
 
 ## Example lifetime
 
-For a register read the host obtains ownership, confirms identity, establishes
-a clean session and channel, sets the clock, and checks combined support and
-both byte limits. The host may split a request over several Output reports.
+For a register read the host obtains ownership, confirms identity, applies its
+chosen history policy, uses the current clock or prepares a requested clock,
+and checks combined support and both byte limits. State 3 requires clock
+preparation even if its reported rate matches. The host may split a request
+over several Output reports.
 The device reassembles it, validates it and then performs **one** combined
 controller transaction. Only that transaction owns START through STOP. The
 response can also span several Input reports. A timeout does not prove what

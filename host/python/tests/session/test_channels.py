@@ -766,6 +766,100 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
     assert adapter.commands.count(command) == 1
 
 
+@pytest.mark.parametrize(("command", "control_result"), [
+    (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
+])
+def test_facade_retains_control_result_when_info_check_fails(command, control_result):
+    class FailedInfoAdapter(ReportAdapter):
+        def feature_report(self, report_id):
+            if self.commands and self.commands[-1] == command:
+                raise TransportError("INFO unavailable")
+            return super().feature_report(report_id)
+
+    if command == 0x21:
+        info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+        adapter = FailedInfoAdapter(i2c_info=info)
+        bus = SMBus(HidI2cChannel(adapter, info, rate_hz=100_000))
+
+        def invoke():
+            return bus.read_byte(0x50)
+    else:
+        info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+        if command == 0x41:
+            info = replace(info, settings=0, capabilities=replace(info.capabilities, cs_high=0))
+        adapter = FailedInfoAdapter(spi_info=info)
+
+        class ConfiguringSpiChannel(HidSpiChannel):
+            def exchange(self, *args, **kwargs):
+                if command == 0x43:
+                    kwargs["settings"] = SpiSettings(0)
+                return super().exchange(*args, **kwargs)
+
+        spi = SpiDev(ConfiguringSpiChannel(adapter, info, 0, no_external_selects=True), 0)
+        spi.max_speed_hz = 1_000_000
+
+        def invoke():
+            return spi.xfer([0x9F])
+
+    with pytest.raises(CompletionUnknownError) as caught:
+        invoke()
+    assert caught.value.control_result == control_result
+    assert caught.value.spi_configuration_result is None
+    assert caught.value.bus_operation_not_submitted
+    assert adapter.commands == [command]
+
+
+@pytest.mark.parametrize("command", [0x21, 0x41, 0x43])
+@pytest.mark.parametrize("status", [0x01, 0x05, 0x08, 0x09, 0x0A, 0x15])
+def test_interrupted_rejected_control_preserves_outcome(command, status):
+    class InterruptedRejectionAdapter(ReportAdapter):
+        interrupted = False
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == command and not self.interrupted:
+                self.commands.append(command)
+                response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
+                self.responses.extend(fragment_message(report[0], response, 64))
+                return len(report)
+            return super()._write_report(report)
+
+        def _read_report(self, size, timeout_ms):
+            if self.commands[-1] == command and not self.interrupted:
+                self.interrupted = True
+                raise KeyboardInterrupt()
+            return super()._read_report(size, timeout_ms)
+
+    if command == 0x21:
+        info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+        adapter = InterruptedRejectionAdapter(i2c_info=info)
+        channel = HidI2cChannel(adapter, info, rate_hz=None)
+
+        def invoke():
+            return channel.set_clock(100_000)
+    else:
+        info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+        adapter = InterruptedRejectionAdapter(spi_info=info)
+        channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
+        def invoke():
+            if command == 0x41:
+                return channel.set_clock(1_000_000)
+            return channel.set_config(SpiSettings(0))
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        invoke()
+    assert caught.value.request_result == (status if command == 0x43 else (status, None))
+    assert adapter.commands == [command]
+    if status in (0x01, 0x05, 0x09):
+        invoke()
+        assert adapter.commands == [command, command]
+    else:
+        with pytest.raises(UnsupportedOperationError):
+            invoke()
+        assert adapter.commands == [command]
+
+
 def test_interrupted_i2c_info_check_can_be_completed_on_next_call(monkeypatch):
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = ReportAdapter(i2c_info=info)
@@ -1145,6 +1239,132 @@ def test_session_close_failure_is_not_retried_or_hidden():
     for _ in range(2):
         with pytest.raises(TransportError, match="failed to close"):
             session.close()
+    assert device.close_calls == 1
+
+
+@pytest.mark.parametrize("timeout", [-1, True, float("inf"), float("nan"), 10**400, "1"])
+def test_session_close_rejects_invalid_native_wait_timeout(timeout):
+    session = HidSession(object(), _identity(), b"fake")
+    with pytest.raises(ValueError, match="native_wait_timeout"):
+        session.close(native_wait_timeout=timeout)
+    assert not session.closed
+
+
+def test_session_close_timeout_preserves_live_handle_until_later_close():
+    class BlockingDevice:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+            self.closed = False
+
+        def write(self, report):
+            self.started.set()
+            assert self.release.wait(timeout=2)
+            assert not self.closed
+            return len(report)
+
+        def close(self):
+            self.closed = True
+
+    device = BlockingDevice()
+    session = HidSession(device, _identity(), b"fake")
+    results = []
+    worker = Thread(target=lambda: results.append(session._write_report(b"\x21" + bytes(63))))
+    worker.start()
+    try:
+        assert device.started.wait(timeout=2)
+        with pytest.raises(TimeoutError, match="completion may be unknown"):
+            session.close(native_wait_timeout=0)
+        assert session.closed and not device.closed
+        with pytest.raises(OSError, match="closed"):
+            session._write_report(b"\x21" + bytes(63))
+    finally:
+        device.release.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert results == [64]
+    assert not device.closed
+    session.close(native_wait_timeout=0)
+    assert device.closed
+
+
+def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
+    class BlockingDevice:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+            self.closed = False
+            self.writes = []
+
+        def get_feature_report(self, report_id, size):
+            assert report_id == 0x02 and size == 64
+            return bytes((0x02, 0)) + bytes(62)
+
+        def write(self, report):
+            self.writes.append(report)
+            self.started.set()
+            assert self.release.wait(timeout=2)
+            assert not self.closed
+            return len(report)
+
+        def close(self):
+            self.closed = True
+
+    device = BlockingDevice()
+    monkeypatch.setattr(HidSession, "_boottime", staticmethod(lambda: 0.0))
+    session = HidSession(device, _identity(), b"fake", bus_io=True)
+    session._complete_discovery(frozenset({0x21}), frozenset())
+    channel = session.channel(0x21, 64, 100)
+    failures = []
+
+    def exchange():
+        try:
+            channel.exchange(lambda seq: I2cClock(seq, 100_000))
+        except Exception as exc:
+            failures.append(exc)
+
+    worker = Thread(target=exchange)
+    worker.start()
+    try:
+        assert device.started.wait(timeout=2)
+        with pytest.raises(TimeoutError):
+            session.close(native_wait_timeout=0)
+        assert not device.closed
+    finally:
+        device.release.set()
+        worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert len(failures) == 1 and isinstance(failures[0], CompletionUnknownError)
+    assert len(device.writes) == 1
+    session.close(native_wait_timeout=0)
+    assert device.closed
+
+
+def test_session_close_timeout_does_not_wait_for_concurrent_close():
+    class BlockingCloseDevice:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+            self.close_calls = 0
+
+        def close(self):
+            self.close_calls += 1
+            self.started.set()
+            assert self.release.wait(timeout=2)
+
+    device = BlockingCloseDevice()
+    session = HidSession(device, _identity(), b"fake")
+    closer = Thread(target=session.close)
+    closer.start()
+    try:
+        assert device.started.wait(timeout=2)
+        with pytest.raises(TimeoutError, match="another HID close"):
+            session.close(native_wait_timeout=0)
+    finally:
+        device.release.set()
+        closer.join(timeout=2)
+    assert not closer.is_alive()
+    session.close(native_wait_timeout=0)
     assert device.close_calls == 1
 
 

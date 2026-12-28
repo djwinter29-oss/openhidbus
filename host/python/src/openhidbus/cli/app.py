@@ -18,6 +18,7 @@ from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
+    SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
@@ -36,9 +37,10 @@ from openhidbus.spi import (
     open_spi_channel,
     read_spi_info,
 )
-from openhidbus.spi.channel import SpiChannel
+from openhidbus.spi.channel import SpiChannel, SpiConfigResult
 
 _DEVICE_STATUS_NAMES = {
+    0x00: "OK",
     0x01: "MALFORMED",
     0x03: "UNKNOWN_COMMAND",
     0x04: "UNSUPPORTED",
@@ -59,8 +61,47 @@ _DEVICE_STATUS_NAMES = {
 }
 
 
+def _control_response(result: object) -> tuple[int, int | None] | None:
+    if isinstance(result, int) and not isinstance(result, bool) and 0 <= result <= 0xFF:
+        return result, None
+    if (
+        isinstance(result, tuple) and len(result) == 2
+        and isinstance(result[0], int) and not isinstance(result[0], bool)
+        and 0 <= result[0] <= 0xFF
+        and (
+            (result[0] == 0 and isinstance(result[1], int) and not isinstance(result[1], bool))
+            or (result[0] != 0 and result[1] is None)
+        )
+    ):
+        return result[0], result[1]
+    return None
+
+
+def _control_response_text(result: tuple[int, int | None]) -> str:
+    status, rate = result
+    name = _DEVICE_STATUS_NAMES.get(status)
+    detail = f" ({name})" if name else ""
+    clock = f", accepted clock {rate} Hz" if rate is not None else ""
+    return f"status 0x{status:02x}{detail}{clock}"
+
+
 def _report_error(message: str, exc: BaseException) -> None:
     print(f"ohbp: {message}", file=sys.stderr)
+    control = _control_response(getattr(exc, "control_result", None))
+    if control is not None:
+        print(
+            f"ohbp: control response: {_control_response_text(control)}; "
+            "INFO confirmation incomplete",
+            file=sys.stderr,
+        )
+    configuration = getattr(exc, "spi_configuration_result", None)
+    if isinstance(configuration, SpiConfigResult):
+        print(
+            "ohbp: earlier SPI configuration response was accepted and INFO confirmed",
+            file=sys.stderr,
+        )
+    if getattr(exc, "bus_operation_not_submitted", False):
+        print("ohbp: requested bus operation was not submitted", file=sys.stderr)
     write_error = getattr(exc, "write_error", None)
     if isinstance(write_error, Exception):
         print(f"ohbp: Output submission failed ({type(write_error).__name__})", file=sys.stderr)
@@ -79,6 +120,75 @@ def _report_error(message: str, exc: BaseException) -> None:
     for error in getattr(exc, "cleanup_errors", ()):
         action = "status check" if getattr(error, "_ohbp_status_check_failure", False) else "cleanup"
         print(f"ohbp: {action} failed ({type(error).__name__})", file=sys.stderr)
+    result = getattr(exc, "request_result", None)
+    retained_control = _control_response(result)
+    status = (
+        exc.status if isinstance(exc, DeviceError)
+        else result.status if isinstance(result, (I2cTransferResult, SpiTransferResult))
+        else retained_control[0] if retained_control is not None
+        else None
+    )
+    if (isinstance(info, (I2cInfo, SpiInfo)) and info.state == 1) or status in (0x0A, 0x15):
+        print(
+            "ohbp: stop using the channel; reset is unavailable in Python. "
+            "Consult the board-specific recovery procedure after assessing hardware safety "
+            "and outstanding traffic.",
+            file=sys.stderr,
+        )
+    elif isinstance(info, (I2cInfo, SpiInfo)) and info.state == 2:
+        print(
+            "ohbp: the channel is resetting; wait and check its status before deciding "
+            "how to proceed.",
+            file=sys.stderr,
+        )
+    elif isinstance(exc, SessionMismatchError) or status == 0x0B:
+        print(
+            "ohbp: the session may have changed; rediscover the adapter and assess any "
+            "previous operation before continuing.",
+            file=sys.stderr,
+        )
+    elif status == 0x09:
+        print(
+            "ohbp: shared hardware is busy; check other activity before requesting "
+            "another operation.",
+            file=sys.stderr,
+        )
+    elif status in (0x07, 0x13, 0x14):
+        print(
+            "ohbp: inspect the bus and attached devices; assess whether another "
+            "operation is safe.",
+            file=sys.stderr,
+        )
+    elif isinstance(exc, CompletionUnknownError):
+        if getattr(exc, "bus_operation_not_submitted", False):
+            print(
+                "ohbp: assess preparation and earlier work before requesting another operation.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "ohbp: the operation may have executed; assess its effects before "
+                "requesting another operation.",
+                file=sys.stderr,
+            )
+    elif status == 0x08:
+        print(
+            "ohbp: an earlier operation may have executed; check its outcome before "
+            "requesting another operation.",
+            file=sys.stderr,
+        )
+    elif status is not None and status != 0:
+        print(
+            "ohbp: check the device status and bus documentation before deciding "
+            "whether another operation is safe.",
+            file=sys.stderr,
+        )
+    elif isinstance(exc, TransportError):
+        print(
+            "ohbp: check the connection and adapter state, and assess any prior "
+            "operation before continuing.",
+            file=sys.stderr,
+        )
 
 
 class _ScanOutput:
@@ -168,12 +278,7 @@ def _i2c_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
 def _spi_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
     if args.max_speed is not None:
         return int(args.max_speed)
-    rate = read_spi_info(adapter, args.channel).clock_hz
-    print(
-        f"ohbp: reported SPI clock {rate} Hz; operation uses the current clock; "
-        "ensure it is safe for the bus",
-        file=sys.stderr,
-    )
+    read_spi_info(adapter, args.channel)
     return None
 
 
@@ -374,8 +479,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"interrupted; request returned status 0x{result.status:02x} "
                 f"(write count {write_count}, read count {len(result.read_data)})"
             )
+        elif (control := _control_response(result)) is not None:
+            message = f"interrupted; control response: {_control_response_text(control)}"
+            if control[0] == 0:
+                message += "; INFO confirmation is required"
         elif result is not None:
-            message = "interrupted; a control response was retained"
+            message = "interrupted; an unrecognized response was retained"
+        elif _control_response(getattr(exc, "control_result", None)) is not None:
+            message = "interrupted during control INFO confirmation"
+        elif getattr(exc, "request_not_submitted", False):
+            message = "interrupted; request was not submitted"
+        elif getattr(exc, "bus_operation_not_submitted", False):
+            message = "interrupted during bus preparation; control completion may be unknown"
         else:
             message = "interrupted; submitted work may have executed and its completion may be unknown"
         _report_error(message, exc)

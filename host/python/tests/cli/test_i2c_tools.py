@@ -60,7 +60,10 @@ def test_i2c_uses_reported_clock_without_rate_or_history(
     assert cli.main([tool, *arguments]) == 0
     assert opened == [{"unverified_bus_io": True}]
     assert rates == [None]
-    assert len(channel.calls) == (112 if tool == "i2cdetect" else 1)
+    if tool == "i2cdetect":
+        assert channel.calls == [("write_probe", address) for address in range(0x08, 0x78)]
+    else:
+        assert len(channel.calls) == 1
     assert capsys.readouterr().err == ""
 
 
@@ -80,7 +83,7 @@ def test_i2c_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("state", [0, 3])
-def test_i2cdetect_prepares_reported_clock_before_probe(monkeypatch, capsys, state):
+def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
     class Adapter(ReportAdapter):
         selector = "adapter"
 
@@ -99,7 +102,7 @@ def test_i2cdetect_prepares_reported_clock_before_probe(monkeypatch, capsys, sta
     assert cli.main([
         "i2cdetect", "-y", "0", "--start-address", "0x08", "--end-address", "0x08",
     ]) == 0
-    assert adapter.commands == [0x21, 0x20]
+    assert adapter.commands == ([0x21, 0x20] if state == 3 else [0x20])
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
     assert capsys.readouterr().err == ""
 
@@ -371,6 +374,69 @@ def test_interrupted_i2cget_reports_known_partial_result(monkeypatch, capsys):
     assert "status 0x14" in captured.err
 
 
+@pytest.mark.parametrize(("result", "expected"), [
+    ((0x09, None), "RESOURCE_BUSY"),
+    ((0, 100_000), "100000"),
+    (0x09, "RESOURCE_BUSY"),
+])
+def test_interrupted_control_reports_retained_result(monkeypatch, capsys, result, expected):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+
+    def interrupt(*args, **kwargs):
+        error = KeyboardInterrupt()
+        error.request_result = result
+        error.bus_operation_not_submitted = True
+        raise error
+
+    monkeypatch.setattr(SMBus, "read_byte", interrupt)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command("i2cget", "0x50")) == 130
+    error = capsys.readouterr().err
+    assert expected in error
+    assert "bus operation was not submitted" in error
+    if result in ((0x09, None), 0x09):
+        assert "shared hardware" in error
+    else:
+        assert "INFO" in error
+
+
+def test_interrupted_internal_result_gives_recovery_guidance(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+
+    def interrupt(*args, **kwargs):
+        error = KeyboardInterrupt()
+        error.request_result = I2cTransferResult(0x15, 0, b"")
+        raise error
+
+    monkeypatch.setattr(SMBus, "read_byte", interrupt)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command("i2cget", "0x50")) == 130
+    error = capsys.readouterr().err
+    assert "status 0x15" in error
+    assert "stop using the channel" in error
+    assert "reset is unavailable" in error
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_cli_reports_confirmed_control_when_info_check_fails(monkeypatch, capsys, interrupted):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+
+    def fail(*args, **kwargs):
+        error = KeyboardInterrupt() if interrupted else CompletionUnknownError("INFO failed")
+        error.control_result = (0, 100_000)
+        error.bus_operation_not_submitted = True
+        raise error
+
+    monkeypatch.setattr(SMBus, "read_byte", fail)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command("i2cget", "0x50")) == (130 if interrupted else 1)
+    error = capsys.readouterr().err
+    assert "control response: status 0x00 (OK), accepted clock 100000 Hz" in error
+    assert "INFO confirmation incomplete" in error
+    assert "bus operation was not submitted" in error
+    assert "submitted work may have executed" not in error
+
+
 @pytest.mark.parametrize(("option", "value"), [
     ("--start-address", "0x07"),
     ("--end-address", "0x78"),
@@ -579,6 +645,8 @@ def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, 
     output = capsys.readouterr().err
     assert "completion unknown" in output
     assert "channel state: inhibited" in output
+    assert "reset is unavailable" in output
+    assert "outstanding traffic" in output
     assert "status check failed (OSError)" in output
     assert len(channel.calls) == 1
 

@@ -6,6 +6,7 @@ import pytest
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
+from openhidbus.spi.channel import SpiConfigResult, SpiSettings
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import spi_info_report
 from tests.session.fakes import ReportAdapter, _identity
@@ -32,11 +33,52 @@ def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
     del args[index:index + 2]
     assert cli.main(args) == 0
     assert channel.calls[0][4] is None
-    assert "200000" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "clock_hz:" in error
+    assert "reported SPI clock" not in error
+
+
+def test_spi_three_wire_full_duplex_is_rejected_without_output(monkeypatch, capsys):
+    class Adapter(ReportAdapter):
+        selector = "adapter"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    info = replace(info, state=0, settings=2, capabilities=replace(info.capabilities, cs_high=0))
+    adapter = Adapter(spi_info=info)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
+
+    assert cli.main(command()) == 1
+    error = capsys.readouterr().err
+    assert "three-wire SPI requires half duplex" in error
+    assert "completion unknown" not in error
+    assert adapter.commands == []
+
+
+def test_spi_reports_confirmed_configuration_before_later_failure(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    error = DeviceError(9, 0)
+    error.bus_operation_not_submitted = True
+    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    error.spi_configuration_result = SpiConfigResult(0, SpiSettings(0), info)
+    channel.response = error
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
+
+    assert cli.main(command()) == 1
+    output = capsys.readouterr().err
+    assert "earlier SPI configuration response was accepted and INFO confirmed" in output
+    assert "requested bus operation was not submitted" in output
+    assert "RESOURCE_BUSY" in output
 
 
 @pytest.mark.parametrize("state", [0, 3])
-def test_spi_prepares_reported_clock_before_exchange(monkeypatch, capsys, state):
+def test_spi_uses_reported_clock_before_exchange(monkeypatch, capsys, state):
     class Adapter(ReportAdapter):
         selector = "adapter"
 
@@ -54,7 +96,7 @@ def test_spi_prepares_reported_clock_before_exchange(monkeypatch, capsys, state)
         "spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "2",
         "--no-external-selects", "0", "-p", "x",
     ]) == 0
-    assert adapter.commands == [0x41, 0x40]
+    assert adapter.commands == ([0x41, 0x40] if state == 3 else [0x40])
     assert adapter.spi_infos[0].clock_hz == info.clock_hz
     assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
     assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
@@ -173,6 +215,23 @@ def test_spi_interruption_prints_reconciled_partial_data(monkeypatch, capsys):
     assert result.out == "0xa5\n"
     assert "partial read data from interrupted operation" in result.err
     assert "status 0x13" in result.err
+
+
+def test_spi_interrupted_internal_result_reports_recovery_guidance(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(spi=channel))
+
+    def interrupt(*args, **kwargs):
+        error = KeyboardInterrupt()
+        error.request_result = SpiTransferResult(0x15, 0, b"")
+        raise error
+
+    monkeypatch.setattr(cli.SpiDev, "xfer2", interrupt)
+    assert cli.main(command()) == 130
+    error = capsys.readouterr().err
+    assert "status 0x15" in error
+    assert "stop using the channel" in error
+    assert "reset is unavailable" in error
 
 
 @pytest.mark.parametrize("option", ["--spi-cs-polarity-mask", "--no-external-selects"])

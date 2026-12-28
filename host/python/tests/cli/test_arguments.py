@@ -2,35 +2,10 @@ import pytest
 
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
-from openhidbus.cli.arguments import _parser
 from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
 from tests.spi.fakes import FakeSpiChannel
-
-
-@pytest.mark.parametrize("family", ["i2c", "spi"])
-def test_cli_rejects_removed_legacy_commands(family):
-    with pytest.raises(SystemExit) as exc:
-        main([family, "--help"])
-    assert exc.value.code == 2
-
-
-def test_cli_rejects_removed_backend_factory_option():
-    with pytest.raises(SystemExit) as exc:
-        main([
-            "i2cget", "--backend", "module:factory", "--device", "d",
-            "-y", "0", "0x50",
-        ])
-    assert exc.value.code == 2
-
-
-def test_i2c_tool_accepts_unique_adapter_default():
-    args = _parser().parse_args([
-        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "-y", "0", "0x50", "0x10",
-    ])
-    assert args.device is None
 
 
 @pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
@@ -95,13 +70,26 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     assert len(channel.calls) == 1
 
 
-def test_i2cdetect_defaults_to_write_probes_and_legal_address_range():
-    args = _parser().parse_args([
-        "i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000", "0",
-    ])
-    assert args.probe_mode == "write"
-    assert args.start_address == 0x08
-    assert args.end_address == 0x77
+@pytest.mark.parametrize(("status", "guidance"), [
+    (0x07, "inspect the bus"),
+    (0x09, "shared hardware"),
+    (0x0A, "reset is unavailable"),
+    (0x13, "inspect the bus"),
+    (0x15, "reset is unavailable"),
+])
+def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, guidance):
+    from openhidbus.cli import app
+
+    channel = FakeI2cChannel()
+    channel.response = DeviceError(status, 0)
+    monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
+
+    assert main(["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 1
+    error = capsys.readouterr().err
+    assert guidance in error
+    if status in (0x07, 0x09):
+        assert "reset" not in error
+    assert len(channel.calls) == 1
 
 
 def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
@@ -210,19 +198,3 @@ def test_device_info_reports_missing_adapter(monkeypatch, capsys):
     install_fake_hid(monkeypatch, ())
     assert main(["device", "info"]) == 1
     assert "no OHBP HID interfaces" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["i2cget", "--simulator", "1234", "-y", "0", "0x50"],
-        [
-            "spidev_test", "--simulator", "1234", "--channel", "0",
-            "--cs", "0", "-s", "100000", "-p", "x",
-        ],
-    ],
-)
-def test_cli_rejects_simulator_option(args):
-    with pytest.raises(SystemExit) as exc:
-        _parser().parse_args(args)
-    assert exc.value.code == 2

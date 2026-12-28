@@ -4,14 +4,16 @@ from dataclasses import replace
 
 import pytest
 
-from openhidbus.codecs import StreamHeader
+from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
     UnsupportedOperationError,
 )
+from openhidbus.i2c import SMBus
 from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.session.channels import HidChannels
 from tests.fixtures import (
     i2c_info_report,
 )
@@ -37,6 +39,30 @@ def test_i2c_channel_without_rate_uses_reported_clock():
     channel.transfer(0x50, b"\x10", 0)
     assert adapter.commands == [0x21, 0x20]
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
+
+
+@pytest.mark.parametrize("unverified", [False, True])
+def test_i2c_ready_channel_without_rate_does_not_send_clock(unverified):
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+    adapter = ReportAdapter(i2c_info=info)
+    adapter._channels = HidChannels(adapter, unverified=unverified)
+
+    open_i2c_channel(adapter, 0).transfer(0x50, b"\x10", 0)
+
+    assert adapter.commands == [0x20]
+    assert adapter.i2c_infos[0].clock_hz == info.clock_hz
+
+
+@pytest.mark.parametrize("state", [1, 2])
+def test_i2c_unready_channel_exposes_state_without_output(state):
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=state)
+    adapter = ReportAdapter(i2c_info=info)
+
+    with pytest.raises(UnsupportedOperationError) as caught:
+        open_i2c_channel(adapter, 0)
+
+    assert caught.value.channel_info.state == state
+    assert adapter.commands == []
 
 
 def test_i2c_channel_without_rate_follows_later_clock_change():
@@ -102,7 +128,8 @@ def test_standalone_i2c_clock_preserves_result_when_info_check_fails():
     assert adapter.commands == [0x21, 0x20]
 
 
-def test_standalone_i2c_unknown_clock_outcome_blocks_reuse():
+@pytest.mark.parametrize("rate_hz", [None, 100_000])
+def test_standalone_i2c_unknown_clock_outcome_blocks_reuse(rate_hz):
     class MalformedClockAdapter(ReportAdapter):
         def _write_report(self, report):
             written = super()._write_report(report)
@@ -113,11 +140,13 @@ def test_standalone_i2c_unknown_clock_outcome_blocks_reuse():
 
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = MalformedClockAdapter(i2c_info=info)
-    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    channel = HidI2cChannel(adapter, info, rate_hz=rate_hz)
     with pytest.raises(CompletionUnknownError):
         channel.set_clock(400_000)
     with pytest.raises(UnsupportedOperationError, match="clock outcome is unknown"):
         channel.set_clock(400_000)
+    with pytest.raises(UnsupportedOperationError, match="clock outcome is unknown"):
+        channel.transfer(0x50, b"\x10", 0)
     assert adapter.commands == [0x21]
 
 
@@ -128,6 +157,38 @@ def test_native_i2c_empty_transfer_is_not_a_probe():
     with pytest.raises(ValueError, match="empty"):
         channel.transfer(0x50, b"", 0)
     assert adapter.commands == []
+
+
+def test_smbus_block_process_call_uses_counted_wire_request():
+    class CountedAdapter(ReportAdapter):
+        def __init__(self, info):
+            super().__init__(i2c_info=info)
+            self.reports = []
+
+        def _write_report(self, report):
+            self.reports.append(report)
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            response = StreamHeader(
+                request.seq, request.cmd, 0, request.write_count, 3, request.target
+            ).encode() + b"\x02\x34\x56"
+            self.responses.extend(fragment_message(report[0], response, 64))
+            return len(report)
+
+    original = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    info = replace(
+        original, state=0,
+        capabilities=replace(original.capabilities, count_prefixed_read=True),
+    )
+    adapter = CountedAdapter(info)
+    with SMBus(HidI2cChannel(adapter, info, rate_hz=None)) as bus:
+        assert bus.block_process_call(0x50, 0x10, [0xAA, 0xBB]) == [0x34, 0x56]
+    assert len(adapter.reports) == 1
+    report = adapter.reports[0]
+    request = StreamHeader.decode(report[4:4 + report[3]])
+    assert (request.cmd, request.write_count, request.read_count, request.target) == (
+        0x20, 4, 0xFFFF, 0x50
+    )
+    assert report[14:18] == b"\x10\x02\xaa\xbb"
 
 
 def test_native_i2c_write_probe_is_explicit_and_capability_checked():

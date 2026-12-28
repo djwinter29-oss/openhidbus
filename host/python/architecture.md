@@ -23,9 +23,9 @@ These observations are not a complete conformance audit:
 | Area | Current behavior | Target consequence |
 | --- | --- | --- |
 | Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates. Management-only access does not validate the report layout or USB endpoints. Bus access requires Linux sysfs interface and endpoint checks, a conservative report descriptor matching Device Identity, validated INFO and a final reset-status check. Invalid INFO excludes that channel; a session mismatch restarts discovery with bounded attempts. | Expand backend evidence and supported descriptor representations without bypassing validation. |
-| Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock history under the channel gate. Omitted rates and SPI settings use current validated values; explicit settings are prepared for the operation. Probes are explicit and capability-gated. Clock preparation can be reused even when history is unverified. | The shared design requires trusted current-session history for clock reuse; resolve this gap and verify ordered INFO and failure handling across handles. |
+| Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock state under the channel gate. An omitted rate uses a ready channel's current clock without sending a clock command; state 3 still requires preparation. Omitted SPI settings use current validated values, and explicit settings are prepared for the operation. Probes are explicit and capability-gated. | Continue to verify ordered INFO and failure handling across handles, including native backend evidence. |
 | Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts a suspend-inclusive total-wait limit before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original limit; unattributed writes remain blocked. | Establish backend ordering, delivery and queue-loss evidence and resolve remaining attribution and close races. |
-| Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. Native calls may remain blocked; not all close races are covered. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
+| Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. A caller may bound the active-I/O wait and retry close after a timeout; native calls and the backend close itself may remain blocked. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
 | Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses USB reset; channel reset and System Reset writes are not implemented. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
 | CLI and bindings | The CLI uses literal paths, documents its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
 | Platform and delivery | The distribution supports Python 3.10 and later; HIDAPI is optional. CI configures Linux, Windows and macOS package checks. Direct bus access additionally needs Linux interface evidence and `CLOCK_BOOTTIME`. | Validate each claimed OS/backend combination independently; packaging or fake tests do not establish native transport behavior. |
@@ -42,9 +42,9 @@ establish that it has been implemented or verified.
 The [shared operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
 applies to Python: use validated current settings when no change is requested,
 without treating ordinary differences from earlier settings as faults. Report
-actual errors and preserve unknown outcomes. Actionable, fault-specific
-recovery suggestions are a target; the current CLI does not consistently
-provide them, and Python reset operations remain unavailable.
+actual errors and preserve unknown outcomes. The CLI provides fault-specific
+guidance for common bus errors and explains that Python reset operations remain
+unavailable; board-specific recovery still requires a safety assessment.
 
 ## Boundaries and layout
 
@@ -146,12 +146,22 @@ board declarations. These APIs apply the
   `DeviceError` retains peer status, reliable progress and partial data on
   failure. Unknown progress is not zero. A control outcome retains both the
   command result and its required INFO check; errors may carry these details.
+  Facades preserve `control_result` and `bus_operation_not_submitted` when
+  wrapping preparation errors. The latter identifies the dependent transfer or
+  exchange, not the control command or earlier traffic. An SPI exchange error
+  also retains any earlier accepted, INFO-confirmed configuration from that
+  exchange as `spi_configuration_result`, separate from a later control result.
   Completion unknown, local validation and peer rejection remain distinct.
 - Do not silently split an operation, replay it, reset the adapter or claim
   rollback on timeout, interruption or close.
 
 The `SMBus` and `SpiDev` facades map only the supported upstream-style subset
 onto these native handles. They do not own transport or invent bus operations.
+The SMBus subset includes single-transaction word process calls, block
+writes and count-prefixed block process calls, subject to the channel's
+advertised capabilities and transfer limits.
+The facade's `funcs` mask conservatively reports supported SMBus-style
+operations; it is derived from channel limits, not from a Linux ioctl.
 The current `SpiDev` facade supports 8-bit words and only zero explicitly
 requested delay, but retains channel delays that were already configured.
 Its `xfer`, `xfer2` and `xfer3` currently each issue one full-duplex exchange;
@@ -208,6 +218,12 @@ completion outcome. A committed result remains known if a later INFO check or
 cleanup fails. An interrupted caller does not release an outstanding request
 for replacement while its session is still tracking it. Test response,
 deadline, interruption and close races so each caller receives one outcome.
+`HidAdapter.close(native_wait_timeout=...)` can bound the wait for active
+native calls and concurrent close coordination. A timeout waiting for native
+calls leaves the session closed to new work and the HID handle open for a
+later explicit close; a timeout waiting for another close leaves that close
+running. It does not cancel calls or bound the backend close itself. Default
+and context manager close still wait without an active-I/O timeout.
 
 ## I²C and SPI preparation
 
@@ -218,11 +234,12 @@ and issue one bus transaction. Track successful current-session clock
 preparation independently of the numeric clock: state 3 still needs a clock
 command and INFO confirmation even when the requested rate is unchanged. An
 explicit handle rate remains bound to its operations; a handle without one
-follows later clock changes confirmed under the chosen history policy. Explicit probes and
-count-prefixed reads remain capability-gated; empty transfers are not probes.
-Failed preparation prevents the dependent transfer and retains its outcome.
-The implemented standalone `set_clock` sends a command and returns its
-accepted rate and verified INFO; it does not reserve the rate for later work.
+follows later clock changes confirmed under the chosen history policy.
+Explicit probes and count-prefixed reads remain capability-gated; empty
+transfers are not probes. Failed preparation prevents the dependent transfer
+and retains its outcome. The implemented standalone `set_clock` sends a
+command and returns its accepted rate and verified INFO; it does not reserve
+the rate for later work.
 
 Each SPI exchange captures the complete configuration and clock ceiling.
 When settings are omitted, capture the current validated channel settings
@@ -233,19 +250,39 @@ automatic selection, is rejected rather than silently reconfigured.
 Existing delays and three-wire state are retained; a combined three-wire
 exchange requires half duplex. SPI mode and bit order are exchange fields,
 not persistent settings inferred from INFO.
+After an accepted configuration, the required INFO check includes the
+unchanged clock as well as state, session and configuration.
 The session owns one trusted board-wide polarity mask for each channel; a
 conflicting handle or direct configuration is rejected before Output. Board
 evidence must also establish the required physical safety, including external
 selects. Hold the channel gate through configuration, clock, required INFO,
-exchange and external-select completion. The shared target permits clock reuse
-only with trusted current-session history and, for SPI, the same requested
-ceiling. The current I²C and SPI implementations can reuse a locally confirmed
-clock even with unverified history. In that mode a matching response may be
-stale, so the confirmation does not prove that the current command executed;
-this is an implementation gap against the shared target. One exchange is one
-select interval; never split it.
+exchange and external-select completion. I²C and SPI can reuse locally
+confirmed clock preparation under the chosen unverified-history policy; this
+is normal operation, not a gap. A matching response may be stale in that
+mode, so confirmation does not prove that the current command executed or
+exclude earlier traffic. For an explicit SPI ceiling, reuse is tied to the
+same ceiling. An omitted rate on a ready channel uses its current clock without
+a clock command; state 3 still requires preparation. One exchange is one select
+interval; never split it.
 The implemented standalone SPI configuration and clock methods send their
 commands and return accepted values and verified INFO without reserving them.
+
+For an operation without a requested clock, the current implementation uses
+the validated channel snapshot under the gate as follows:
+
+| Observed state | Python behavior |
+| --- | --- |
+| Ready (0) | Use the current clock without sending a clock command solely to establish local history. |
+| Clock required (3) | Send a clock command for the reported rate and check INFO before bus work, even if the numeric rate matches. |
+| Inhibited (1) or resetting (2) | Do not start bus work. The session retains the recovery block when it observes either state. |
+| Unresolved preparation or delivery | Do not bypass the pending check or uncertainty by reusing the reported clock. |
+
+Explicit rates and SPI ceilings can require a clock command even on a ready
+channel; successful commands have their required INFO checks. These rules
+apply under the selected history policy and do not turn unverified clock
+reuse into verified history. The [I²C](tests/i2c/test_host_channel.py) and
+[SPI](tests/spi/test_host_channel.py) tests cover ready-state reuse, state-3
+preparation and subsequent clock changes with report-level fakes.
 
 External selection requires a coordinator implementing the
 [shared coordinator contract](../../docs/host/architecture.md#spi-channel).
@@ -318,6 +355,16 @@ for every command; SPI still reports its committed exchange clock. `-y` skips
 the I²C operation prompt, not saved-board confirmation. Errors, uncertain
 completion and partial results remain visible.
 
+For inhibited or internal-failure results, the CLI tells the user to stop
+using the channel and explains that Python reset is unavailable. It suggests
+checking shared activity for `RESOURCE_BUSY`, and inspecting the bus for
+`BUS_BUSY`, `BUS_TIMEOUT` or `BUS_ERROR`; these conditions do not themselves
+trigger a reset or retry. A resetting state is reported with guidance to wait
+and check status, but that observation does not clear the session's recovery
+block. For a possible session change or unknown completion, the CLI directs the
+user to assess earlier work before continuing. These messages do not establish
+that a board-specific recovery is safe.
+
 `i2cdetect` issues explicit address probes only when the adapter advertises
 the chosen direction. Probes can affect peripherals; the caller must establish
 that scanning is safe. The default firmware configuration does not advertise
@@ -373,9 +420,11 @@ relevant Python checks. At minimum:
 - Requests: interleaved channels; early Input; END handoff and write completion
   races; provisional responses; timeout, late Input, queue loss, interruption,
   close and session change. Verify outcomes and the absence of replay.
-- Preparation: two handles with different I²C rates or SPI settings; state 3
-  with an equal reported clock; failed INFO checks; preservation of a
-  successful control result and no dependent bus work on failure.
+- Preparation: two handles with different I²C rates or SPI settings; ready
+  state with an omitted rate and no extra clock command; state 3 with an equal
+  reported clock; unverified-history reuse and its uncertainty; failed INFO
+  checks; preservation of a successful control result and no dependent bus
+  work on failure.
 - Safety: conflicting board masks, unavailable external-select owner,
   unverified response attribution, cleanup failure, uncertain clocks and
   reset affecting an unopened SPI channel. Assert blocked operations and no

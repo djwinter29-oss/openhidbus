@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from openhidbus.i2c.info import I2cInfo
+    from openhidbus.spi.channel import SpiConfigResult
     from openhidbus.spi.info import SpiInfo
 
 _logger = logging.getLogger(__name__)
@@ -17,6 +18,8 @@ class OpenHidBusError(Exception):
     cleanup_errors: tuple[Exception, ...] = ()
     channel_info: "I2cInfo | SpiInfo | None" = None
     control_result: object | None = None
+    spi_configuration_result: "SpiConfigResult | None" = None
+    bus_operation_not_submitted: bool = False
 
 
 def _cleanup_preserving_error(
@@ -110,3 +113,15 @@ class DeviceError(OpenHidBusError):
         if status == 0x15:
             message += " (outcome unknown; safe state not established)"
         super().__init__(message)
+
+
+def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:
+    error = CompletionUnknownError("channel I/O failed; completion is unknown")
+    error.cleanup_errors = getattr(cause, "cleanup_errors", ())
+    for name in (
+        "channel_info", "control_result", "spi_configuration_result", "request_not_submitted",
+        "bus_operation_not_submitted", "_ohbp_invalidated_channel",
+    ):
+        if hasattr(cause, name):
+            setattr(error, name, getattr(cause, name))
+    return error

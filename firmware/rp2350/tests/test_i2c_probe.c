@@ -21,6 +21,7 @@ typedef struct {
     unsigned stops;
     unsigned ticks;
     unsigned limit;
+    unsigned stretch_until;
     unsigned bits;
 } fake_bus_t;
 
@@ -60,7 +61,9 @@ static bool scl_high(void *context)
 {
     fake_bus_t *bus = context;
     if (bus->scl_cannot_drive) return true;
-    return !bus->scl_low && !(bus->stretch && bus->rises >= 1);
+    return !bus->scl_low &&
+           !(bus->stretch && bus->rises >= 1) &&
+           !(bus->stretch_until > bus->ticks && bus->rises >= 1);
 }
 
 static bool expired(void *context)
@@ -79,7 +82,7 @@ static i2c_probe_result_t run(fake_bus_t *bus)
     i2c_probe_io_t io = {
         bus, sda_low, scl_low, sda_high, scl_high, expired, half_period,
     };
-    bus->limit = 100;
+    if (bus->limit == 0) bus->limit = 100;
     return i2c_probe_write(&io, 0x50);
 }
 
@@ -110,6 +113,20 @@ int main(void)
     assert(result.status == 0x13 && result.started);
     assert(stretched.rises == 1);
     assert(!stretched.sda_low && !stretched.scl_low);
+
+    fake_bus_t transient_stretch = {.stretch_until = 20};
+    result = run(&transient_stretch);
+    assert(result.status == 0 && result.started);
+    assert(transient_stretch.bits == 0xa0 && transient_stretch.rises == 10);
+    assert(transient_stretch.starts == 1 && transient_stretch.stops == 1);
+    assert(!transient_stretch.sda_low && !transient_stretch.scl_low);
+
+    for (unsigned cutoff = 1; cutoff <= 60; cutoff++) {
+        fake_bus_t interrupted = {.limit = cutoff};
+        result = run(&interrupted);
+        assert(result.status == 0 || result.status == 0x07 || result.status == 0x13);
+        assert(!interrupted.sda_low && !interrupted.scl_low);
+    }
 
     fake_bus_t arbitration = {.arbitration_rise = 1};
     result = run(&arbitration);

@@ -139,9 +139,11 @@ what is currently implemented.
 - Use validated current INFO, state, capabilities and settings for each
   operation. If the caller does not request a change, retain the current I²C
   clock and SPI clock and configuration rather than restoring a remembered or
-  startup setting. Honor explicit settings and limits subject to capability
-  and safety checks. Prepare and confirm the clock when the protocol requires
-  it, including state 3, even if the numeric clock is unchanged.
+  startup setting. On a ready channel, do not send a clock command solely
+  because this host has no local clock history. Honor explicit settings and
+  limits subject to capability and safety checks. Prepare and confirm the clock
+  when the protocol requires it, including state 3, even if the numeric clock
+  is unchanged.
 - A valid current setting that differs from an earlier value is not by itself
   a bus fault or a reason to warn or reset. Do not emit routine per-command
   history-difference warnings. Still invalidate cached preparation and enforce
@@ -308,11 +310,15 @@ configuration call does not reserve settings for a later exchange. One call
 is one exchange and, with automatic select, one select interval; full-duplex
 write and read lengths need not match.
 
-Reuse a confirmed SPI clock only for the same requested ceiling in the same
-session with trusted history. Otherwise set the ceiling and check INFO again.
-Invalidate the association after a session change, uncertain outcome, failed
-check or loss of history. If preparation fails, send no exchange and preserve
-the control result and INFO-check failure.
+When no ceiling is requested, a ready channel uses its current clock under the
+chosen history policy without a clock command solely to establish local
+history. For an explicit ceiling, reuse a confirmed clock for the same ceiling
+in the same session; otherwise set the ceiling and check INFO again. Invalidate
+the association after a session change, uncertain outcome, failed check or
+loss of the evidence required by the chosen policy. With unverified history,
+an accepted confirmation can be stale and is not proof of synchronization.
+If preparation fails, send no exchange and preserve the control result and
+INFO-check failure.
 
 With automatic select disabled, an exchange also requires an external-select
 coordinator supplied by the caller or backend. The logical coordinator contract
@@ -851,22 +857,21 @@ Package coexistence and the route format remain to be designed.
 
 ### I²C API
 
-All handles on a channel share one session, lock and verified clock
-cache, as [channel preparation](../reference/openhidbus-host.md#preparing-a-channel)
-requires. Request the frequency in Hz exactly; a frequency outside 1 Hz to
-1 MHz fails locally. Each operation captures its explicit rate or the current
-validated clock; the session serializes clock changes with their dependent
-transactions. The caller must select rates
-suitable for the devices on the bus. Track whether a clock command succeeded
-in the current session independently of the numeric cached rate. When the
-channel is eligible and the caller has chosen to proceed, set the requested
-rate if the channel is in state 3, trusted current-session clock history is
-unavailable, or the verified rate differs. This includes state 3 when its
-startup `clock_hz` already equals the requested rate. Check INFO after the
-command before the transfer. Discard current-session clock evidence after a
-session change or loss of trusted history. Do not send a clock command to an
-inhibited or resetting channel merely to establish history. Reusing the cache
-does not prove that earlier traffic is absent or the channel is idle.
+All handles on a channel share one session, lock and clock state. Request the
+frequency in Hz exactly; a frequency outside 1 Hz to 1 MHz fails locally. Each
+operation captures its explicit rate or the current validated clock; the
+session serializes clock changes with their dependent transactions. The caller
+must select rates suitable for the devices on the bus. When the channel is
+eligible under the chosen history policy and the caller has chosen to proceed,
+use the current clock on a ready channel if no rate was requested. Set the
+requested rate when it differs, or when state 3 requires a clock command even
+if its startup `clock_hz` already equals that rate. Check INFO after a command
+before the transfer. Track clock state and invalidate it after a session change
+or an uncertain outcome. Do not send a clock command to an inhibited or
+resetting channel merely to establish history. Unverified observations do not
+prove that earlier traffic is absent or the channel is idle; verified handover
+and reset decisions still require the evidence in the
+[host reference](../reference/openhidbus-host.md#preparing-a-channel).
 
 Reject empty reads, writes and empty phases of combined APIs locally rather than
 turning them into probes or different transactions. Only an explicit probe

@@ -17,7 +17,7 @@ from openhidbus.errors import (
 from openhidbus.i2c.channel import I2cChannel, I2cClockResult
 from openhidbus.i2c.commands import I2cClock, I2cTransfer, I2cTransferResult
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.session.channels import HidChannel
+from openhidbus.session.channels import HidChannel, _control_rejected_before_execution
 from openhidbus.session.lifetime import ChannelLifetime
 
 
@@ -79,7 +79,9 @@ class HidI2cChannel:
         if rate_hz is not None:
             _validate_rate(rate_hz)
         if info.state not in (0, 3):
-            raise UnsupportedOperationError("I2C channel is inhibited or resetting")
+            state_error = UnsupportedOperationError("I2C channel is inhibited or resetting")
+            state_error.channel_info = info
+            raise state_error
         self._adapter = adapter
         self._rate_hz = rate_hz
         self._lifetime = ChannelLifetime()
@@ -178,7 +180,11 @@ class HidI2cChannel:
             make_request(1)
             self._recover()
             rate_hz = self._info.clock_hz if self._rate_hz is None else self._rate_hz
-            self._prepare_clock(rate_hz)
+            try:
+                self._prepare_clock(rate_hz, use_current=self._rate_hz is None)
+            except BaseException as exc:
+                setattr(exc, "bus_operation_not_submitted", True)
+                raise
             result = self._transport.exchange(make_request)
             if not isinstance(result, I2cTransferResult):
                 raise TransportError("invalid I2C result type")
@@ -243,12 +249,16 @@ class HidI2cChannel:
     def _refresh_status(self) -> None:
         info = self._read_checked_info()
         if info.state not in (0, 3):
-            raise UnsupportedOperationError("I2C channel is inhibited or resetting")
+            error = UnsupportedOperationError("I2C channel is inhibited or resetting")
+            error.channel_info = info
+            raise error
         if info.state != self._info.state or info.clock_hz != self._info.clock_hz:
             self._state.clock_confirmed = False
         self._info = info
 
-    def _prepare_clock(self, rate: int, *, force: bool = False) -> None:
+    def _prepare_clock(
+        self, rate: int, *, force: bool = False, use_current: bool = False
+    ) -> None:
         if self._state.clock_outcome_unknown:
             raise UnsupportedOperationError(
                 "I2C clock outcome is unknown; channel cannot be reused"
@@ -256,7 +266,7 @@ class HidI2cChannel:
         if (
             not force
             and self._info.state == 0
-            and self._state.clock_confirmed
+            and (use_current or self._state.clock_confirmed)
             and self._info.clock_hz == rate
         ):
             return
@@ -267,9 +277,14 @@ class HidI2cChannel:
             )
         except BaseException as exc:
             self._state.clock_confirmed = False
+            result = getattr(exc, "request_result", None)
             self._state.clock_outcome_unknown = (
                 not getattr(exc, "request_not_submitted", False)
-                and getattr(exc, "request_result", None) != (0, rate)
+                and result != (0, rate)
+                and not (
+                    isinstance(result, tuple) and len(result) == 2
+                    and result[1] is None and _control_rejected_before_execution(result[0])
+                )
             )
             raise
         if result != (0, rate):

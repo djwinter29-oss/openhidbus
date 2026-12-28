@@ -30,7 +30,7 @@ class SpiSettings:
 
 @dataclass(frozen=True)
 class SpiExchangeResult:
-    """Successful exchange result and the verified committed clock in Hz."""
+    """Successful exchange result and accepted committed clock in Hz."""
 
     data: bytes
     clock_hz: int
@@ -61,10 +61,10 @@ class SpiChannel(Protocol):
     correlated responses before mapping peer failures to public errors.
     An exchange must serialize clock configuration and the entire bus operation
     with all users through this adapter session. The handle does not reserve
-    shared hardware from external users. Before bus activity the
-    implementation must set the requested ceiling, validate the clock response and
-    confirm INFO, session and readiness. Empty write means a read-only exchange;
-    zero read length means write-only. When both counts are nonzero, half-duplex
+    shared hardware from external users. Before bus activity the implementation
+    must prepare any required clock change, validate its response and INFO, and
+    confirm session and readiness. Empty write means a read-only exchange; zero
+    read length means write-only. When both counts are nonzero, half-duplex
     reads after the write; full-duplex reads while writing. The fill byte is used
     for read clocks without write data. It must not split or retry an exchange.
     Before each exchange, verify the complete configuration and polarity mask

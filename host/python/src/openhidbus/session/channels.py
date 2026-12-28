@@ -30,6 +30,14 @@ _READ_SLICE_MS = 100
 DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
 
 
+def _control_rejected_before_execution(status: object) -> bool:
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and status in (0x01, 0x04, 0x05, 0x06, 0x09, 0x0A)
+    )
+
+
 def validate_total_wait_allowance(value: int) -> None:
     if (
         not isinstance(value, int)
