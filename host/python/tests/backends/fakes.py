@@ -1,7 +1,8 @@
 """Hardware-free HIDAPI device and module doubles."""
 
 import sys
-from types import ModuleType
+import time
+from types import ModuleType, SimpleNamespace
 
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
@@ -89,5 +90,9 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     monkeypatch.setitem(sys.modules, "hid", module)
     monkeypatch.setattr(
         "openhidbus.session.connection.validate_usb_interface", lambda path: None
+    )
+    monkeypatch.setattr(
+        "openhidbus.session.connection.time",
+        SimpleNamespace(CLOCK_BOOTTIME=1, clock_gettime=lambda _clock: time.monotonic()),
     )
     return module

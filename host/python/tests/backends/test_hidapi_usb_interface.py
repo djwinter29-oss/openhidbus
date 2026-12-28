@@ -8,6 +8,8 @@ from openhidbus.errors import TransportError, UnsupportedOperationError
 
 @pytest.fixture
 def usb_interface(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Linux sysfs paths contain colons and require symbolic links")
     root = tmp_path / "usb"
     interface = root / "1-1" / "1-1:1.0"
     interface.mkdir(parents=True)
@@ -39,6 +41,12 @@ def usb_interface(tmp_path, monkeypatch):
     monkeypatch.setattr(hidapi, "_LINUX_HIDRAW_SYSFS", hidraw)
     monkeypatch.setattr(hidapi.sys, "platform", "linux")
     return interface
+
+
+def test_usb_interface_rejects_non_linux_platform(monkeypatch):
+    monkeypatch.setattr(hidapi.sys, "platform", "win32")
+    with pytest.raises(UnsupportedOperationError, match="unavailable on this platform"):
+        hidapi.validate_usb_interface(b"1-1:1.0")
 
 
 @pytest.mark.parametrize("path", [b"1-1:1.0", b"/dev/hidraw0"])

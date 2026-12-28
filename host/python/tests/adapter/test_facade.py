@@ -1,6 +1,7 @@
 """Public HID adapter lifetime and fail-closed behavior."""
 
 import sys
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,14 @@ def test_bus_open_requires_suspend_inclusive_clock(monkeypatch):
     assert module.opened == []
     with open_adapter() as adapter:
         assert adapter.identity.session_id == 42
+
+
+def test_fake_adapter_does_not_depend_on_host_suspend_inclusive_clock(monkeypatch):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    module = install_fake_hid(monkeypatch)
+    with open_adapter(unverified_bus_io=True):
+        assert module.opened == [module.handle]
+    assert module.handle.closed
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
