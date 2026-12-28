@@ -35,7 +35,7 @@ cancelling a wait does not roll back a submitted transfer.
 Target integration with the established `System.Device.I2c` and
 `System.Device.Spi` APIs, plus an optional asynchronous OHBP-specific API.
 This is a plan, not a claim to implement every behavior of those abstractions.
-The [explicit I²C and SPI signatures, factories, examples and mapping](../../docs/host/api-mapping.md)
+The [explicit I²C and SPI signatures, factories, examples and mapping](../../docs/host/architecture.md#proposed-language-api-mapping)
 describe the intended surface.
 Preserve combined writes/reads and select boundaries. Reject unrepresentable
 settings instead of silently changing speeds or splitting transfers.

@@ -387,9 +387,9 @@ operations are not retried.
 
 Parser errors exit 2; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
-channel INFO only; it does not reset or probe the adapter. Each bus command
-issues one adapter-wide USB reset and waits for a changed session ID. It does
-not retry bus operations.
+channel INFO only; it does not reset or probe the adapter. With
+`--reset-usb-on-start`, a bus command requests one adapter-wide USB reset and
+waits for a changed session ID. It does not retry bus operations.
 
 The Python API can keep one reset session open across multiple operations:
 
@@ -452,14 +452,18 @@ and [host reference](../../docs/reference/openhidbus-host.md).
 ## Channel implementation obligations
 
 `I2cChannel` is an API boundary, not a USB implementation or a conformance
-guarantee. A channel implementation must establish a clean channel, validate
-Device Identity, descriptor and INFO reports, enforce channel state and clock,
+guarantee. A channel implementation must validate Device Identity, descriptor
+and INFO reports, enforce channel state and clock,
 correlate responses, preserve partial progress, and handle finite deadlines as
 specified by the host reference. It must serialize operations through its
-opened adapter session. It does not coordinate external processes or guarantee
-exclusive access to shared hardware; the caller must manage that coordination.
-It must implement `invalidate()` so all users of a failed channel stop using it until the
-documented new-session and stale-traffic requirements are satisfied. It must
+opened adapter session. It does not coordinate external processes or enforce
+exclusive ownership of the HID interface; the caller must manage that coordination.
+It must implement `invalidate()` so all users of a failed channel observe the
+failure and complete the required status and pending INFO checks before a
+caller-directed operation. INFO does not establish synchronization: earlier
+work or responses may remain. A clean boundary requires a new session and
+exclusion of old host-buffered traffic. The caller may instead explicitly
+accept the uncertainty described in the host reference. It must
 implement `transfer_counted()` and `probe_read()` according to the v1
 sentinel forms when advertising those capabilities, return validated
 `I2cTransferResult` values, raise the appropriate errors, and never retry a
@@ -480,7 +484,7 @@ implementations used by the library:
 | --- | --- |
 | Selection and session | Validate the one OHBP interface, Device Identity, descriptor and coherent channel INFO before I/O. Reject ambiguous device selection. Serialize operations through this adapter session; external hardware coordination belongs to the caller. |
 | Report/session handling | Derive report IDs from validated identity counts, normalize backend report-ID conventions, validate canonical 64-byte reports, and keep request, sequence and failure state per channel report ID. Allow only one outstanding request per channel; demultiplex the shared Input stream and correlate channel, sequence, command and target. |
-| Preparation and deadlines | The bus wrapper must confirm no stale traffic or outstanding request, enforce channel readiness, validate clock responses, and confirm fresh INFO. Transport enforces the supplied finite deadline. |
+| Preparation and deadlines | Track outstanding requests, enforce channel readiness, validate clock responses, and confirm required INFO. Report when stale traffic cannot be excluded; INFO and caller authorization do not prove synchronization. Transport applies the supplied finite deadline subject to backend limitations. |
 | I²C operations | Preserve each submitted transfer as one bus transaction, including combined write-read boundaries. Check advertised limits and operation capabilities before submission. Only expose counted reads or read-direction probes when the implementation supports the corresponding v1 sentinel form. |
 | SPI operations | Apply the requested speed as a clock ceiling, confirm the committed clock, and preserve one select interval per exchange. Keep byte order, mode, polarity and duplex semantics exact; do not split or approximate a transfer. |
 | Failure and recovery | Preserve peer status and reliable partial progress. Treat transport failure or lost/invalid response as potentially unknown completion, invalidate the affected channel, and never retry automatically. Do not implicitly reset a channel or adapter. |

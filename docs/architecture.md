@@ -25,6 +25,9 @@ The host has two user-facing layers:
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
 
+The [shared host architecture](host/architecture.md) describes the common
+library responsibilities for Python, .NET and Rust.
+
 Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature
 report `0x20 + 2i` and data report `0x21 + 2i`, and SPI channel `i` uses
@@ -50,11 +53,11 @@ channel rather than backpressuring them.
 An exclusive OS open claims the whole adapter; per-channel ownership between
 processes needs one owner or broker that demultiplexes Input reports.
 
-The first reference CLI will be Python, built on the Python host library.
+The reference CLI is Python, built on the Python host library.
 The command model should remain consistent across any later language-specific
 front ends. Begin with one tool and shared behavior tests; do not maintain
 three separate implementations until there is a concrete need. See the
-[proposed CLI contract](cli.md).
+[CLI design](host/architecture.md#host-command-line-tools).
 
 Results travel back through the same boundaries. Keep the core codec pure:
 given bytes and limits, produce validated fields or a typed error. It

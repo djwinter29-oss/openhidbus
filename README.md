@@ -14,24 +14,29 @@ for an earlier 0.1-era design, not v1.
 
 The v1 [I²C transfer specification](docs/reference/openhidbus-protocol.md#i²c-transfer)
 includes optional count-prefixed reads (`read_count=0xffff`) and read-direction
-probes (`write_count=0xffff`, `read_count=0`). The current Python host does not
-implement these operations. Arbitrary multi-message sequences remain out of scope.
+probes (`write_count=0xffff`, `read_count=0`). The Python host implements these
+forms when the adapter advertises the required capabilities. Arbitrary
+multi-message sequences remain out of scope.
 
 ## Python host project
 
 The [Python project](host/python/README.md) in `host/python/` is a pre-alpha,
 PyPI-style package with two interfaces:
 
-* An SMBus-style I²C library and a spidev-style SPI library, both using
-  explicitly supplied channel providers.
+* An SMBus-style I²C library and a spidev-style SPI library, using explicit
+  channel objects.
 * The `ohbp` command-line frontend, including i2c-tools-style I²C commands
   and spidev_test-style SPI transfers.
 
-It also contains hardware-independent protocol codecs and pytest tests.
-There is **no bundled HID backend, discovery, session management or released
-package**, so it cannot communicate with USB adapters on its own. Some API
-entry points are placeholders that raise an unsupported-operation error;
-the package is not a drop-in replacement for `smbus2` or `spidev`. See the
+It includes hardware-independent protocol codecs, pytest tests, and an
+optional HIDAPI backend for adapter discovery and direct sessions. Library
+sessions open read-only by default; CLI bus commands enable direct I/O without
+resetting the adapter or proving prior traffic is absent. An explicit USB
+reset is available on Linux. Callers must coordinate access and accept the
+documented stale-traffic risks when a clean boundary is not established.
+There is no released package or claimed
+hardware conformance. Some API entry points raise an unsupported-operation
+error; the package is not a drop-in replacement for `smbus2` or `spidev`. See the
 [Python README](host/python/README.md) for the project layout, development
 commands, examples and current limitations.
 
@@ -68,8 +73,7 @@ or programming language defines OHBP.
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the v1 contract |
 | [Conformance plan](docs/reference/openhidbus-conformance.md) | v1 test scenarios and how to record results; not an executed conformance suite |
 | [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
-| [Host API mapping](docs/host/api-mapping.md) | Planned Python compatibility facades, .NET mapping and Rust-native API (informative) |
-| [Host CLI proposal](docs/cli.md) | Planned Python-first `i2c-tools`-inspired CLI on top of the Python host library |
+| [Shared host architecture](docs/host/architecture.md) | Common host-library design, language APIs and CLI design (informative) |
 | [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Existing 0.1-era vectors and verification limits; not v1 evidence |
