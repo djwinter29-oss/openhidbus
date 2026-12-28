@@ -61,9 +61,7 @@ def test_i2c_uses_reported_clock_without_rate_or_history(
     assert opened == [{"unverified_bus_io": True}]
     assert rates == [None]
     assert len(channel.calls) == (112 if tool == "i2cdetect" else 1)
-    error = capsys.readouterr().err
-    assert "session history is unverified" in error
-    assert "400000" in error
+    assert capsys.readouterr().err == ""
 
 
 def test_i2c_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
@@ -103,7 +101,7 @@ def test_i2cdetect_prepares_reported_clock_before_probe(monkeypatch, capsys, sta
     ]) == 0
     assert adapter.commands == [0x21, 0x20]
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
-    assert "session history is unverified" in capsys.readouterr().err
+    assert capsys.readouterr().err == ""
 
 
 def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
@@ -419,7 +417,7 @@ def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, ar
     assert cli.main(command(tool, *arguments)) == 0
     captured = capsys.readouterr()
     assert captured.out == output
-    assert "session history is unverified" in captured.err
+    assert captured.err == ""
     assert seen == [("adapter", {"unverified_bus_io": True})]
     assert channel.calls == [call]
     assert channel.closed == 1

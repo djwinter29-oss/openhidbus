@@ -3,7 +3,8 @@
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only.
-CLI bus commands use unverified history by default and warn about stale traffic.
+CLI bus commands use unverified history by default, so old requests may execute
+and responses may be stale.
 USB reset is unavailable until adapter-wide SPI safety can be assessed.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
@@ -403,13 +404,13 @@ ohbp i2cdetect --history unverified --i2c-rate-hz 100000 -y 0
 `I2CBUS` is the OHBP I²C channel number, not a Linux
 `/dev/i2c-*` bus. I²C commands ask for confirmation before sending bus
 transactions; `-y` skips the prompt. `--i2c-rate-hz` specifies the intended
-clock rate. If omitted and no rate is configured, the CLI prints a validated
-clock snapshot and uses the current clock when each operation begins. This can
-be a previously changed rate, not the firmware's startup
-rate. The user must ensure the chosen rate is safe for every attached
+clock rate. If omitted and no rate is configured, the CLI uses the current
+clock when each operation begins. Inspect the reported rate with `ohbp device
+info`. It can be a previously changed rate, not the firmware's startup rate.
+The user must ensure the chosen rate is safe for every attached
 peripheral. Accessing a peripheral can change its state, even for a read.
-Bus commands default to unverified history and warn before opening the adapter
-for bus work; `--history unverified` remains available explicitly. Old
+Bus commands default to unverified history without a per-command warning;
+`--history unverified` remains available explicitly. Old
 requests may still execute, and stale responses can be mistaken for current
 results, even apparent success. Random initial sequence numbers reduce some
 collisions but cannot prove synchronization. The CLI reports detected errors

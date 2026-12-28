@@ -42,6 +42,8 @@ def test_bus_help_explains_explicit_reset(command, capsys):
     help_text = " ".join(capsys.readouterr().out.split())
     assert "USB reset is unavailable" in help_text
     assert "session history is unverified" in help_text
+    assert "Old requests may execute" in help_text
+    assert "responses may be stale" in help_text
     assert "--reset-usb-on-start" in help_text
 
 
@@ -66,8 +68,7 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     assert opened == [(None, {"unverified_bus_io": True})]
     expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
     error = capsys.readouterr().err
-    assert "session history is unverified" in error
-    assert error.endswith(expected_error)
+    assert error == expected_error
     assert adapter.closed == 1
 
 

@@ -155,24 +155,13 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
 def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
     if args.reset_usb_on_start:
         return open_adapter(args.device, reset_usb_on_start=True)
-    print(
-        "ohbp: warning: session history is unverified; old requests may execute "
-        "and even successful-looking responses may be stale",
-        file=sys.stderr,
-        flush=True,
-    )
     return open_adapter(args.device, unverified_bus_io=True)
 
 
 def _i2c_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
     if args.i2c_rate_hz is not None:
         return int(args.i2c_rate_hz)
-    rate = read_i2c_info(adapter, args.channel).clock_hz
-    print(
-        f"ohbp: reported I2C clock {rate} Hz; operation uses the current clock; "
-        "ensure it is safe for the bus",
-        file=sys.stderr,
-    )
+    read_i2c_info(adapter, args.channel)
     return None
 
 

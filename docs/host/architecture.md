@@ -583,17 +583,14 @@ Reject invalid or duplicate keys, repeated scalar
 options, unadvertised channels, and missing, conflicting or already-unverifiable
 requirements before Output or reset. Bus work defaults to unverified history.
 An omitted I²C rate or SPI ceiling uses the current validated INFO clock,
-which may differ from the startup rate; print it and prepare it before bus
-work. The user must verify that the rate is safe for the attached devices.
+which may differ from the startup rate; prepare it before bus work. The user
+must verify that the rate is safe for the attached devices.
 SPI also needs the board-wide mask and physical-safety assurance. The user
 must ensure exclusive access. Unverified history carries the risk of stale
 traffic and uncertain earlier work; it does not establish synchronization.
-For every bus command using unverified history, including when selected by the
-file, print a warning to
-stderr before the first Output or requested reset. State that earlier traffic
-can be mistaken for this operation and that even a successful-looking result
-may be stale. A reset does not suppress the warning. Read-only discovery and
-information commands do not need it.
+CLI help and documentation must explain that earlier traffic can be mistaken
+for the current operation and that even a successful-looking result may be
+stale. Bus commands do not print a per-command history warning.
 
 A reset requires explicit intent and safety assurance for every SPI channel,
 including unopened channels. A `none` declaration covers only its channel;
@@ -768,7 +765,7 @@ The following are proposed host-level checks, not a record of executed tests:
 | Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |
 | Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. Include changed, reused and ambiguous paths on return, fresh board confirmation and unattended failure without another reset. Verify `management_only` information reads do not reset or send channel Output; a reset needs explicit intent and safety assurance. |
 | API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare supported compatibility APIs against their pinned upstream versions, including SPI failure-time select behavior. |
-| CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test file and option history warnings, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
+| CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test history selection and guidance, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
 
 These are proposed checks, not evidence that the API or CLI profile is
 implemented.

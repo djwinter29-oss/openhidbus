@@ -25,7 +25,7 @@ These observations are not a complete conformance audit:
 | Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts its wait before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original deadline; unattributed writes remain blocked. Other delivery races still require work. | Establish delivery and response attribution under the prescribed deadlines and races. |
 | Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. Native calls may remain blocked; not all close races are covered. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
 | Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses USB reset; channel reset and System Reset writes are not implemented. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
-| CLI and bindings | The CLI uses literal paths, warns about its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
+| CLI and bindings | The CLI uses literal paths, documents its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
 
 The current Python package is pre-alpha. Existing tests and codec vectors are
 useful regression evidence, not proof that the target design or a physical
@@ -261,10 +261,11 @@ It currently offers `device list`, `device info`, `i2cget`, `i2cset`,
 [CLI reference and examples](README.md#cli) for supported options and
 limitations.
 
-Bus commands warn that history is unverified. If a rate or speed is omitted,
-the CLI displays a validated clock snapshot and the operation uses the current
-clock under the channel gate; the snapshot may have changed before use. The
-user must ensure that clock is safe for the attached peripherals. SPI also
+Bus commands use unverified history without a per-command warning; help and
+the CLI reference describe the stale-traffic risk. If a rate or speed is omitted,
+the operation uses the current clock under the channel gate. Device INFO can
+show a clock snapshot, but it may change before use. The user must ensure that
+clock is safe for the attached peripherals. SPI also
 requires a board-wide polarity mask and confirmation that no external selects
 are present. Its mode defaults to 0 per exchange; it is not read from INFO.
 
@@ -308,7 +309,7 @@ relevant Python checks. At minimum:
   unverified response attribution, cleanup failure, uncertain clocks and
   reset affecting an unopened SPI channel. Assert blocked operations and no
   unauthorized reset.
-- CLI and facades: path ambiguity and escaping, unverified-history warnings,
+- CLI and facades: path ambiguity and escaping, unverified-history guidance,
   configured-board confirmation, unsupported operations, partial reads,
   interrupted scans and exit behavior. Compare any claimed upstream subset
   against the pinned versions in the shared architecture.

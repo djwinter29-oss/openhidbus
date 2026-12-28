@@ -81,6 +81,12 @@ def _spi_payload(value: str) -> bytes:
     return bytes(result)
 
 
+_BUS_DESCRIPTION = (
+    "USB reset is unavailable; session history is unverified. "
+    "Old requests may execute and even successful-looking responses may be stale."
+)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ohbp", description="OpenHIDBus I2C and SPI tools")
     commands = parser.add_subparsers(dest="family", required=True)
@@ -96,7 +102,7 @@ def _parser() -> argparse.ArgumentParser:
         tool = commands.add_parser(
             name,
             help=f"{name}-style I2C operation",
-            description="USB reset is unavailable; session history is unverified.",
+            description=_BUS_DESCRIPTION,
         )
         _single_options(tool)
         _common_bus_options(tool)
@@ -127,7 +133,7 @@ def _parser() -> argparse.ArgumentParser:
     detect = commands.add_parser(
         "i2cdetect",
         help="scan I2C addresses with explicit probes",
-        description="USB reset is unavailable; session history is unverified.",
+        description=_BUS_DESCRIPTION,
     )
     _single_options(detect)
     _common_bus_options(detect)
@@ -159,7 +165,7 @@ def _parser() -> argparse.ArgumentParser:
     spidev = commands.add_parser(
         "spidev_test",
         help="spidev_test-style full-duplex exchange",
-        description="USB reset is unavailable; session history is unverified.",
+        description=_BUS_DESCRIPTION,
     )
     _single_options(spidev)
     _common_bus_options(spidev)

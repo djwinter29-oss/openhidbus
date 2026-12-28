@@ -58,7 +58,7 @@ def test_spi_prepares_reported_clock_before_exchange(monkeypatch, capsys, state)
     assert adapter.spi_infos[0].clock_hz == info.clock_hz
     assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
     assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
-    assert "session history is unverified" in capsys.readouterr().err
+    assert "session history is unverified" not in capsys.readouterr().err
 
 
 def test_spi_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
@@ -105,8 +105,7 @@ def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags
     assert cli.main(command(*flags)) == 0
     result = capsys.readouterr()
     assert result.out == "0001\n"
-    assert "session history is unverified" in result.err
-    assert result.err.endswith("clock_hz: 500000\n")
+    assert result.err == "clock_hz: 500000\n"
     assert seen == [("adapter", {"unverified_bus_io": True})]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
@@ -126,8 +125,7 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     assert cli.main(args) == 0
     result = capsys.readouterr()
     assert result.out == "TX | 41 00 FF\nRX | 00 01 02\n"
-    assert "session history is unverified" in result.err
-    assert result.err.endswith("clock_hz: 500000\n")
+    assert result.err == "clock_hz: 500000\n"
     assert channel.calls == [(1, 3, True, True, 500_000, b"A\x00\xff", 3)]
 
 
