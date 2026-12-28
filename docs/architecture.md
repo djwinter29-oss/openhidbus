@@ -50,8 +50,9 @@ advertises its own message limits, while every report remains 64 bytes. All
 channels share one endpoint pair, so the device must keep the OUT endpoint
 serviceable while any channel is busy and discards Output reports for a busy
 channel rather than backpressuring them.
-An exclusive OS open claims the whole adapter; per-channel ownership between
-processes needs one owner or broker that demultiplexes Input reports.
+One application session owns the whole adapter. The user must prevent other
+instances or software, including WebHID clients, from accessing its interface
+while it is in use. The library cannot control independent HID clients.
 
 The reference CLI is Python, built on the Python host library. The
 [CLI design](host/architecture.md#host-command-line-tools) specifies a common
@@ -118,12 +119,14 @@ stop and report.
 
 ## Portability boundaries
 
-Host backends handle enumeration, permissions, ownership and API-specific
-report prefixes. Test those separately on Windows, Linux and macOS. Do not
-assume an exclusive open, identical timeout behaviour or universal access
-to raw descriptors. If sizes or ownership cannot be established reliably,
-report that limitation rather than guessing. USB identity is not a trust
-boundary; opening a device can grant physical bus access.
+Host backends handle enumeration and API-specific report prefixes and expose
+available OS access controls. Test those separately on Windows, Linux and
+macOS. Permissions or an exclusive open can help prevent competing access,
+but are not universally available or guaranteed. The user remains responsible
+for exclusive access. Do not assume identical timeout behaviour or universal
+access to raw descriptors. If sizes or ownership cannot be established
+reliably, report that limitation rather than guessing. USB identity is not a
+trust boundary; opening a device can grant physical bus access.
 
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
 and [.NET](../host/dotnet/README.md) projects share [fixture plans](../tests/conformance/README.md),

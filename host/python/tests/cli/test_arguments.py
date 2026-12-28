@@ -104,6 +104,72 @@ def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
     assert module.handle.closed
 
 
+@pytest.mark.parametrize(
+    ("paths", "expected"),
+    [
+        ((), "No OHBP HID interface candidates found.\n"),
+        ((b"hid-a",), "OHBP HID interface candidates:\n  path:6869642d61\n"),
+        (
+            (b"hid-a", b"hid-b"),
+            "OHBP HID interface candidates:\n  path:6869642d61\n  path:6869642d62\n",
+        ),
+    ],
+)
+def test_device_list_shows_selectors_without_opening_interfaces(
+    monkeypatch, capsys, paths, expected
+):
+    module = install_fake_hid(monkeypatch, paths)
+
+    assert main(["device", "list"]) == 0
+    result = capsys.readouterr()
+    assert result.out == expected
+    assert result.err == ""
+    assert module.opened == []
+
+
+def test_device_list_selector_can_select_one_of_multiple_adapters(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch, (b"hid-a", b"hid-b"))
+    assert main(["device", "list"]) == 0
+    assert "path:6869642d62" in capsys.readouterr().out
+
+    assert main(["device", "info", "--device", "path:6869642d62"]) == 0
+    assert module.handle.path == b"hid-b"
+
+
+def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+
+    def fail(*args):
+        raise OSError("enumeration failed")
+
+    monkeypatch.setattr(module, "enumerate", fail)
+    assert main(["device", "list"]) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "failed to enumerate HID interfaces" in result.err
+    assert module.opened == []
+
+
+def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
+    from openhidbus.transport import session
+
+    def missing_hid(name):
+        raise ImportError("hid is not installed")
+
+    monkeypatch.setattr(session, "import_module", missing_hid)
+    assert main(["device", "list"]) == 1
+    result = capsys.readouterr()
+    assert result.out == ""
+    assert "install openhidbus[hid]" in result.err
+
+
+def test_device_info_requires_selection_for_multiple_adapters(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch, (b"hid-a", b"hid-b"))
+    assert main(["device", "info"]) == 1
+    assert "multiple OHBP adapters" in capsys.readouterr().err
+    assert module.opened == []
+
+
 def test_device_info_reports_invalid_channel_and_closes(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     report = bytearray(module.handle.features[0x20])

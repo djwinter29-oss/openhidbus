@@ -9,12 +9,17 @@ No crates published here. Plan three boundaries around the [specification](../..
   caller-owned storage, no required allocator, OS or USB dependency.
 * A `std` host crate: cross-platform HID backend behind a testable report
   interface, an adapter reader that demultiplexes Input reports by report
-  ID, exclusive per-channel sessions and typed errors retaining peer details.
+  ID, one shared session per adapter, per-channel serialization and typed
+  errors retaining peer details.
   Its primary host API is OpenHIDBus-native and uses typed I²C/SPI settings,
   mutable device handles and `Result`; see the
   [API mapping](../../docs/host/architecture.md#proposed-language-api-mapping).
 * An embedded dispatcher using the same codec with abstract bus drivers,
   independent of the C reference board.
+
+The user must prevent other software, including WebHID clients, from accessing
+the same interface while it is in use. OS permissions or exclusive opens may
+help where supported; the library cannot control independent HID clients.
 
 Optional `embedded-hal` 1.0 adapters may be added when whole transactions
 are representable; they are not the primary host API. Reject unsupported

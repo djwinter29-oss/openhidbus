@@ -8,7 +8,7 @@ from openhidbus.spi import SpiInfo, read_spi_info
 from openhidbus.transport.backend import InvalidFeatureReportError
 from openhidbus.transport.channels import HidChannel
 from openhidbus.transport.protocol import DeviceIdentity
-from openhidbus.transport.session import HidSession, open_session
+from openhidbus.transport.session import HidSession, discover_selectors, open_session
 
 
 @dataclass(frozen=True)
@@ -138,6 +138,11 @@ class HidAdapter:
 
     def close(self) -> None:
         self._session.close()
+
+
+def discover_adapters() -> tuple[str, ...]:
+    """List candidate adapter selectors without opening interfaces."""
+    return discover_selectors()
 
 
 def open_adapter(

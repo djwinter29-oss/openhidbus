@@ -23,7 +23,7 @@ describes host handling.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional v1 I²C sentinel forms are capability-gated |
-| CLI | `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
+| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is optional |
 | Transport | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
 | Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
@@ -151,9 +151,12 @@ Each channel serializes its own clock/configuration and bus operations. Differen
 channels can have outstanding requests concurrently; one serialized HID reader
 routes Input reports to the matching channel and sequence. Direct adapters
 verify control-command INFO and treat malformed or lost responses as unknown
-completion. The Linux transport does not coordinate access with other processes
-or reserve exclusive use of the adapter. Callers must coordinate any shared
-hardware access.
+completion. Use one session per adapter in an application and share it among
+channel handles. The user must prevent other application instances or software,
+including WebHID clients, from accessing the same interface while it is in use.
+The library cannot control those clients; competing access can disrupt traffic
+or leave outcomes uncertain. The Linux transport does not coordinate other
+processes or reserve exclusive use of the adapter.
 
 ## I²C library
 
@@ -300,15 +303,22 @@ with
 when exactly one OHBP interface is found. The `I2CBUS` positional argument
 selects an OHBP channel, not a Linux `/dev/i2c-*` device.
 
-Read adapter identity and available channel INFO without issuing bus commands:
+List candidate adapter selectors without opening an interface or issuing bus
+commands, then inspect an adapter's identity and available channel INFO:
 
 ```sh
+ohbp device list
 ohbp device info
 ```
 
-Use `--device path:<hex>` to select an adapter when discovery is ambiguous.
-The output is a discovery snapshot, not proof of descriptor conformance or a
-safe session for bus traffic.
+Use a listed selector with `--device path:<hex>` when multiple adapters are
+present. Without `--device`, commands select the only candidate; they fail
+when none or more than one is found. The list shows HID candidates, not
+validated adapter identities. Paths can change or be reused after a
+disconnect; recheck the selected device and board before bus access or reset.
+They are not serial numbers or proof of identity. `device info` is a discovery
+snapshot, not proof of descriptor conformance or a safe session for bus
+traffic.
 
 Bus commands open directly without a reset. On Linux, add
 `--reset-usb-on-start` to request an adapter-wide reset first.
@@ -460,9 +470,9 @@ Linux bus access requires permission to open the selected HID interface for
 read/write; explicit USB reset also requires access to the corresponding
 `/dev/bus/usb/BBB/DDD` node. This project does not ship a udev rule; configure a narrow,
 administrator-managed device policy for the selected adapter rather than
-making device nodes world-writable. The host library does not prevent another
-process from opening the adapter; callers are responsible for coordinating
-external access during a live session.
+making device nodes world-writable. OS permissions or exclusive opens can help
+where supported, but the library does not guarantee that they prevent other HID
+clients from accessing the adapter. The user must ensure exclusive access.
 See the [OHBP USB session rules](../../docs/reference/openhidbus-protocol.md#usb-sessions)
 and [host reference](../../docs/reference/openhidbus-host.md).
 
@@ -473,8 +483,8 @@ guarantee. A channel implementation must validate Device Identity, descriptor
 and INFO reports, enforce channel state and clock,
 correlate responses, preserve partial progress, and handle finite deadlines as
 specified by the host reference. It must serialize operations through its
-opened adapter session. It does not coordinate external processes or enforce
-exclusive ownership of the HID interface; the caller must manage that coordination.
+opened adapter session. It does not coordinate external HID clients or enforce
+exclusive ownership of the interface; the user must prevent competing access.
 It must implement `invalidate()` so all users of a failed channel observe the
 failure and complete the required status and pending INFO checks before a
 caller-directed operation. INFO does not establish synchronization: earlier

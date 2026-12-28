@@ -127,6 +127,21 @@ class HidSession:
         _close_device(self._device)
 
 
+def _load_hid() -> HidModule:
+    try:
+        return cast(HidModule, import_module("hid"))
+    except ImportError as exc:
+        raise UnsupportedOperationError(
+            "HID access requires the optional hidapi dependency; "
+            "install openhidbus[hid]"
+        ) from exc
+
+
+def discover_selectors() -> tuple[str, ...]:
+    """List HID interface candidates without opening them."""
+    return tuple(candidate.selector for candidate in enumerate_candidates(_load_hid()))
+
+
 def open_session(
     selector: str | None = None,
     *,
@@ -140,14 +155,7 @@ def open_session(
         raise ValueError("unverified_bus_io must be a boolean")
     if reset_usb_on_start and unverified_bus_io:
         raise ValueError("reset_usb_on_start and unverified_bus_io are mutually exclusive")
-    try:
-        hid_module = cast(HidModule, import_module("hid"))
-    except ImportError as exc:
-        raise UnsupportedOperationError(
-            "HID access requires the optional hidapi dependency; "
-            "install openhidbus[hid]"
-        ) from exc
-
+    hid_module = _load_hid()
     candidate = select_candidate(enumerate_candidates(hid_module), selector)
     if reset_usb_on_start:
         if sys.platform != "linux":

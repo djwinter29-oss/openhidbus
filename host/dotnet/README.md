@@ -31,6 +31,9 @@ Separate span-based codecs from HidSharp enumeration and report I/O. Provide a d
 session and asynchronous operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;
 cancelling a wait does not roll back a submitted transfer.
+The user must prevent other software, including WebHID clients, from accessing
+the same interface while it is in use. OS permissions or exclusive opens may
+help where supported; the library cannot control independent HID clients.
 
 Target integration with the established `System.Device.I2c` and
 `System.Device.Spi` APIs, plus an optional asynchronous OHBP-specific API.

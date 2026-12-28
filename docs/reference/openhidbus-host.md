@@ -645,7 +645,13 @@ gone. The user decides whether to proceed or request a new session.
 ## Sharing and handover
 
 The adapter can't tell programs apart, so only one should own the interface at a
-time. A new owner can continue with verified history in the current session only if:
+time. Independent HID clients, including browser applications using WebHID,
+may access the same interface outside a host library's control. The user or
+deployment must prevent competing access; OS permissions or exclusive opens
+can help where supported, but must not be assumed. Conflicting access can
+disrupt requests and responses or leave outcomes uncertain.
+
+A new owner can continue with verified history in the current session only if:
 
 - no request from an earlier owner is unanswered or still waiting to be sent;
 - no Input from an earlier owner can be mistaken for its own;

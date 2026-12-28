@@ -31,7 +31,7 @@ that any backend has passed v1 or hardware conformance tests.
 | Language API | Expose idiomatic resource lifetime, operations and errors. Optional compatibility facades translate supported existing APIs without changing transaction semantics. |
 | Adapter information | Expose validated Device Identity, System Reset status and I2C/SPI channel INFO snapshots through the shared host session. |
 | I2C and SPI channels | Validate addresses, settings, capabilities and limits; prepare clocks and SPI settings; encode bus-specific commands and interpret results. |
-| Host session | Manage the host-side connection to one OpenHIDBus interface. Discover and validate identity and channel INFO, coordinate interface ownership and track session changes. Serialize each channel, allocate sequences, frame and reassemble messages, route Input by channel, correlate responses and apply deadlines. |
+| Host session | Manage the host-side connection to one OpenHIDBus interface. Discover and validate identity and channel INFO and track session changes. Serialize each channel, allocate sequences, frame and reassemble messages, route Input by channel, correlate responses and apply deadlines. |
 | Codecs | Encode and validate reports, frames and command messages using explicit limits. Keep them independent of USB, OS handles, CLI and application policy. |
 | HID library integration | Use an existing HID library to enumerate and open interfaces and transfer Feature and interrupt reports. Where needed, use a thin wrapper to normalize report-ID conventions and surface available I/O, disconnect and queue errors. It does not decide bus semantics or recovery policy. |
 
@@ -62,9 +62,9 @@ Feature reads use the control path; channel Output and Input use interrupt
 reports. The [host reference](../reference/openhidbus-host.md) describes the
 detailed transport, concurrency and recovery rules.
 
-- **Session connection** manages discovery, identity, interface ownership and
-  lifetime. Feature reads validate identity, reset status and channel INFO
-  without using the channel stream.
+- **Session connection** manages discovery, identity and lifetime. Feature reads
+  validate identity, reset status and channel INFO without using the channel
+  stream.
 - **Per-channel state** owns the operation gate, sequence, outstanding request,
   response reassembly, confirmed settings and pending INFO checks. Register the
   request before sending Output; normally at most one request is outstanding
@@ -89,40 +89,32 @@ backend I/O deadline distinct as described in
 backend that cannot bound a native call must expose that limitation; the host
 must not claim that its response deadline can interrupt that call.
 
-### Opening and handover
+### Opening and ownership
 
 Open revalidates the selected candidate, derives channel IDs from its validated
-identity, and coordinates exclusive interface ownership. A session owns one
-Input reader; its channel handles share the connection and per-channel state.
-The backend reports whether the OS enforces exclusivity. A process-local lock
-or caller declaration is not proof that other programs are excluded.
+identity and creates a host session with one Input reader. The application uses
+one session per adapter and shares it among its channel handles.
+
+The user must ensure that no other application instance or software, including
+WebHID clients, accesses the same interface while it is in use. The library
+coordinates operations within its own session; it cannot control independent
+HID clients or guarantee that the OS prevents their access. Competing access
+can disrupt requests and responses or leave outcomes uncertain.
+
+OS permissions or an exclusive open can help prevent competing access, but
+their availability and enforcement depend on the platform. A process-local
+lock or caller declaration does not exclude other programs. The library does
+not provide a broker or handover API.
 
 On session change or disconnect, invalidate the old session and its handles.
-Closing one channel handle does not close the others. Follow the
+Closing one channel handle does not close the others. Opening a host session
+does not necessarily start a new USB session or exclude earlier traffic.
+Unknown earlier history requires the caller's explicit decision under the
+[failure and recovery guidance](../reference/openhidbus-host.md#recovery);
+neither an open nor a matching session ID proves synchronization. Follow the
 [host reference](../reference/openhidbus-host.md#opening-an-adapter) for
 discovery and the [protocol](../reference/openhidbus-protocol.md#usb-sessions)
 for session changes and ownership.
-
-For a verified handover, `prepare_handover(channels)` first establishes an
-interface-wide admission barrier. Calls racing the barrier are either admitted
-and tracked before it, or rejected with a handover-in-progress error. No new
-channel operation or INFO read is admitted while handover is in progress.
-Already admitted calls, their required INFO checks and Input dispatch continue
-under their normal deadlines; they are not cancelled, replayed or replaced.
-Use a bounded handover wait and expose any backend call that cannot be bounded.
-
-After admitted calls resolve, capture history and freeze Output and INFO reads
-atomically with admissions and state commits. The returned history includes
-the information in the
-[handover guidance](../reference/openhidbus-host.md#sharing-and-handover),
-the verified SPI ceiling-to-rate association and physical-safety evidence for
-selected SPI channels. On success, the session remains frozen until closed.
-On failure, release the barrier unless the session is closing or invalid;
-already admitted calls remain tracked. A session change or close racing the
-capture prevents success. The caller coordinates transfer of ownership and
-history without an intervening writer; the new owner revalidates identity and
-fresh INFO and checks the history. The API does not prescribe how history is
-transferred or make it trustworthy.
 
 For a host-directed System Reset or USB reset, establish an interface-wide
 admission barrier and continue tracking admitted work. Stop further Output,
@@ -131,8 +123,7 @@ including unopened ones, and notify their owners as described in
 [recovery](../reference/openhidbus-host.md#recovery). If safety cannot be
 established, do not reset: release the barrier but keep unsafe channels
 blocked. Notify owners of an externally initiated reset when detected and
-re-establish safety before reuse. Neither handover nor recovery automatically
-replays work.
+re-establish safety before reuse. Recovery never automatically replays work.
 
 ## Logical host APIs
 
@@ -148,8 +139,7 @@ host session and validated per-channel state.
 
 ```text
 discover()                                    -> AdapterCandidates
-open(candidate, ownership, history)           -> HostSession
-session.prepare_handover(channels)            -> HandoverState
+open(candidate, history)                      -> HostSession
 session.information()                         -> AdapterInformation
 session.i2c(channel)                          -> I2cChannel
 session.spi(channel, board_polarity_mask, selection_safety) -> SpiChannel
@@ -161,9 +151,10 @@ information.read_i2c_info(channel)             -> I2cInfo
 information.read_spi_info(channel)             -> SpiInfo
 ```
 
-`ownership` and `history` select the access and handover policies described
-[above](#opening-and-handover). Information calls return validated snapshots,
-not proof that the stream is idle. Order INFO reads and state commits per
+`history` selects the handling of earlier session traffic; the user is
+responsible for [exclusive access](#opening-and-ownership). Information calls
+return validated snapshots, not proof that the stream is idle. Order INFO reads
+and state commits per
 channel: an older or ambiguously ordered observation cannot overwrite a newer
 confirmed state or satisfy a post-command check. Submit each such check after
 the command response without blocking the shared Input reader.
@@ -334,8 +325,8 @@ the uncertainty described above.
 ## Host command-line tools
 
 The [Python CLI](../../host/python/README.md) implements a bounded set of I²C
-and SPI commands and read-only `device info` on Linux. Other frontends and the
-shared profile below are proposed.
+and SPI commands and read-only `device list` and `device info` on Linux. Other
+frontends and the shared profile below are proposed.
 
 Current Python does not verify earlier session history or coordinate other
 processes. Its explicit USB reset does not assess external SPI selects; the
@@ -369,7 +360,7 @@ repeated values.
 
 ```text
 ohbp device info [--device SELECTOR]
-ohbp device list                                      # proposed
+ohbp device list
 
 ohbp i2cget [--reset-usb-on-start] [I2C-OPTIONS]
             I2CBUS CHIP [DATA [MODE [LENGTH]]]
@@ -391,11 +382,11 @@ ohbp spidev_test [--reset-usb-on-start] [SPI-OPTIONS] --channel CHANNEL --cs SEL
 
 ```text
 [--device SELECTOR] [--config FILE]
-[--ownership os-exclusive|caller-coordinated] [--history verified|unverified]
+[--history verified|unverified]
 [--no-external-selects CHANNEL]...
 ```
 
-`--config`, `--ownership`, `--history`, `--no-external-selects` and
+`--config`, `--history`, `--no-external-selects` and
 `--i2c-rate-hz` are proposed, not implemented in Python. Put options before
 positional operands, after the subcommand; `-h` displays help without bus
 access. See the [Python README](../../host/python/README.md) for current flags.
@@ -420,8 +411,11 @@ profile. The upstream `i2cdetect` positional range and `-q` / `-r` switches
 are not aliases for the OpenHIDBus scan options.
 
 `--device` selects an OHBP interface (`path:<hex>` in current Python), not a
-Linux device node; `-D` is its SPI alias. `--channel` and `--cs` select the
-SPI channel and select line. Scan direction and bounds are explicit;
+Linux device node; `-D` is its SPI alias. Without a selector, use the sole
+candidate or fail if there are none or multiple. `device list` shows candidate
+selectors without opening interfaces. Paths may change or be reused and are not
+proof of adapter or board identity. `--channel` and `--cs` select the SPI
+channel and select line. Scan direction and bounds are explicit;
 read-direction probes can leave the bus stuck. The optional
 `--reset-usb-on-start` on I²C and SPI commands requests an adapter-wide USB
 reset; current Python supports it only on Linux. Device discovery remains
@@ -431,18 +425,18 @@ read-only and does not accept this option.
 
 The target accepts options, an explicitly named JSON file, or both; it does not
 search for a default file. It requires `version: 1` and uses `device`,
-`ownership`, `history`, `i2c[CHANNEL].rate_hz`,
+`history`, `i2c[CHANNEL].rate_hz`,
 `spi[CHANNEL].polarity_mask` and `spi[CHANNEL].external_selects`. Channel
 keys are canonical decimal `0`–`15`; board data requires a device selector.
 Rates and masks are integers; the only external-select declaration is `none`.
 
-CLI rate, ownership and history override file values; device selectors and
+CLI rate and history override file values; device selectors and
 SPI masks must agree. Reject invalid or duplicate keys, repeated scalar
 options, unadvertised channels, and missing, conflicting or already-unverifiable
-requirements before Output or reset. Ownership and history are required for
-bus work; I²C also needs a rate, and SPI needs the board-wide mask and
-physical-safety assurance. `verified` requires evidence, not just a flag or
-file value.
+requirements before Output or reset. History is required for bus work; I²C
+also needs a rate, and SPI needs the board-wide mask and physical-safety
+assurance. The user must ensure exclusive access. `verified` requires evidence,
+not just a flag or file value.
 
 A reset requires explicit intent and safety assurance for every SPI channel,
 including unopened channels. A `none` declaration covers only its channel;
@@ -472,8 +466,8 @@ compatibility until the implementation and tests are updated.
 Frontends use the same output and exit behavior. Print requested read
 data to stdout and diagnostics to stderr. Scan results distinguish ACK, NACK
 (`--`) and unconfirmed addresses (`??`); an interrupted probe may have
-executed. `device info` and the proposed `device list` report adapter and
-channel information without probing peripherals.
+executed. `device list` reports candidate selectors; `device info` reports
+adapter and channel information. Neither probes peripherals.
 
 The target exits 0 on success, 2 on parser errors and 1 on other failures.
 Diagnostics distinguish peer errors, transport failures and unknown completion,
@@ -538,8 +532,8 @@ and [conformance evidence levels](../../tests/conformance/README.md#evidence-lev
 
 For the target architecture, missing mandatory report-layout evidence prevents
 Output; OS-parsed capabilities may establish it where the raw descriptor is
-unavailable. If exclusivity is not enforced, require caller-coordinated
-ownership. Follow the [deadline and queue guidance](../reference/openhidbus-host.md#sending-requests)
+unavailable. The user must ensure exclusive access regardless of whether the
+backend enforces it. Follow the [deadline and queue guidance](../reference/openhidbus-host.md#sending-requests)
 when suspend timing, native waits or capacity are unavailable; do not promise
 losslessness or an interruptible deadline without evidence.
 
@@ -549,7 +543,7 @@ The following are proposed host-level checks, not a record of executed tests:
 
 | Area | Proposed checks |
 | --- | --- |
-| Session and handover | Exercise ambiguous selection, shared handles, INFO ordering and races between admission, handover, close and session change. Verify the frozen history, ownership requirements and failed-handover cleanup. |
+| Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that unknown earlier history is reported without assuming exclusive access proves synchronization. |
 | Channel settings | Interleave handles with different I²C rates and SPI settings. Check clock initialization, shared polarity, ceiling reuse and failure before dependent bus work. |
 | External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include uncertain completion and `INTERNAL` with clocks still running. |
 | Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |
@@ -578,7 +572,7 @@ not an additional wire requirement.
 Each profile distinguishes the **upstream-compatible subset**, proposed
 **OpenHIDBus extensions** and **limits or differences**. Compatibility is a
 test target, not a claim that every upstream API or behavior is supported.
-Session, ownership, history, board-safety and detailed result handling are
+Session, history, board-safety and detailed result handling are
 OpenHIDBus-specific facilities, not additions to the upstream libraries.
 
 ### Python compatibility goal
@@ -590,8 +584,9 @@ Unsupported calls fail explicitly without bus activity.
 
 Constructor arguments are logical selectors resolved by a configured route,
 not necessarily Linux device nodes. Routes supply the adapter and channel,
-I²C rate or SPI board polarity and physical-safety evidence, plus ownership
-and history policy. Ambiguous or incomplete routes fail before Output.
+I²C rate or SPI board polarity and physical-safety evidence, plus history
+policy. The user ensures exclusive access. Ambiguous or incomplete routes fail
+before Output.
 Package coexistence and the route format remain to be designed.
 
 ### I²C API

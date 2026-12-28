@@ -35,6 +35,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="family", required=True)
     device = commands.add_parser("device", help="inspect an OHBP adapter")
     device_commands = device.add_subparsers(dest="device_command", required=True)
+    device_commands.add_parser("list", help="list candidate OHBP adapter selectors")
     info = device_commands.add_parser("info", help="read adapter identity and channel INFO")
     info.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"

@@ -4,7 +4,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-from openhidbus.adapter import HidAdapter, open_adapter
+from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.cli.arguments import _parser
 from openhidbus.cli.i2c_tools import (
     _execute,
@@ -210,8 +210,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.family == "device":
-            with open_adapter(args.device) as adapter:
-                _print_device_info(adapter)
+            if args.device_command == "list":
+                selectors = discover_adapters()
+                if selectors:
+                    print("OHBP HID interface candidates:")
+                    for selector in selectors:
+                        print(f"  {selector}")
+                else:
+                    print("No OHBP HID interface candidates found.")
+            else:
+                with open_adapter(args.device) as adapter:
+                    _print_device_info(adapter)
         elif args.family == "i2cdetect":
             if not 0x08 <= args.start_address <= 0x77:
                 raise ValueError("start address must be between 0x08 and 0x77")
