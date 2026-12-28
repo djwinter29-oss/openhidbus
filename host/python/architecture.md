@@ -210,7 +210,9 @@ user callbacks. Output is serialized as needed to establish fragment ordering
 without holding a global state lock while awaiting a response.
 
 For each request, register the sequence and expected correlation before
-Output. Coordinate Input dispatch with END handoff: reject an early response;
+Output. Release the sequence reservation only when no Output was started;
+otherwise retain the sequence even if delivery is uncertain. Coordinate Input
+dispatch with END handoff: reject an early response;
 hold a matching response provisional until the END submission has a terminal
 result; then reconcile delivery evidence under the selected history policy.
 Keep unresolved writes and pending control INFO checks from being mistaken for
@@ -408,8 +410,13 @@ codecs and channel interfaces can be imported without HIDAPI. The
 distribution, installs each outside the source tree, and checks the installed
 entry point and fake-backed CLI behavior. The
 [CI workflow](../../.github/workflows/python-host.yml) configures Python
-3.10–3.14 on Linux, Windows and macOS; configuration alone does not establish
+3.10 and 3.14 on Linux, Windows and macOS; configuration alone does not establish
 that a run passed or that bus I/O is supported there.
+
+The [2026-12-28 Python host CI run](https://github.com/djwinter29-oss/openhidbus/actions/runs/52383104756)
+passed at commit `a41e488`: Linux Python 3.10–3.14 and Windows/macOS Python
+3.14. It predates the HID-only admission changes and does not exercise physical
+HID devices or bus traffic.
 
 On 2026-12-28, a Linux/Pico 2 check after flashing confirmed the corrected HID
 descriptor and a bus-enabled Python discovery open. It did not issue bus

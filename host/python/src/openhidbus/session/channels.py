@@ -124,10 +124,11 @@ class _RequestTracker:
             if header.seq != sequence or header.status:
                 raise ValueError("request has an invalid sequence or status")
             frames = fragment_message(report_id, message, channel.maximum)
-            channel.last_sequence = sequence
             channel.pending = _Pending(
-                request, header, ResponseReassembler(report_id, channel.maximum)
+                request, header, ResponseReassembler(report_id, channel.maximum),
+                channel.last_sequence,
             )
+            channel.last_sequence = sequence
             return frames
 
     def feed(self, report: bytes) -> tuple[int, object] | None:
@@ -183,10 +184,12 @@ class _RequestTracker:
             return report_id, result
 
     def cancel_unsubmitted(self, report_id: int) -> None:
+        """Release a reservation only when no Output was started."""
         with self._lock:
             channel = self._channel(report_id)
             if channel.pending is None or channel.failed:
                 raise TransportError("unsubmitted request can no longer be released")
+            channel.last_sequence = channel.pending.previous_sequence
             channel.pending = None
 
     def confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:

@@ -19,6 +19,7 @@ class _Pending:
     request: _Request
     header: StreamHeader
     response: ResponseReassembler
+    previous_sequence: int
 
 
 @dataclass

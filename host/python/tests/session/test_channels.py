@@ -327,6 +327,40 @@ def test_deadline_clock_failure_before_output_reports_unsubmitted_request():
     assert adapter.commands == [0x20]
 
 
+@pytest.mark.parametrize(("failure", "attempts"), [
+    (UnsupportedOperationError, 65534),
+    (KeyboardInterrupt, 1),
+])
+def test_unsubmitted_requests_do_not_reuse_last_answered_sequence(failure, attempts):
+    class ClockFailureAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.failure = None
+            self.sequences = []
+
+        def _boottime(self):
+            if self.failure is not None:
+                raise self.failure("clock unavailable")
+            return 0.0
+
+        def _write_report(self, report):
+            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
+            return super()._write_report(report)
+
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+    adapter = ClockFailureAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=None)
+    channel.transfer(0x50, b"\x10", 0)
+    adapter.failure = failure
+    for _ in range(attempts):
+        with pytest.raises(failure) as caught:
+            channel.transfer(0x50, b"\x10", 0)
+        assert caught.value.request_not_submitted
+    adapter.failure = None
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.sequences == [1, 2]
+
+
 def test_pre_output_clock_failure_does_not_fail_another_pending_channel():
     class ConcurrentAdapter(ReportAdapter):
         def __init__(self, i2c_info, spi_info):
@@ -562,7 +596,12 @@ def test_malformed_input_is_reported_again_on_explicit_next_operation():
 
 def test_user_can_issue_another_i2c_operation_after_transport_failure():
     class MalformedOnceAdapter(ReportAdapter):
+        def __init__(self, i2c_info):
+            super().__init__(i2c_info=i2c_info)
+            self.sequences = []
+
         def _write_report(self, report):
+            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
             written = super()._write_report(report)
             if self.commands == [0x20]:
                 malformed = bytearray(self.responses[0])
@@ -581,6 +620,7 @@ def test_user_can_issue_another_i2c_operation_after_transport_failure():
         assert adapter.feature_reads == [0x20]
         bus.write_byte(0x50, 0x20)
     assert adapter.commands == [0x20, 0x20]
+    assert adapter.sequences == [1, 2]
     assert adapter.feature_reads == [0x20, 0x20]
 
 
