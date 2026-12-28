@@ -122,10 +122,11 @@ python3 -m build
 ```
 
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
-The `hid` extra installs the `hidapi` binding. CI is configured for Python
-3.10 and 3.14 on Linux, Windows and macOS. Configuration is not evidence of a
-successful CI run. A previous discovery-only smoke check found a
-reference Pico 2 before the current direct-access implementation. A later
+The `hid` extra installs the `hidapi` binding. Pull-request CI is configured
+for Python 3.10 and 3.14 on Linux and Windows, and Python 3.14 on macOS.
+Configuration is not evidence of a successful CI run. A previous
+discovery-only smoke check found a reference Pico 2 before the current
+direct-access implementation. A later
 Linux/Pico 2 check validated bus-enabled discovery after flashing, without
 issuing bus Output. No peripheral I²C/SPI transaction was tested in that check.
 

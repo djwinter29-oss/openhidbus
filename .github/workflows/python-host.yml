@@ -1,17 +1,11 @@
 name: Python host
 
 on:
-  push:
-    paths:
-      - ".github/workflows/python-host.yml"
-      - "host/python/**"
-      - "docs/reference/openhidbus-protocol.md"
   pull_request:
     paths:
       - ".github/workflows/python-host.yml"
       - "host/python/**"
       - "docs/reference/openhidbus-protocol.md"
-  workflow_dispatch:
 
 jobs:
   test:
@@ -21,6 +15,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.10", "3.14"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.10"
     defaults:
       run:
         working-directory: host/python

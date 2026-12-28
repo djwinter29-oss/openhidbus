@@ -409,9 +409,10 @@ codecs and channel interfaces can be imported without HIDAPI. The
 [distribution test](tests/test_distribution.py) builds a wheel and source
 distribution, installs each outside the source tree, and checks the installed
 entry point and fake-backed CLI behavior. The
-[CI workflow](../../.github/workflows/python-host.yml) configures Python
-3.10 and 3.14 on Linux, Windows and macOS; configuration alone does not establish
-that a run passed or that bus I/O is supported there.
+[CI workflow](../../.github/workflows/python-host.yml) configures pull-request
+checks for Python 3.10 and 3.14 on Linux and Windows, and Python 3.14 on macOS.
+Configuration alone does not establish that a run passed or that bus I/O is
+supported there.
 
 The [2026-12-28 Python host CI run](https://github.com/djwinter29-oss/openhidbus/actions/runs/52383104756)
 passed at commit `a41e488`: Linux Python 3.10–3.14 and Windows/macOS Python
