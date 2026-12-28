@@ -14,6 +14,7 @@ public class TrackedChannelSessionTests
         internal int DisposeCount;
         internal bool FailStart;
         internal bool FailDispose;
+        public TimeSpan MaximumEndpointPollInterval => TimeSpan.FromMilliseconds(1);
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure)
         {
@@ -69,6 +70,19 @@ public class TrackedChannelSessionTests
         Assert.Equal(0x20, result.Result[2]);
         Assert.Null(result.InfoError);
         Assert.Single(backend.Writes);
+    }
+
+    [Theory]
+    [InlineData(14, 102)]
+    [InlineData(61, 104)]
+    [InlineData(1022, 136)]
+    public void DeliveryAllowanceAccountsForAllMaximumOutputAndInputFrames(int maximum, int milliseconds)
+    {
+        using var session = Session(new FakeBackend());
+        Assert.Equal(TimeSpan.FromMilliseconds(milliseconds),
+            session.ResponseAllowance(maximum, TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromMilliseconds(milliseconds + 7),
+            session.ResponseAllowance(maximum, TimeSpan.FromMilliseconds(7)));
     }
 
     [Fact]
@@ -241,6 +255,38 @@ public class TrackedChannelSessionTests
         session.Dispose();
         Assert.Equal(1, backend.DisposeCount);
         Assert.Single(backend.Writes);
+    }
+
+    [Fact]
+    public async Task ClosingDuringInfoCheckPreservesTheCommittedControlResult()
+    {
+        var backend = new FakeBackend();
+        backend.Submit = frame =>
+        {
+            backend.Input(frame);
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        var session = Session(backend);
+        using var started = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var operation = Task.Run(() => session.ExchangeAsync(0x21, sequence =>
+        {
+            var request = ControlRequest.I2cClock(sequence, 100_000);
+            return new EncodedChannelRequest<ControlResult>(request.Encode(), response => request.ParseResponse(response));
+        }, TimeSpan.FromSeconds(2), _ =>
+        {
+            started.Set();
+            finish.Wait();
+        }, () => { }));
+        try
+        {
+            Assert.True(started.Wait(TimeSpan.FromSeconds(2)));
+            session.Dispose();
+        }
+        finally { finish.Set(); }
+        var result = await operation;
+        Assert.Equal(0, result.Result.Status);
+        Assert.IsType<InvalidOperationException>(result.InfoError);
     }
 
     [Fact]

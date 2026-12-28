@@ -1,32 +1,38 @@
 # C#/.NET host (pre-alpha)
 
-The host provides read-only HID candidate discovery and a Feature-only session.
-The device-information CLI uses a Linux x64/arm64 hidraw reader; other platforms
-do not yet support it. I²C/SPI bus operations, channel Output, reset, and
-`System.Device` adapters are not implemented. Do not use the historical codec
-for OHBP v1.
+The bundled HID integration provides read-only candidate discovery and Feature
+access. The device-information CLI uses a Linux x64/arm64 hidraw reader; other
+platforms do not yet support it. Experimental I²C/SPI APIs require a
+caller-supplied backend and explicitly unverified history; the bundled backend
+cannot perform bus I/O. `System.Device` adapters are not implemented. Do not
+use the historical codec for OHBP v1.
 
 ## Implemented
 
 - `OpenHidBus.Protocol.V1` decodes Device Identity and I²C/SPI INFO, encodes
   I²C transfers, SPI exchanges and channel controls, validates their responses,
   and fragments and reassembles channel messages. It is not a complete host.
-- `OpenHidBus.Host` owns a Feature-only session using an injected report
-  reader. It exposes sequential aggregate and individual channel INFO
-  snapshots, reports invalid channel INFO, and
-  invalidates the session when a valid snapshot reports a different session ID.
-- An internal tracked channel dispatcher is tested with a fake backend. It is
-  not connected to HidSharp or available for device I/O. It conservatively
-  permits one request at a time and quarantines the session after uncertain
-  traffic; it uses the total-wait limit, not a suspend-adjusted response
-  deadline. Its monotonic clock's behavior during system sleep is
-  platform-dependent. Internal I²C and SPI preparation components are also
-  tested against the fake backend; they are not public bus APIs. The SPI
-  component currently rejects external-select coordination.
+- `OpenHidBus.Host` owns an injected report reader and exposes sequential
+  aggregate and individual channel INFO snapshots. It reports invalid channel
+  INFO and invalidates the session on a different session ID. An application
+  may supply an `IHostBackend` and explicitly call `EnableUnverifiedBusIo()`
+  to obtain I²C and SPI handles. No production channel backend is included.
+  The backend must satisfy the interface's USB validation, interrupt delivery,
+  ordering, error and lifecycle contract; declaring it does not prove that it
+  does. A successful-looking response may belong to earlier traffic.
+- The tracked dispatcher permits one request at a time and quarantines the
+  session after uncertain traffic. Its total-wait allowance includes maximum
+  request and response frame polling time, an unmeasured 100 ms scheduling
+  allowance, and 30 seconds; system-sleep clock behavior is platform-dependent.
+  Channel reset is unavailable with unverified history. SPI requires a trusted
+  board-wide polarity mask and an explicit declaration that there are no
+  external selects; external-select coordination is not implemented.
 - `OpenHidBus.HidSharp` provides read-only HID candidate discovery and Linux
   hidraw Feature access. The CLI provides `device list` and `device info`.
 
-Feature reads do not send channel Output or reset the adapter. A matching
+Feature reads and opening a session do not send channel Output or reset the
+adapter. Enabling unverified I/O also sends no Output or reset, but subsequent
+channel operations can have physical effects. A matching
 session ID, a path or a successful discovery does not prove that earlier
 traffic is absent or authenticate the device. The user must prevent other
 software, including WebHID clients, from accessing the interface while it is
@@ -45,8 +51,9 @@ Use `-h` or `--help` to display the available commands without opening a device.
 
 Omit `--device` only for one candidate. Pass the literal path, not its JSON
 quotes or escape sequences. Listing checks the OHBP application usage and Identity report declaration.
-On open, report declarations are checked against the parsed Identity; USB
-interface and endpoint descriptors and physical board identity are not checked.
+On the bundled read-only path, report declarations are checked against the
+parsed Identity; USB interface and endpoint descriptors and physical board
+identity are not checked.
 If a descriptor cannot be inspected, discovery fails rather than silently
 excluding a possible candidate. HidSharp's `GetFeature` does not expose the returned byte count;
 the Linux reader instead uses hidraw to check the count and report ID. It
@@ -71,10 +78,9 @@ Those tests are not evidence of v1 compatibility.
 
 ## Planned
 
-Complete USB interface and endpoint descriptor checks;
-then implement the session's tracked channel I/O, explicit history and
-recovery policies, and I²C/SPI channels. Provide asynchronous operations with
-cancellation where supported.
+Implement a real channel backend with USB interface and endpoint checks;
+then implement verified history and recovery policies. Provide asynchronous
+operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;
 cancelling a wait does not roll back a submitted transfer.
 

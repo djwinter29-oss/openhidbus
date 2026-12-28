@@ -43,6 +43,7 @@ public class I2cChannelCoreTests
         private bool _clockSet;
         internal bool WrongClock;
         internal Task<OutputDelivery>? TransferCompletion;
+        public TimeSpan MaximumEndpointPollInterval => TimeSpan.FromMilliseconds(1);
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure) => _input = input;
         public void Dispose() { }

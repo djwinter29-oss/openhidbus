@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Security.Cryptography;
 using OpenHidBus.Protocol;
 using OpenHidBus.Protocol.V1;
 using DeviceIdentity = OpenHidBus.Protocol.V1.DeviceIdentity;
@@ -22,13 +23,14 @@ public sealed record AdapterInformation(
     IReadOnlyList<UnavailableChannel> UnavailableSpi,
     SystemResetStatus ResetStatus);
 
-/// <summary>A v1 Feature-only host session. This class never sends Output or resets.</summary>
+/// <summary>A v1 host session with optional explicitly unverified channel I/O.</summary>
 public sealed class HostSession : IDisposable
 {
     private readonly IFeatureReportReader _reader;
     private readonly object _gate = new();
     private bool _closed;
     private bool _invalidated;
+    private TrackedChannelSession? _channelStream;
 
     internal event Action<Exception>? Unavailable;
 
@@ -39,6 +41,70 @@ public sealed class HostSession : IDisposable
     }
 
     public DeviceIdentity Identity { get; }
+
+    /// <summary>
+    /// Enable channel I/O with explicitly unverified earlier traffic. Responses,
+    /// including successful-looking ones, may be stale. No reset is performed.
+    /// The caller must prevent competing access to the interface.
+    /// </summary>
+    public void EnableUnverifiedBusIo()
+    {
+        lock (_gate)
+        {
+            EnsureOpen();
+            if (_channelStream is not null)
+                throw new InvalidOperationException("Channel I/O is already enabled");
+            if (_reader is not IHostBackend backend)
+                throw new NotSupportedException("This backend does not provide tracked channel I/O");
+            backend.ValidateUsbInterface();
+            AdapterInformation information = ReadInformation();
+            if (information.ResetStatus != SystemResetStatus.Ready)
+                throw new InvalidOperationException("Adapter is rebooting");
+            var channels = new List<(byte ReportId, int MaxMessageSize)>();
+            foreach (var channel in information.I2cChannels)
+                channels.Add((Identity.I2cDataReportId(channel.Channel), channel.MaxMessageSize));
+            foreach (var channel in information.SpiChannels)
+                channels.Add((Identity.SpiDataReportId(channel.Channel), channel.MaxMessageSize));
+            if (channels.Count == 0)
+                throw new InvalidOperationException("No valid channel INFO is available");
+            var sequences = channels.ToDictionary(channel => channel.ReportId,
+                _ => (ushort)RandomNumberGenerator.GetInt32(1, ushort.MaxValue + 1));
+            try { _channelStream = new TrackedChannelSession(new HostBackendAdapter(backend), channels, sequences); }
+            catch (Exception error)
+            {
+                _closed = true;
+                try { _reader.Dispose(); }
+                catch (Exception cleanup) { throw new AggregateException("Channel open and cleanup failed", error, cleanup); }
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Open an I²C handle sharing this session's channel state.</summary>
+    public I2cChannel I2c(int channel)
+    {
+        lock (_gate)
+        {
+            EnsureOpen();
+            var stream = _channelStream ?? throw new InvalidOperationException("Channel I/O is not enabled");
+            return new I2cChannel(stream.I2c(this, channel, false, TimeSpan.Zero), this, channel);
+        }
+    }
+
+    /// <summary>
+    /// Open an SPI handle using a trusted board-wide polarity mask. The caller
+    /// must explicitly declare that the channel has no external selects.
+    /// </summary>
+    public SpiChannel Spi(int channel, byte boardPolarityMask, bool noExternalSelects)
+    {
+        lock (_gate)
+        {
+            EnsureOpen();
+            var stream = _channelStream ?? throw new InvalidOperationException("Channel I/O is not enabled");
+            return new SpiChannel(stream.Spi(this, channel, false, TimeSpan.Zero,
+                boardPolarityMask, noExternalSelects), this, channel);
+        }
+    }
 
     /// <summary>
     /// Takes ownership of the reader, including on failure. The caller must prevent competing access.
@@ -187,6 +253,13 @@ public sealed class HostSession : IDisposable
             if (_closed) return;
             _closed = true;
             Unavailable?.Invoke(new ObjectDisposedException(nameof(HostSession)));
+            try { _channelStream?.Dispose(); }
+            catch (Exception error)
+            {
+                try { _reader.Dispose(); }
+                catch (Exception cleanup) { throw new AggregateException("Channel and backend cleanup failed", error, cleanup); }
+                throw;
+            }
             _reader.Dispose();
         }
     }

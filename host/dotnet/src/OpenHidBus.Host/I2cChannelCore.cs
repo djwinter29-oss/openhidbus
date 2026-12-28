@@ -2,7 +2,7 @@ using OpenHidBus.Protocol.V1;
 
 namespace OpenHidBus.Host;
 
-internal sealed record I2cOperationResult(
+public sealed record I2cOperationResult(
     ControlResult? ClockPreparation, TransferResult? Transfer, Exception? InfoError);
 
 /// <summary>Rate-bound I²C operations for an internally tracked session.</summary>
@@ -104,6 +104,8 @@ internal sealed class I2cChannelCore
         {
             _session.EnsureOpen();
             EnsureNoPendingInfo();
+            if (!_trustedHistory)
+                throw new InvalidOperationException("Channel reset requires verified history");
             I2cInfo before = ReadInfo();
             if (before.State == 2) throw new InvalidOperationException("I2C reset is already running");
             if (before.State == 3 && _clockSetThisSession)
@@ -294,7 +296,8 @@ internal sealed class I2cChannelCore
     }
 
     private TimeSpan TotalWait(I2cInfo info) =>
-        TimeSpan.FromMilliseconds(info.OperationMs) + _deliveryAllowance + TimeSpan.FromSeconds(30);
+        TimeSpan.FromMilliseconds(info.OperationMs)
+        + _session.ResponseAllowance(info.MaxMessageSize, _deliveryAllowance) + TimeSpan.FromSeconds(30);
 
     private static I2cTransfer CreateTransfer(ushort sequence, int address, byte[] write,
         int readLength, I2cInfo info, bool tenBit, Form form) =>

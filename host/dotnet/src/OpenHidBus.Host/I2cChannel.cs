@@ -1,0 +1,68 @@
+using OpenHidBus.Protocol.V1;
+
+namespace OpenHidBus.Host;
+
+/// <summary>A peer control result and the outcome of its required INFO check.</summary>
+public sealed record ChannelControlResult(ControlResult Result, Exception? InfoError);
+
+/// <summary>An I²C handle sharing rate preparation and state with its session.</summary>
+/// <remarks>Unverified history can make even a successful-looking result stale.</remarks>
+public sealed class I2cChannel : IDisposable
+{
+    private readonly I2cChannelCore _core;
+    private readonly HostSession _information;
+    private readonly int _channel;
+    private readonly ChannelHandleLifetime _lifetime = new();
+
+    internal I2cChannel(I2cChannelCore core, HostSession information, int channel)
+    {
+        _core = core;
+        _information = information;
+        _channel = channel;
+    }
+
+    public I2cInfo ReadInfo() => _lifetime.Run(() => _information.ReadI2cInfo(_channel));
+
+    public Task<ChannelControlResult> SetClockAsync(uint rateHz) =>
+        _lifetime.RunAsync(async () => Convert(await _core.SetClockAsync(rateHz).ConfigureAwait(false)));
+
+    /// <summary>Request a channel reset; unavailable when history is unverified.</summary>
+    public Task<ChannelControlResult> ResetAsync() =>
+        _lifetime.RunAsync(async () => Convert(await _core.ResetAsync().ConfigureAwait(false)));
+
+    public Task<I2cOperationResult> TransferAsync(int address, ReadOnlyMemory<byte> write, int readLength,
+        uint rateHz, bool tenBit = false)
+    {
+        byte[] captured = CaptureWrite(write);
+        return _lifetime.RunAsync(() => _core.TransferAsync(address, captured, readLength, rateHz, tenBit));
+    }
+
+    public Task<I2cOperationResult> ReadCountedAsync(int address, ReadOnlyMemory<byte> write,
+        uint rateHz, bool tenBit = false)
+    {
+        byte[] captured = CaptureWrite(write);
+        return _lifetime.RunAsync(() => _core.ReadCountedAsync(address, captured, rateHz, tenBit));
+    }
+
+    public Task<I2cOperationResult> ProbeWriteAsync(int address, uint rateHz) =>
+        _lifetime.RunAsync(() => _core.ProbeWriteAsync(address, rateHz));
+
+    public Task<I2cOperationResult> ProbeReadAsync(int address, uint rateHz) =>
+        _lifetime.RunAsync(() => _core.ProbeReadAsync(address, rateHz));
+
+    /// <summary>Retry a failed INFO check without repeating the committed command.</summary>
+    public Task RetryInfoCheckAsync() => _lifetime.RunAsync(_core.RetryInfoCheckAsync);
+
+    private static ChannelControlResult Convert(TrackedChannelResult<ControlResult> result) =>
+        new(result.Result, result.InfoError);
+
+    private static byte[] CaptureWrite(ReadOnlyMemory<byte> write)
+    {
+        if (write.Length > 1022 - 10)
+            throw new ArgumentOutOfRangeException(nameof(write), "I2C write exceeds the maximum OHBP message size");
+        return write.ToArray();
+    }
+
+    /// <summary>Wait for this handle's admitted calls, then prevent further calls through it.</summary>
+    public void Dispose() => _lifetime.Dispose();
+}

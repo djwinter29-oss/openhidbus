@@ -16,11 +16,11 @@ namespace OpenHidBus.Host;
 /// </remarks>
 internal interface IChannelStreamBackend : IDisposable
 {
+    TimeSpan MaximumEndpointPollInterval { get; }
     void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure);
     Task<OutputDelivery> SubmitOutput(ReadOnlyMemory<byte> report);
 }
 
-internal readonly record struct OutputDelivery(bool CouldHaveCompletedBeforeResponse);
 internal sealed record TrackedChannelResult<T>(T Result, Exception? InfoError);
 
 /// <summary>
@@ -31,6 +31,7 @@ internal sealed class TrackedChannelSession : IDisposable
 {
     private readonly IChannelStreamBackend _backend;
     private readonly ChannelInputRouter _router;
+    private readonly TimeSpan _pollInterval;
     private readonly SemaphoreSlim _admission = new(1, 1);
     private readonly object _lifetimeGate = new();
     private readonly List<Task> _lateWrites = [];
@@ -54,7 +55,13 @@ internal sealed class TrackedChannelSession : IDisposable
         ArgumentNullException.ThrowIfNull(backend);
         _backend = backend;
         _router = new ChannelInputRouter(channels, lastSequences);
-        try { _backend.Start(Receive, Fail); }
+        try
+        {
+            _pollInterval = backend.MaximumEndpointPollInterval;
+            if (_pollInterval <= TimeSpan.Zero || _pollInterval > TimeSpan.FromMilliseconds(1))
+                throw new ArgumentOutOfRangeException(nameof(backend), "Invalid OHBP endpoint polling interval");
+            _backend.Start(Receive, Fail);
+        }
         catch (Exception error)
         {
             try { _backend.Dispose(); }
@@ -90,6 +97,17 @@ internal sealed class TrackedChannelSession : IDisposable
     internal void Invalidate(Exception error) => Fail(error);
 
     internal void ConfirmInfo(byte reportId, Action verify) => _router.ConfirmInfo(reportId, verify);
+
+    internal TimeSpan ResponseAllowance(int maximumMessageSize, TimeSpan additionalAllowance)
+    {
+        if (maximumMessageSize is < 14 or > 1022)
+            throw new ArgumentOutOfRangeException(nameof(maximumMessageSize));
+        if (additionalAllowance < TimeSpan.Zero || additionalAllowance > TimeSpan.FromDays(1))
+            throw new ArgumentOutOfRangeException(nameof(additionalAllowance));
+        long frames = (maximumMessageSize + 59) / 60;
+        return TimeSpan.FromTicks(_pollInterval.Ticks * frames * 2)
+            + TimeSpan.FromMilliseconds(100) + additionalAllowance;
+    }
 
     internal SpiChannelCore Spi(HostSession information, int channel, bool trustedHistory,
         TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects)

@@ -2,11 +2,11 @@ using OpenHidBus.Protocol.V1;
 
 namespace OpenHidBus.Host;
 
-internal sealed record SpiOperationRequest(
+public sealed record SpiOperationRequest(
     SpiConfiguration Configuration, uint ClockCeilingHz, int ChipSelect, int Mode,
     bool LsbFirst, bool CsHigh, bool HalfDuplex, byte Fill);
 
-internal sealed record SpiOperationResult(
+public sealed record SpiOperationResult(
     ControlResult? Configuration, ControlResult? Clock, TransferResult? Exchange, Exception? InfoError);
 
 /// <summary>SPI preparation for boards explicitly declared to have no external selects.</summary>
@@ -81,6 +81,8 @@ internal sealed class SpiChannelCore
                 throw new InvalidOperationException("SPI reset did not retain settings; channel is unusable");
             if (_pendingInfoCheck is not null)
                 throw new InvalidOperationException("An SPI INFO check must be completed first");
+            if (!_trustedHistory)
+                throw new InvalidOperationException("Channel reset requires verified history");
             SpiInfo before = ReadInfo();
             if (before.State == 2) throw new InvalidOperationException("SPI reset is already running");
             if (before.State == 3 && _clockSetThisSession)
@@ -395,7 +397,8 @@ internal sealed class SpiChannelCore
     }
 
     private TimeSpan TotalWait(SpiInfo info) =>
-        TimeSpan.FromMilliseconds(info.OperationMs) + _deliveryAllowance + TimeSpan.FromSeconds(30);
+        TimeSpan.FromMilliseconds(info.OperationMs)
+        + _session.ResponseAllowance(info.MaxMessageSize, _deliveryAllowance) + TimeSpan.FromSeconds(30);
 
     private static SpiInfo Configured(SpiInfo info, SpiConfiguration config) => info with
     {

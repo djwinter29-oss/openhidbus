@@ -56,10 +56,10 @@ while it is in use. The library cannot control independent HID clients.
 
 The reference CLI is Python, built on the Python host library. The
 [CLI design](host/architecture.md#host-command-line-tools) specifies a common
-command syntax for Python and any later .NET or Rust front ends, using
+command syntax for Python, .NET and Rust front ends, using
 `i2c-tools` and `spidev_test` as references with explicit OpenHIDBus
-extensions. Begin with one tool and shared behavior tests; do not maintain
-three separate implementations until there is a concrete need.
+extensions. Python remains the reference; the other front ends implement
+subsets and require shared behavior tests before broader compatibility claims.
 
 Results travel back through the same boundaries. Keep the core codec pure:
 given bytes and limits, produce validated fields or a typed error. It
@@ -129,8 +129,8 @@ reliably, report that limitation rather than guessing. USB identity is not a
 trust boundary; opening a device can grant physical bus access.
 
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
-and [.NET](../host/dotnet/README.md) projects share [fixture plans](../tests/conformance/README.md),
-not a mandatory runtime. The current fixtures target an older protocol and are
-not v1 evidence. The [reference board](../firmware/rp2040/README.md)
+and [.NET](../host/dotnet/README.md) projects share [fixtures and plans](../tests/conformance/README.md),
+not a mandatory runtime. The historical corpus targets an older protocol;
+selected v1 vectors provide codec-level evidence only. The [reference board](../firmware/rp2040/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.

@@ -408,8 +408,9 @@ diagnostic details may vary.
 ### Shared command syntax
 
 The proposed Python, .NET and Rust front ends use the same `ohbp` command
-names and supported syntax below. Python and .NET implement subsets; Rust and
-full conformance to this shared profile remain proposed.
+names and supported syntax below. All three implement subsets; the Rust
+frontend currently supports only read-only device listing and information.
+Full conformance to this shared profile remains proposed.
 The syntax follows the supported parts of
 [`i2cget`](https://manpages.debian.org/trixie/i2c-tools/i2cget.8.en.html),
 [`i2cset`](https://manpages.debian.org/trixie/i2c-tools/i2cset.8.en.html),
@@ -710,8 +711,8 @@ means no response; other errors stop the scan.
 | Language | Intended surface | Current scope |
 | --- | --- | --- |
 | Python | Python-native channels, optional SMBus-style and spidev-style facades, and the CLI | The [Python project](../../host/python/README.md) contains a pre-alpha library, direct HID support and fake-backed tests. It is not a drop-in replacement. |
-| .NET | Idiomatic disposable APIs and optional `System.Device` mappings | The [.NET project](../../host/dotnet/README.md) has a historical codec, v1 codecs, a Feature-only session, HidSharp candidate listing and a Linux hidraw information path; bus APIs remain unavailable. |
-| Rust | A Rust-native host API and optional compatible trait adapters | The [Rust project](../../host/rust/README.md) is a plan, not a published host implementation. |
+| .NET | Idiomatic disposable APIs and optional `System.Device` mappings | The [.NET project](../../host/dotnet/README.md) has a historical codec, v1 codecs, a read-only HidSharp/Linux path and experimental bus APIs requiring a caller-supplied backend and explicitly unverified history. No bundled channel-I/O backend is available. |
+| Rust | A Rust-native host API and optional compatible trait adapters | The [Rust project](../../host/rust/README.md) has unpublished v1 codecs, Linux HIDAPI discovery/Feature access, a read-only CLI subset and experimental tracked I²C and automatic-select SPI APIs. Its explicit-path Linux usbfs backend uses `nusb` rather than HIDAPI writes and has not been hardware-validated. Explicit channel reset requires caller-proven fresh history; an explicitly authorized System Reset write is also available. External-select coordination and automatic recovery are not implemented. |
 
 Use the same protocol scenarios and independently reviewed v1 vectors for each
 implementation, with fake backends for framing, concurrency, error, close and
@@ -733,7 +734,8 @@ entry is not an unsupported-feature verdict.
 | Python HIDAPI on Linux | Candidate discovery and INFO decoding exist; complete report-descriptor validation is not established | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
 | Python HIDAPI on Windows or macOS | Direct bus access is unverified | Exclusivity and wait behavior are unverified | Unverified |
 | .NET HidSharp / Linux hidraw | Read-only candidate listing, report declaration checks and counted Linux x64/arm64 Feature reads implemented; USB interface and endpoint checks remain incomplete | Ownership and native waits are unverified | Unverified |
-| Rust host backend | Planned; no backend behavior established | Unverified | Unverified |
+| Rust HIDAPI / Linux | Read-only discovery, report declaration checks and counted Feature reads implemented; endpoint checks remain incomplete | Unverified | Unverified |
+| Rust nusb / Linux usbfs | Explicit USB path, report and active interface checks implemented | Claims the interface without detaching its kernel driver; hardware behavior unverified | Queue and ordering logic has fake-backed tests; suspend and reconnect on hardware unverified |
 
 For each claimed combination, record tests for report ID and length
 normalization, interrupt versus Feature I/O, descriptor or OS-parsed

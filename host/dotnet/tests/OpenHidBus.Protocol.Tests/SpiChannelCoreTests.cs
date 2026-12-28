@@ -44,6 +44,7 @@ public class SpiChannelCoreTests
         internal bool WrongReset;
         private bool _clockSet;
         internal Task<OutputDelivery>? ExchangeCompletion;
+        public TimeSpan MaximumEndpointPollInterval => TimeSpan.FromMilliseconds(1);
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure) => _input = input;
         public void Dispose() { }
