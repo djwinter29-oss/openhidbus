@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="850"
      viewBox="0 0 1000 850" role="img" aria-labelledby="title description">
   <title id="title">Channel stream lifecycle</title>
-  <desc id="description">For uninterrupted processing of a complete request, the adapter checks the header and sequence. If the header is incomplete or the sequence is zero, it discards the request without a response. Otherwise, it validates the request. A rejected request receives an error response; an accepted command is executed and a response is sent. The host checks the response. If it is valid, the host may send the next request; if it is missing or invalid, the host stops and the outcome may be unknown. Ordering and transport failures are described in the accompanying text.</desc>
+  <desc id="description">For uninterrupted processing of a complete request, the adapter checks the header and sequence. If the header is incomplete or the sequence is zero, it discards the request without a response. Otherwise, it validates the request. A rejected request receives an error response; an accepted command is executed and a response is sent. The host validates the response. After a successful clock, channel reset or SET_CONFIG, it also reads and checks fresh INFO before the next request on that channel. If the response is missing or invalid, the host stops and the outcome may be unknown. Ordering and transport failures are described in the accompanying text.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
       <path d="M0 0L10 5 0 10Z" fill="#627b94"/>
@@ -84,6 +84,7 @@
   <text x="670" y="656" class="heading">Missing or invalid</text>
   <text x="670" y="680" class="detail">Stop; outcome may be unknown</text>
 
-  <rect x="56" y="758" width="504" height="56" rx="12" fill="#e4f6ee" stroke="#bce2d2"/>
-  <text x="126" y="792" class="heading">Host may send the next request</text>
+  <rect x="56" y="758" width="570" height="76" rx="12" fill="#e4f6ee" stroke="#bce2d2"/>
+  <text x="76" y="788" class="heading">Before the next request on this channel</text>
+  <text x="76" y="812" class="detail">After clock, channel reset or SET_CONFIG OK, check fresh INFO.</text>
 </svg>

@@ -1,0 +1,3 @@
+[workspace]
+members = ["openhidbus-protocol", "openhidbus-host", "openhidbus-hidapi"]
+resolver = "3"

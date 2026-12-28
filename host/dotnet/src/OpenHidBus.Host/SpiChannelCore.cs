@@ -1,0 +1,426 @@
+using OpenHidBus.Protocol.V1;
+
+namespace OpenHidBus.Host;
+
+/// <summary>Null configuration or ceiling uses the current validated channel value.</summary>
+public sealed record SpiOperationRequest(
+    SpiConfiguration? Configuration, uint? ClockCeilingHz, int ChipSelect, int Mode,
+    bool LsbFirst, bool CsHigh, bool HalfDuplex, byte Fill);
+
+public sealed record SpiOperationResult(
+    ControlResult? Configuration, ControlResult? Clock, TransferResult? Exchange, Exception? InfoError);
+
+/// <summary>SPI preparation for boards explicitly declared to have no external selects.</summary>
+internal sealed class SpiChannelCore
+{
+    private readonly TrackedChannelSession _session;
+    private readonly HostSession _information;
+    private readonly int _channel;
+    private readonly byte _reportId;
+    private readonly bool _trustedHistory;
+    private readonly TimeSpan _deliveryAllowance;
+    private readonly byte _boardPolarityMask;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private uint? _confirmedCeiling;
+    private uint? _confirmedClock;
+    private bool _clockSetThisSession;
+    private bool _resetSettingsBroken;
+    private Action? _pendingInfoCheck;
+    private uint? _ceilingAfterInfoCheck;
+    private uint? _clockAfterInfoCheck;
+    private bool _setClockAfterInfoCheck;
+
+    internal SpiChannelCore(TrackedChannelSession session, HostSession information, int channel,
+        bool trustedHistory, TimeSpan deliveryAllowance, byte boardPolarityMask)
+    {
+        _session = session;
+        _information = information;
+        _channel = channel;
+        _reportId = information.Identity.SpiDataReportId(channel);
+        _trustedHistory = trustedHistory;
+        _deliveryAllowance = deliveryAllowance;
+        _boardPolarityMask = boardPolarityMask;
+    }
+
+    internal void CheckOwner(HostSession information, bool trustedHistory, TimeSpan deliveryAllowance,
+        byte boardPolarityMask)
+    {
+        if (!ReferenceEquals(_information, information) || _trustedHistory != trustedHistory
+            || _deliveryAllowance != deliveryAllowance || _boardPolarityMask != boardPolarityMask)
+            throw new InvalidOperationException("Channel is already bound to different session options");
+    }
+
+    internal async Task RetryInfoCheckAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _session.EnsureOpen();
+            if (_resetSettingsBroken)
+                throw new InvalidOperationException("SPI reset did not retain settings; channel is unusable");
+            Action verify = _pendingInfoCheck
+                ?? throw new InvalidOperationException("No SPI INFO check is pending");
+            _session.ConfirmInfo(_reportId, verify);
+            _confirmedCeiling = _ceilingAfterInfoCheck;
+            _confirmedClock = _clockAfterInfoCheck;
+            if (_setClockAfterInfoCheck) _clockSetThisSession = true;
+            _pendingInfoCheck = null;
+            _ceilingAfterInfoCheck = null;
+            _clockAfterInfoCheck = null;
+            _setClockAfterInfoCheck = false;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<TrackedChannelResult<ControlResult>> ResetAsync()
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _session.EnsureOpen();
+            if (_resetSettingsBroken)
+                throw new InvalidOperationException("SPI reset did not retain settings; channel is unusable");
+            if (_pendingInfoCheck is not null)
+                throw new InvalidOperationException("An SPI INFO check must be completed first");
+            if (!_trustedHistory)
+                throw new InvalidOperationException("Channel reset requires verified history");
+            SpiInfo before = ReadInfo();
+            if (before.State == 2) throw new InvalidOperationException("SPI reset is already running");
+            if (before.State == 3 && _clockSetThisSession)
+                throw SessionChanged("SPI clock state unexpectedly changed");
+            if (before.CsPolarityMask != _boardPolarityMask)
+                throw new InvalidOperationException("SPI polarity conflicts with the trusted board mask");
+            bool clockWasSet = _clockSetThisSession;
+            var result = await _session.ExchangeAsync(_reportId, sequence =>
+            {
+                var command = ControlRequest.Reset(sequence, ChannelFamily.Spi);
+                return new EncodedChannelRequest<ControlResult>(command.Encode(),
+                    response => command.ParseResponse(response));
+            }, TotalWait(before), value => VerifyResetInfo(before, value, clockWasSet),
+                () => _ = ReadInfo(), recoveryReset: true).ConfigureAwait(false);
+            _confirmedCeiling = _confirmedClock = null;
+            if (result.InfoError is not null && !_resetSettingsBroken)
+            {
+                _pendingInfoCheck = () => VerifyResetInfo(before, result.Result, clockWasSet);
+                _ceilingAfterInfoCheck = _clockAfterInfoCheck = null;
+                _setClockAfterInfoCheck = false;
+            }
+            return result;
+        }
+        catch
+        {
+            _confirmedCeiling = _confirmedClock = null;
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<TrackedChannelResult<ControlResult>> SetClockAsync(uint ceilingHz)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _session.EnsureOpen();
+            EnsureUsable();
+            SpiInfo info = ReadInfo();
+            EnsureClockEligible(info);
+            if (info.CsPolarityMask != _boardPolarityMask)
+                throw new InvalidOperationException("SPI polarity conflicts with the trusted board mask");
+            _ = ControlRequest.SpiClock(1, ceilingHz, info);
+            return (await SetClockCoreAsync(info, ceilingHz).ConfigureAwait(false)).Result;
+        }
+        catch
+        {
+            _confirmedCeiling = _confirmedClock = null;
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal async Task<TrackedChannelResult<ControlResult>> SetConfigurationAsync(SpiConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _session.EnsureOpen();
+            EnsureUsable();
+            ValidateBoardConfiguration(configuration);
+            SpiInfo info = ReadInfo();
+            EnsureClockEligible(info);
+            _ = ControlRequest.ConfigureSpi(1, configuration, info);
+            return (await SetConfigurationCoreAsync(info, configuration).ConfigureAwait(false)).Result;
+        }
+        catch
+        {
+            _confirmedCeiling = _confirmedClock = null;
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal Task<SpiOperationResult> ExchangeAsync(SpiOperationRequest request,
+        ReadOnlyMemory<byte> write, int readLength)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return ExecuteAsync(request, write.ToArray(), readLength);
+    }
+
+    private async Task<SpiOperationResult> ExecuteAsync(SpiOperationRequest request, byte[] write, int readLength)
+    {
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _session.EnsureOpen();
+            EnsureUsable();
+            SpiInfo info = ReadInfo();
+            EnsureClockEligible(info);
+            SpiConfiguration requested = request.Configuration ?? new SpiConfiguration(
+                info.CsPolarityMask, info.Settings, info.PostTransferDelayUs,
+                info.WordDelayUs == 0xff ? (byte)0 : info.WordDelayUs);
+            uint ceiling = request.ClockCeilingHz ?? info.ClockHz;
+            ValidateBoardConfiguration(requested);
+
+            _ = ControlRequest.ConfigureSpi(1, requested, info);
+            _ = ControlRequest.SpiClock(1, ceiling, info);
+            _ = CreateExchange(1, request, write, readLength, Configured(info, requested));
+
+            ControlResult? configuration = null;
+            ControlResult? clock = null;
+            if (!SettingsMatch(info, requested))
+            {
+                var (configured, verified) = await SetConfigurationCoreAsync(info, requested)
+                    .ConfigureAwait(false);
+                configuration = configured.Result;
+                if (configuration.Status != 0 || configured.InfoError is not null)
+                    return new SpiOperationResult(configuration, null, null, configured.InfoError);
+                info = verified ?? throw new InvalidOperationException("SPI configuration INFO was not verified");
+            }
+
+            if (!_trustedHistory || _confirmedCeiling != ceiling
+                || _confirmedClock != info.ClockHz || info.State == 3)
+            {
+                var (prepared, verified) = await SetClockCoreAsync(info, ceiling)
+                    .ConfigureAwait(false);
+                clock = prepared.Result;
+                if (clock.Status != 0 || prepared.InfoError is not null)
+                    return new SpiOperationResult(configuration, clock, null, prepared.InfoError);
+                info = verified ?? throw new InvalidOperationException("SPI clock INFO was not verified");
+            }
+
+            SpiInfo expected = info;
+            var exchanged = await _session.ExchangeAsync(_reportId, sequence =>
+            {
+                var command = CreateExchange(sequence, request, write, readLength, expected);
+                return new EncodedChannelRequest<TransferResult>(command.Encode(),
+                    response => command.ParseResponse(response));
+            }, TotalWait(expected), result => VerifyRetainedInfo(expected, result.Status),
+                () => _ = ReadInfo()).ConfigureAwait(false);
+            if (exchanged.InfoError is not null)
+            {
+                _pendingInfoCheck = () => VerifyRetainedInfo(expected, exchanged.Result.Status);
+                _ceilingAfterInfoCheck = _clockAfterInfoCheck = null;
+                _setClockAfterInfoCheck = false;
+            }
+            if (exchanged.InfoError is not null || exchanged.Result.Status is 0x0b or 0x13 or 0x14 or 0x15)
+                _confirmedCeiling = _confirmedClock = null;
+            return new SpiOperationResult(configuration, clock, exchanged.Result, exchanged.InfoError);
+        }
+        catch
+        {
+            _confirmedCeiling = _confirmedClock = null;
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private async Task<(TrackedChannelResult<ControlResult> Result, SpiInfo? Verified)>
+        SetConfigurationCoreAsync(SpiInfo before, SpiConfiguration configuration)
+    {
+        SpiInfo? verified = null;
+        bool clockWasSet = _clockSetThisSession;
+        var result = await _session.ExchangeAsync(_reportId, sequence =>
+        {
+            var command = ControlRequest.ConfigureSpi(sequence, configuration, before);
+            return new EncodedChannelRequest<ControlResult>(command.Encode(),
+                response => command.ParseResponse(response));
+        }, TotalWait(before), value =>
+        {
+            verified = VerifyConfigurationInfo(before, configuration, value, clockWasSet);
+        }, () => _ = ReadInfo()).ConfigureAwait(false);
+        if (result.Result.Status != 0 || result.InfoError is not null)
+        {
+            if (result.InfoError is not null)
+            {
+                _pendingInfoCheck = () =>
+                    _ = VerifyConfigurationInfo(before, configuration, result.Result, clockWasSet);
+                _ceilingAfterInfoCheck = result.Result.Status == 0 ? _confirmedCeiling : null;
+                _clockAfterInfoCheck = result.Result.Status == 0 ? _confirmedClock : null;
+                _setClockAfterInfoCheck = false;
+            }
+            _confirmedCeiling = _confirmedClock = null;
+        }
+        return (result, verified);
+    }
+
+    private async Task<(TrackedChannelResult<ControlResult> Result, SpiInfo? Verified)>
+        SetClockCoreAsync(SpiInfo before, uint ceilingHz)
+    {
+        SpiInfo? verified = null;
+        bool clockWasSet = _clockSetThisSession;
+        var result = await _session.ExchangeAsync(_reportId, sequence =>
+        {
+            var command = ControlRequest.SpiClock(sequence, ceilingHz, before);
+            return new EncodedChannelRequest<ControlResult>(command.Encode(),
+                response => command.ParseResponse(response));
+        }, TotalWait(before), value =>
+        {
+            verified = VerifyClockInfo(before, value, clockWasSet);
+        }, () => _ = ReadInfo()).ConfigureAwait(false);
+        if (result.Result.Status != 0 || result.InfoError is not null)
+        {
+            if (result.InfoError is not null)
+            {
+                _pendingInfoCheck = () => _ = VerifyClockInfo(before, result.Result, clockWasSet);
+                _ceilingAfterInfoCheck = result.Result.Status == 0 ? ceilingHz : null;
+                _clockAfterInfoCheck = result.Result.Status == 0 ? result.Result.ClockHz : null;
+                _setClockAfterInfoCheck = result.Result.Status == 0;
+            }
+            _confirmedCeiling = _confirmedClock = null;
+        }
+        else
+        {
+            _confirmedCeiling = ceilingHz;
+            _confirmedClock = result.Result.ClockHz;
+            _clockSetThisSession = true;
+        }
+        return (result, verified);
+    }
+
+    private void EnsureUsable()
+    {
+        if (_resetSettingsBroken)
+            throw new InvalidOperationException("SPI reset did not retain settings; channel is unusable");
+        if (_pendingInfoCheck is not null)
+            throw new InvalidOperationException("An SPI INFO check must be completed first");
+    }
+
+    private void ValidateBoardConfiguration(SpiConfiguration configuration)
+    {
+        if (configuration.CsPolarityMask != _boardPolarityMask)
+            throw new ArgumentException("SPI polarity conflicts with the trusted board mask", nameof(configuration));
+        if ((configuration.Settings & 1) != 0)
+            throw new NotSupportedException("External SPI select coordination is not implemented");
+    }
+
+    private void EnsureClockEligible(SpiInfo info)
+    {
+        if (info.State is 1 or 2)
+            throw new InvalidOperationException("SPI channel is inhibited or resetting");
+        if (_clockSetThisSession && info.State == 3)
+            throw SessionChanged("SPI clock state unexpectedly changed");
+    }
+
+    private void VerifyResetInfo(SpiInfo before, ControlResult result, bool clockWasSet)
+    {
+        SpiInfo snapshot = ReadInfo();
+        if (snapshot.State == 3 && clockWasSet)
+            throw SessionChanged("SPI clock state unexpectedly changed");
+        if (result.Status != 0)
+        {
+            if (snapshot.State != 1) throw new IOException("SPI INFO does not confirm the inhibited channel");
+            return;
+        }
+        if (!SameSettings(snapshot, before))
+        {
+            _resetSettingsBroken = true;
+            throw new IOException("SPI reset did not retain its settings; channel is unusable");
+        }
+        if (snapshot.State is not (0 or 3) || snapshot.ClockHz != before.ClockHz
+            || (before.State == 3 && snapshot.State != 3))
+            throw new IOException("SPI INFO does not confirm the reset state and retained clock");
+    }
+
+    private SpiInfo VerifyConfigurationInfo(SpiInfo before, SpiConfiguration configuration,
+        ControlResult result, bool clockWasSet)
+    {
+        SpiInfo snapshot = ReadInfo();
+        if (snapshot.State == 3 && clockWasSet)
+            throw SessionChanged("SPI clock state unexpectedly changed");
+        if (result.Status != 0 && snapshot.State == 1) return snapshot;
+        if (result.Status == 0x15)
+            throw new IOException("SPI INFO does not confirm the inhibited channel");
+        SpiInfo expected = result.Status == 0 ? Configured(before, configuration) : before;
+        if (snapshot.State != before.State || snapshot.ClockHz != before.ClockHz
+            || !SameSettings(snapshot, expected))
+            throw new IOException("SPI INFO does not confirm retained or accepted configuration");
+        return snapshot;
+    }
+
+    private SpiInfo VerifyClockInfo(SpiInfo before, ControlResult result, bool clockWasSet)
+    {
+        SpiInfo snapshot = ReadInfo();
+        if (snapshot.State == 3 && (clockWasSet || result.Status == 0))
+            throw SessionChanged("SPI clock state unexpectedly changed");
+        if (result.Status != 0 && snapshot.State == 1) return snapshot;
+        if (result.Status == 0x15)
+            throw new IOException("SPI INFO does not confirm the inhibited channel");
+        byte expectedState = result.Status == 0 ? (byte)0 : before.State;
+        uint? expectedClock = result.Status == 0 ? result.ClockHz : before.ClockHz;
+        if (snapshot.State != expectedState || snapshot.ClockHz != expectedClock || !SameSettings(snapshot, before))
+            throw new IOException("SPI INFO does not confirm the clock and settings");
+        return snapshot;
+    }
+
+    private void VerifyRetainedInfo(SpiInfo expected, byte status)
+    {
+        SpiInfo snapshot = ReadInfo();
+        if (snapshot.State == 3) throw SessionChanged("SPI clock state unexpectedly changed");
+        if (snapshot.State == 1) return;
+        if (status == 0x15)
+            throw new IOException("SPI INFO does not confirm the inhibited channel");
+        if (snapshot.State != 0 || snapshot.ClockHz != expected.ClockHz || !SameSettings(snapshot, expected))
+            throw new IOException("SPI INFO does not confirm channel readiness and settings");
+    }
+
+    private SpiInfo ReadInfo()
+    {
+        try { return _information.ReadSpiInfo(_channel); }
+        catch (SessionChangedException error)
+        {
+            _session.Invalidate(error);
+            throw;
+        }
+    }
+
+    private SessionChangedException SessionChanged(string message)
+    {
+        var error = new SessionChangedException(message);
+        _session.Invalidate(error);
+        return error;
+    }
+
+    private TimeSpan TotalWait(SpiInfo info) =>
+        TimeSpan.FromMilliseconds(info.OperationMs)
+        + _session.ResponseAllowance(info.MaxMessageSize, _deliveryAllowance) + TimeSpan.FromSeconds(30);
+
+    private static SpiInfo Configured(SpiInfo info, SpiConfiguration config) => info with
+    {
+        CsPolarityMask = config.CsPolarityMask,
+        Settings = config.Settings,
+        PostTransferDelayUs = config.PostTransferDelayUs,
+        WordDelayUs = (info.ConfigFeatures & 16) != 0 ? config.WordDelayUs : (byte)0xff
+    };
+
+    private static bool SettingsMatch(SpiInfo info, SpiConfiguration config) =>
+        SameSettings(info, Configured(info, config));
+
+    private static bool SameSettings(SpiInfo left, SpiInfo right) =>
+        left.CsPolarityMask == right.CsPolarityMask && left.Settings == right.Settings
+        && left.PostTransferDelayUs == right.PostTransferDelayUs && left.WordDelayUs == right.WordDelayUs;
+
+    private static SpiExchange CreateExchange(ushort sequence, SpiOperationRequest request,
+        byte[] write, int readLength, SpiInfo info) =>
+        new(sequence, request.ChipSelect, request.Mode, request.LsbFirst, request.CsHigh,
+            request.HalfDuplex, write, readLength, info, request.Fill);
+}

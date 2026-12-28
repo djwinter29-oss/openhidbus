@@ -1,0 +1,21 @@
+{
+  "profile": "OHBP v1 Identity and INFO golden vectors",
+  "note": "Reports are fixed wire bytes authored from the v1 layouts, not encoded by the code under test.",
+  "identity": {
+    "report": "014f484231012a00424f4152443132334d4355303030303001020302010000000000000000000000000000000000000000000000000000000000000000000000",
+    "session_id": 42,
+    "board_name": "BOARD123",
+    "mcu_name": "MCU00000",
+    "firmware_version": [1, 2, 3],
+    "i2c_count": 2,
+    "spi_count": 1
+  },
+  "i2c_info": {
+    "report": "20031f012a002a00a0860100200020000a0064000100020003000000040000000500000006000000000000000000000000000000000000000000000000000000",
+    "session_id": 42
+  },
+  "spi_info": {
+    "report": "4001511f2a00400040420f00a086010080841e000800080010000a00020203050a00010002000000030000000400000005000600000000000000000000000000",
+    "session_id": 42
+  }
+}

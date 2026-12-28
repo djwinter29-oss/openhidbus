@@ -19,7 +19,9 @@ are built unless that is essential for interoperability or safety.
    to it rather than creating conflicting copies.
 3. Inventory the behavior affected by the request. Preserve existing wire
    values and observable semantics unless the user approves a change.
-   Identify compatibility and migration impact before proposing one.
+   Identify effects on current users and supported integrations before
+   proposing one; do not require backward compatibility with earlier
+   OpenHIDBus releases.
 4. If an interoperability, safety, or behavior decision is unresolved, present
    the alternatives and ask for a decision. Do not invent allocations,
    capabilities, guarantees, or evidence.
@@ -35,7 +37,7 @@ logging, retry policy, and platform-specific techniques in informative host or
 device guidance unless a particular choice is essential to the contract.
 Describe outcomes rather than internal mechanisms. Do not weaken an existing
 normative guarantee merely to make the document shorter: retain it, or identify
-the compatibility impact and obtain approval before changing it.
+the intended impact and obtain approval before changing it.
 When condensing or moving text, compare the affected normative behavior before
 and after, including conditions, limits, state transitions, and failure
 handling. Resolve unintended changes; flag intended changes for approval.
@@ -77,10 +79,10 @@ than inventing rules:
   recovery boundaries. Distinguish not executed, completed, failed after
   execution began, and completion unknown. Never imply that a lost response
   proves failure or that replay is safe.
-- **Versioning and extension:** reserved-value handling, feature discovery,
-  compatibility, negotiation if present, migration, and behavior for
-  unsupported versions or capabilities. Do not claim compatibility without
-  evidence.
+- **Identification and extension:** reserved-value handling, feature
+  discovery, wire identifiers and behavior for unsupported capabilities or
+  identifiers. Do not claim interoperability without evidence or add
+  backward-compatibility requirements for earlier OpenHIDBus releases.
 - **Security and safety:** trust boundaries, untrusted-input validation,
   resource limits, access to physical effects, privacy, and limits of identity
   or authentication. Refer to established security mechanisms where needed;
@@ -114,7 +116,7 @@ refrain from what action and, when useful, what happens instead.
   tests.
 - Run the smallest applicable documentation, vector, or test checks. Report
   exact checks and results, unverified assumptions, remaining decisions, and
-  compatibility impact. Never fabricate interoperability, timing, hardware, or
+  effects on current users and integrations. Never fabricate interoperability, timing, hardware, or
   test evidence.
 - For a review request, stay read-only unless asked to edit. Prioritize
   actionable findings by severity, cite the affected text, explain the
@@ -125,11 +127,31 @@ refrain from what action and, when useful, what happens instead.
 ## OpenHIDBus context
 
 When working in OpenHIDBus, use `docs/reference/openhidbus-protocol.md` as the
-released v1 governing contract and read `docs/architecture.md`. The older
-pre-v1 implementation material and 0.1-era vectors are historical, not the
-current wire contract. Keep each wire rule in the protocol reference;
-companion references remain informative. Do not silently promote
-proposal-specific values into the current protocol.
+governing contract and read `docs/architecture.md` and the release policy in
+`README.md`. Protocol, hosts and devices release together; target the current
+contract without requiring backward compatibility or checks against earlier
+OpenHIDBus releases. Place the protocol release tag only at the beginning of
+the protocol reference; do not use release labels in companion documentation.
+Keep actual wire identifiers and validation rules. Historical implementation
+material and vectors are not evidence for the current contract. Keep each wire
+rule in the protocol reference.
+The host and device references derive generic implementation guidance from that
+contract and remain informative; they must not redefine wire behavior or depend
+on project-specific implementation or architecture documents.
+
+The conformance reference is an informative verification map across the
+protocol, host, and device references. It maps requirements to scenarios and
+explains how to construct and report evidence; it does not define protocol
+behavior or establish results merely by listing tests. Keep protocol scenario
+IDs and generic test methods in the conformance reference. Put project-specific
+APIs, design scenarios, implementation status and actual platform- or
+board-specific evidence in architecture, implementation or run-record
+documents, not in the protocol or its companion references. The companion
+references must not depend on those documents. Have the conformance reference
+link to the requirements it verifies, and resolve any conflict in favor of the
+protocol contract.
+
+Do not silently promote proposal-specific values into the current protocol.
 
 Respect the approved revision's channel, report, transaction, capability,
 error, and safety semantics. Do not introduce a bus family or repurpose a

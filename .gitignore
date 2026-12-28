@@ -59,4 +59,9 @@ bin/
 obj/
 
 # python
-__pycache__
+__pycache__/
+*.egg-info
+build/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/

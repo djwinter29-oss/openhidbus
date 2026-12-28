@@ -1,10 +1,20 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[OHBP v1 specification](reference/openhidbus-protocol.md) owns all field definitions, validation
+[OHBP specification](reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.
+
+The [I²C transfer](reference/openhidbus-protocol.md#i²c-transfer) includes
+optional count-prefixed reads and read-direction probes within these same
+layers, reports and transaction boundaries. It does not introduce a general
+message-list engine. Specification support is separate from implementation
+support.
+
+The protocol, host libraries and device firmware are developed and released
+together under the [release policy](../README.md#release-policy). Earlier
+OpenHIDBus releases are not a backward-compatibility target.
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
 
@@ -18,6 +28,12 @@ The host has two user-facing layers:
 2. **CLI tools** provide familiar, scriptable operations inspired by
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
+
+The [shared host architecture](host/architecture.md) describes the common
+library responsibilities for Python, .NET and Rust. Its
+[operating policy](host/architecture.md#normal-operation-and-recovery-guidance)
+uses validated current settings by default and requires actionable, safe
+recovery guidance for faults without automatic reset or replay.
 
 Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature
@@ -41,14 +57,16 @@ advertises its own message limits, while every report remains 64 bytes. All
 channels share one endpoint pair, so the device must keep the OUT endpoint
 serviceable while any channel is busy and discards Output reports for a busy
 channel rather than backpressuring them.
-An exclusive OS open claims the whole adapter; per-channel ownership between
-processes needs one owner or broker that demultiplexes Input reports.
+One application session owns the whole adapter. The user must prevent other
+instances or software, including WebHID clients, from accessing its interface
+while it is in use. The library cannot control independent HID clients.
 
-The first reference CLI will be Python, built on the Python host library.
-The command model should remain consistent across any later language-specific
-front ends. Begin with one tool and shared behavior tests; do not maintain
-three separate implementations until there is a concrete need. See the
-[proposed CLI contract](cli.md).
+The reference CLI is Python, built on the Python host library. The
+[CLI design](host/architecture.md#host-command-line-tools) specifies a common
+command syntax for Python, .NET and Rust front ends, using
+`i2c-tools` and `spidev_test` as references with explicit OpenHIDBus
+extensions. Python remains the reference; the other front ends implement
+subsets and require shared behavior tests before broader compatibility claims.
 
 Results travel back through the same boundaries. Keep the core codec pure:
 given bytes and limits, produce validated fields or a typed error. It
@@ -59,9 +77,11 @@ status and partial counts even when mapping to a narrower language API.
 
 ## Example lifetime
 
-For a register read the host obtains ownership, confirms identity, establishes
-a clean session and channel, sets the clock, and checks combined support and
-both byte limits. The host may split a request over several Output reports.
+For a register read the host obtains ownership, confirms identity, applies its
+chosen history policy, uses the current clock or prepares a requested clock,
+and checks combined support and both byte limits. State 3 requires clock
+preparation even if its reported rate matches. The host may split a request
+over several Output reports.
 The device reassembles it, validates it and then performs **one** combined
 controller transaction. Only that transaction owns START through STOP. The
 response can also span several Input reports. A timeout does not prove what
@@ -88,7 +108,7 @@ bytes because it also carries `fill`. Larger messages are fragmented and
 reassembled before dispatch. This adds framing work while avoiding a dependency
 on larger transport-specific report sizes. A channel reset is a normal
 10-byte channel-data command. The host cannot use that reset as a transport
-flush or fence: a transport failure requires a new USB session.
+flush or fence.
 
 Firmware should size buffers from local limits, not the largest representable
 length. Budget request, response, report buffers and driver scratch space
@@ -99,22 +119,27 @@ Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as proof of
 recovery. A synchronized state-1 channel can use a
 [channel reset](reference/openhidbus-protocol.md#channel-reset). A transport
-failure instead requires a new USB session and exclusion of old traffic.
+failure requires a status check and an explicit caller decision before another
+operation. Old work or responses can still be mistaken for the new operation;
+a new session and exclusion of old traffic provide a stronger boundary.
 Some failures cannot be recovered from the host at all; the
 [host recovery guidance](reference/openhidbus-host.md#recovery) says when to
 stop and report.
 
 ## Portability boundaries
 
-Host backends handle enumeration, permissions, ownership and API-specific
-report prefixes. Test those separately on Windows, Linux and macOS. Do not
-assume an exclusive open, identical timeout behaviour or universal access
-to raw descriptors. If sizes or ownership cannot be established reliably,
-report that limitation rather than guessing. USB identity is not a trust
-boundary; opening a device can grant physical bus access.
+Host backends handle enumeration and API-specific report prefixes and expose
+available OS access controls. Test those separately on Windows, Linux and
+macOS. Permissions or an exclusive open can help prevent competing access,
+but are not universally available or guaranteed. The user remains responsible
+for exclusive access. Do not assume identical timeout behaviour or universal
+access to raw descriptors. If sizes or ownership cannot be established
+reliably, report that limitation rather than guessing. USB identity is not a
+trust boundary; opening a device can grant physical bus access.
 
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
-and [.NET](../host/dotnet/README.md) plans share [fixtures](../tests/conformance/README.md),
-not a mandatory runtime. The [reference board](../firmware/rp2040/README.md)
+and [.NET](../host/dotnet/README.md) projects share [fixtures and plans](../tests/conformance/README.md),
+not a mandatory runtime. The historical corpus targets an older protocol;
+selected current-contract vectors provide codec-level evidence only. The [reference board](../firmware/rp2040/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.

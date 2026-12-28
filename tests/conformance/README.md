@@ -1,7 +1,7 @@
-# Historical OHBP 0.1-era conformance corpus
+# Historical OHBP conformance corpus
 
-This runnable corpus does not target the released OHBP v1 contract and must
-not be cited as v1 conformance evidence. The v1 scenario plan is in
+This runnable corpus targets a historical OHBP protocol and must
+not be cited as evidence for the current contract. The current scenario plan is in
 [`docs/reference/openhidbus-conformance.md`](../../docs/reference/openhidbus-conformance.md).
 
 [Seed vectors](ohbp-development.json) follow this [format](../../schemas/README.md).
@@ -13,18 +13,33 @@ asynchronous channel reset on both families, the SPI clock ceiling, and
 I²C acquisition traces. If `jsonschema` is installed they also validate
 the corpus against the [vector schema](../../schemas/ohbp-vectors.schema.json);
 otherwise that test is skipped. They do not exercise a host backend or
-real firmware. All language implementations must pass the same golden
-corpus for the roles they implement. Independently review expected bytes;
-do not regenerate expectations from the codec under test.
+real firmware. These checks describe the historical corpus only; they are not
+a required compatibility gate for current implementations. Independently
+review expected bytes; do not regenerate expectations from the codec under test.
 
-## Unassigned-profile byte-counter draft
+## Unassigned-profile byte-counter vectors
 
-The separate [I²C byte-counter draft vectors](ohbp-i2c-counters-draft.json)
-exercise proposed INFO offsets and best-effort counter bounds. Run
+The separate [I²C byte-counter vectors](ohbp-i2c-counters-draft.json)
+exercise historical INFO offsets and best-effort counter bounds. Run
 `python3 -m unittest discover -s tests/conformance -p 'test_i2c_counter_draft.py'`.
 Each event sequence may span transactions; a valid sample is one permitted
 best-effort result, not a required exact count. The vectors use a small fake
 model, not firmware, and are not part of the existing development corpus.
+
+## I2C sentinel coverage
+
+The OHBP specification includes count-prefixed reads and read-direction
+probes. Their scenarios and illustrative message bytes are
+documented in the [conformance plan](../../docs/reference/openhidbus-conformance.md#i2c-sentinel-coverage).
+The Python host project has focused current-contract report and transfer
+vectors in its [test vectors directory](../../host/python/tests/vectors/),
+including Device Identity and INFO reports, I²C sentinel forms, SPI exchanges,
+and rejected malformed response cases. Python pytest, the .NET tests and
+selected Rust codec tests consume those fixtures; they are reusable byte vectors,
+not yet a complete cross-implementation conformance corpus. They provide
+vector-level host-codec evidence only, not
+backend, device, or hardware evidence. The historical corpus is unchanged and
+must not be presented as testing the current contract.
 
 ## Evidence levels
 
@@ -68,7 +83,7 @@ ordering; they are not measurements of USB or host latency.
 * Host waits MUST add documented delivery and scheduling margin to
   `operation_ms`; they must not assume universal HID polling intervals.
 
-The vectors and checks follow the current draft: five-byte transaction
+The historical vectors and checks use five-byte transaction
 IDs (`seq` and 32-bit `epoch`, STALE_EPOCH, `seq` wrap without epoch
 wrap), the commands `0x20` and `0x40`, SPI directions and payload, the
 INFO layouts with `report_size`, `clock_hz` at offset 16 and two
@@ -248,9 +263,9 @@ Check SCL-low timing against the `stretch_ms` tolerance.
 
 ### Windows HIDClass gate (planned)
 
-This planned mixed-size-report gate applies to the earlier 0.1-era design,
-not the fixed 64-byte v1 profile. A v1 backend-validation plan is in the
-[v1 conformance plan](../../docs/reference/openhidbus-conformance.md).
+This planned mixed-size-report gate applies to the earlier design,
+not the current fixed 64-byte profile. A current backend-validation plan is in the
+[conformance plan](../../docs/reference/openhidbus-conformance.md).
 This legacy gate has not been run. Two public sources suggest what to look for, but neither
 shows the USB bytes for this descriptor:
 

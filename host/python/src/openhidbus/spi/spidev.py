@@ -1,0 +1,310 @@
+"""spidev-style API operations over a prepared SPI channel."""
+
+from collections.abc import Sequence
+from concurrent.futures import CancelledError
+
+from openhidbus.errors import (
+    CompletionUnknownError,
+    DeviceError,
+    SessionMismatchError,
+    UnsupportedOperationError,
+    _cleanup_preserving_error,
+    _invalidate_interrupted_channel,
+    _invalidate_preserving_error,
+    _unknown_channel_error,
+)
+from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
+from openhidbus.spi.info import SpiInfo
+from openhidbus.spi.validation import _data, _speed
+
+
+def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
+    """Check a validated INFO snapshot against board wiring and SpiDev settings.
+
+    The caller must supply the trusted board-wide polarity mask and ensure
+    the snapshot still represents the committed configuration.
+    """
+    if not isinstance(info, SpiInfo):
+        raise ValueError("validated SPI INFO is required")
+    if (
+        not isinstance(expected_polarity_mask, int)
+        or isinstance(expected_polarity_mask, bool)
+        or not 0 <= expected_polarity_mask < 1 << info.capabilities.cs_count
+    ):
+        raise ValueError("invalid expected SPI polarity mask")
+    if info.capabilities.cs_high != expected_polarity_mask:
+        raise UnsupportedOperationError("SPI polarity does not match board wiring")
+    if info.settings or info.post_transfer_delay_us or info.word_delay_us not in (0, 0xFF):
+        raise UnsupportedOperationError(
+            "SPI configuration does not match SpiDev's four-wire, automatic-select, zero-delay settings"
+        )
+
+
+class SpiDev:
+    """SPI device on an explicitly supplied channel and chip select.
+
+    This is not a drop-in ``spidev`` replacement. The instance owns the
+    supplied channel. Without a speed, an exchange uses the reported clock.
+    An unbound instance can be created, but routing is not implemented.
+    """
+
+    __slots__ = (
+        "_channel", "_chip_select", "_closed", "_speed_hz",
+        "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh", "_polarity_mask",
+    )
+
+    def __init__(self, channel: SpiChannel | None = None, chip_select: int | None = None):
+        if channel is None:
+            if chip_select is not None:
+                raise ValueError("chip select requires an SPI channel")
+        elif not isinstance(chip_select, int) or isinstance(chip_select, bool) or not 0 <= chip_select < channel.capabilities.cs_count:
+            raise ValueError("chip select is not advertised")
+        polarity_mask = channel.board_polarity_mask if channel is not None else 0
+        if (
+            not isinstance(polarity_mask, int)
+            or isinstance(polarity_mask, bool)
+            or (channel is not None and not 0 <= polarity_mask < 1 << channel.capabilities.cs_count)
+        ):
+            raise ValueError("invalid board-wide SPI polarity mask")
+        self._channel = channel
+        self._chip_select = chip_select if chip_select is not None else 0
+        self._polarity_mask = polarity_mask
+        self._closed = False
+        self._speed_hz = 0
+        self._committed_speed_hz: int | None = None
+        self._mode = 0
+        self._lsbfirst = False
+        self._cshigh = False
+
+    def __enter__(self) -> "SpiDev":
+        if self._closed:
+            raise ValueError("SPI device is closed")
+        return self
+
+    def __exit__(
+        self, exc_type: object, exc: BaseException | None, traceback: object
+    ) -> None:
+        _cleanup_preserving_error(self.close, exc)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._channel is not None:
+                self._channel.close()
+
+    def open(self, bus: int, device: int) -> None:
+        """Open a logical route; route configuration is not implemented."""
+        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+
+    def open_path(self, path: str) -> None:
+        """Open a configured logical path; route configuration is not implemented."""
+        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+
+    def _require_channel(self) -> SpiChannel:
+        if self._closed:
+            raise ValueError("SPI device is closed")
+        if self._channel is None:
+            raise UnsupportedOperationError("SPI logical route selection is not implemented")
+        return self._channel
+
+    @property
+    def no_cs(self) -> bool:
+        """Disabling chip select is not supported."""
+        raise UnsupportedOperationError("SPI no_cs is not supported")
+
+    @no_cs.setter
+    def no_cs(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI no_cs is not supported")
+
+    @property
+    def threewire(self) -> bool:
+        """Three-wire SPI is not supported."""
+        raise UnsupportedOperationError("SPI threewire is not supported")
+
+    @threewire.setter
+    def threewire(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI threewire is not supported")
+
+    @property
+    def loop(self) -> bool:
+        """SPI loopback mode is not supported."""
+        raise UnsupportedOperationError("SPI loop is not supported")
+
+    @loop.setter
+    def loop(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI loop is not supported")
+
+    @property
+    def read0(self) -> bool:
+        """SPI read0 is not supported."""
+        raise UnsupportedOperationError("SPI read0 is not supported")
+
+    @read0.setter
+    def read0(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI read0 is not supported")
+
+    @property
+    def mosi_idle_low(self) -> bool:
+        """SPI MOSI idle-level control is not supported."""
+        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
+
+    @mosi_idle_low.setter
+    def mosi_idle_low(self, value: bool) -> None:
+        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
+
+    @property
+    def mode(self) -> int:
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: int) -> None:
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3:
+            raise ValueError("SPI mode must be between 0 and 3")
+        if not self._require_channel().capabilities.modes & (1 << value):
+            raise UnsupportedOperationError("SPI mode is not supported")
+        self._mode = value
+
+    @property
+    def lsbfirst(self) -> bool:
+        return self._lsbfirst
+
+    @lsbfirst.setter
+    def lsbfirst(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise ValueError("lsbfirst must be a boolean")
+        if value and not self._require_channel().capabilities.lsb_first:
+            raise UnsupportedOperationError("LSB-first is not supported")
+        self._lsbfirst = value
+
+    @property
+    def cshigh(self) -> bool:
+        return self._cshigh
+
+    @cshigh.setter
+    def cshigh(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise ValueError("cshigh must be a boolean")
+        self._require_channel()
+        if value != bool(self._polarity_mask & (1 << self._chip_select)):
+            raise UnsupportedOperationError("chip-select polarity does not match the channel")
+        self._cshigh = value
+
+    @property
+    def bits_per_word(self) -> int:
+        return 8
+
+    @bits_per_word.setter
+    def bits_per_word(self, value: int) -> None:
+        if value != 8 or isinstance(value, bool):
+            raise UnsupportedOperationError("only 8-bit SPI words are supported")
+
+    @property
+    def max_speed_hz(self) -> int:
+        return self._committed_speed_hz if self._committed_speed_hz is not None else self._speed_hz
+
+    @max_speed_hz.setter
+    def max_speed_hz(self, value: int) -> None:
+        minimum_hz = self._require_channel().capabilities.min_hz
+        self._speed_hz = _speed(value, minimum_hz)
+        self._committed_speed_hz = None
+
+    @property
+    def committed_speed_hz(self) -> int | None:
+        """Clock used by the last successful exchange, or None before one."""
+        return self._committed_speed_hz
+
+    def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
+        channel = self._require_channel()
+        caps = channel.capabilities
+        if not caps.modes & (1 << self._mode):
+            raise UnsupportedOperationError("SPI mode is not supported")
+        if self._cshigh != bool(self._polarity_mask & (1 << self._chip_select)):
+            raise UnsupportedOperationError("chip-select polarity does not match the channel")
+        if self._lsbfirst and not caps.lsb_first:
+            raise UnsupportedOperationError("LSB-first is not supported")
+        if not write and not read_length:
+            raise ValueError("empty SPI exchange")
+        if len(write) > caps.max_write or read_length > caps.max_read or max(len(write), read_length) > caps.max_exchange:
+            raise ValueError("SPI exchange exceeds channel limits")
+        requested_speed = speed_hz or self._speed_hz
+        speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
+        try:
+            result = channel.exchange(
+                self._chip_select, self._mode, self._lsbfirst, self._cshigh,
+                speed, write, read_length,
+            )
+        except (CompletionUnknownError, SessionMismatchError) as exc:
+            self._committed_speed_hz = None
+            _invalidate_preserving_error(channel.invalidate, exc)
+            raise
+        except DeviceError:
+            self._committed_speed_hz = None
+            raise
+        except UnsupportedOperationError:
+            raise
+        except CancelledError as exc:
+            self._committed_speed_hz = None
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
+        except Exception as exc:
+            self._committed_speed_hz = None
+            error = _unknown_channel_error(exc)
+            _invalidate_preserving_error(channel.invalidate, error)
+            raise error from exc
+        except BaseException as exc:
+            self._committed_speed_hz = None
+            _invalidate_interrupted_channel(channel.invalidate, exc)
+            raise
+        if (
+            not isinstance(result, SpiExchangeResult)
+            or not isinstance(result.data, bytes)
+            or len(result.data) != read_length
+            or not isinstance(result.clock_hz, int)
+            or isinstance(result.clock_hz, bool)
+            or not caps.min_hz <= result.clock_hz <= (
+                min(speed, caps.max_hz) if speed is not None else caps.max_hz
+            )
+            or (speed is not None and speed >= caps.max_hz and result.clock_hz != caps.max_hz)
+        ):
+            self._committed_speed_hz = None
+            error = CompletionUnknownError("invalid SPI response; completion is unknown")
+            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            raise error
+        self._committed_speed_hz = result.clock_hz
+        return result.data
+
+    def xfer(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+        """Exchange bytes in one chip-select interval."""
+        if not isinstance(speed_hz, int) or isinstance(speed_hz, bool) or speed_hz < 0:
+            raise ValueError("invalid SPI speed")
+        if delay_usec != 0:
+            raise UnsupportedOperationError("SPI transfer delay is not supported")
+        if bits_per_word not in (0, 8) or isinstance(bits_per_word, bool):
+            raise UnsupportedOperationError("only 8-bit SPI words are supported")
+        data = _data(values, self._require_channel().capabilities.max_write)
+        return list(self._exchange(data, len(data), speed_hz))
+
+    def xfer2(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+        """Exchange bytes in one chip-select interval."""
+        return self.xfer(values, speed_hz, delay_usec, bits_per_word)
+
+    def xfer3(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+        """Exchange bytes without splitting an oversized request."""
+        return self.xfer(values, speed_hz, delay_usec, bits_per_word)
+
+    def readbytes(self, n: int) -> list[int]:
+        """Read bytes using zero as the transmitted fill byte."""
+        if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
+            raise ValueError("SPI read length must be positive")
+        return list(self._exchange(b"", n))
+
+    def writebytes(self, values: Sequence[int]) -> None:
+        """Write bytes in one chip-select interval."""
+        self._exchange(
+            _data(values, self._require_channel().capabilities.max_write),
+            0,
+        )
+
+    def writebytes2(self, values: Sequence[int]) -> None:
+        """Write bytes without splitting an oversized request."""
+        self.writebytes(values)

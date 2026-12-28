@@ -1,0 +1,569 @@
+"""SPI channel behavior over the generic HID transport."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from functools import partial
+from typing import Protocol
+
+from openhidbus.codecs import DeviceIdentity
+from openhidbus.errors import (
+    DeviceError,
+    SessionMismatchError,
+    TransportError,
+    UnsupportedOperationError,
+    _cleanup_preserving_error,
+)
+from openhidbus.session.channels import (
+    HidChannel,
+    _control_execution_failed,
+    _control_rejected_before_execution,
+)
+from openhidbus.session.lifetime import ChannelLifetime
+from openhidbus.spi.channel import (
+    SpiChannel,
+    SpiClockResult,
+    SpiConfigResult,
+    SpiExchangeResult,
+    SpiSettings,
+)
+from openhidbus.spi.commands import (
+    SpiClock,
+    SpiConfiguration,
+    SpiExchange,
+    SpiTransferResult,
+)
+from openhidbus.spi.info import SpiCapabilities, SpiInfo
+
+
+class SpiHidAdapter(Protocol):
+    identity: DeviceIdentity
+
+    def feature_report(self, report_id: int) -> bytes: ...
+
+    def _channel(
+        self, report_id: int, max_message_size: int, operation_ms: int
+    ) -> HidChannel: ...
+
+
+def read_spi_info(adapter: SpiHidAdapter, channel: int) -> SpiInfo:
+    """Decode the current SPI INFO Feature report."""
+    if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
+        raise ValueError("invalid SPI channel")
+    if channel >= adapter.identity.spi_count:
+        raise ValueError("SPI channel is not advertised")
+    return SpiInfo.from_report(
+        adapter.identity,
+        channel,
+        adapter.feature_report(0x40 + 2 * channel),
+    )
+
+
+def open_spi_channel(
+    adapter: SpiHidAdapter,
+    channel: int,
+    expected_cs_high: int,
+    *,
+    no_external_selects: bool = False,
+) -> SpiChannel:
+    """Create an SPI channel from a validated INFO snapshot."""
+    if no_external_selects is not True:
+        raise UnsupportedOperationError("SPI requires a no-external-selects board declaration")
+    info = read_spi_info(adapter, channel)
+    return HidSpiChannel(
+        adapter, info, expected_cs_high, no_external_selects=no_external_selects
+    )
+
+
+@dataclass
+class _SpiState:
+    info: SpiInfo
+    clock_ceiling: int | None = None
+    preparation_unknown: str | None = None
+    failed_control_info: SpiInfo | None = None
+
+
+class HidSpiChannel:
+    """Apply SPI configuration, clock, and exchange rules over HID."""
+
+    def __init__(
+        self,
+        adapter: SpiHidAdapter,
+        info: SpiInfo,
+        expected_cs_high: int,
+        *,
+        no_external_selects: bool = False,
+    ) -> None:
+        if no_external_selects is not True:
+            raise UnsupportedOperationError("SPI requires a no-external-selects board declaration")
+        if (
+            not isinstance(expected_cs_high, int)
+            or isinstance(expected_cs_high, bool)
+            or not 0 <= expected_cs_high < 1 << info.capabilities.cs_count
+        ):
+            raise ValueError("invalid board-wide SPI polarity mask")
+        if info.state not in (0, 3):
+            state_error = UnsupportedOperationError("SPI channel is inhibited or resetting")
+            state_error.channel_info = info
+            raise state_error
+        self._adapter = adapter
+        self._lifetime = ChannelLifetime()
+        self._expected_cs_high = expected_cs_high
+        self._transport = adapter._channel(
+            0x41 + 2 * info.channel,
+            info.capabilities.max_message_size,
+            info.operation_ms,
+        )
+        self._transport.bind_setting("spi-polarity-mask", expected_cs_high)
+        state = self._transport.shared_bus_state(_SpiState(info))
+        if not isinstance(state, _SpiState):
+            raise TransportError("channel has incompatible shared state")
+        prior = replace(state.info.capabilities, cs_high=info.capabilities.cs_high)
+        if (
+            state.info.session_id != info.session_id
+            or state.info.config_features != info.config_features
+            or prior != info.capabilities
+        ):
+            error = SessionMismatchError("SPI identity or capabilities changed; rediscovery is required")
+            self._transport.fail_session(error)
+            raise error
+        self._state = state
+        self._observed_generation = self._transport.generation()
+
+    @property
+    def _info(self) -> SpiInfo:
+        return self._state.info
+
+    @_info.setter
+    def _info(self, info: SpiInfo) -> None:
+        self._state.info = info
+
+    @property
+    def capabilities(self) -> SpiCapabilities:
+        return self._state.info.capabilities
+
+    @property
+    def board_polarity_mask(self) -> int:
+        return self._expected_cs_high
+
+    def read_info(self) -> SpiInfo:
+        """Read a validated snapshot without clearing recovery requirements."""
+        with self._lifetime.operation(), self._transport.operation():
+            try:
+                info = self._read_checked_info()
+            except BaseException as exc:
+                self._transport.invalidate()
+                if isinstance(exc, SessionMismatchError):
+                    self._transport.fail_session(exc)
+                raise
+            if info.state in (1, 2):
+                self._transport.observe_info(unresolved_reset=True)
+            elif info != self._info:
+                self._transport.observe_info()
+            return info
+
+    def set_clock(self, ceiling_hz: int) -> SpiClockResult:
+        """Set a clock ceiling and return its verified committed rate."""
+        with self._operation():
+            self._recover()
+            self._require_known_preparation()
+            committed_hz, _ = self._prepare_clock(ceiling_hz, force=True)
+            return SpiClockResult(0, committed_hz, self._info)
+
+    def set_config(self, settings: SpiSettings) -> SpiConfigResult:
+        """Apply complete settings without reserving them for later calls."""
+        with self._operation():
+            self._recover()
+            self._require_known_preparation()
+            configuration = self._configuration(settings)
+            self._prepare_settings(configuration, force=True)
+            return SpiConfigResult(0, settings, self._info)
+
+    def exchange(
+        self,
+        chip_select: int,
+        mode: int,
+        lsb_first: bool,
+        cs_high: bool,
+        speed_hz: int | None,
+        write: bytes,
+        read_length: int,
+        *,
+        half_duplex: bool = False,
+        fill: int = 0,
+        settings: SpiSettings | None = None,
+    ) -> SpiExchangeResult:
+        with self._operation():
+            self._recover()
+            return self._exchange(
+                chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length,
+                half_duplex, fill, settings,
+            )
+
+    @contextmanager
+    def _operation(self) -> Iterator[None]:
+        with self._lifetime.operation(), self._transport.operation():
+            try:
+                yield
+            except (ValueError, UnsupportedOperationError):
+                raise
+            except BaseException as exc:
+                self._transport.invalidate()
+                if isinstance(exc, DeviceError) and exc.status == 0x0B and self._info.state == 0:
+                    self._transport.fail_session(
+                        SessionMismatchError("SPI clock state indicates a possible session change")
+                    )
+                setattr(exc, "_ohbp_invalidated_channel", self)
+                _cleanup_preserving_error(
+                    partial(self._record_error_status, exc), exc, action="SPI status read"
+                )
+                raise
+
+    def _recover(self) -> None:
+        self._observed_generation = self._transport.recover(
+            self._refresh_status, self._observed_generation
+        )
+        self._state.failed_control_info = None
+        if self._transport.take_info_drift():
+            self._state.clock_ceiling = None
+
+    def _require_known_preparation(self) -> None:
+        if self._state.preparation_unknown is not None:
+            raise UnsupportedOperationError(
+                f"{self._state.preparation_unknown} outcome is unknown; "
+                "channel cannot be reused"
+            )
+
+    def _configuration(self, settings: SpiSettings) -> SpiConfiguration:
+        if not isinstance(settings, SpiSettings):
+            raise ValueError("validated SPI settings are required")
+        if settings.cs_polarity_mask != self._expected_cs_high:
+            raise ValueError("SPI polarity conflicts with board wiring")
+        if settings.automatic_select_disabled:
+            raise UnsupportedOperationError("external SPI selection is not supported")
+        settings_bits = int(settings.automatic_select_disabled) | (int(settings.three_wire) << 1)
+        return SpiConfiguration(
+            1, self._info, settings.cs_polarity_mask, settings_bits,
+            settings.post_transfer_delay_us, settings.word_delay_us,
+        )
+
+    def _exchange(
+        self,
+        chip_select: int,
+        mode: int,
+        lsb_first: bool,
+        cs_high: bool,
+        speed_hz: int | None,
+        write: bytes,
+        read_length: int,
+        half_duplex: bool,
+        fill: int,
+        settings: SpiSettings | None,
+    ) -> SpiExchangeResult:
+        self._require_known_preparation()
+        use_current = speed_hz is None
+        if speed_hz is None:
+            speed_hz = self._info.clock_hz
+        use_current_settings = settings is None
+        if settings is None:
+            info = self._info
+            if info.capabilities.cs_high != self._expected_cs_high:
+                raise UnsupportedOperationError("SPI polarity does not match board wiring")
+            settings = SpiSettings(
+                info.capabilities.cs_high,
+                automatic_select_disabled=bool(info.settings & 0x01),
+                three_wire=bool(info.settings & 0x02),
+                post_transfer_delay_us=info.post_transfer_delay_us,
+                word_delay_us=0 if info.word_delay_us == 0xFF else info.word_delay_us,
+            )
+        configuration = self._configuration(settings)
+        if settings.three_wire and write and read_length and not half_duplex:
+            if not use_current_settings:
+                raise ValueError("three-wire SPI requires half duplex for combined exchanges")
+            error = UnsupportedOperationError(
+                "three-wire SPI requires half duplex for combined exchanges"
+            )
+            error.bus_operation_not_submitted = True
+            raise error
+        SpiExchange(
+            1, chip_select, mode, lsb_first, cs_high, half_duplex, write, read_length,
+            replace(self.capabilities, cs_high=self._expected_cs_high),
+            fill=fill,
+        )
+        SpiClock(
+            1, speed_hz, self.capabilities.min_hz, self.capabilities.max_hz,
+            self._info.clock_hz,
+        )
+        configuration_result = None
+        clock_result = None
+        try:
+            try:
+                if self._prepare_settings(configuration):
+                    configuration_result = SpiConfigResult(0, settings, self._info)
+                committed_hz, clock_result = self._prepare_clock(
+                    speed_hz, use_current=use_current
+                )
+            except BaseException as exc:
+                setattr(exc, "bus_operation_not_submitted", True)
+                raise
+            result = self._transport.exchange(
+                lambda seq: SpiExchange(
+                    seq,
+                    chip_select,
+                    mode,
+                    lsb_first,
+                    cs_high,
+                    half_duplex,
+                    write,
+                    read_length,
+                    self._info.capabilities,
+                    fill=fill,
+                )
+            )
+            if not isinstance(result, SpiTransferResult):
+                raise TransportError("invalid SPI result type")
+            if result.status:
+                raise DeviceError(result.status, result.write_count, result.read_data)
+            return SpiExchangeResult(result.read_data, committed_hz)
+        except BaseException as exc:
+            if configuration_result is not None:
+                setattr(exc, "spi_configuration_result", configuration_result)
+            if clock_result is not None:
+                setattr(exc, "confirmed_clock_result", clock_result)
+            raise
+
+    def _prepare_clock(
+        self, speed_hz: int, *, force: bool = False, use_current: bool = False
+    ) -> tuple[int, SpiClockResult | None]:
+        info = self._info
+        clock_request = SpiClock(
+            1,
+            speed_hz,
+            info.capabilities.min_hz,
+            info.capabilities.max_hz,
+            info.clock_hz,
+        )
+        if (
+            not force
+            and info.state == 0
+            and (use_current or self._state.clock_ceiling == speed_hz)
+        ):
+            committed_hz = info.clock_hz
+            clock_result = None
+        else:
+            try:
+                clock = self._transport.exchange(
+                    lambda seq: replace(clock_request, seq=seq),
+                    verify_info=lambda result: self._confirm_clock_result(result, speed_hz),
+                )
+            except BaseException as exc:
+                self._state.clock_ceiling = None
+                result = getattr(exc, "request_result", None)
+                execution_failed = (
+                    isinstance(result, tuple) and len(result) == 2
+                    and result[1] is None and _control_execution_failed(result[0])
+                )
+                if execution_failed:
+                    self._state.failed_control_info = self._info
+                if not getattr(exc, "request_not_submitted", False) and not (
+                    isinstance(result, tuple) and len(result) == 2 and result[0] == 0
+                    and isinstance(result[1], int) and not isinstance(result[1], bool)
+                ) and not execution_failed and not (
+                    isinstance(result, tuple) and len(result) == 2
+                    and result[1] is None and _control_rejected_before_execution(result[0])
+                ):
+                    self._state.preparation_unknown = "SPI clock"
+                raise
+            if not isinstance(clock, tuple) or len(clock) != 2 or clock[0]:
+                if isinstance(clock, tuple) and clock and clock[0]:
+                    if _control_execution_failed(clock[0]):
+                        self._state.clock_ceiling = None
+                        self._state.failed_control_info = self._info
+                    elif clock[0] == 0x15:
+                        self._state.clock_ceiling = None
+                        self._state.preparation_unknown = "SPI clock"
+                    raise DeviceError(clock[0], 0)
+                raise TransportError("invalid SPI clock response")
+            committed_hz = clock[1]
+            try:
+                self._transport.confirm_info(
+                    lambda: self._confirm_clock_result(clock, speed_hz)
+                )
+            except BaseException as exc:
+                setattr(exc, "control_result", clock)
+                raise
+            clock_result = SpiClockResult(0, committed_hz, self._info)
+        if not isinstance(committed_hz, int) or isinstance(committed_hz, bool):
+            raise TransportError("invalid SPI clock response")
+        return committed_hz, clock_result
+
+    def _confirm_clock_result(self, result: object, ceiling: int) -> None:
+        if (
+            not isinstance(result, tuple)
+            or len(result) != 2
+            or result[0] != 0
+            or not isinstance(result[1], int)
+        ):
+            raise TransportError("invalid SPI clock response")
+        self._check_clock_info(result[1])
+        self._state.clock_ceiling = ceiling
+
+    def _record_error_status(self, error: BaseException) -> None:
+        try:
+            info = read_spi_info(self._adapter, self._info.channel)
+        except Exception as exc:
+            setattr(exc, "_ohbp_status_check_failure", True)
+            if isinstance(exc, SessionMismatchError):
+                self._transport.fail_session(exc)
+            raise
+        setattr(error, "channel_info", info)
+        if self._info.state == 0 and info.state == 3:
+            mismatch = SessionMismatchError("SPI clock state indicates a possible session change")
+            setattr(mismatch, "_ohbp_status_check_failure", True)
+            self._transport.fail_session(mismatch)
+            raise mismatch
+
+    def _read_checked_info(self) -> SpiInfo:
+        info = read_spi_info(self._adapter, self._info.channel)
+        previous_caps = replace(self.capabilities, cs_high=info.capabilities.cs_high)
+        if (
+            info.capabilities != previous_caps
+            or info.config_features != self._info.config_features
+            or info.operation_ms != self._info.operation_ms
+        ):
+            raise SessionMismatchError("SPI capabilities changed; rediscovery is required")
+        if self._info.state == 0 and info.state == 3:
+            raise SessionMismatchError("SPI clock state changed; rediscovery is required")
+        return info
+
+    def _refresh_status(self) -> None:
+        info = self._read_checked_info()
+        if info.state not in (0, 3):
+            error = UnsupportedOperationError("SPI channel is inhibited or resetting")
+            error.channel_info = info
+            raise error
+        previous = self._state.failed_control_info
+        if previous is not None and (
+            info.state != previous.state
+            or info.clock_hz != previous.clock_hz
+            or info.capabilities.cs_high != previous.capabilities.cs_high
+            or info.settings != previous.settings
+            or info.word_delay_us != previous.word_delay_us
+            or info.post_transfer_delay_us != previous.post_transfer_delay_us
+        ):
+            error = UnsupportedOperationError(
+                "SPI control failure: previous settings are not confirmed"
+            )
+            error.channel_info = info
+            raise error
+        if (
+            info.state != self._info.state
+            or info.clock_hz != self._info.clock_hz
+            or info.capabilities.cs_high != self._info.capabilities.cs_high
+            or info.settings != self._info.settings
+            or info.word_delay_us != self._info.word_delay_us
+            or info.post_transfer_delay_us != self._info.post_transfer_delay_us
+        ):
+            self._state.clock_ceiling = None
+        self._info = info
+
+    def _prepare_settings(
+        self, configuration: SpiConfiguration, *, force: bool = False
+    ) -> bool:
+        info = self._info
+        expected_word_delay = (
+            configuration.word_delay_us if info.config_features & 0x10 else 0xFF
+        )
+        if (
+            force
+            or info.capabilities.cs_high != configuration.cs_polarity_mask
+            or info.settings != configuration.settings
+            or info.post_transfer_delay_us != configuration.post_transfer_delay_us
+            or info.word_delay_us != expected_word_delay
+        ):
+            try:
+                response = self._transport.exchange(
+                    lambda seq: replace(configuration, seq=seq),
+                    verify_info=lambda result: self._confirm_configuration(
+                        result, configuration
+                    ),
+                )
+            except BaseException as exc:
+                result = getattr(exc, "request_result", None)
+                if _control_execution_failed(result):
+                    self._state.failed_control_info = self._info
+                if (
+                    not getattr(exc, "request_not_submitted", False)
+                    and result != 0
+                    and not _control_execution_failed(result)
+                    and not _control_rejected_before_execution(result)
+                ):
+                    self._state.preparation_unknown = "SPI configuration"
+                raise
+            if not isinstance(response, int) or isinstance(response, bool):
+                raise TransportError("invalid SPI configuration response")
+            if response:
+                if _control_execution_failed(response):
+                    self._state.failed_control_info = self._info
+                elif response == 0x15:
+                    self._state.preparation_unknown = "SPI configuration"
+                raise DeviceError(response, 0)
+            try:
+                self._transport.confirm_info(
+                    lambda: self._confirm_configuration(response, configuration)
+                )
+            except BaseException as exc:
+                setattr(exc, "control_result", response)
+                raise
+            return True
+        return False
+
+    def _confirm_configuration(
+        self, result: object, configuration: SpiConfiguration
+    ) -> None:
+        if result != 0:
+            raise TransportError("SPI configuration command was not confirmed")
+        previous = configuration.info
+        info = read_spi_info(self._adapter, previous.channel)
+        expected_word_delay = (
+            configuration.word_delay_us if info.config_features & 0x10 else 0xFF
+        )
+        if (
+            info.session_id != previous.session_id
+            or info.state != previous.state
+            or info.clock_hz != previous.clock_hz
+            or replace(info.capabilities, cs_high=previous.capabilities.cs_high)
+            != previous.capabilities
+            or info.operation_ms != previous.operation_ms
+            or info.config_features != previous.config_features
+            or info.capabilities.cs_high != configuration.cs_polarity_mask
+            or info.settings != configuration.settings
+            or info.post_transfer_delay_us != configuration.post_transfer_delay_us
+            or info.word_delay_us != expected_word_delay
+        ):
+            raise TransportError("SPI INFO does not confirm the configuration")
+        self._info = info
+
+    def _check_clock_info(self, clock_hz: int) -> None:
+        info = read_spi_info(self._adapter, self._info.channel)
+        if (
+            info.session_id != self._info.session_id
+            or info.state != 0
+            or info.clock_hz != clock_hz
+            or info.capabilities != self.capabilities
+            or info.operation_ms != self._info.operation_ms
+            or info.config_features != self._info.config_features
+            or info.settings != self._info.settings
+            or info.word_delay_us != self._info.word_delay_us
+            or info.post_transfer_delay_us != self._info.post_transfer_delay_us
+        ):
+            raise TransportError("SPI INFO does not confirm the command")
+        self._info = info
+
+    def invalidate(self) -> None:
+        with self._transport.operation():
+            self._transport.invalidate()
+            read_spi_info(self._adapter, self._info.channel)
+
+    def close(self) -> None:
+        self._lifetime.close()

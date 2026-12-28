@@ -1,23 +1,153 @@
-# Rust plan
+# Rust host (pre-alpha)
 
-> This plan predates released OHBP v1 and has not been reviewed against its
-> wire contract.
+The [shared host operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+uses validated current settings unless a change is requested and treats
+ordinary setting differences as normal. Applications should present actual
+faults and safety-qualified recovery options; hosts do not automatically
+retry operations or reset. The availability and limitations below still apply.
 
-No crates published here. Plan three boundaries around the [specification](../../docs/reference/openhidbus-protocol.md):
+The workspace has three unpublished crates:
 
-* A `no_std` protocol crate: checked slice codecs and framing state using
-  caller-owned storage, no required allocator, OS or USB dependency.
-* A `std` host crate: cross-platform HID backend behind a testable report
-  interface, an adapter reader that demultiplexes Input reports by report
-  ID, exclusive per-channel sessions and typed errors retaining peer details.
-  Its primary host API is OpenHIDBus-native and uses typed I²C/SPI settings,
-  mutable device handles and `Result`; see the
-  [API mapping](../../docs/host/api-mapping.md).
-* An embedded dispatcher using the same codec with abstract bus drivers,
-  independent of the C reference board.
+- `openhidbus-protocol` is a `no_std`, allocation-free OHBP codec. It
+  validates Device Identity, System Reset status and I²C/SPI INFO, frames and
+  reassembles messages in caller-owned storage, and encodes and validates
+  I²C transfers, SPI exchanges and channel controls. Encoding a message does
+  not establish that it is safe to send.
+- `openhidbus-host` offers a management session over a caller-supplied
+  `FeatureReader` and experimental I²C/SPI sessions over a separately supplied
+  `ChannelBackend`. Snapshots are sequential, not atomic. Channel sessions
+  serialize preparation and each transaction, retain peer progress and required
+  INFO checks, and quarantine the stream after uncertain traffic. Their history
+  may be explicitly unverified: even a matching response may then be stale.
+  Alternatively, a caller can supply evidence of a fresh session with no
+  outstanding old traffic; the library checks for contradictory channel states
+  but cannot establish that evidence itself. Explicit I²C and SPI channel reset
+  is available only with caller-evidenced fresh or handed-over history, without
+  automatic retries. SPI exchanges support automatic select only, with a
+  caller-supplied board polarity mask and an explicit assertion that no external
+  selects can affect the channel. The current API serializes all channels.
+  An explicitly authorized System Reset
+  write is also available when the backend supports it; it does not itself
+  complete recovery.
+  I²C also exposes explicit read-direction probing, count-prefixed reads and
+  standalone clock setting. A `None` operation rate uses the current validated
+  clock. SPI exposes standalone configuration and clock controls; an exchange
+  with `None` configuration or ceiling uses the current validated settings or
+  clock, respectively. Explicit values prepare those settings for the
+  operation. Current settings that conflict with the board polarity or require
+  external selection are rejected.
+- `openhidbus-hidapi` provides Linux read-only discovery and Feature access
+  using HIDAPI. Discovery inspects each enumerated HID descriptor and fails if
+  it cannot inspect one, so permissions on unrelated HID devices can prevent
+  discovery. It validates the opened report descriptor against Identity;
+  alternate descriptor forms outside its bounded inspection limits are rejected.
+  Its separate experimental `usb` module uses `nusb` over Linux usbfs for
+  Feature reports, explicit System Reset writes and interrupt-only channel I/O
+  at an explicit USB path and interface. It checks the active configuration, alternate setting, speed,
+  endpoints, report descriptor and Identity. It does not use HIDAPI writes:
+  those may fall back to control transfers.
 
-Optional `embedded-hal` 1.0 adapters may be added when whole transactions
-are representable; they are not the primary host API. Reject unsupported
-operation sequences, delays or select lifetimes before I/O; never emulate
-them by silently splitting transfers. Test with a no-std build, fake buses and the
-[shared vectors](../../tests/conformance/README.md).
+There is **no external SPI coordinator, automatic reboot recovery, Rust CLI
+bus commands or `embedded-hal` adapter**. The Linux Rust CLI currently supports
+only read-only `device list` and `device info`. HIDAPI discovery remains read-only; it does not validate USB
+interface or endpoint descriptors. The usbfs path has fake-backed ordering and
+queue tests but has not been tested with a physical adapter. A supplied channel
+backend must meet the `ChannelBackend` ordering, endpoint and delivery
+contracts; the library cannot verify those claims. An unverified session cannot
+import inherited pending INFO checks or channel restrictions and must not
+discard them. Backend Feature calls can block. No physical hardware, USB implementation, or
+cross-platform interoperability has been verified. A session ID or successful
+open does not exclude old traffic. Linux channel waits use the total-wait-only
+policy and `CLOCK_BOOTTIME`, which includes system sleep; other targets use
+`std::time::Instant` and may not count system sleep. The total-wait allowance
+is currently fixed.
+
+Channel resets require caller-evidenced verified history and a synchronized
+stream; an open handle, quiet time and matching session ID do not prove either. The
+caller must assess whether the reset is safe for the affected hardware; SPI
+also requires an explicit safety assertion. Results retain post-reset INFO
+check errors. A failed check blocks subsequent work until rechecked; an SPI
+settings mismatch after an accepted reset blocks that channel for the session.
+An unverified session cannot use channel reset to clear an `INTERNAL`
+restriction.
+
+For an in-process clean handover, `TrackedSession::handover` consumes a
+synchronized, verified session and returns an opaque single-use token with
+sequence history, pending checks and restrictions. Import requires explicit
+caller evidence of the same physical board and session, exclusive ownership
+and exclusion of old traffic. It compares current channel clocks and SPI
+settings with the handover snapshot and preserves session-long restrictions.
+The library cannot establish the caller's evidence or authenticate a board.
+An observed contradiction or a failed import stream check invalidates the
+history; an identity mismatch can also mean the wrong board was opened. The
+token is not serializable and does not support cross-process handover. The
+backend's stream check cannot rule out late host-buffered traffic.
+
+System Reset requires exclusive ownership, stopped channel Output, exclusion of
+earlier reset writes and a board-specific safety assessment covering all
+affected channels and external-select owners, including unopened SPI channels.
+The API requires assertions about board safety and earlier reset writes; it
+cannot verify them or enforce exclusive ownership. A failed pre-write check
+returns the session with its restrictions intact.
+Once a write is attempted, the session is consumed. A successful write proves
+acceptance, not reboot completion; a failed write leaves acceptance unknown and
+is never automatically retried. Preserve earlier outcomes and restrictions,
+confirm reboot completion and the returning board's identity, and exclude old
+traffic before resuming I/O. A session ID or path does not authenticate a board.
+
+The user must prevent other software, including WebHID clients, from accessing
+the interface while it is in use. OS permissions or exclusive opens may help;
+the library cannot control independent HID clients.
+
+## Validation
+
+From this directory:
+
+```sh
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check -p openhidbus-protocol --target thumbv7em-none-eabihf
+```
+
+Building the HIDAPI crate on Linux needs the system `hidapi-hidraw` development
+library and `pkg-config`. The last command requires that Rust target to be installed. Tests use selected
+[shared current-contract vectors](../../tests/conformance/README.md) and fake readers; they
+are not complete protocol conformance or hardware evidence.
+
+For a read-only example, from this directory:
+
+```sh
+cargo run -p openhidbus-hidapi --bin ohbp -- device list
+cargo run -p openhidbus-hidapi --bin ohbp -- device info --device /dev/hidrawN
+```
+
+Omit `--device` only when discovery finds exactly one candidate. Pass the
+literal device path; discovery does not authenticate a board or reset an adapter.
+Paths that cannot be represented as UTF-8 are reported as errors.
+
+For an explicit, opt-in I²C read on Linux, first ensure the interface is
+available to usbfs. The library never detaches a kernel driver automatically.
+Use the literal `/dev/bus/usb/BBB/DDD` path, interface number, channel,
+seven-bit address, read length, nominal rate and last sequence:
+
+```sh
+cargo run -p openhidbus-hidapi --example usb_i2c_read -- \
+  /dev/bus/usb/BBB/DDD INTERFACE CHANNEL ADDRESS LENGTH RATE_HZ PREVIOUS_SEQ \
+  --accept-unverified-history
+```
+
+Only read a target when the transaction is safe for that device. A matching
+response may be stale; a path or a successful open does not prove otherwise.
+The example prints requested read bytes and peer status. It never resets or
+retries the operation.
+
+## Remaining work
+
+Validate the usbfs backend and its ordering, loss, lifecycle and suspend behavior
+against the [host reference](../../docs/reference/openhidbus-host.md) and real
+hardware. Complete tracked channel concurrency, history, recovery, and the
+remaining native I²C/SPI operations. Preserve
+transaction boundaries, partial progress and unknown completion; never retry
+or reset implicitly. Optional `embedded-hal` support is subject to the
+[architecture's limitations](../../docs/host/architecture.md#spi-api).
+Python remains the reference CLI; the Rust frontend is an incomplete subset.
