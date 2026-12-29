@@ -104,9 +104,7 @@ class FakeHidModule(ModuleType):
 def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     module = FakeHidModule(paths)
     monkeypatch.setitem(sys.modules, "hid", module)
-    monkeypatch.setattr(
-        "openhidbus.session.connection.validate_usb_interface", lambda path: None
-    )
+    monkeypatch.setitem(sys.modules, "hidraw", module)
     monkeypatch.setattr(
         "openhidbus.session.connection.time",
         SimpleNamespace(

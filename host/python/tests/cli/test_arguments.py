@@ -18,11 +18,10 @@ def test_bus_help_explains_explicit_reset(command, capsys):
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "USB reset is unavailable" in help_text
-    assert "session history is unverified" in help_text
+    assert "Session history is unverified" in help_text
     assert "Old requests may execute" in help_text
     assert "responses may be stale" in help_text
-    assert "--reset-usb-on-start" in help_text
+    assert "--reset-usb-on-start" not in help_text
 
 
 @pytest.mark.parametrize("arguments", [
@@ -76,9 +75,9 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
 @pytest.mark.parametrize(("status", "guidance"), [
     (0x07, "inspect the bus"),
     (0x09, "shared hardware"),
-    (0x0A, "reset is unavailable"),
+    (0x0A, "ohbp device reset"),
     (0x13, "inspect the bus"),
-    (0x15, "reset is unavailable"),
+    (0x15, "ohbp device reset"),
 ])
 def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, guidance):
     from openhidbus.cli import app
@@ -201,3 +200,70 @@ def test_device_info_reports_missing_adapter(monkeypatch, capsys):
     install_fake_hid(monkeypatch, ())
     assert main(["device", "info"]) == 1
     assert "no OHBP HID interfaces" in capsys.readouterr().err
+
+
+_RESET_WRITE = bytes((0x02, 0x01)) + bytes(62)
+
+
+def test_device_reset_aborts_without_writing(monkeypatch, capsys):
+    import io
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+
+    assert main(["device", "reset"]) == 1
+    assert "board-wide reset is safe" in capsys.readouterr().err
+    assert module.opened == []
+
+
+def test_device_reset_writes_once_and_confirms_return(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+
+    assert main(["device", "reset", "-y"]) == 0
+    result = capsys.readouterr()
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert module.handle.output == []
+    assert "System Reset complete" in result.out
+    assert "session_id: 43" in result.out
+    assert module.handle.closed
+
+
+def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    writes = []
+
+    def lost(data):
+        writes.append(bytes(data))
+        raise OSError("write lost")
+
+    monkeypatch.setattr(module.handle, "send_feature_report", lost)
+
+    assert main(["device", "reset", "-y"]) == 1
+    error = capsys.readouterr().err
+    assert writes == [_RESET_WRITE]
+    assert "may still reboot" in error
+    assert "Do not repeat the reset" in error
+
+
+def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.send_feature_report
+
+    def accepted_then_gone(data):
+        written = original(data)
+        module.devices = ()
+        return written
+
+    monkeypatch.setattr(module.handle, "send_feature_report", accepted_then_gone)
+
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    error = capsys.readouterr().err
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert "accepted but the restart was not confirmed" in error
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "61", "x"])
+def test_device_reset_rejects_invalid_timeout(timeout, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["device", "reset", "--timeout", timeout])
+    assert exc.value.code == 2

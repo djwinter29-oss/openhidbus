@@ -105,8 +105,22 @@ class HidAdapter:
         prior = outcome.prior_identity
         last_error: BaseException | None = None
         while monotonic() < deadline:
+            # Re-enumeration can assign a new OS path, so fall back to the only
+            # remaining candidate; several candidates cannot be told apart.
             try:
-                adapter = open_adapter(outcome.selector)
+                selectors = discover_adapters()
+                if outcome.selector in selectors:
+                    selector = outcome.selector
+                elif len(selectors) == 1:
+                    selector = selectors[0]
+                elif selectors:
+                    raise TransportError(
+                        "several adapters are present; the returning adapter "
+                        "cannot be identified"
+                    )
+                else:
+                    raise TransportError("the adapter has not returned")
+                adapter = open_adapter(selector)
             except (OSError, TransportError, ValueError, UnsupportedOperationError) as exc:
                 last_error = exc
                 sleep(min(0.05, max(0.0, deadline - monotonic())))
@@ -163,20 +177,20 @@ def discover_adapters() -> tuple[str, ...]:
 def open_adapter(
     selector: str | None = None,
     *,
-    reset_usb_on_start: bool = False,
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidAdapter:
     """Open read-only or accept unverified bus I/O.
 
-    Unverified bus I/O can encounter old requests or responses. USB reset is
-    unavailable until adapter-wide SPI safety can be assessed. The total-wait
-    allowance is added to each channel's advertised operation time.
+    Unverified bus I/O can encounter old requests or responses. The host does
+    not reset USB itself; a firmware System Reset re-enumerates the adapter.
+    The total-wait allowance is added to each channel's advertised operation
+    time.
     """
     deadline = _new_discovery_deadline()
     for attempt in range(3):
         session = open_session(
-            selector, reset_usb_on_start=reset_usb_on_start,
+            selector,
             unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             _discovery_deadline=deadline,

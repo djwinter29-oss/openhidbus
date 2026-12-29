@@ -54,8 +54,8 @@ PyPI-style package with two interfaces:
 It includes hardware-independent protocol codecs, pytest tests, and an
 optional HIDAPI backend for adapter discovery and direct sessions. Library
 sessions open read-only by default; CLI bus commands enable direct I/O without
-resetting the adapter or proving prior traffic is absent. USB reset is
-currently unavailable through the Python adapter. Users must prevent other
+resetting the adapter or proving prior traffic is absent. The Python host is a
+HID wrapper and does not reset USB itself. Users must prevent other
 software, including WebHID clients, from accessing the same adapter while it is
 in use; the library cannot guarantee this. Users must also accept the documented
 stale-traffic risks when a clean boundary is not established.

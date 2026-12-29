@@ -4,6 +4,7 @@
 """Argument parsing for the command-line frontend."""
 
 import argparse
+import math
 
 
 class _StoreOnce(argparse.Action):
@@ -63,6 +64,16 @@ def _number(value: str) -> int:
         raise argparse.ArgumentTypeError("expected an integer, e.g. 0x50") from exc
 
 
+def _seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a number of seconds") from exc
+    if not math.isfinite(seconds) or not 0 < seconds <= 60:
+        raise argparse.ArgumentTypeError("timeout must be greater than 0 and at most 60 s")
+    return seconds
+
+
 def _spi_payload(value: str) -> bytes:
     result = bytearray()
     index = 0
@@ -85,7 +96,7 @@ def _spi_payload(value: str) -> bytes:
 
 
 _BUS_DESCRIPTION = (
-    "USB reset is unavailable; session history is unverified. "
+    "Session history is unverified. "
     "Old requests may execute and even successful-looking responses may be stale."
 )
 
@@ -101,6 +112,26 @@ def _parser() -> argparse.ArgumentParser:
     info.add_argument(
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
+    reset = device_commands.add_parser(
+        "reset",
+        help="reboot the adapter with one System Reset request",
+        description=(
+            "Request one firmware System Reset. The adapter interrupts every channel, "
+            "reboots and re-enumerates on USB; the command waits for it to return."
+        ),
+    )
+    _single_options(reset)
+    reset.add_argument(
+        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+    )
+    reset.add_argument(
+        "--timeout", type=_seconds, default=5.0,
+        help="seconds to wait for the adapter to return (default: 5)",
+    )
+    reset.add_argument(
+        "-y", "--yes", action="store_true",
+        help="confirm that the board-wide reset is safe and no earlier reset is pending",
+    )
     for name in ("i2cget", "i2cset", "i2ctransfer"):
         tool = commands.add_parser(
             name,
@@ -111,10 +142,6 @@ def _parser() -> argparse.ArgumentParser:
         _common_bus_options(tool)
         tool.add_argument(
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
-        )
-        tool.add_argument(
-            "--reset-usb-on-start", action="store_true",
-            help="unavailable until adapter-wide SPI safety can be assessed",
         )
         tool.add_argument(
             "--i2c-rate-hz", action="store", type=_number,
@@ -144,10 +171,6 @@ def _parser() -> argparse.ArgumentParser:
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     detect.add_argument(
-        "--reset-usb-on-start", action="store_true",
-        help="unavailable until adapter-wide SPI safety can be assessed",
-    )
-    detect.add_argument(
         "--i2c-rate-hz", action="store", type=_number,
         help="intended I2C clock in Hz (default: current INFO clock)",
     )
@@ -174,10 +197,6 @@ def _parser() -> argparse.ArgumentParser:
     _common_bus_options(spidev)
     spidev.add_argument(
         "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
-    )
-    spidev.add_argument(
-        "--reset-usb-on-start", action="store_true",
-        help="unavailable until adapter-wide SPI safety can be assessed",
     )
     spidev.add_argument(
         "--spi-cs-polarity-mask",

@@ -5,7 +5,8 @@ command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
 The optional `hidapi` dependency provides HID access. Discovery is read-only.
 CLI bus commands use unverified history by default, so old requests may execute
 and responses may be stale.
-USB reset is unavailable until adapter-wide SPI safety can be assessed.
+The backend is a HIDAPI wrapper; it performs no OS-level USB reset. Recovery
+uses the firmware System Reset, after which the adapter re-enumerates.
 The package is
 pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
 
@@ -28,7 +29,7 @@ shared host architecture. Neither document claims protocol conformance.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional I²C sentinel forms are capability-gated |
-| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect`; USB reset is unavailable |
+| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect` |
 | Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
@@ -88,8 +89,7 @@ host/python/
 │   │   └── reset.py            Explicit reset evidence and outcomes
 │   ├── backends/
 │   │   ├── descriptor.py       HID report declaration validation
-│   │   ├── hidapi.py           HIDAPI selection and Feature report access
-│   │   └── linux_reset.py      Linux USB reset primitive
+│   │   └── hidapi.py           HIDAPI selection and Feature report access
 │   ├── codecs.py               Identity, framing and stream codecs
 │   ├── errors.py               Public error types
 │   └── py.typed                Type information marker
@@ -451,8 +451,7 @@ the file; device paths and SPI masks must agree. Saved board settings require
 the device path in the file and `--confirm-board` whenever they are used.
 `-y` does not confirm the board.
 
-Bus commands open directly without a reset. `--reset-usb-on-start` fails
-without resetting until adapter-wide SPI safety assessment is implemented.
+Bus commands open directly without a reset.
 
 ```sh
 ohbp i2cdetect -y 0
@@ -560,8 +559,7 @@ operations are not retried.
 
 Parser errors exit 2; an interruption exits 130; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
-channel INFO only; it does not reset or probe the adapter. The
-`--reset-usb-on-start` option currently reports an error without resetting.
+channel INFO only; it does not reset or probe the adapter.
 
 The Python API can keep one unverified session open across multiple operations:
 
@@ -597,20 +595,21 @@ peripherals; basic adapter discovery does not prove peripheral compatibility.
 
 ## HIDAPI backend status
 
-The backend selects one interface by its OHBP Usage Page and Usage. If multiple matches exist, select one with
-`--device PATH`; selection does not use VID/PID or enumeration order.
-On Linux, if HIDAPI returns zero for both usage fields and exposes a USB
-interface path, discovery checks the kernel's report descriptor for the OHBP
-application collection. This identifies candidates only. Before enabling
-channel Output, the backend validates a conservative byte-field report
-descriptor profile against Device Identity, reads advertised channel INFO,
-and reads reset status last. On Linux it also checks USB interface, speed and
-endpoint properties through sysfs for recognized USB-interface or hidraw
-paths; invalid or unavailable properties for a mapped path prevent Output.
-Other Linux paths are rejected for bus I/O when they cannot be mapped to the
-USB interface. Windows and macOS retain discovery and information reads, but
-direct bus access is not admitted because this backend cannot establish the
-required USB interface and endpoint properties there. Linux's admitted profile
+The backend is a thin HIDAPI wrapper: it uses only HIDAPI enumeration, open,
+report-descriptor, Feature and interrupt report calls, and does not read sysfs
+or reset USB. It selects one interface by its OHBP Usage Page and Usage. If
+multiple matches exist, select one with `--device PATH`; selection does not use
+VID/PID or enumeration order.
+On Linux, the backend loads the `hidapi` package's `hidraw` module when it is
+available, because HIDAPI's hidraw backend reports usage fields and leaves the
+kernel HID driver attached. The package's `hid` module uses libusb, which
+reports zero usage fields, so it finds no candidates on Linux.
+Before enabling channel Output, the backend validates a conservative
+byte-field report descriptor profile against Device Identity, reads advertised
+channel INFO, and reads reset status last. USB interface, speed and endpoint
+properties are not visible through HIDAPI, so the backend does not check them.
+Windows and macOS retain discovery and information reads; direct bus access
+is admitted only on Linux, where it has been exercised. Linux's admitted profile
 supports single-frame Output; fragmented requests are rejected before
 submission until Output ordering and delivery evidence exists for the backend.
 Windows HIDAPI can reconstruct a report descriptor, but direct writes remain
@@ -630,25 +629,15 @@ safe to do so.
 Default `open_adapter()` provides read-only discovery.
 `unverified_bus_io=True` enables channel access without proof of prior session
 history; the caller accepts the stale traffic risks above. The CLI uses this
-mode. USB reset remains unavailable.
+mode.
 The supported HIDAPI native profile admits 0.15 and 0.16. One child process
 owns the main HID handle and serializes native calls. HIDAPI 0.16 can also own
-a separate diagnostic handle. For Linux direct-bus sessions using HIDAPI 0.15,
-the host maps the selected USB interface to exactly one hidraw node and opens a
-separate read-only descriptor for diagnostic Feature reads. If that mapping or
-open fails, session admission fails explicitly. This path does not use the
-HIDAPI process lock, but shares the kernel HID device and control endpoint; a
-blocked ioctl retains its diagnostic worker, and the affected channel remains
-quarantined. A caller timeout does not stop the underlying request. Session
-close waits for active native calls; a bounded close can return pending while
-the ioctl remains active.
-For 0.15 sessions without direct bus access, a diagnostic that finds the
-process owner busy still fails fast as explicitly not attempted, and its reason
+a separate diagnostic handle. With HIDAPI 0.15, a diagnostic that finds the
+process owner busy fails fast as explicitly not attempted, and its reason
 is preserved with the original operation error.
 **Recommendation only, not a compatibility restriction:** prefer HIDAPI 0.16
-for a uniform process-owned diagnostic handle. Linux direct-bus diagnostics
-also have the independent read-only hidraw path under 0.15; 0.15 remains
-supported and admitted, with no version gate. Open, close,
+for its separate diagnostic handle; 0.15 remains supported and admitted, with
+no version gate. Open, close,
 Output, Input and Feature calls can
 therefore block without holding the host interpreter's runtime lock. Reserved
 Output, Input, management and diagnostic caller workers provide independent
@@ -768,7 +757,8 @@ the old session, waits within a caller-supplied bound, re-identifies the
 returning adapter and performs fresh read-only discovery. A completed Feature
 write confirms acceptance only; the recovery method does not report success
 until the returning adapter's `Ready` status and fixed identity match the
-authorized reset candidate. USB reset remains unavailable.
+authorized reset candidate. The host does not issue a USB reset; the firmware
+reset itself makes the adapter re-enumerate.
 
 If INFO observes an inhibited channel or a reset in progress, ordinary bus work
 stays blocked. A synchronized, authorized reset can recover the channel and

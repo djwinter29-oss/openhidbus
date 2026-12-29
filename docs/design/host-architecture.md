@@ -337,8 +337,8 @@ unavailable, leave the affected use blocked.
 
 #### Serializing adapter-wide reset
 
-The host session grants one adapter-wide reset owner across System Reset and
-USB reset, including requests from management handles. Acquire ownership
+The host session grants one adapter-wide reset owner for System Reset,
+including requests from management handles. Acquire ownership
 before the interface-wide admission barrier, safety assessment and
 earlier-write exclusion checks. Reject a competing reset request as already
 in progress; do not queue it for automatic submission after recovery.
@@ -347,18 +347,15 @@ or completion is unresolved. Reopening must not bypass that quarantine. If
 the owner refuses before submission, release ownership without clearing any
 independent channel restrictions.
 
-Once an uncertain System Reset attempt has returned and left ownership in
-quarantine, a separately authorized USB reset may take that ownership if
-the backend and OS support it and a new board-wide safety assessment permits
-it, including the possibility of the earlier reboot. Transfer ownership
-without lifting the Output barrier or discarding earlier write, status or
-delivery evidence. Do not take over while the original owner is active or
-admit a competing System Reset through this path. A USB reset neither
-cancels a pending reboot nor proves an earlier write cannot still arrive.
-Keep Output fenced until the reboot uncertainty is resolved and discovery,
-old-traffic and physical-safety checks permit reuse. If takeover cannot
-proceed safely or recovery remains unresolved, keep ownership in quarantine
-and report the limitation; do not queue another reset. See the
+Host backends are HID wrappers and do not issue OS-level USB resets. The
+firmware System Reset restarts the adapter, which re-enumerates on USB and
+starts a new session. Once an uncertain System Reset attempt has returned and
+left ownership in quarantine, keep it there. An externally caused USB reset or
+re-enumeration neither cancels a pending reboot nor proves an earlier write
+cannot still arrive. Keep Output fenced until the reboot uncertainty is
+resolved and discovery, old-traffic and physical-safety checks permit reuse.
+If recovery remains unresolved, keep ownership in quarantine and report the
+limitation; do not queue another reset. See the
 [recovery guidance](../reference/openhidbus-host.md#recovery).
 
 The reset owner establishes the admission barrier and continues tracking
@@ -493,7 +490,6 @@ open(candidate, history | management_only)    -> HostSession
 session.information()                         -> AdapterInformation
 session.i2c(channel)                          -> I2cChannel
 session.spi(channel, board_polarity_mask, selection_safety) -> SpiChannel
-session.reset_usb(reset_safety)               -> ResetOutcome
 session.request_system_reset(reset_safety)    -> ResetOutcome
 session.close()
 
@@ -559,10 +555,10 @@ as safe to reuse. Rediscover and identify the intended adapter before admitting
 channel Output. A new session alone neither excludes old host-buffered traffic
 nor resolves an earlier operation's outcome.
 
-The two reset kinds have different recovery boundaries:
+Hosts request only System Reset; they observe, but do not request, USB resets:
 
-- **USB reset:** An accepted request does not itself prove a usable new session.
-  Follow the caller's history policy and the
+- **Observed USB reset or re-enumeration:** A new session does not itself
+  prove a usable adapter. Follow the caller's history policy and the
   [recovery guidance](../reference/openhidbus-host.md#recovery); a reset alone
   does not establish verified history.
 - **System Reset:** Before writing, stop channel Output and exclude earlier

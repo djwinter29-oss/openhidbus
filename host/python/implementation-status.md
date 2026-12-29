@@ -44,25 +44,21 @@ threads or application policy.
 - Read-only discovery and explicit `unverified_bus_io=True` admission for
   Linux direct bus access. The user remains responsible for excluding
   competing software and accepting unknown prior traffic.
-- Conservative report-declaration checks and mapped Linux interface/endpoint
-  checks before direct Output. Windows, macOS and unmapped Linux paths do not
-  receive direct bus admission.
+- Conservative report-declaration checks before direct Output. USB interface
+  and endpoint properties are not visible through HIDAPI and are not checked.
+  Windows and macOS do not receive direct bus admission.
+- On Linux the backend loads the `hidapi` package's `hidraw` module when
+  available; its `hid` module uses libusb, which reports no usage fields and
+  therefore yields no candidates.
 - The admitted native profile supports HIDAPI 0.15 and 0.16. A child process owns its
   C-level handle, so a blocked `hidapi` call or open/close cannot hold the host
   interpreter. Normal calls are serialized on one process-owned handle and
-  failure diagnostics use a separate process-owned handle for HIDAPI 0.16. For
-  Linux direct-bus sessions using HIDAPI 0.15, an independently opened,
-  read-only hidraw descriptor handles failure Feature reads. The selected USB
-  interface must map to exactly one hidraw node or session admission fails.
-  The read path avoids the HIDAPI process lock but shares the kernel HID device
-  and control endpoint; a blocked ioctl retains its diagnostic worker, and the
-  affected channel remains quarantined. The caller wait remains bounded, but
-  timeout does not establish that the request stopped. HIDAPI 0.15 diagnostics
-  outside direct-bus sessions still fail fast as explicitly not attempted if
-  the process owner is busy. **Recommendation only, not a version restriction:**
-  prefer HIDAPI 0.16 for a uniform process-owned diagnostic handle. HIDAPI 0.15
-  remains supported and admitted. The hidraw path has fake-backed tests but no
-  recorded physical validation. Owner processes are terminated with the parent
+  failure diagnostics use a separate process-owned handle for HIDAPI 0.16.
+  HIDAPI 0.15 diagnostics fail fast as explicitly not attempted if the process
+  owner is busy. The backend is a HID wrapper only; it reads no sysfs entries
+  and opens no OS-level hidraw or USB device descriptors outside HIDAPI. **Recommendation only, not a version
+  restriction:** prefer HIDAPI 0.16 for its separate diagnostic handle. HIDAPI
+  0.15 remains supported and admitted. Owner processes are terminated with the parent
   on normal
   shutdown; an incomplete close remains an explicit cleanup-pending failure
   until the child exits.
@@ -79,8 +75,8 @@ threads or application policy.
   and reset, abort, session-change and session-close notifications.
 - Channel reset is available with explicit synchronized-history, board-safety
   and clock-history evidence. System Reset is available through an explicit
-  authorization object and fences Output after one Feature write. USB reset is
-  not available.
+  authorization object and fences Output after one Feature write; the firmware
+  reset re-enumerates USB. The host issues no OS-level USB reset.
 
 ## Remaining implementation gaps
 

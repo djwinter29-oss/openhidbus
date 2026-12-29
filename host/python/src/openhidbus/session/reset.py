@@ -4,10 +4,8 @@
 """Caller assertions and outcomes for explicitly authorized recovery."""
 
 from dataclasses import dataclass
-from typing import NoReturn
 
 from openhidbus.codecs import DeviceIdentity
-from openhidbus.errors import UnsupportedOperationError
 
 
 @dataclass(frozen=True)
@@ -44,10 +42,3 @@ class ChannelResetResult:
 
     status: int
     channel_info: object
-
-
-def require_reset_safety() -> NoReturn:
-    """Refuse reset until safety for every affected channel is established."""
-    raise UnsupportedOperationError(
-        "USB reset is unavailable until adapter-wide SPI safety can be assessed"
-    )

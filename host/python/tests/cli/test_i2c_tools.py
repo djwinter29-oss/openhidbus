@@ -266,7 +266,7 @@ def test_i2cdetect_prompts_before_read_probe_and_warns_about_stuck_bus(
     )
     assert cli.main([
         "i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "--reset-usb-on-start", "--probe-mode", "read",
+        "--probe-mode", "read",
         "--start-address", "0x08", "--end-address", "0x08", "0",
     ]) == 1
     error = capsys.readouterr().err
@@ -418,7 +418,7 @@ def test_interrupted_internal_result_gives_recovery_guidance(monkeypatch, capsys
     error = capsys.readouterr().err
     assert "status 0x15" in error
     assert "stop using the channel" in error
-    assert "reset is unavailable" in error
+    assert "ohbp device reset" in error
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -559,7 +559,6 @@ def test_confirmation_accepted(monkeypatch, capsys):
     warning = capsys.readouterr().err
     assert "WARNING" in warning
     assert "may alter the selected device" in warning
-    assert "USB reset interrupts every adapter interface" not in warning
     assert channel.calls == [(0x50, b"\x10", 1)]
 
 
@@ -661,7 +660,7 @@ def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, 
     output = capsys.readouterr().err
     assert "completion unknown" in output
     assert "channel state: inhibited" in output
-    assert "reset is unavailable" in output
+    assert "ohbp device reset" in output
     assert "outstanding traffic" in output
     assert "status check failed (OSError)" in output
     assert len(channel.calls) == 1

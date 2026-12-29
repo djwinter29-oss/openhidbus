@@ -8,8 +8,8 @@ and SPI commands and read-only `device list` and `device info` on Linux. The
 device information. Other frontends and the shared profile below are proposed.
 
 Current Python does not verify earlier session history or coordinate other
-processes. Its USB reset entry point is unavailable until adapter-wide SPI
-safety can be assessed. SPI requires a board-wide polarity mask and an
+processes. The CLI issues no OS-level USB reset; adapter recovery uses the
+firmware System Reset, which re-enumerates USB. SPI requires a board-wide polarity mask and an
 explicit no-external-selects declaration; verify both before use. Python is
 the reference frontend; future frontends must match shared syntax, output,
 exit behavior and safety rules, though platform-specific diagnostics may vary.
@@ -36,16 +36,16 @@ repeated values.
 ohbp device info [--device PATH]
 ohbp device list
 
-ohbp i2cget [--reset-usb-on-start] [I2C-OPTIONS]
+ohbp i2cget [I2C-OPTIONS]
             I2CBUS CHIP [DATA [MODE [LENGTH]]]
-ohbp i2cset [--reset-usb-on-start] [I2C-OPTIONS]
+ohbp i2cset [I2C-OPTIONS]
             I2CBUS CHIP DATA [VALUE ...] [MODE]
-ohbp i2ctransfer [--reset-usb-on-start] [I2C-OPTIONS]
+ohbp i2ctransfer [I2C-OPTIONS]
                  I2CBUS DESC [DATA ...] [DESC]
-ohbp i2cdetect [--reset-usb-on-start] [I2C-OPTIONS] [--probe-mode write|read]
+ohbp i2cdetect [I2C-OPTIONS] [--probe-mode write|read]
                [--start-address ADDRESS] [--end-address ADDRESS] I2CBUS
 
-ohbp spidev_test [--reset-usb-on-start] [SPI-OPTIONS] --channel CHANNEL --cs SELECT
+ohbp spidev_test [SPI-OPTIONS] --channel CHANNEL --cs SELECT
                   [-s HZ] -p PAYLOAD
 ```
 
@@ -121,12 +121,10 @@ The Python CLI uses literal paths and JSON-safe presentation. A path is not
 proof of identity; verify the intended adapter and board before bus access.
 
 `--channel` and `--cs` select the SPI channel and select line. Scan direction
-and bounds are explicit; read-direction probes can leave the bus stuck. The
-optional `--reset-usb-on-start` on I²C and SPI commands requests an
-adapter-wide USB reset in the target; current Python rejects it. Device
-discovery remains read-only and does not accept this option.
+and bounds are explicit; read-direction probes can leave the bus stuck. Device
+discovery remains read-only.
 
-After a requested reset, repeat discovery and establish that the returned
+After an adapter reset, repeat discovery and establish that the returned
 adapter is the intended one before any channel Output or applying saved
 board settings. A matching path, session ID, protocol identity or a sole
 candidate alone does not establish board continuity. Earlier `--confirm-board`

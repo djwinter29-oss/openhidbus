@@ -26,10 +26,8 @@ from openhidbus.backends.hidapi import (
     read_feature_report_from,
     read_report_descriptor,
     select_candidate,
-    validate_usb_interface,
 )
 from openhidbus.backends.hidapi_process import ProcessHidDevice
-from openhidbus.backends.linux_hidraw import LinuxHidrawFeatureReader
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -44,11 +42,7 @@ from openhidbus.session.channels import (
     validate_total_wait_allowance,
 )
 from openhidbus.session.native import NativeCallPool
-from openhidbus.session.reset import (
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    require_reset_safety,
-)
+from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; explicitly allow unverified_bus_io=True "
@@ -110,14 +104,12 @@ class HidSession:
         native_pool: NativeCallPool | None = None,
         fragmented_output: bool = True,
         diagnostic_device: HidDevice | None = None,
-        diagnostic_feature_device: HidFeatureDevice | None = None,
         diagnostic_feature_reader: Callable[[int], bytes] | None = None,
         native_process: bool = False,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
         self._diagnostic_device = diagnostic_device or device
-        self._diagnostic_feature_device = diagnostic_feature_device
         self._diagnostic_feature_reader = diagnostic_feature_reader
         self.identity = identity
         self._path = path
@@ -245,7 +237,6 @@ class HidSession:
             raise UnsupportedOperationError(
                 "System Reset is not admitted for this OS backend"
             )
-        validate_usb_interface(self._path)
         raw = self._native_pool.management.invoke(
             lambda: read_report_descriptor(self._device),
             _NATIVE_FEATURE_TIMEOUT_S,
@@ -377,18 +368,10 @@ class HidSession:
             if diagnostic
             else self._native_pool.management
         )
-        device = (
-            self._diagnostic_feature_device or self._diagnostic_device
-            if diagnostic
-            else self._device
-        )
+        device = self._diagnostic_device if diagnostic else self._device
 
         def read() -> bytes:
-            if (
-                diagnostic
-                and self._diagnostic_feature_device is None
-                and self._diagnostic_feature_reader is not None
-            ):
+            if diagnostic and self._diagnostic_feature_reader is not None:
                 return self._diagnostic_feature_reader(report_id)
             return read_feature_report(device, report_id)
 
@@ -463,17 +446,7 @@ class HidSession:
                 except BaseException as exc:
                     channel_error = exc
             def close_devices() -> None:
-                _close_devices(
-                    (
-                        self._device,
-                        self._diagnostic_device,
-                        *(
-                            (self._diagnostic_feature_device,)
-                            if self._diagnostic_feature_device is not None
-                            else ()
-                        ),
-                    )
-                )
+                _close_devices((self._device, self._diagnostic_device))
 
             self._native_pool.close(close_devices)
             while True:
@@ -507,6 +480,13 @@ class HidSession:
 
 
 def _load_hid() -> HidModule:
+    # On Linux, the hidapi package's "hid" module uses libusb, which reports no
+    # usage page and detaches the kernel driver; its "hidraw" module does not.
+    if sys.platform == "linux":
+        try:
+            return cast(HidModule, import_module("hidraw"))
+        except ImportError:
+            pass
     try:
         return cast(HidModule, import_module("hid"))
     except ImportError as exc:
@@ -546,21 +526,14 @@ def discover_selectors() -> tuple[str, ...]:
 def open_session(
     selector: str | None = None,
     *,
-    reset_usb_on_start: bool = False,
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     _discovery_deadline: float | None = None,
 ) -> HidSession:
     """Open read-only or explicitly allow unverified bus I/O."""
     validate_total_wait_allowance(total_wait_allowance_ms)
-    if not isinstance(reset_usb_on_start, bool):
-        raise ValueError("reset_usb_on_start must be a boolean")
     if not isinstance(unverified_bus_io, bool):
         raise ValueError("unverified_bus_io must be a boolean")
-    if reset_usb_on_start and unverified_bus_io:
-        raise ValueError("reset_usb_on_start and unverified_bus_io are mutually exclusive")
-    if reset_usb_on_start:
-        require_reset_safety()
     if unverified_bus_io:
         HidSession._boottime()
     deadline = _new_discovery_deadline() if _discovery_deadline is None else _discovery_deadline
@@ -603,22 +576,16 @@ def _open_candidate(
     device: HidDevice | None = None
     process_device: ProcessHidDevice | None = None
     diagnostic_device: HidDevice | None = None
-    diagnostic_feature_device: HidFeatureDevice | None = None
-    late_diagnostic_devices: list[HidFeatureDevice] = []
     diagnostic_feature_reader: Callable[[int], bytes] | None = None
     process_hidapi = _requires_process_hidapi(hid_module)
-    hidapi_015 = str(getattr(hid_module, "__version__", "")).startswith("0.15.")
+    module_name = str(getattr(hid_module, "__name__", "hid"))
+
+    def new_process_device() -> ProcessHidDevice:
+        return ProcessHidDevice(module_name)
 
     def close_opened() -> None:
         devices = tuple(
-            opened
-            for opened in (
-                device,
-                diagnostic_device,
-                diagnostic_feature_device,
-                *late_diagnostic_devices,
-            )
-            if opened is not None
+            opened for opened in (device, diagnostic_device) if opened is not None
         )
         _close_devices(devices)
 
@@ -629,12 +596,12 @@ def _open_candidate(
         try:
             if process_hidapi:
                 process_device = pool.management.invoke(
-                    ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
+                    new_process_device, _DISCOVERY_TIMEOUT_S, remaining=remaining
                 )
                 device = process_device
                 if str(getattr(hid_module, "__version__", "")).startswith("0.16."):
                     diagnostic_device = pool.management.invoke(
-                        ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
+                        new_process_device, _DISCOVERY_TIMEOUT_S, remaining=remaining
                     )
             else:
                 device = pool.management.invoke(
@@ -674,19 +641,6 @@ def _open_candidate(
                 raise UnsupportedOperationError(
                     "direct bus I/O is not admitted for this OS backend"
                 )
-            validate_usb_interface(candidate.path)
-            if process_hidapi and hidapi_015:
-                def open_linux_diagnostic_reader() -> HidFeatureDevice:
-                    reader = LinuxHidrawFeatureReader(candidate.path)
-                    late_diagnostic_devices.append(reader)
-                    return reader
-
-                diagnostic_feature_device = pool.management.invoke(
-                    open_linux_diagnostic_reader,
-                    _DISCOVERY_TIMEOUT_S,
-                    remaining=remaining,
-                )
-                diagnostic_feature_reader = None
         declarations = None
         if bus_io:
             raw = pool.management.invoke(
@@ -721,7 +675,6 @@ def _open_candidate(
             discovery_deadline=deadline if retain_discovery_deadline else None,
             native_pool=pool,
             diagnostic_device=diagnostic_device,
-            diagnostic_feature_device=diagnostic_feature_device,
             diagnostic_feature_reader=diagnostic_feature_reader,
             native_process=process_hidapi,
             fragmented_output=False,

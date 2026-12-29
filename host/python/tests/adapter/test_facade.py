@@ -59,9 +59,12 @@ def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count
 
     module = install_fake_hid(monkeypatch)
     module.__version__ = version
+    module.__name__ = "hidraw"
     devices = []
+    module_names = []
 
-    def process_device():
+    def process_device(module_name):
+        module_names.append(module_name)
         device = FakeHidDevice()
         devices.append(device)
         return device
@@ -69,6 +72,7 @@ def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count
     monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
     with open_adapter():
         assert len(devices) == handle_count
+        assert module_names == ["hidraw"] * handle_count
         assert all(device.path == b"hid-path-0" for device in devices)
     assert all(device.closed for device in devices)
 
@@ -86,7 +90,7 @@ def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch)
         return device.get_feature_report(report_num, max_length)
 
     device.get_feature_report_if_idle = get_feature_report_if_idle
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: device)
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: device)
 
     with open_adapter() as adapter:
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
@@ -94,44 +98,22 @@ def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch)
     assert diagnostic_reads == [0x20]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux hidraw backend")
-def test_hidapi_015_bus_session_uses_independent_hidraw_diagnostics(monkeypatch):
+def test_hidapi_015_bus_session_uses_idle_only_diagnostics(monkeypatch):
     module = install_fake_hid(monkeypatch)
     module.__version__ = "0.15.0"
-    reader = FakeHidDevice()
-    reader_closed = []
-    reader.close = lambda: reader_closed.append(True)
-    opened_paths = []
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: module.handle)
-    monkeypatch.setattr(
-        connection,
-        "LinuxHidrawFeatureReader",
-        lambda path: opened_paths.append(path) or reader,
-    )
-    module.handle.get_feature_report_if_idle = lambda *_args: pytest.fail(
-        "HIDAPI owner must not be used for independent diagnostics"
-    )
+    diagnostic_reads = []
+
+    def get_feature_report_if_idle(report_num, max_length):
+        diagnostic_reads.append(report_num)
+        return module.handle.get_feature_report(report_num, max_length)
+
+    module.handle.get_feature_report_if_idle = get_feature_report_if_idle
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: module.handle)
 
     with open_adapter(unverified_bus_io=True) as adapter:
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
 
-    assert opened_paths == [b"hid-path-0"]
-    assert reader_closed == [True]
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux hidraw backend")
-def test_hidapi_015_hidraw_open_failure_closes_main_handle(monkeypatch):
-    module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.15.0"
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: module.handle)
-
-    def fail_open(_path):
-        raise TransportError("hidraw mapping failed")
-
-    monkeypatch.setattr(connection, "LinuxHidrawFeatureReader", fail_open)
-    with pytest.raises(TransportError, match="hidraw mapping failed"):
-        open_adapter(unverified_bus_io=True)
-
+    assert diagnostic_reads == [0x20]
     assert module.handle.closed
 
 
@@ -243,6 +225,31 @@ def test_system_reset_recovery_reopens_and_reidentifies(monkeypatch):
     assert returned.identity.session_id != adapter.identity.session_id
     assert returned.selector == adapter.selector
     returned.close()
+
+
+def test_system_reset_recovery_follows_a_changed_node_path(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    module.devices = (b"hid-path-1",)
+
+    with adapter.wait_for_system_reset(outcome, timeout=0.25) as returned:
+        assert returned.selector == "hid-path-1"
+        assert returned.identity.session_id != outcome.prior_session_id
+
+
+def test_system_reset_recovery_refuses_ambiguous_changed_paths(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    module.devices = (b"hid-path-1", b"hid-path-2")
+    opened_before = len(module.opened)
+
+    with pytest.raises(TransportError, match="not confirmed") as caught:
+        adapter.wait_for_system_reset(outcome, timeout=0.1)
+
+    assert "several adapters" in str(caught.value.__cause__)
+    assert len(module.opened) == opened_before
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
@@ -398,21 +405,6 @@ def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
     assert len(module.handle.output) == 1
 
 
-def test_bus_open_refuses_missing_usb_interface_evidence(monkeypatch):
-    from openhidbus.session import connection
-
-    module = install_fake_hid(monkeypatch)
-    def reject(_path):
-        raise TransportError("USB endpoint evidence unavailable")
-
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
-    monkeypatch.setattr(connection, "validate_usb_interface", reject)
-    with pytest.raises(TransportError, match="endpoint evidence unavailable"):
-        open_adapter(unverified_bus_io=True)
-    assert module.handle.output == []
-    assert module.handle.closed
-
-
 def test_bus_open_and_exchange_using_hid_only(monkeypatch):
     from openhidbus.session import connection
 
@@ -442,7 +434,7 @@ def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
     devices = []
 
-    def process_device():
+    def process_device(*_args):
         device = FakeHidDevice()
         devices.append(device)
         return device
@@ -664,21 +656,9 @@ def test_invalid_info_channel_is_not_admitted_for_raw_output(monkeypatch):
     assert module.handle.output == []
 
 
-def test_unverified_bus_io_cannot_be_combined_with_usb_reset():
-    with pytest.raises(ValueError, match="mutually exclusive"):
-        open_adapter(reset_usb_on_start=True, unverified_bus_io=True)
-
-
-def test_reset_request_is_refused_before_open_without_safety_assessment(monkeypatch):
-    module = install_fake_hid(monkeypatch)
-    with pytest.raises(UnsupportedOperationError, match="SPI safety"):
-        open_adapter(reset_usb_on_start=True)
-    assert module.opened == []
-    assert module.handle.output == []
-
-
 def test_missing_hidapi_extra_has_an_install_hint(monkeypatch):
     monkeypatch.setitem(sys.modules, "hid", None)
+    monkeypatch.setitem(sys.modules, "hidraw", None)
     with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
         open_adapter()
 

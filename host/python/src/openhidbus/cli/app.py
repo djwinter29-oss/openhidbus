@@ -34,6 +34,7 @@ from openhidbus.i2c import (
     read_i2c_info,
 )
 from openhidbus.i2c.channel import I2cClockResult
+from openhidbus.session.reset import SystemResetAuthorization
 from openhidbus.spi import (
     SpiDev,
     SpiInfo,
@@ -142,9 +143,9 @@ def _report_error(message: str, exc: BaseException) -> None:
     )
     if (isinstance(info, (I2cInfo, SpiInfo)) and info.state == 1) or status in (0x0A, 0x15):
         print(
-            "ohbp: stop using the channel; reset is unavailable in Python. "
-            "Consult the board-specific recovery procedure after assessing hardware safety "
-            "and outstanding traffic.",
+            "ohbp: stop using the channel. After assessing hardware safety and "
+            "outstanding traffic, recover with `ohbp device reset` or reconnect "
+            "the adapter.",
             file=sys.stderr,
         )
     elif isinstance(info, (I2cInfo, SpiInfo)) and info.state == 2:
@@ -264,8 +265,6 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
         )
     else:
         warning = "WARNING: this I2C operation may alter the selected device."
-    if args.reset_usb_on_start:
-        warning += " USB reset interrupts every adapter interface."
     warning += " Continue? [y/N] "
     print(warning, end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() in ("y", "yes"):
@@ -275,8 +274,6 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
 
 
 def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
-    if args.reset_usb_on_start:
-        return open_adapter(args.device, reset_usb_on_start=True)
     return open_adapter(args.device, unverified_bus_io=True)
 
 
@@ -361,6 +358,56 @@ def _print_device_info(adapter: HidAdapter) -> None:
               f"operation_ms: {spi_info.operation_ms}")
 
 
+def _confirm_system_reset(args: argparse.Namespace) -> bool:
+    if args.yes:
+        return True
+    print(
+        "WARNING: System Reset reboots the adapter and interrupts every I2C and SPI "
+        "channel; attached devices may observe aborted transfers and released "
+        "selects. Continue only if no other program uses the adapter, no earlier "
+        "reset can still arrive, and a board-wide reset is safe. Continue? [y/N] ",
+        end="",
+        file=sys.stderr,
+        flush=True,
+    )
+    if sys.stdin.readline().strip().lower() in ("y", "yes"):
+        return True
+    print("Aborted.", file=sys.stderr)
+    return False
+
+
+def _system_reset(args: argparse.Namespace) -> int:
+    if not _confirm_system_reset(args):
+        return 1
+    with open_adapter(args.device) as adapter:
+        outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+        if outcome.accepted is not True:
+            error = outcome.error
+            detail = f" ({type(error).__name__})" if error is not None else ""
+            print(
+                f"ohbp: System Reset write did not complete{detail}; the adapter may "
+                "still reboot. Do not repeat the reset: wait, then check with "
+                "`ohbp device info`, or reconnect the adapter.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            returned = adapter.wait_for_system_reset(outcome, timeout=args.timeout)
+        except (OpenHidBusError, OSError) as exc:
+            print(
+                f"ohbp: System Reset was accepted but the restart was not confirmed: {exc}. "
+                "Do not repeat the reset: check `ohbp device list`, or reconnect the "
+                "adapter.",
+                file=sys.stderr,
+            )
+            return 1
+    with returned:
+        print("System Reset complete; adapter is ready.")
+        print(f"adapter: {json.dumps(returned.selector)}")
+        print(f"session_id: {returned.identity.session_id}")
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -393,6 +440,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         print(f"  {json.dumps(selector)}")
                 else:
                     print("No OHBP HID interface candidates found.")
+            elif args.device_command == "reset":
+                return _system_reset(args)
             else:
                 with open_adapter(args.device) as adapter:
                     _print_device_info(adapter)
@@ -405,8 +454,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError("start address must not exceed end address")
             if not args.yes and not _confirm_i2c(args):
                 return 1
-            if args.reset_usb_on_start:
-                print("ohbp: opening adapter and resetting USB...", file=sys.stderr, flush=True)
             with _open_bus_adapter(args) as adapter:
                 _validate_settings_adapter(settings, adapter, args.no_external_selects)
                 i2c_channel = open_i2c_channel(

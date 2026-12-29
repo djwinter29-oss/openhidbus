@@ -248,7 +248,7 @@ def test_spi_interrupted_internal_result_reports_recovery_guidance(monkeypatch, 
     error = capsys.readouterr().err
     assert "status 0x15" in error
     assert "stop using the channel" in error
-    assert "reset is unavailable" in error
+    assert "ohbp device reset" in error
 
 
 @pytest.mark.parametrize("option", ["--spi-cs-polarity-mask", "--no-external-selects"])

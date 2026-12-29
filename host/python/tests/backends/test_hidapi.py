@@ -3,26 +3,13 @@
 
 """Selection behavior through the public adapter entry point."""
 
-import os
 import sys
 
 import pytest
 
-from openhidbus.errors import TransportError, UnsupportedOperationError
+from openhidbus.errors import TransportError
 from openhidbus.session import open_session
 from tests.backends.fakes import install_fake_hid
-
-
-def test_linux_reset_rejects_other_platforms_before_resolving_device(monkeypatch):
-    from openhidbus.backends import linux_reset
-
-    def unexpected_node(_):
-        pytest.fail("USB device must not be resolved on a non-Linux platform")
-
-    monkeypatch.setattr(linux_reset, "_usb_device_node", unexpected_node)
-    monkeypatch.setattr(linux_reset.sys, "platform", "win32")
-    with pytest.raises(UnsupportedOperationError, match="requires Linux"):
-        linux_reset._reset_usb_device(b"1-2:1.0")
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
@@ -46,60 +33,8 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
     assert not module.opened
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
-def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
-    from openhidbus.backends import hidapi as backend
-
-    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
-    module.enumerate = lambda vendor_id=0, product_id=0: [
-        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
-    ]
-    interface = tmp_path / "1-1:1.0" / "0003:2E8A:0000.0001"
-    interface.mkdir(parents=True)
-    descriptor = interface / "report_descriptor"
-    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 01 c0"))
-    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
-    monkeypatch.setattr(backend.sys, "platform", "linux")
-
-    with open_session() as adapter:
-        assert adapter.selector == "1-1:1.0"
-
-    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 00 c0"))
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
-        open_session()
-
-
-@pytest.mark.parametrize(
-    "descriptor",
-    [
-        "06 4f ff 0a 42 48 a1 01",
-        "06 4f ff 0a 42 48 a1 01 c0 a1 01 c0",
-        "06 4f ff 0a 42",
-        "06 4f ff 0a 42 48 a1 01 c0 c0",
-    ],
-)
-@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
-def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
-    monkeypatch, tmp_path, descriptor
-):
-    from openhidbus.backends import hidapi as backend
-
-    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
-    module.enumerate = lambda vendor_id=0, product_id=0: [
-        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
-    ]
-    interface = tmp_path / "1-1:1.0" / "hid"
-    interface.mkdir(parents=True)
-    (interface / "report_descriptor").write_bytes(bytes.fromhex(descriptor))
-    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
-    monkeypatch.setattr(backend.sys, "platform", "linux")
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
-        open_session()
-    assert not module.opened
-
-
-@pytest.mark.parametrize("path", [b"../1-1:1.0", b"/dev/hidraw0", b"1-1:1.0/extra"])
-def test_linux_zero_usage_rejects_non_interface_paths(monkeypatch, path):
+@pytest.mark.parametrize("path", [b"1-1:1.0", b"/dev/hidraw0"])
+def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
     module = install_fake_hid(monkeypatch, (path,))
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": path, "usage_page": 0, "usage": 0}
@@ -107,6 +42,33 @@ def test_linux_zero_usage_rejects_non_interface_paths(monkeypatch, path):
     with pytest.raises(ValueError, match="no OHBP HID interfaces"):
         open_session()
     assert not module.opened
+
+
+@pytest.mark.parametrize(
+    ("platform", "expected"), [("linux", "hidraw"), ("win32", "hid")]
+)
+def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(
+    monkeypatch, platform, expected
+):
+    from types import ModuleType, SimpleNamespace
+
+    from openhidbus.session import connection
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    assert connection._load_hid().__name__ == expected
+
+
+def test_load_hid_falls_back_without_hidraw_module(monkeypatch):
+    from types import ModuleType, SimpleNamespace
+
+    from openhidbus.session import connection
+
+    monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
+    monkeypatch.setitem(sys.modules, "hidraw", None)
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
+    assert connection._load_hid().__name__ == "hid"
 
 
 @pytest.mark.parametrize("stage", ["enumerate", "device", "open"])
