@@ -73,6 +73,27 @@ def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count
     assert all(device.closed for device in devices)
 
 
+def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    module.__version__ = "0.15.0"
+    device = FakeHidDevice()
+    diagnostic_reads = []
+
+    def get_feature_report_if_idle(report_num, max_length):
+        diagnostic_reads.append(report_num)
+        return device.get_feature_report(report_num, max_length)
+
+    device.get_feature_report_if_idle = get_feature_report_if_idle
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: device)
+
+    with open_adapter() as adapter:
+        assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
+
+    assert diagnostic_reads == [0x20]
+
+
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
     install_fake_hid(monkeypatch)
     adapter = open_adapter()

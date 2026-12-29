@@ -52,12 +52,15 @@ threads or application policy.
   interpreter. Normal calls are serialized on one process-owned handle and
   failure diagnostics use a separate process-owned handle for HIDAPI 0.16. The
   0.15 binding permits only one open, so its diagnostic calls share the
-  serialized process-owned handle. If another native call blocks, a diagnostic
-  INFO request can time out before it is sent; independent diagnostic initiation
-  is not guaranteed for this profile. **Recommendation only, not a version
-  restriction:** prefer HIDAPI 0.16 when independent diagnostics during blocked
-  native calls are required. The current HIDAPI 0.15 support and admission policy
-  are unchanged. Owner processes are terminated with the parent on normal
+  serialized process-owned handle. If another native call holds that owner, the
+  diagnostic INFO request now fails fast as explicitly not attempted; the
+  original operation error retains that reason and the channel remains
+  quarantined. If the diagnostic request itself blocks, its own deadline still
+  bounds the caller wait. Independent diagnostic initiation is not guaranteed
+  for this profile. **Recommendation only, not a version restriction:** prefer
+  HIDAPI 0.16 when independent diagnostics during blocked native calls are
+  required. The current HIDAPI 0.15 support and admission policy are unchanged.
+  Owner processes are terminated with the parent on normal
   shutdown; an incomplete close remains an explicit cleanup-pending failure
   until the child exits.
 - Reserved Output, Input, management and diagnostic caller workers provide

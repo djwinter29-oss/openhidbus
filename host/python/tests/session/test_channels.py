@@ -10,6 +10,7 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
+from openhidbus.backends.hidapi_process import HidProcessBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -708,13 +709,20 @@ def test_failed_status_read_preserves_error_and_next_call_checks_again():
                 raise OSError("status unavailable")
             return super().feature_report(report_id)
 
+        def diagnostic_feature_report(self, _report_id):
+            raise HidProcessBusyError(
+                "diagnostic INFO was not attempted because the HIDAPI "
+                "process owner is busy"
+            )
+
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = StatusFailureAdapter(i2c_info=info)
     channel, _ = _prepared_i2c_channel(adapter)
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError) as caught:
             bus.write_byte(0x50, 0x10)
-        assert isinstance(caught.value.cleanup_errors[0], OSError)
+        assert isinstance(caught.value.cleanup_errors[0], HidProcessBusyError)
+        assert "not attempted" in str(caught.value.cleanup_errors[0])
         assert adapter.commands == [0x20]
         with pytest.raises(CompletionUnknownError):
             bus.write_byte(0x50, 0x20)

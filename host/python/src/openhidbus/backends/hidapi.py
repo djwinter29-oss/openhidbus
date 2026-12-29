@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -246,8 +246,14 @@ def select_candidate(
 
 
 def read_feature_report(device: HidDevice, report_id: int) -> bytes:
+    return read_feature_report_from(device.get_feature_report, report_id)
+
+
+def read_feature_report_from(
+    reader: Callable[[int, int], Iterable[int]], report_id: int
+) -> bytes:
     try:
-        raw = bytes(device.get_feature_report(report_id, _REPORT_SIZE))
+        raw = bytes(reader(report_id, _REPORT_SIZE))
     except OSError as exc:
         raise TransportError(
             f"failed to read HID Feature report 0x{report_id:02x}"

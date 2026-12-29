@@ -9,6 +9,7 @@ from time import monotonic
 import pytest
 
 from openhidbus.backends.hidapi_process import (
+    HidProcessBusyError,
     HidProcessError,
     ProcessHidDevice,
 )
@@ -24,6 +25,26 @@ def test_blocked_native_call_cannot_hold_host_timeout_arbiter():
         with pytest.raises(TimeoutError, match="exceeded"):
             worker.invoke(lambda: device.read(64, 100), 0.05)
         assert monotonic() - started < 0.15
+    finally:
+        assert worker.wait_idle(1)
+        worker.close()
+        device.close()
+
+
+def test_busy_process_owner_reports_diagnostic_as_not_attempted():
+    device = ProcessHidDevice("tests.backends.process_device")
+    worker = NativeCallWorker("test-process-hid-diagnostic")
+    try:
+        device.open_path(b"fake")
+        with pytest.raises(TimeoutError, match="exceeded"):
+            worker.invoke(lambda: device.read(64, 100), 0.05)
+
+        started = monotonic()
+        with pytest.raises(
+            HidProcessBusyError, match="diagnostic INFO was not attempted"
+        ):
+            device.get_feature_report_if_idle(0x20, 64)
+        assert monotonic() - started < 0.05
     finally:
         assert worker.wait_idle(1)
         worker.close()

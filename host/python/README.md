@@ -635,8 +635,11 @@ The supported HIDAPI native profile admits 0.15 and 0.16. One child process
 owns the main HID handle and serializes native calls. HIDAPI 0.16 can also own
 a separate diagnostic handle; 0.15 uses the serialized main handle because
 that binding permits only one open of the selected interface. If a normal
-native call blocks on HIDAPI 0.15, a diagnostic INFO request may time out
-before it is sent; independent diagnostic initiation is not guaranteed.
+native call occupies the HIDAPI 0.15 owner, the diagnostic INFO request fails
+fast as explicitly not attempted and its reason is retained with the original
+operation error; the affected channel remains quarantined. If the diagnostic
+call itself blocks, its own deadline still bounds the caller wait. Independent
+diagnostic initiation is not guaranteed.
 **Recommendation only, not a compatibility restriction:** prefer HIDAPI 0.16
 when the application requires independent INFO diagnostics during blocked
 native calls. HIDAPI 0.15 remains supported and admitted; this recommendation

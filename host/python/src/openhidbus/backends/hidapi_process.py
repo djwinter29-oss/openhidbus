@@ -30,6 +30,10 @@ class HidProcessError(TransportError):
         )
 
 
+class HidProcessBusyError(TransportError):
+    """A diagnostic was not sent because another owner call is still active."""
+
+
 class ProcessHidDevice:
     """HIDAPI-compatible proxy whose native calls cannot hold the host GIL."""
 
@@ -73,6 +77,26 @@ class ProcessHidDevice:
         self, report_num: int, max_length: int
     ) -> Iterable[int]:
         result = self._call("get_feature_report", (report_num, max_length))
+        return self._feature_report_result(result)
+
+    def get_feature_report_if_idle(
+        self, report_num: int, max_length: int
+    ) -> Iterable[int]:
+        if not self._request_lock.acquire(blocking=False):
+            raise HidProcessBusyError(
+                "diagnostic INFO was not attempted because an earlier "
+                "HIDAPI call still owns the process channel"
+            )
+        try:
+            result = self._call_locked(
+                "get_feature_report", (report_num, max_length)
+            )
+        finally:
+            self._request_lock.release()
+        return self._feature_report_result(result)
+
+    @staticmethod
+    def _feature_report_result(result: object) -> Iterable[int]:
         if not isinstance(result, list):
             raise OSError("invalid HID Feature report response")
         return result

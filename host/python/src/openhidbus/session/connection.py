@@ -22,6 +22,7 @@ from openhidbus.backends.hidapi import (
     HidModule,
     enumerate_candidates,
     read_feature_report,
+    read_feature_report_from,
     read_report_descriptor,
     select_candidate,
     validate_usb_interface,
@@ -107,11 +108,13 @@ class HidSession:
         native_pool: NativeCallPool | None = None,
         fragmented_output: bool = True,
         diagnostic_device: HidDevice | None = None,
+        diagnostic_feature_reader: Callable[[int], bytes] | None = None,
         native_process: bool = False,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
         self._diagnostic_device = diagnostic_device or device
+        self._diagnostic_feature_reader = diagnostic_feature_reader
         self.identity = identity
         self._path = path
         self._closed = False
@@ -371,8 +374,14 @@ class HidSession:
             else self._native_pool.management
         )
         device = self._diagnostic_device if diagnostic else self._device
+
+        def read() -> bytes:
+            if diagnostic and self._diagnostic_feature_reader is not None:
+                return self._diagnostic_feature_reader(report_id)
+            return read_feature_report(device, report_id)
+
         report = worker.invoke(
-            lambda: read_feature_report(device, report_id),
+            read,
             _NATIVE_FEATURE_TIMEOUT_S,
             remaining=discovery_remaining,
         )
@@ -570,7 +579,9 @@ def _open_candidate(
     _check_discovery_deadline(deadline)
     pool = native_pool or NativeCallPool()
     device: HidDevice | None = None
+    process_device: ProcessHidDevice | None = None
     diagnostic_device: HidDevice | None = None
+    diagnostic_feature_reader: Callable[[int], bytes] | None = None
     process_hidapi = _requires_process_hidapi(hid_module)
     def remaining() -> float:
         return deadline - monotonic()
@@ -578,9 +589,10 @@ def _open_candidate(
     try:
         try:
             if process_hidapi:
-                device = pool.management.invoke(
+                process_device = pool.management.invoke(
                     ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
                 )
+                device = process_device
                 if str(getattr(hid_module, "__version__", "")).startswith("0.16."):
                     diagnostic_device = pool.management.invoke(
                         ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
@@ -603,6 +615,13 @@ def _open_candidate(
                     _DISCOVERY_TIMEOUT_S,
                     remaining=remaining,
                 )
+            elif process_device is not None:
+                def read_diagnostic_feature(report_id: int) -> bytes:
+                    return read_feature_report_from(
+                        process_device.get_feature_report_if_idle, report_id
+                    )
+
+                diagnostic_feature_reader = read_diagnostic_feature
         except OSError as exc:
             message = "failed to open HID interface"
             if sys.platform == "linux":
@@ -658,6 +677,7 @@ def _open_candidate(
             discovery_deadline=deadline if retain_discovery_deadline else None,
             native_pool=pool,
             diagnostic_device=diagnostic_device,
+            diagnostic_feature_reader=diagnostic_feature_reader,
             native_process=process_hidapi,
             fragmented_output=False,
         )
