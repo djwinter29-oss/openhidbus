@@ -65,14 +65,10 @@ execution and cleanup, publish the result, state and response-preparation
 counter changes coherently before exposing the response. Report reliable
 progress and data without inventing bytes or implying rollback.
 
-The channel protocol publishes control counts when a control command begins
-execution, and transaction counts at I²C START or SPI execution entry. The USB
-owner publishes discards when they occur, except after an accepted System Reset.
-Byte counts and applicable fault counts are published with the prepared
-response; if no response is prepared, no byte counts are added. Merge these
-updates without losing or double-counting concurrent events. The
-[device reference](../reference/openhidbus-device.md#running-a-request)
-details publication and counters, and the
+The [task handoff](#task-ownership-and-handoff) assigns publication and counter
+updates; no byte counts are added when no response is prepared. The
+[device reference](../reference/openhidbus-device.md#running-a-request) details
+publication and counters, and the
 [protocol time limits](../reference/openhidbus-protocol.md#time-limits)
 distinguish response preparation from USB delivery. `operation_ms` must cover
 validation, waiting, execution, cleanup and preparation, with a cutoff that
@@ -138,11 +134,13 @@ control stages, endpoint commitment and buffer lifetime before integration.
 Create one long-lived task per advertised channel and one USB-owner task.
 Task creation and resource reservation must succeed before advertising a
 channel; surface failures. Each channel has bounded storage for assembly, one
-admitted request, response and state.
+admitted request, response and state. Budget these, transport buffers and
+driver scratch space before publishing limits.
 
 - The USB task owns OHBP access to the USB abstraction and endpoints. It
   handles Feature reports and frames, assembles each channel's Output in order,
-  publishes discard counts and atomically marks the channel busy when a
+  publishes discard counts except after an accepted System Reset, and
+  atomically marks the channel busy when a
   complete request is accepted. It records the acceptance time and hands an
   immutable request to that channel task without waiting for bus work. Further
   Output for a busy channel is dropped as required by the protocol.
@@ -166,8 +164,8 @@ admitted request, response and state.
 - The session owner coordinates initialization and teardown of shared channel
   state. The USB owner publishes transport-failure restrictions; resource
   coordination publishes unsafe shared-hardware events. Channel tasks publish
-  command results and settings without overwriting those events or concurrent
-  discard counts. Synchronize these shared updates and INFO snapshots with
+  command results and settings without losing or double-counting those events
+  or concurrent discard counts. Synchronize shared updates and INFO snapshots with
   short, bounded publication mechanisms; transfer buffer ownership explicitly
   at handoff and fence old work before reuse.
   USB callbacks must not wait for a channel task, controller lock, DMA or

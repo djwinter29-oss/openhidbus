@@ -41,9 +41,11 @@ These are logical boundaries, not a required directory layout. *Backend* means
 the selected HID or direct USB library and any thin wrapper, not a new driver;
 verify each platform separately. Both paths use control transfers for Feature
 reports and interrupt endpoints for channel traffic; neither substitutes
-control-endpoint Input or Output for that traffic. Bus codecs may live with
-channel modules if independent of the backend and application code. For the
-current Python implementation and targets, see the
+control-endpoint Input or Output for that traffic. The required
+`GET_REPORT(Input)` stall departs from HID 1.11; check its effect on each
+OS/backend combination rather than claiming general HID class compliance. Bus
+codecs may live with channel modules if independent of the backend and
+application code. For the current Python implementation and targets, see the
 [Python project](../../host/python/README.md) and its
 [architecture](../../host/python/architecture.md).
 
@@ -291,11 +293,20 @@ probes require the corresponding capabilities. Validate addresses and limits
 as specified by the [protocol](../reference/openhidbus-protocol.md#i²c-transfer).
 
 Capture an exact I²C rate with each operation and hold the channel gate through
-clock preparation, INFO and bus work. An omitted rate uses the current
-validated clock under the gate. A standalone `set_clock` does not reserve the
-rate for handles with an explicit rate. If preparation fails, preserve its
-result and send no bus operation.
-Apply the [clock initialization rules](#i²c-api) to transfers and probes.
+clock preparation, INFO and bus work. Reject rates outside 1 Hz to 1 MHz
+locally; the caller must select a rate safe for the bus. An omitted rate uses
+the current validated clock captured under the gate; on an eligible ready
+channel, do not send a clock command solely to establish local history. Set a
+requested different rate, or set the intended rate in state 3 even when it
+matches the reported clock. Check INFO after the command before bus work. Do
+not send a clock command to an inhibited or resetting channel merely to
+establish history. Track clock state and invalidate it after a session change
+or uncertain outcome. A standalone `set_clock` does not reserve the rate for
+handles with an explicit rate. If preparation fails, preserve its result and
+send no bus operation.
+Unverified observations do not prove the channel is idle or old traffic absent;
+apply the [host reference](../reference/openhidbus-host.md#preparing-a-channel)
+to handover and reset decisions.
 
 ### SPI channel
 
@@ -746,6 +757,9 @@ For each claimed combination, record tests for report ID and length
 normalization, interrupt versus Feature I/O, descriptor or OS-parsed
 capabilities, exclusivity, native-call deadlines, suspend timing, queue
 capacity and loss reporting, and disconnect/reconnect with buffered traffic.
+Record any OS-issued or deliberately probed `GET_REPORT(Input)`, its result
+and whether interrupt traffic continues, as described in the
+[conformance plan](../reference/openhidbus-conformance.md#what-a-result-shows).
 Include the fixture, versions, outcomes and omissions; do not promote a fake
 or one OS result to hardware or cross-platform evidence. See the
 [Python backend status](../../host/python/README.md#hidapi-backend-status)
@@ -789,21 +803,8 @@ Package coexistence and the route format remain to be designed.
 
 ### I²C API
 
-All handles on a channel share one session, lock and clock state. Request the
-frequency in Hz exactly; a frequency outside 1 Hz to 1 MHz fails locally. Each
-operation captures its explicit rate or the current validated clock; the
-session serializes clock changes with their dependent transactions. The caller
-must select rates suitable for the devices on the bus. When the channel is
-eligible under the chosen history policy and the caller has chosen to proceed,
-use the current clock on a ready channel if no rate was requested. Set the
-requested rate when it differs, or when state 3 requires a clock command even
-if its startup `clock_hz` already equals that rate. Check INFO after a command
-before the transfer. Track clock state and invalidate it after a session change
-or an uncertain outcome. Do not send a clock command to an inhibited or
-resetting channel merely to establish history. Unverified observations do not
-prove that earlier traffic is absent or the channel is idle; verified handover
-and reset decisions still require the evidence in the
-[host reference](../reference/openhidbus-host.md#preparing-a-channel).
+All bindings follow the shared [I²C channel](#i2c-channel) clock and
+serialization rules.
 
 Reject empty reads, writes and empty phases of combined APIs locally rather than
 turning them into probes or different transactions. Only an explicit probe
@@ -855,6 +856,13 @@ but the native API is not the trait. `write_read` is one combined transaction.
 Handles use `Result` to distinguish validation, peer and transport errors.
 Host I/O requires `std`; the protocol codec may use `no_std`.
 
+**Optional upstream adapter:** A proposed
+[`embedded-hal` 1.0 I²C adapter](https://docs.rs/embedded-hal/1.0.0/embedded_hal/i2c/trait.I2c.html)
+preserves the trait's transaction boundaries for a bounded subset. Adjacent
+operations of the same kind may be combined into a read, write or
+capability-gated write-read; read-then-write, other unsupported sequences and
+empty buffers fail without bus access.
+
 ### SPI API
 
 #### Python: `spidev`
@@ -901,17 +909,13 @@ full-duplex buffers must match. These names resemble
 [`embedded-hal` SPI methods](https://docs.rs/embedded-hal/1.0.0/embedded_hal/spi/trait.SpiDevice.html)
 but do not make the native API an `embedded-hal` implementation.
 
-**Optional upstream adapters:** A proposed
-[`embedded-hal` 1.0 I²C adapter](https://docs.rs/embedded-hal/1.0.0/embedded_hal/i2c/trait.I2c.html)
-preserves the trait's transaction boundaries for a bounded subset. A
+**Optional upstream adapter:** A proposed
 [`SpiDevice` adapter](https://docs.rs/embedded-hal/1.0.0/embedded_hal/spi/trait.SpiDevice.html)
 is deferred until its failure-time behavior can be reconciled with and
 validated against the trait contract; the native SPI API remains the target.
 
-**Limits and differences:** Adjacent I²C operations of the same kind may be
-combined into a read, write or capability-gated write-read; read-then-write,
-other unsupported sequences and empty buffers fail without bus access. A
-future SPI adapter's candidate subset is exactly one nonempty `Read`, `Write`,
+**Limits and differences:** A future SPI adapter's candidate subset is exactly
+one nonempty `Read`, `Write`,
 `Transfer` or `TransferInPlace` operation; `Transfer` requires equal buffer
 lengths. `DelayNs`, multiple operations, empty operations and empty
 transactions would be rejected before Output or select assertion, rather than
