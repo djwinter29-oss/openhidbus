@@ -31,10 +31,9 @@ board schematic and peripheral wiring before connecting hardware.
 - Device Identity advertises one I²C and one SPI channel.
 - I²C uses `i2c0` on GP4/GP5; it supports seven-bit write, read and combined
   write-read transfers, with a 25 kHz–1 MHz selectable clock.
-- The default build does not advertise address-only probes. An experimental
-  GPIO-driven write-direction probe can be enabled for validation; read-direction
-  probes remain unsupported. The Pico SDK I²C controller API cannot send a
-  zero-byte transfer.
+- A GPIO-driven write-direction address probe is always enabled and advertised;
+  read-direction probes remain unsupported. The Pico SDK I²C controller API
+  cannot send a zero-byte transfer. The GPIO probe is hardware-unvalidated.
 - SPI uses `spi0` on GP16/GP18/GP19 and two chip selects on GP17/GP21. It
   supports modes 0–3, MSB-first transfers, full and half duplex, and
   20 kHz–1 MHz selectable clocks.
@@ -47,7 +46,10 @@ board schematic and peripheral wiring before connecting hardware.
   (one report-ID byte plus 63 report-data bytes).
 
 The firmware uses a statically allocated FreeRTOS USB-owner task and synchronous
-Pico SDK bus calls. The task services TinyUSB, admits reports, runs one pending
+Pico SDK bus calls. At startup it holds the USB controller in reset for 100 ms
+before initializing TinyUSB, allowing the host to detect a disconnect after an
+SWD or other restart. This is not a recovery action during normal operation.
+The task services TinyUSB, admits reports, runs one pending
 request per channel, and schedules response reports. I²C/SPI setup and board
 pin assignments are separated into platform and configuration modules; the
 I²C probe helper is under drivers. The firmware has not been validated against
@@ -96,26 +98,23 @@ cmake --build build/firmware-pico
 
 Keep separate build directories for the two boards.
 
-For experimental `i2cdetect` validation, add
-`-DOHBP_EXPERIMENTAL_GPIO_PROBE=ON` to the configure command. This advertises
-write-direction probes, but the waveform, timing, clock stretching, fault
-handling and safe cleanup have not been verified on hardware. Use only a
-known-safe test bus and a logic analyzer; do not treat it as production-ready.
+The write-direction probe's waveform, timing, clock stretching, fault handling
+and safe cleanup have not been verified on hardware. For `i2cdetect`, use only
+a known-safe test bus and a logic analyzer; do not treat it as production-ready.
 
 ## Unit tests
 
 The firmware's host-native C unit tests use Ceedling 1.1.10 and Unity. Install
-Ruby 3+ and Ceedling, then run them from the firmware directory:
+Ruby 3+ and Ceedling, then run both Ceedling and the descriptor check from the
+repository root:
 
 ```sh
 gem install ceedling --version 1.1.10 --user-install --no-document
-export PATH="$(gem env user_gemhome)/bin:$PATH"
-cd firmware
-ceedling test:all
+tools/validation/test-firmware.sh
 ```
 
-The standalone Python check verifies the USB HID report descriptor against the
-protocol:
+The test wrapper puts Ceedling output under `build/ceedling/`. To run only the
+Python USB HID report descriptor check:
 
 From the repository root, run the standalone Python check with:
 
@@ -154,20 +153,22 @@ rebuild and flash the firmware rather than bypassing host validation.
 
 ## Flash over SWD
 
-Use the Debug Probe with an OpenOCD build that includes the matching target
-configuration:
+Use the Debug Probe with an RP2350-capable OpenOCD build. Some distribution
+packages do not include RP2350 support; Raspberry Pi's OpenOCD fork provides
+`target/rp2350.cfg`. `load.sh` builds the image, checks the OpenOCD target
+configuration, then programs, verifies, and resets the board:
 
 ```sh
-# Pico 2 (RP2350)
-openocd -f interface/cmsis-dap.cfg -f target/raspberrypi/rp2350.cfg \
-  -c 'adapter speed 1000' \
-  -c 'program build/firmware-pico2/openhidbus_rp2350.elf verify reset exit'
+PICO_SDK_PATH=/path/to/pico-sdk tools/firmware/load.sh --board pico2 \
+  --openocd-exe /path/to/openocd \
+  --openocd-scripts /path/to/openocd/tcl
 
 # Pico (RP2040)
-openocd -f interface/cmsis-dap.cfg -f target/rp2040.cfg \
-  -c 'adapter speed 1000' \
-  -c 'program build/firmware-pico/openhidbus_rp2040.elf verify reset exit'
+PICO_SDK_PATH=/path/to/pico-sdk tools/firmware/load.sh --board pico
 ```
+
+Pass `--skip-build` to flash an existing ELF without rebuilding, or `--elf` to
+select a specific image. The RP2040 target config is `target/rp2040.cfg`.
 
 USB Device Identity and product strings identify the selected MCU. The RF stack
 is not initialized and no wireless interface is advertised.

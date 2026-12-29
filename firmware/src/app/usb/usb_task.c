@@ -3,6 +3,7 @@
 
 #include "hardware/clocks.h"
 #include "hardware/i2c.h"
+#include "hardware/resets.h"
 #include "hardware/spi.h"
 #include "hardware/watchdog.h"
 #include "FreeRTOS.h"
@@ -31,6 +32,7 @@
 #define OHBP_SPI_OPERATION_MS 250u
 #define OHBP_SPI_MAX_EXCHANGE 246u
 #define OHBP_USB_TASK_STACK_SIZE 1024u
+#define OHBP_USB_DISCONNECT_MS 100u
 
 static StaticTask_t usb_task_control_block;
 static StackType_t usb_task_stack[OHBP_USB_TASK_STACK_SIZE];
@@ -58,9 +60,7 @@ static uint8_t expected_fragment_index;
 static bool partial_started;
 static bool channel_busy;
 static bool i2c_request_ready;
-#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
 static uint64_t i2c_request_cutoff;
-#endif
 
 static uint8_t response[OHBP_MAX_MESSAGE];
 static uint16_t response_length;
@@ -182,10 +182,7 @@ static void build_i2c_info(uint8_t report[64])
 {
     memset(report, 0, 63);
     report[0] = i2c_channel.state;
-    report[1] = 0x02; /* write-read */
-#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
-    report[1] |= 0x04; /* experimental write-direction probe */
-#endif
+    report[1] = 0x06; /* write-read and write-direction probe */
     report[2] = 1;
     write_u16(&report[3], i2c_channel.session_id);
     write_u16(&report[5], OHBP_MAX_MESSAGE);
@@ -252,7 +249,6 @@ static void queue_status(const uint8_t *request, uint8_t status)
     prepare_response(request, status, 0, 0, read_u16(&request[8]), NULL, 0);
 }
 
-#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
 typedef struct {
     uint64_t cutoff;
     uint32_t half_cycles;
@@ -323,7 +319,6 @@ static i2c_probe_result_t execute_write_probe(uint8_t target)
     gpio_set_function(OHBP_I2C_SCL_PIN, GPIO_FUNC_I2C);
     return result;
 }
-#endif
 
 static void execute_i2c_request(const uint8_t *request, uint16_t length)
 {
@@ -412,14 +407,10 @@ static void execute_i2c_request(const uint8_t *request, uint16_t length)
     }
 
     if (write_count == 0u && read_count == 0u) {
-#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
         i2c_probe_result_t result = execute_write_probe((uint8_t)target);
         if (result.started) i2c_channel.transactions++;
         if (result.status >= 0x10u) i2c_channel.faults++;
         prepare_response(request, result.status, 0, 0, target, NULL, 0);
-#else
-        queue_status(request, 0x04);
-#endif
         return;
     }
 
@@ -659,9 +650,7 @@ static void process_complete_message(void)
         return;
     }
     channel_busy = true;
-#ifdef OHBP_EXPERIMENTAL_GPIO_PROBE
     i2c_request_cutoff = time_us_64() + (OHBP_OPERATION_MS - 5u) * 1000u;
-#endif
     i2c_request_ready = true;
     partial_started = false;
 }
@@ -967,7 +956,9 @@ void tud_resume_cb(void)
 static void usb_owner_task(void *argument)
 {
     (void)argument;
-    tusb_init();
+    reset_block(RESETS_RESET_USBCTRL_BITS);
+    vTaskDelay(pdMS_TO_TICKS(OHBP_USB_DISCONNECT_MS));
+    if (!tusb_init()) panic("Failed to initialize USB");
     TickType_t last_wake = xTaskGetTickCount();
     for (;;) {
         tud_task();

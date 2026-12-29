@@ -26,8 +26,6 @@ project(openhidbus C CXX ASM)
 
 pico_sdk_init()
 
-option(OHBP_EXPERIMENTAL_GPIO_PROBE "Enable unvalidated GPIO I2C address probes" OFF)
-
 if(PICO_BOARD STREQUAL "pico")
     set(OHBP_TARGET openhidbus_rp2040)
     set(OHBP_BOARD_NAME "Pico")
@@ -55,10 +53,6 @@ add_executable(${OHBP_TARGET}
     src/drivers/i2c/i2c_probe.c
     src/platform/board.c
 )
-
-if(OHBP_EXPERIMENTAL_GPIO_PROBE)
-    target_compile_definitions(${OHBP_TARGET} PRIVATE OHBP_EXPERIMENTAL_GPIO_PROBE=1)
-endif()
 
 target_compile_definitions(${OHBP_TARGET} PRIVATE
     OHBP_BOARD_NAME="${OHBP_BOARD_NAME}"

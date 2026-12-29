@@ -9,7 +9,6 @@ BUILD_DIR=""
 GENERATOR="${CMAKE_GENERATOR:-}"
 PICO_SDK_PATH_VALUE="${PICO_SDK_PATH:-}"
 FREERTOS_KERNEL_PATH_VALUE="${FREERTOS_KERNEL_PATH:-}"
-GPIO_PROBE="${OHBP_EXPERIMENTAL_GPIO_PROBE:-OFF}"
 
 usage() {
     cat <<'EOF'
@@ -22,8 +21,6 @@ Options:
     --pico-sdk-path PATH     Override PICO_SDK_PATH
     --freertos-kernel-path PATH
                              Override firmware/third_party/FreeRTOS-Kernel
-    --experimental-gpio-probe ON|OFF
-                             Enable the unvalidated I2C GPIO address probe (default: OFF)
     --help                   Show this help
 EOF
 }
@@ -55,11 +52,6 @@ while [ "$#" -gt 0 ]; do
             FREERTOS_KERNEL_PATH_VALUE="$2"
             shift 2
             ;;
-        --experimental-gpio-probe)
-            [ "$#" -ge 2 ] || { echo "--experimental-gpio-probe requires ON or OFF." >&2; exit 2; }
-            GPIO_PROBE="$2"
-            shift 2
-            ;;
         --help|-h)
             usage
             exit 0
@@ -76,14 +68,6 @@ case "$BOARD" in
     pico|pico2) ;;
     *)
         echo "Unsupported board '$BOARD'; choose pico or pico2." >&2
-        exit 2
-        ;;
-esac
-
-case "$GPIO_PROBE" in
-    ON|OFF) ;;
-    *)
-        echo "--experimental-gpio-probe must be ON or OFF, not '$GPIO_PROBE'." >&2
         exit 2
         ;;
 esac
@@ -131,6 +115,5 @@ cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G "$GENERATOR" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
     -DPICO_SDK_PATH="$PICO_SDK_PATH_VALUE" \
     -DFREERTOS_KERNEL_PATH="$FREERTOS_KERNEL_PATH_VALUE" \
-    -DPICO_BOARD="$BOARD" \
-    -DOHBP_EXPERIMENTAL_GPIO_PROBE="$GPIO_PROBE"
+    -DPICO_BOARD="$BOARD"
 cmake --build "$BUILD_DIR"
