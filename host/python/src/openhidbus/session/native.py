@@ -18,6 +18,10 @@ _Result = TypeVar("_Result")
 _STOP = object()
 
 
+class NativeWorkerBusyError(TransportError):
+    """A native role is retained by an earlier call that outlived its wait."""
+
+
 @dataclass
 class _Call(Generic[_Result]):
     action: Callable[[], _Result]
@@ -55,7 +59,7 @@ class NativeCallWorker:
             if self._closed:
                 raise TransportError(f"{self._name} worker is closed")
             if self._busy:
-                raise TransportError(
+                raise NativeWorkerBusyError(
                     f"an earlier {self._name} call is still blocked; "
                     "the HID handle is retained"
                 )
@@ -101,57 +105,14 @@ class NativeCallWorker:
                 call.completed.set()
 
 
-class NativeCallGroup:
-    """Bounded parallel capacity with independent workers and no queueing."""
-
-    def __init__(self, name: str, count: int) -> None:
-        self._workers = tuple(
-            NativeCallWorker(f"{name}-{index + 1}") for index in range(count)
-        )
-        self._lock = Lock()
-        self._next = 0
-
-    def invoke(
-        self,
-        action: Callable[[], _Result],
-        timeout: float,
-        *,
-        remaining: Callable[[], float] | None = None,
-    ) -> _Result:
-        with self._lock:
-            start = self._next
-            self._next = (self._next + 1) % len(self._workers)
-        for offset in range(len(self._workers)):
-            worker = self._workers[(start + offset) % len(self._workers)]
-            try:
-                return worker.invoke(action, timeout, remaining=remaining)
-            except TransportError as exc:
-                if "still blocked" not in str(exc):
-                    raise
-        raise TransportError(
-            "all reserved management workers are blocked; the HID handle is retained"
-        )
-
-    def close(self) -> None:
-        for worker in self._workers:
-            worker.close()
-
-    def wait_idle(self, timeout: float | None) -> bool:
-        deadline = None if timeout is None else monotonic() + timeout
-        for worker in self._workers:
-            left = None if deadline is None else max(0.0, deadline - monotonic())
-            if not worker.wait_idle(left):
-                return False
-        return True
-
-
 class NativeCallPool:
     """Independent native-capacity for Output, Input and Feature operations."""
 
     def __init__(self) -> None:
         self.output = NativeCallWorker("openhidbus-hid-output")
         self.input = NativeCallWorker("openhidbus-hid-input")
-        self.management = NativeCallGroup("openhidbus-hid-management", 3)
+        self.management = NativeCallWorker("openhidbus-hid-management")
+        self.diagnostic = NativeCallWorker("openhidbus-hid-diagnostic")
         self._closed = False
         self._cleanup_started = False
         self._cleanup_action: Callable[[], None] | None = None
@@ -168,6 +129,7 @@ class NativeCallPool:
         self.output.close()
         self.input.close()
         self.management.close()
+        self.diagnostic.close()
 
     @property
     def cleanup_complete(self) -> bool:
@@ -185,6 +147,9 @@ class NativeCallPool:
             return False
         left = None if deadline is None else max(0.0, deadline - monotonic())
         if not self.management.wait_idle(left):
+            return False
+        left = None if deadline is None else max(0.0, deadline - monotonic())
+        if not self.diagnostic.wait_idle(left):
             return False
         with self._lock:
             if not self._cleanup_started:

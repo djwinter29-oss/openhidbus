@@ -48,16 +48,19 @@ class I2cHidAdapter(Protocol):
     ) -> HidChannel: ...
 
 
-def read_i2c_info(adapter: I2cHidAdapter, channel: int) -> I2cInfo:
+def read_i2c_info(
+    adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False
+) -> I2cInfo:
     """Decode the current I²C INFO Feature report."""
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid I2C channel")
     if channel >= adapter.identity.i2c_count:
         raise ValueError("I2C channel is not advertised")
+    read = getattr(
+        adapter, "diagnostic_feature_report", adapter.feature_report
+    ) if diagnostic else adapter.feature_report
     return I2cInfo.from_report(
-        adapter.identity,
-        channel,
-        adapter.feature_report(0x20 + 2 * channel),
+        adapter.identity, channel, read(0x20 + 2 * channel)
     )
 
 
@@ -122,6 +125,8 @@ class HidI2cChannel:
             raise error
         self._state = state
         self._observed_generation = self._transport.generation()
+        if info.state == 1:
+            self._transport.observe_info(unresolved_reset=True)
 
     @property
     def _info(self) -> I2cInfo:
@@ -321,7 +326,9 @@ class HidI2cChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_i2c_info(self._adapter, self._info.channel)
+            info = read_i2c_info(
+                self._adapter, self._info.channel, diagnostic=True
+            )
         except Exception as exc:
             setattr(exc, "_ohbp_status_check_failure", True)
             if isinstance(exc, SessionMismatchError):

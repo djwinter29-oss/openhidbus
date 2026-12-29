@@ -37,32 +37,47 @@ threads or application policy.
 ## Current scope
 
 - Python 3.10 or later, with HIDAPI optional.
-- Native I²C and automatic-select SPI channel operations with explicit
-  capabilities and validated INFO.
+- Native I²C and SPI channel operations with explicit capabilities and
+  validated INFO.
 - Optional SMBus- and spidev-style subsets; these are not drop-in package
   replacements.
 - Read-only discovery and explicit `unverified_bus_io=True` admission for
-  direct bus access. The user remains responsible for excluding competing
-  software and accepting unknown prior traffic.
-- Conservative report-declaration checks and Linux interface/endpoint checks
-  before direct Output.
+  Linux direct bus access. The user remains responsible for excluding
+  competing software and accepting unknown prior traffic.
+- Conservative report-declaration checks and mapped Linux interface/endpoint
+  checks before direct Output. Windows, macOS and unmapped Linux paths do not
+  receive direct bus admission.
+- The admitted native profile pins HIDAPI 0.16. A child process owns its
+  C-level handle, so a blocked `hidapi` call or open/close cannot hold the host
+  interpreter. Normal calls are serialized on one process-owned handle and
+  failure diagnostics use a separate process-owned handle.
+- Reserved Output, Input, management and diagnostic caller workers provide
+  independent waits and retain late calls. Later use of an occupied worker is
+  rejected rather than queued.
+- The admitted HIDAPI profile allows single-frame Output. Fragmented requests
+  fail before submission until backend ordering evidence exists.
 - Per-channel operation gates, framed request correlation, provisional
   responses, uncertainty-preserving errors, and bounded caller-visible waits.
-- SPI exchange requires a trusted board-wide polarity mask and an explicit
-  declaration that no external selects are present.
+- SPI exchange requires a trusted board-wide polarity mask. Automatic-select
+  use requires a no-external-selects declaration; external-select use requires
+  a caller-supplied coordinator that receives preparation, the actual outcome
+  and reset, abort, session-change and session-close notifications.
+- Channel reset is available with explicit synchronized-history, board-safety
+  and clock-history evidence. System Reset is available through an explicit
+  authorization object and fences Output after one Feature write. USB reset is
+  not available.
 
 ## Remaining implementation gaps
 
-- External-select coordination is not implemented. Those exchanges remain
-  blocked rather than inferred from INFO or caller consent.
 - Verified cross-process handover and a process broker are not implemented.
 - Backend evidence is not complete for every OS and HIDAPI version. Linux has
   the strongest current admission checks; packaging and fake-backed tests do
   not establish native transport ordering, queue loss, suspend or reconnect
   behavior.
-- Reset and recovery remain limited to the public surface and backend
-  capabilities described below. A reset is never implicit and does not prove
-  that old traffic or physical effects are gone.
+- System Reset recovery is available through the bounded
+  `wait_for_system_reset` workflow. It closes the old session, waits for a
+  matching adapter and performs fresh discovery. A reset write is never
+  repeated automatically and does not prove that physical effects are gone.
 - No physical I²C/SPI transaction, timing, suspend, competing-client or
   external-select fixture has established conformance.
 

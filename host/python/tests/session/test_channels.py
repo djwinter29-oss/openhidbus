@@ -1778,6 +1778,78 @@ def test_session_close_failure_is_not_retried_or_hidden():
     assert device.close_calls == 1
 
 
+def test_session_close_with_zero_timeout_closes_idle_handle():
+    class IdleDevice:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    device = IdleDevice()
+    session = HidSession(device, _identity(), b"fake")
+
+    session.close(native_wait_timeout=0)
+
+    assert device.closed
+
+
+def test_diagnostic_feature_read_has_independent_native_capacity():
+    class BlockingFeatureDevice:
+        def __init__(self):
+            self.blocked = Event()
+            self.release = Event()
+
+        def get_feature_report(self, report_id, _size):
+            if report_id == 0x01:
+                self.blocked.set()
+                assert self.release.wait(timeout=2)
+                return identity_report()
+            return i2c_info_report()
+
+        def close(self):
+            return None
+
+    device = BlockingFeatureDevice()
+    session = HidSession(device, _identity(), b"fake")
+    blocked = Thread(target=lambda: session.feature_report(0x01))
+    blocked.start()
+    try:
+        assert device.blocked.wait(timeout=2)
+        assert session.diagnostic_feature_report(0x20)[0] == 0x20
+    finally:
+        device.release.set()
+        blocked.join(timeout=2)
+        session.close()
+    assert not blocked.is_alive()
+
+
+def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
+    from openhidbus.session import connection
+
+    class BlockingWriteDevice:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+
+        def write(self, report):
+            self.started.set()
+            self.release.wait(timeout=2)
+            return len(report)
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(connection, "_NATIVE_WRITE_TIMEOUT_S", 0.05)
+    device = BlockingWriteDevice()
+    session = HidSession(device, _identity(), b"fake")
+    with pytest.raises(TimeoutError, match="exceeded"):
+        session._write_report(b"\x21" + bytes(63))
+    assert device.started.is_set()
+    device.release.set()
+    session.close(native_wait_timeout=0.2)
+
+
 @pytest.mark.parametrize("timeout", [-1, True, float("inf"), float("nan"), 10**400, "1"])
 def test_session_close_rejects_invalid_native_wait_timeout(timeout):
     session = HidSession(object(), _identity(), b"fake")
@@ -1810,7 +1882,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
     try:
         assert device.started.wait(timeout=2)
         with pytest.raises(TimeoutError, match="completion may be unknown"):
-            session.close(native_wait_timeout=0)
+            session.close(native_wait_timeout=0.1)
         assert session.closed and not device.closed
         with pytest.raises(OSError, match="closed"):
             session._write_report(b"\x21" + bytes(63))
@@ -1820,7 +1892,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
     assert not worker.is_alive()
     assert results == [64]
     assert not device.closed
-    session.close(native_wait_timeout=0)
+    session.close(native_wait_timeout=0.1)
     assert device.closed
 
 
@@ -1872,7 +1944,7 @@ def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
     assert not worker.is_alive()
     assert len(failures) == 1 and isinstance(failures[0], CompletionUnknownError)
     assert len(device.writes) == 1
-    session.close(native_wait_timeout=0)
+    session.close(native_wait_timeout=0.1)
     assert device.closed
 
 
@@ -2451,6 +2523,39 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
     assert len(adapter.commands) == 1
     with pytest.raises(TransportError, match="delivery"):
         channel.recover(lambda: None, channel.generation())
+
+
+def test_backend_profile_rejects_fragmented_output_before_submission():
+    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+
+    class NoOutputDevice:
+        def get_feature_report(self, report_id, _size):
+            return bytes((report_id, 0)) + bytes(62)
+
+        def write(self, report):
+            pytest.fail("fragmented request reached the backend")
+
+        def close(self):
+            return None
+
+    session = HidSession(
+        NoOutputDevice(),
+        _identity(),
+        b"fake",
+        bus_io=True,
+        fragmented_output=False,
+    )
+    session._complete_discovery(frozenset({0x21}), frozenset())
+    channel = session.channel(0x21, 75, 100)
+    capabilities = I2cCapabilities(65, 65, 75)
+
+    with pytest.raises(UnsupportedOperationError, match="fragmented"):
+        channel.exchange(
+            lambda seq: I2cTransfer(
+                seq, 0x50, bytes(65), 0, capabilities
+            )
+        )
+    session.close()
 
 
 def test_total_wait_expiry_between_fragments_fences_unsent_end():

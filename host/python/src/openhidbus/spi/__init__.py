@@ -8,6 +8,10 @@ from openhidbus.spi.channel import (
     SpiClockResult,
     SpiConfigResult,
     SpiExchangeResult,
+    SpiExternalSelectCoordinator,
+    SpiSelectEvent,
+    SpiSelectOutcome,
+    SpiSelectSelection,
     SpiSettings,
 )
 from openhidbus.spi.commands import (
@@ -37,6 +41,10 @@ __all__ = [
     "SpiHidAdapter",
     "SpiExchange",
     "SpiExchangeResult",
+    "SpiExternalSelectCoordinator",
+    "SpiSelectOutcome",
+    "SpiSelectEvent",
+    "SpiSelectSelection",
     "SpiInfo",
     "SpiSettings",
     "SpiTransferResult",

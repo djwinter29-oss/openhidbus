@@ -3,10 +3,18 @@
 
 """Full device adapter composed from transport, I²C, and SPI."""
 
+from math import isfinite
+from time import monotonic, sleep
+
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
 from openhidbus.codecs import SystemStatus
-from openhidbus.errors import SessionMismatchError, _cleanup_preserving_error
+from openhidbus.errors import (
+    SessionMismatchError,
+    TransportError,
+    UnsupportedOperationError,
+    _cleanup_preserving_error,
+)
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
 from openhidbus.session.connection import (
@@ -73,12 +81,66 @@ class HidAdapter:
         """Submit one authorized reboot and keep Output fenced."""
         return self._session.request_system_reset(authorization)
 
+    def wait_for_system_reset(
+        self, outcome: SystemResetOutcome, timeout: float = 5.0
+    ) -> "HidAdapter":
+        """Wait for a known accepted reset and return a re-identified adapter."""
+        if (
+            not isinstance(timeout, (int, float))
+            or isinstance(timeout, bool)
+            or timeout <= 0
+            or not isfinite(timeout)
+        ):
+            raise ValueError("System Reset recovery timeout must be positive")
+        if outcome.accepted is not True:
+            raise UnsupportedOperationError(
+                "System Reset acceptance is unknown; restart cannot be confirmed"
+            )
+        if outcome.selector is None or outcome.prior_identity is None:
+            raise UnsupportedOperationError(
+                "System Reset recovery lacks adapter re-identification evidence"
+            )
+        deadline = monotonic() + timeout
+        self.close(native_wait_timeout=max(0.0, deadline - monotonic()))
+        prior = outcome.prior_identity
+        last_error: BaseException | None = None
+        while monotonic() < deadline:
+            try:
+                adapter = open_adapter(outcome.selector)
+            except (OSError, TransportError, ValueError, UnsupportedOperationError) as exc:
+                last_error = exc
+                sleep(min(0.05, max(0.0, deadline - monotonic())))
+                continue
+            current = adapter.identity
+            same_adapter = (
+                current.board_name == prior.board_name
+                and current.mcu_name == prior.mcu_name
+                and current.firmware_version == prior.firmware_version
+                and current.i2c_count == prior.i2c_count
+                and current.spi_count == prior.spi_count
+                and current.session_id != prior.session_id
+            )
+            if same_adapter:
+                return adapter
+            adapter.close()
+            last_error = TransportError(
+                "the returning adapter does not match the reset candidate"
+            )
+            sleep(min(0.05, max(0.0, deadline - monotonic())))
+        error = TransportError("System Reset restart was not confirmed in time")
+        if last_error is not None:
+            error.__cause__ = last_error
+        raise error
+
     def refresh(self) -> AdapterStatus:
         """Read every advertised channel INFO into a facade view."""
         return self._information.refresh()
 
     def feature_report(self, report_id: int) -> bytes:
         return self._information.feature_report(report_id)
+
+    def diagnostic_feature_report(self, report_id: int) -> bytes:
+        return self._session.diagnostic_feature_report(report_id)
 
     def _channel(
         self, report_id: int, max_message_size: int, operation_ms: int

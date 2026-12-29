@@ -84,7 +84,8 @@ host/python/
 │   │   ├── channels.py         Channel state and report dispatch
 │   │   ├── lifetime.py         Per-handle admission and close
 │   │   ├── requests.py         Request and delivery state
-│   │   └── reset.py            Disabled adapter-wide reset authorization
+│   │   ├── native.py           Reserved bounded native-call workers
+│   │   └── reset.py            Explicit reset evidence and outcomes
 │   ├── backends/
 │   │   ├── descriptor.py       HID report declaration validation
 │   │   ├── hidapi.py           HIDAPI selection and Feature report access
@@ -478,7 +479,8 @@ collisions but cannot prove synchronization. The CLI reports detected errors
 without automatically retrying; users must coordinate access and decide whether
 another operation or board-specific recovery is safe. For common bus failures,
 the CLI reports relevant next steps; it does not automatically retry or reset.
-Reset operations are not currently available through the Python adapter. The
+The CLI does not expose channel or System Reset; these are explicit library
+operations that require the evidence objects described below. The
 [shared host policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 describes the recovery and hardware-safety boundaries.
 
@@ -605,13 +607,15 @@ descriptor profile against Device Identity, reads advertised channel INFO,
 and reads reset status last. On Linux it also checks USB interface, speed and
 endpoint properties through sysfs for recognized USB-interface or hidraw
 paths; invalid or unavailable properties for a mapped path prevent Output.
-For other Linux paths the backend warns that USB properties are unavailable.
-On Windows and macOS HIDAPI does not expose those USB properties to this
-backend, so they are not checked. Report-layout validation still applies on
-every platform; an unavailable or unsupported descriptor prevents Output.
-Windows HIDAPI can reconstruct the report descriptor, and a valid descriptor
-representation may be rejected by the conservative parser. In addition to
-fake-backed tests, one Linux/Pico 2 discovery
+Other Linux paths are rejected for bus I/O when they cannot be mapped to the
+USB interface. Windows and macOS retain discovery and information reads, but
+direct bus access is not admitted because this backend cannot establish the
+required USB interface and endpoint properties there. Linux's admitted profile
+supports single-frame Output; fragmented requests are rejected before
+submission until Output ordering and delivery evidence exists for the backend.
+Windows HIDAPI can reconstruct a report descriptor, but direct writes remain
+blocked independently of report-layout parsing. In addition to fake-backed
+tests, one Linux/Pico 2 discovery
 check exercised the corrected descriptor; it did not test bus transactions.
 If report declarations do not match Device Identity, the error identifies the
 first mismatched report. Install firmware whose HID descriptor conforms to the
@@ -626,16 +630,16 @@ safe to do so.
 Default `open_adapter()` provides read-only discovery.
 `unverified_bus_io=True` enables channel access without proof of prior session
 history; the caller accepts the stale traffic risks above. The CLI uses this
-mode. USB reset is unavailable until adapter-wide SPI safety can be assessed.
-The generic adapter serializes access to the shared HID stream; bus wrappers
-read INFO after errors and check clock/configuration results with fresh INFO.
-HIDAPI's synchronous calls are not independently
-cancellable, so deadlines bound channel response waiting but cannot guarantee
-a timeout for a blocked native write or read. The failure-time INFO read is
-also synchronous and may block, and safe independent INFO access while another
-native call is stuck has not been established. Bus admission does not yet
-verify that capability. This does not yet meet the
-[target finite response-wait guarantee](../../docs/design/host-architecture.md#request-and-response-flow).
+mode. USB reset remains unavailable.
+The supported HIDAPI native profile is pinned to 0.16. One child process owns
+the main HID handle and serializes native calls; a separate child owns the
+failure-diagnostic handle. Open, close, Output, Input and Feature calls can
+therefore block without holding the host interpreter's runtime lock. Reserved
+Output, Input, management and diagnostic caller workers provide independent
+waits; an occupied role rejects later work rather than queueing it, and a late
+call retains the process owner and applicable channel quarantine. The generic
+adapter serializes access to the shared HID stream; bus wrappers read INFO
+after errors and check clock/configuration results with fresh INFO.
 Session close rejects new I/O and waits
 for already-entered native calls before closing the HID handle, so close can
 also wait indefinitely. A native caller may use
@@ -645,9 +649,9 @@ native I/O and a concurrent close. If it expires while waiting for active I/O,
 open until a later explicit `close()` after the calls finish. If another close
 is in progress, timeout does not cancel it; wait for its result before reusing
 the interface. Do not reopen or use the interface while old I/O remains active;
-its completion may be unknown. This option does not cancel I/O or bound the
-backend's own close call. A context
-manager's automatic close has no timeout. A response observed or committed at or
+its completion may be unknown. This option does not cancel I/O. Backend close
+runs after all reserved native calls return and may itself be bounded by the
+caller's close wait. A context manager's automatic close has no timeout. A response observed or committed at or
 after its channel's total-wait limit is reported as completion unknown. Bus
 access also requires a working suspend-inclusive monotonic clock: Linux
 `CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC_RAW`, or Windows
@@ -661,8 +665,8 @@ total-wait limit expires. A committed result is retained on the interruption
 as `request_result`; a reconciliation failure is available as
 `completion_error`. If the interruption occurs before submitting the current
 request, `request_not_submitted` is true. An unresolved write remains blocked, and an unattributed
-provisional response is not presented as a completed result. Native calls may
-still block beyond the limit. An interruption during reconciliation of a
+provisional response is not presented as a completed result. The native call
+may still complete later, but its worker stays quarantined. An interruption during reconciliation of a
 failed Output retains that original failure as `write_error`.
 If the deadline clock fails before any Output begins, the exception reports
 `request_not_submitted` and the caller may try a new operation after the clock
@@ -734,17 +738,30 @@ implementations used by the library:
 Clock control and session preparation belong to the channel implementation:
 the native I²C and SPI channels expose `set_clock()`, and
 `SpiChannel.exchange()` applies an explicitly requested SPI clock ceiling.
-Channel reset and adapter-wide System Reset are not exposed by the public API;
-an implementation must refuse an unready channel rather than reset it
-implicitly. If INFO observes an inhibited channel or a reset in progress, the
-current session keeps that channel blocked even if later INFO reports ready:
-it cannot verify the reset and its required recovery checks. Reopening with
-unverified history does not prove that earlier traffic is absent. A valid
-`INTERNAL` or `CONTROLLER_INHIBITED` response also blocks further requests in
-that session, even if a later INFO snapshot reports ready.
+`ChannelResetAuthorization` makes channel reset explicit. It requires
+caller-supplied synchronized-history and board-safety evidence plus the known
+clock history needed to verify post-reset state. `HidAdapter.request_system_reset`
+requires explicit board-wide safety and prior-reset exclusion evidence, fences
+channel Output and writes report `0x02` once. `wait_for_system_reset()` closes
+the old session, waits within a caller-supplied bound, re-identifies the
+returning adapter and performs fresh read-only discovery. A completed Feature
+write confirms acceptance only; the recovery method does not report success
+until the returning adapter's `Ready` status and fixed identity match the
+authorized reset candidate. USB reset remains unavailable.
+
+If INFO observes an inhibited channel or a reset in progress, ordinary bus work
+stays blocked. A synchronized, authorized reset can recover the channel and
+clears that restriction only after its required INFO check passes. Reopening
+with unverified history does not prove that earlier traffic is absent. A valid
+`INTERNAL` or `CONTROLLER_INHIBITED` response also blocks further requests until
+that caller-directed recovery succeeds.
 The native SPI exchange accepts `SpiSettings` and applies complete replacement
-settings when needed, verifying the response and INFO. External selection
-remains unsupported.
+settings when needed, verifying the response and INFO. External selection is
+available only through a caller-supplied `SpiExternalSelectCoordinator`. The
+coordinator receives first-edge preparation, the actual attributed outcome,
+and typed exchange-abort, reset, session-change and session-close events. It
+must not block the Input path or re-enter the owning session. The CLI still
+requires a no-external-selects declaration.
 
 Channel implementations can use `DeviceIdentity.from_report`, `I2cInfo.from_report`,
 `SpiInfo.from_report`, `openhidbus.i2c.I2cTransfer`,

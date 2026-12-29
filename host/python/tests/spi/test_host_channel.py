@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from openhidbus import ChannelResetAuthorization
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -17,7 +18,13 @@ from openhidbus.errors import (
 )
 from openhidbus.session.channels import HidChannels
 from openhidbus.spi import SpiDev
-from openhidbus.spi.channel import SpiConfigResult, SpiSettings
+from openhidbus.spi.channel import (
+    SpiConfigResult,
+    SpiSelectEvent,
+    SpiSelectOutcome,
+    SpiSelectSelection,
+    SpiSettings,
+)
 from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
 from tests.fixtures import (
@@ -389,8 +396,22 @@ def test_spidev_ready_channel_without_speed_does_not_send_clock(unverified):
     assert adapter.spi_infos[0].clock_hz == info.clock_hz
 
 
-@pytest.mark.parametrize("state", [1, 2])
-def test_spi_unready_channel_exposes_state_without_output(state):
+def test_spi_resettable_channel_exposes_state_without_output():
+    state = 1
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(
+        adapter, info, info.capabilities.cs_high, no_external_selects=True
+    )
+
+    with pytest.raises(TransportError, match="recovery is unresolved"):
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+
+    assert adapter.commands == []
+
+
+@pytest.mark.parametrize("state", [2])
+def test_spi_resetting_channel_is_not_opened(state):
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state)
     adapter = ReportAdapter(spi_info=info)
 
@@ -399,6 +420,111 @@ def test_spi_unready_channel_exposes_state_without_output(state):
 
     assert caught.value.channel_info.state == state
     assert adapter.commands == []
+
+
+def test_spi_authorized_reset_verifies_post_reset_info():
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()),
+        state=1,
+        settings=0,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(
+        adapter, info, info.capabilities.cs_high, no_external_selects=True
+    )
+
+    result = channel.reset(
+        ChannelResetAuthorization(True, True, clock_was_set=True)
+    )
+
+    assert result.status == 0
+    assert result.channel_info.state == 0
+    assert adapter.commands == [0x42]
+    assert not adapter._channels._unresolved_channel_recovery
+
+
+def test_spi_external_select_uses_caller_coordinator():
+    class Coordinator:
+        def __init__(self):
+            self.prepared = []
+            self.finished = []
+            self.events = []
+
+        def prepare_exchange(self, selection):
+            self.prepared.append(selection)
+
+        def finish_exchange(self, outcome):
+            self.finished.append(outcome)
+
+        def notify(self, event):
+            self.events.append(event)
+
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()),
+        state=0,
+        settings=1,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    coordinator = Coordinator()
+    channel = HidSpiChannel(
+        adapter,
+        info,
+        info.capabilities.cs_high,
+        external_select_coordinator=coordinator,
+    )
+
+    result = channel.exchange(
+        0, 0, False, False, None, b"\x9f", 1
+    )
+
+    assert result.data == b"\xa5"
+    assert coordinator.prepared == [SpiSelectSelection(0, False)]
+    assert len(coordinator.finished) == 1
+    outcome = coordinator.finished[0]
+    assert isinstance(outcome, SpiSelectOutcome)
+    assert outcome.peer_result == result
+    assert outcome.error is None
+    assert not outcome.not_submitted
+    assert not outcome.completion_unknown
+    channel.close()
+
+
+def test_spi_external_select_preparation_failure_is_not_submitted():
+    class Coordinator:
+        def __init__(self):
+            self.outcomes = []
+            self.events = []
+
+        def prepare_exchange(self, selection):
+            raise RuntimeError("selection unavailable")
+
+        def finish_exchange(self, outcome):
+            self.outcomes.append(outcome)
+
+        def notify(self, event):
+            self.events.append(event)
+
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()),
+        state=0,
+        settings=1,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    coordinator = Coordinator()
+    channel = HidSpiChannel(
+        adapter,
+        info,
+        info.capabilities.cs_high,
+        external_select_coordinator=coordinator,
+    )
+
+    with pytest.raises(RuntimeError, match="selection unavailable"):
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+
+    assert adapter.commands == []
+    assert len(coordinator.outcomes) == 1
+    assert coordinator.outcomes[0].not_submitted
+    assert SpiSelectEvent.EXCHANGE_ABORT in coordinator.events
 
 
 def test_spidev_without_speed_follows_later_clock_change():

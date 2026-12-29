@@ -15,6 +15,7 @@ class FakeHidDevice:
         self.path = None
         self.closed = False
         self.output = []
+        self.feature_output = []
         self.feature_reports_without_id = False
         identity = identity_report()
         i2c_info = bytearray(i2c_info_report())
@@ -60,6 +61,18 @@ class FakeHidDevice:
 
     def write(self, data):
         self.output.append(bytes(data))
+        return len(data)
+
+    def send_feature_report(self, data):
+        self.feature_output.append(bytes(data))
+        if data[0:2] == bytes((0x02, 0x01)):
+            identity = bytearray(self.features[0x01])
+            identity[6:8] = (43).to_bytes(2, "little")
+            self.features[0x01] = bytes(identity)
+            for report_id in (0x20, 0x22, 0x40):
+                report = bytearray(self.features[report_id])
+                report[4:6] = (43).to_bytes(2, "little")
+                self.features[report_id] = bytes(report)
         return len(data)
 
     def close(self):

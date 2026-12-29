@@ -6,6 +6,7 @@
 from dataclasses import dataclass
 from typing import NoReturn
 
+from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import UnsupportedOperationError
 
 
@@ -32,6 +33,8 @@ class SystemResetOutcome:
 
     accepted: bool | None
     prior_session_id: int
+    selector: str | None = None
+    prior_identity: DeviceIdentity | None = None
     error: BaseException | None = None
 
 

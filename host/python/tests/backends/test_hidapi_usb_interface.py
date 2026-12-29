@@ -87,6 +87,6 @@ def test_usb_interface_rejects_missing_properties_for_mapped_path(usb_interface)
         hidapi.validate_usb_interface(b"1-1:1.0")
 
 
-def test_usb_interface_allows_unmapped_hid_path_with_warning(usb_interface, caplog):
-    hidapi.validate_usb_interface(b"unmappable")
-    assert "USB interface properties are unavailable" in caplog.text
+def test_usb_interface_rejects_unmapped_hid_path(usb_interface):
+    with pytest.raises(UnsupportedOperationError, match="cannot map"):
+        hidapi.validate_usb_interface(b"unmappable")

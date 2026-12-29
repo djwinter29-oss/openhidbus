@@ -4,6 +4,7 @@
 """Interface between SPI operations and the transport layer."""
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Protocol
 
 from openhidbus.session.reset import (
@@ -59,6 +60,46 @@ class SpiConfigResult:
     status: int
     accepted_settings: SpiSettings
     info: SpiInfo
+
+
+@dataclass(frozen=True)
+class SpiSelectSelection:
+    """One external-selection handoff associated with one exchange."""
+
+    chip_select: int
+    active_high: bool
+
+
+@dataclass(frozen=True)
+class SpiSelectOutcome:
+    """Observed logical outcome passed to the external-select owner."""
+
+    selection: SpiSelectSelection
+    peer_result: object | None
+    error: BaseException | None
+    not_submitted: bool
+    completion_unknown: bool
+    attribution: str
+
+
+class SpiExternalSelectCoordinator(Protocol):
+    """Board-specific external-select preparation and cleanup owner."""
+
+    def prepare_exchange(self, selection: SpiSelectSelection) -> None: ...
+
+    def finish_exchange(self, outcome: SpiSelectOutcome) -> None: ...
+
+    def notify(self, event: "SpiSelectEvent") -> None: ...
+
+
+class SpiSelectEvent(Enum):
+    """Lifecycle events that can affect external select safety."""
+
+    EXCHANGE_ABORT = "exchange_abort"
+    CHANNEL_RESET = "channel_reset"
+    SYSTEM_RESET = "system_reset"
+    SESSION_CHANGE = "session_change"
+    SESSION_CLOSE = "session_close"
 
 
 class SpiChannel(Protocol):

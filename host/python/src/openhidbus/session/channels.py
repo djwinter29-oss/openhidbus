@@ -343,6 +343,9 @@ class HidChannels:
         self._closed = False
         self._session_failed = False
         self._identity_changed = False
+        self._active_channel_operations = 0
+        self._reset_barrier = False
+        self._session_failure_notified = False
 
     def channel(
         self, report_id: int, max_message_size: int, operation_ms: int
@@ -385,6 +388,8 @@ class HidChannels:
         with self._waiters_lock:
             if self._closed:
                 raise TransportError("HID session is closed")
+            if self._reset_barrier:
+                raise TransportError("adapter reset barrier is active")
             if self._session_failed:
                 raise TransportError("channel status must be checked after a transport failure")
             if report_id in self._unresolved_delivery:
@@ -407,13 +412,13 @@ class HidChannels:
                 )
             self._waiters[report_id] = waiter
         try:
-            if len(frames) > 1 and not getattr(
-                self._adapter, "_fragmented_output", True
-            ):
-                raise UnsupportedOperationError(
-                    "the HID backend does not support evidenced fragmented Output"
-                )
             try:
+                if len(frames) > 1 and not getattr(
+                    self._adapter, "_fragmented_output", True
+                ):
+                    raise UnsupportedOperationError(
+                        "the HID backend does not support evidenced fragmented Output"
+                    )
                 with self._write_lock:
                     total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
                     deadline = self._adapter._boottime() + total_wait
@@ -619,6 +624,7 @@ class HidChannels:
                         observed_at = self._adapter._boottime()
                         self._held_input = None
                         self._dispatch_input(raw, read_number, observed_at)
+                        self.notify_session_failure()
                 finally:
                     self._read_lock.release()
             except CancelledError:
@@ -757,6 +763,14 @@ class HidChannels:
     def _fail_session(self, cause: Exception) -> None:
         with self._waiters_lock:
             self._fail_session_locked(cause)
+        self.notify_session_failure()
+
+    def notify_session_failure(self) -> None:
+        with self._waiters_lock:
+            if self._session_failure_notified or not self._session_failed:
+                return
+            self._session_failure_notified = True
+        self.notify_lifecycle("session_change")
 
     def _fail_session_locked(self, cause: Exception) -> None:
         self._session_failed = True
@@ -836,26 +850,48 @@ class HidChannels:
                     self._fail_channel_locked(report_id, error)
 
     def close(self) -> None:
-        with self._waiters_lock:
-            if not self._closed:
-                self._closed = True
-                self._fail_session_locked(TransportError("HID session is closed"))
-                self._unresolved_waiters.clear()
+        try:
+            self.notify_lifecycle("session_close")
+        finally:
+            with self._waiters_lock:
+                if not self._closed:
+                    self._closed = True
+                    self._fail_session_locked(TransportError("HID session is closed"))
+                    self._unresolved_waiters.clear()
 
     def begin_reset_barrier(self) -> None:
         """Fence channel Output before an explicitly authorized reset."""
         with self._waiters_lock:
             if any(
                 not waiter.event.is_set() for waiter in self._waiters.values()
-            ):
+            ) or self._active_channel_operations:
                 raise TransportError(
                     "a channel request is active; adapter reset is refused"
                 )
+            self._reset_barrier = True
+        self.notify_lifecycle("system_reset")
+        with self._waiters_lock:
             if not self._closed:
                 self._closed = True
                 self._fail_session_locked(
                     TransportError("adapter reset requested; channel Output is fenced")
                 )
+
+    def notify_lifecycle(self, event: object) -> None:
+        callbacks: list[Callable[[object], None]] = []
+        with self._waiters_lock:
+            for channel in self._channels.values():
+                callbacks.extend(channel._lifecycle_callbacks.values())
+        errors: list[BaseException] = []
+        for callback in callbacks:
+            try:
+                callback(event)
+            except BaseException as exc:
+                errors.append(exc)
+        if errors:
+            if len(errors) > 1:
+                setattr(errors[0], "cleanup_errors", tuple(errors[1:]))
+            raise errors[0]
 
     def recover(
         self, report_id: int, read_status: Callable[[], None], observed: int
@@ -963,12 +999,23 @@ class HidChannel:
         self.operation_ms = operation_ms
         self._fixed_settings: dict[str, object] = {}
         self._bus_state: object | None = None
+        self._lifecycle_callbacks: dict[object, Callable[[object], None]] = {}
 
     def bind_setting(self, name: str, value: object) -> None:
         with self._owner._channel_locks[self.report_id]:
             if name in self._fixed_settings and self._fixed_settings[name] != value:
                 raise ValueError(f"conflicting channel setting: {name}")
             self._fixed_settings[name] = value
+
+    def bind_lifecycle(
+        self, key: object, callback: Callable[[object], None]
+    ) -> None:
+        with self._owner._waiters_lock:
+            if self._lifecycle_callbacks and key not in self._lifecycle_callbacks:
+                raise ValueError(
+                    "a channel already has a different lifecycle coordinator"
+                )
+            self._lifecycle_callbacks.setdefault(key, callback)
 
     def shared_bus_state(self, initial: object) -> object:
         with self._owner._channel_locks[self.report_id]:
@@ -1005,7 +1052,17 @@ class HidChannel:
     def operation(self) -> Iterator[None]:
         """Serialize a preparation sequence and its final bus exchange."""
         with self._owner._channel_locks[self.report_id]:
-            yield
+            with self._owner._waiters_lock:
+                if self._owner._closed:
+                    raise TransportError("HID session is closed")
+                if self._owner._reset_barrier:
+                    raise TransportError("adapter session is fenced")
+                self._owner._active_channel_operations += 1
+            try:
+                yield
+            finally:
+                with self._owner._waiters_lock:
+                    self._owner._active_channel_operations -= 1
 
     def confirm_info(self, verify: Callable[[], object]) -> None:
         with self._owner._channel_locks[self.report_id]:

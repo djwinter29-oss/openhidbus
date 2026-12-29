@@ -20,7 +20,8 @@ from openhidbus.errors import (
 from openhidbus.i2c import open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
 from openhidbus.session import channels, connection
-from openhidbus.spi import open_spi_channel, read_spi_info
+from openhidbus.session.reset import SystemResetAuthorization
+from openhidbus.spi import SpiSelectEvent, open_spi_channel, read_spi_info
 from tests.backends.fakes import install_fake_hid
 
 
@@ -34,6 +35,14 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
         assert adapter.selector == "hid-path-0"
         assert module.handle.path == b"hid-path-0"
     assert module.handle.closed
+
+
+def test_open_adapter_rejects_unadmitted_hidapi_version(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    module.__version__ = "0.15.0"
+
+    with pytest.raises(UnsupportedOperationError, match="hidapi 0.16"):
+        open_adapter()
 
 
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
@@ -69,6 +78,81 @@ def test_fake_adapter_does_not_depend_on_host_suspend_inclusive_clock(monkeypatc
     with open_adapter(unverified_bus_io=True):
         assert module.opened == [module.handle]
     assert module.handle.closed
+
+
+def test_adapter_system_reset_is_explicit_and_never_repeated(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter() as adapter:
+        outcome = adapter.request_system_reset(
+            SystemResetAuthorization(
+                no_prior_reset_can_arrive=True,
+                board_wide_reset_safe=True,
+            )
+        )
+        assert outcome.accepted is True
+        assert outcome.error is None
+        assert module.handle.feature_output == [
+            bytes((0x02, 0x01)) + bytes(62)
+        ]
+        with pytest.raises(UnsupportedOperationError, match="already owned"):
+            adapter.request_system_reset(
+                SystemResetAuthorization(True, True)
+            )
+
+
+def test_adapter_system_reset_requires_exclusive_board_evidence(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter() as adapter:
+        with pytest.raises(UnsupportedOperationError, match="prior"):
+            adapter.request_system_reset(
+                SystemResetAuthorization(False, True)
+            )
+        with pytest.raises(UnsupportedOperationError, match="board-wide"):
+            adapter.request_system_reset(
+                SystemResetAuthorization(True, False)
+            )
+    assert module.handle.feature_output == []
+
+
+def test_system_reset_notifies_external_select_owner(monkeypatch):
+    class Coordinator:
+        def __init__(self):
+            self.events = []
+
+        def prepare_exchange(self, selection):
+            raise AssertionError("no exchange expected")
+
+        def finish_exchange(self, outcome):
+            raise AssertionError("no exchange expected")
+
+        def notify(self, event):
+            self.events.append(event)
+
+    install_fake_hid(monkeypatch)
+    coordinator = Coordinator()
+    with open_adapter(unverified_bus_io=True) as adapter:
+        channel = open_spi_channel(
+            adapter,
+            0,
+            0,
+            external_select_coordinator=coordinator,
+        )
+        adapter.request_system_reset(SystemResetAuthorization(True, True))
+        assert coordinator.events == [SpiSelectEvent.SYSTEM_RESET]
+        channel.close()
+    assert SpiSelectEvent.SESSION_CLOSE in coordinator.events
+
+
+def test_system_reset_recovery_reopens_and_reidentifies(monkeypatch):
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+
+    returned = adapter.wait_for_system_reset(outcome, timeout=0.25)
+
+    assert returned.identity.session_id != adapter.identity.session_id
+    assert returned.selector == adapter.selector
+    returned.close()
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
@@ -239,15 +323,11 @@ def test_bus_open_refuses_missing_usb_interface_evidence(monkeypatch):
     assert module.handle.closed
 
 
-@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
-def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
-    from openhidbus.backends import hidapi
+def test_bus_open_and_exchange_using_hid_only(monkeypatch):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
-    monkeypatch.setattr(hidapi, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(connection, "validate_usb_interface", hidapi.validate_usb_interface)
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
 
     def response(size, timeout):
         frame = module.handle.output[-1]
@@ -264,13 +344,22 @@ def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch, platform):
-    from openhidbus.backends import hidapi
+def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(connection, "validate_usb_interface", hidapi.validate_usb_interface)
+    with pytest.raises(UnsupportedOperationError, match="OS backend"):
+        open_adapter(unverified_bus_io=True)
+    assert module.handle.output == []
+    assert module.handle.closed
+
+
+def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
     descriptor = bytes(module.handle.get_report_descriptor())
     monkeypatch.setattr(
         module.handle, "get_report_descriptor",

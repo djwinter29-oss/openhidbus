@@ -11,6 +11,7 @@ from typing import Protocol
 
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
+    CompletionUnknownError,
     DeviceError,
     SessionMismatchError,
     TransportError,
@@ -32,6 +33,10 @@ from openhidbus.spi.channel import (
     SpiClockResult,
     SpiConfigResult,
     SpiExchangeResult,
+    SpiExternalSelectCoordinator,
+    SpiSelectEvent,
+    SpiSelectOutcome,
+    SpiSelectSelection,
     SpiSettings,
 )
 from openhidbus.spi.commands import (
@@ -54,16 +59,19 @@ class SpiHidAdapter(Protocol):
     ) -> HidChannel: ...
 
 
-def read_spi_info(adapter: SpiHidAdapter, channel: int) -> SpiInfo:
+def read_spi_info(
+    adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False
+) -> SpiInfo:
     """Decode the current SPI INFO Feature report."""
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid SPI channel")
     if channel >= adapter.identity.spi_count:
         raise ValueError("SPI channel is not advertised")
+    read = getattr(
+        adapter, "diagnostic_feature_report", adapter.feature_report
+    ) if diagnostic else adapter.feature_report
     return SpiInfo.from_report(
-        adapter.identity,
-        channel,
-        adapter.feature_report(0x40 + 2 * channel),
+        adapter.identity, channel, read(0x40 + 2 * channel)
     )
 
 
@@ -73,13 +81,20 @@ def open_spi_channel(
     expected_cs_high: int,
     *,
     no_external_selects: bool = False,
+    external_select_coordinator: SpiExternalSelectCoordinator | None = None,
 ) -> SpiChannel:
     """Create an SPI channel from a validated INFO snapshot."""
-    if no_external_selects is not True:
-        raise UnsupportedOperationError("SPI requires a no-external-selects board declaration")
+    if no_external_selects is not True and external_select_coordinator is None:
+        raise UnsupportedOperationError(
+            "SPI requires a no-external-selects declaration or a coordinator"
+        )
     info = read_spi_info(adapter, channel)
     return HidSpiChannel(
-        adapter, info, expected_cs_high, no_external_selects=no_external_selects
+        adapter,
+        info,
+        expected_cs_high,
+        no_external_selects=no_external_selects,
+        external_select_coordinator=external_select_coordinator,
     )
 
 
@@ -101,9 +116,12 @@ class HidSpiChannel:
         expected_cs_high: int,
         *,
         no_external_selects: bool = False,
+        external_select_coordinator: SpiExternalSelectCoordinator | None = None,
     ) -> None:
-        if no_external_selects is not True:
-            raise UnsupportedOperationError("SPI requires a no-external-selects board declaration")
+        if no_external_selects is not True and external_select_coordinator is None:
+            raise UnsupportedOperationError(
+                "SPI requires a no-external-selects declaration or a coordinator"
+            )
         if (
             not isinstance(expected_cs_high, int)
             or isinstance(expected_cs_high, bool)
@@ -117,12 +135,18 @@ class HidSpiChannel:
         self._adapter = adapter
         self._lifetime = ChannelLifetime()
         self._expected_cs_high = expected_cs_high
+        self._external_select_coordinator = external_select_coordinator
+        self._coordinator_callback_active = False
         self._transport = adapter._channel(
             0x41 + 2 * info.channel,
             info.capabilities.max_message_size,
             info.operation_ms,
         )
         self._transport.bind_setting("spi-polarity-mask", expected_cs_high)
+        if external_select_coordinator is not None:
+            self._transport.bind_lifecycle(
+                id(external_select_coordinator), self._notify_coordinator_event
+            )
         state = self._transport.shared_bus_state(_SpiState(info))
         if not isinstance(state, _SpiState):
             raise TransportError("channel has incompatible shared state")
@@ -137,6 +161,8 @@ class HidSpiChannel:
             raise error
         self._state = state
         self._observed_generation = self._transport.generation()
+        if info.state == 1:
+            self._transport.observe_info(unresolved_reset=True)
 
     @property
     def _info(self) -> SpiInfo:
@@ -217,6 +243,7 @@ class HidSpiChannel:
                 raise ValueError(
                     "reset clock history contradicts the current SPI state"
                 )
+            self._notify_coordinator_event(SpiSelectEvent.CHANNEL_RESET)
             result = self._transport.exchange(
                 SpiReset,
                 verify_info=lambda value: self._confirm_reset(
@@ -262,6 +289,10 @@ class HidSpiChannel:
 
     @contextmanager
     def _operation(self) -> Iterator[None]:
+        if self._coordinator_callback_active:
+            raise UnsupportedOperationError(
+                "external-select coordinator cannot re-enter its SPI session"
+            )
         with self._lifetime.operation(), self._transport.operation():
             try:
                 yield
@@ -276,6 +307,13 @@ class HidSpiChannel:
                 setattr(exc, "_ohbp_invalidated_channel", self)
                 _cleanup_preserving_error(
                     partial(self._record_error_status, exc), exc, action="SPI status read"
+                )
+                _cleanup_preserving_error(
+                    lambda: self._notify_coordinator_event(
+                        SpiSelectEvent.EXCHANGE_ABORT
+                    ),
+                    exc,
+                    action="SPI external-select lifecycle notification",
                 )
                 raise
 
@@ -300,7 +338,10 @@ class HidSpiChannel:
         if settings.cs_polarity_mask != self._expected_cs_high:
             raise ValueError("SPI polarity conflicts with board wiring")
         if settings.automatic_select_disabled:
-            raise UnsupportedOperationError("external SPI selection is not supported")
+            if self._external_select_coordinator is None:
+                raise UnsupportedOperationError(
+                    "external SPI selection requires a coordinator"
+                )
         settings_bits = int(settings.automatic_select_disabled) | (int(settings.three_wire) << 1)
         return SpiConfiguration(
             1, self._info, settings.cs_polarity_mask, settings_bits,
@@ -366,31 +407,109 @@ class HidSpiChannel:
             except BaseException as exc:
                 setattr(exc, "bus_operation_not_submitted", True)
                 raise
-            result = self._transport.exchange(
-                lambda seq: SpiExchange(
-                    seq,
-                    chip_select,
-                    mode,
-                    lsb_first,
-                    cs_high,
-                    half_duplex,
-                    write,
-                    read_length,
-                    self._info.capabilities,
-                    fill=fill,
+            selection = SpiSelectSelection(chip_select, cs_high)
+            prepared = False
+            exchange_started = False
+            try:
+                if settings.automatic_select_disabled:
+                    prepared = True
+                    self._call_coordinator(
+                        "prepare_exchange", selection
+                    )
+                exchange_started = True
+                result = self._transport.exchange(
+                    lambda seq: SpiExchange(
+                        seq,
+                        chip_select,
+                        mode,
+                        lsb_first,
+                        cs_high,
+                        half_duplex,
+                        write,
+                        read_length,
+                        self._info.capabilities,
+                        fill=fill,
+                    )
                 )
-            )
-            if not isinstance(result, SpiTransferResult):
-                raise TransportError("invalid SPI result type")
-            if result.status:
-                raise DeviceError(result.status, result.write_count, result.read_data)
-            return SpiExchangeResult(result.read_data, committed_hz)
+                if not isinstance(result, SpiTransferResult):
+                    raise TransportError("invalid SPI result type")
+                if result.status:
+                    raise DeviceError(
+                        result.status, result.write_count, result.read_data
+                    )
+                exchange_result = SpiExchangeResult(result.read_data, committed_hz)
+            except BaseException as exc:
+                if prepared:
+                    outcome = SpiSelectOutcome(
+                        selection,
+                        getattr(exc, "request_result", None),
+                        exc,
+                        not exchange_started
+                        or bool(getattr(exc, "request_not_submitted", False)),
+                        isinstance(exc, CompletionUnknownError),
+                        "unverified",
+                    )
+                    _cleanup_preserving_error(
+                        lambda: self._finish_coordinator(outcome),
+                        exc,
+                        action="SPI external-select cleanup",
+                    )
+                raise
+            if prepared:
+                outcome = SpiSelectOutcome(
+                    selection, exchange_result, None, False, False, "unverified"
+                )
+                try:
+                    self._call_coordinator("finish_exchange", outcome)
+                except BaseException as exc:
+                    setattr(exc, "request_result", exchange_result)
+                    raise
+            return exchange_result
         except BaseException as exc:
             if configuration_result is not None:
                 setattr(exc, "spi_configuration_result", configuration_result)
             if clock_result is not None:
                 setattr(exc, "confirmed_clock_result", clock_result)
             raise
+
+    def _call_coordinator(self, method: str, argument: object) -> object:
+        coordinator = self._external_select_coordinator
+        if coordinator is None:
+            raise UnsupportedOperationError(
+                "external SPI selection requires a coordinator"
+            )
+        if self._coordinator_callback_active:
+            raise UnsupportedOperationError(
+                "external-select coordinator re-entered the SPI channel"
+            )
+        self._coordinator_callback_active = True
+        try:
+            callback = getattr(coordinator, method)
+            return callback(argument)
+        finally:
+            self._coordinator_callback_active = False
+
+    def _finish_coordinator(self, outcome: SpiSelectOutcome) -> None:
+        self._call_coordinator("finish_exchange", outcome)
+
+    def _notify_coordinator_event(self, event: object) -> None:
+        coordinator = self._external_select_coordinator
+        if coordinator is None:
+            return
+        if not isinstance(event, SpiSelectEvent):
+            try:
+                event = SpiSelectEvent(event)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid external-select lifecycle event") from exc
+        if self._coordinator_callback_active:
+            raise UnsupportedOperationError(
+                "external-select coordinator re-entered the SPI session"
+            )
+        self._coordinator_callback_active = True
+        try:
+            coordinator.notify(event)
+        finally:
+            self._coordinator_callback_active = False
 
     def _prepare_clock(
         self, speed_hz: int, *, force: bool = False, use_current: bool = False
@@ -491,7 +610,9 @@ class HidSpiChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_spi_info(self._adapter, self._info.channel)
+            info = read_spi_info(
+                self._adapter, self._info.channel, diagnostic=True
+            )
         except Exception as exc:
             setattr(exc, "_ohbp_status_check_failure", True)
             if isinstance(exc, SessionMismatchError):

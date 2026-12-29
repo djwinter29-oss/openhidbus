@@ -7,10 +7,12 @@ from dataclasses import replace
 
 import pytest
 
+from openhidbus import ChannelResetAuthorization
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
+    TransportError,
     UnsupportedOperationError,
 )
 from openhidbus.i2c import I2cAddress, SMBus
@@ -112,8 +114,20 @@ def test_i2c_ready_channel_without_rate_does_not_send_clock(unverified):
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
 
 
-@pytest.mark.parametrize("state", [1, 2])
-def test_i2c_unready_channel_exposes_state_without_output(state):
+def test_i2c_resettable_channel_exposes_state_without_output():
+    state = 1
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=state)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0)
+
+    with pytest.raises(TransportError, match="recovery is unresolved"):
+        channel.transfer(0x50, b"\x10", 0)
+
+    assert adapter.commands == []
+
+
+@pytest.mark.parametrize("state", [2])
+def test_i2c_resetting_channel_is_not_opened(state):
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=state)
     adapter = ReportAdapter(i2c_info=info)
 
@@ -122,6 +136,21 @@ def test_i2c_unready_channel_exposes_state_without_output(state):
 
     assert caught.value.channel_info.state == state
     assert adapter.commands == []
+
+
+def test_i2c_authorized_reset_verifies_post_reset_info():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=1)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0)
+
+    result = channel.reset(
+        ChannelResetAuthorization(True, True, clock_was_set=True)
+    )
+
+    assert result.status == 0
+    assert result.channel_info.state == 0
+    assert adapter.commands == [0x22]
+    assert not adapter._channels._unresolved_channel_recovery
 
 
 def test_i2c_channel_without_rate_follows_later_clock_change():

@@ -146,7 +146,7 @@ def test_information_refresh_recovers_invalid_snapshot(
         assert module.handle.output == []
 
 
-def test_refresh_cannot_replace_a_newer_channel_observation(monkeypatch):
+def test_normal_feature_calls_are_serialized_on_one_backend_handle(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter(unverified_bus_io=True) as adapter:
         original_read = module.handle.get_feature_report
@@ -175,12 +175,14 @@ def test_refresh_cannot_replace_a_newer_channel_observation(monkeypatch):
             report = bytearray(module.handle.features[0x20])
             report[8:12] = (400_000).to_bytes(4, "little")
             module.handle.features[0x20] = bytes(report)
-            adapter.feature_report(0x20)
+            with pytest.raises(TransportError, match="still blocked"):
+                adapter.feature_report(0x20)
         finally:
             newer_observed.set()
             thread.join(timeout=3)
         assert not thread.is_alive()
         assert not errors
+        adapter.feature_report(0x20)
         assert adapter.i2c_info(0).clock_hz == 400_000
 
 

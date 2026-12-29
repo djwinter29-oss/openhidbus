@@ -86,10 +86,18 @@ class ReportAdapter:
             write_count = request.write_count
             read_count = request.read_count
             payload = bytes(read_count)
+        elif request.cmd == 0x22:
+            self.i2c_infos[(report_id - 0x21) // 2] = replace(
+                self.i2c_infos[(report_id - 0x21) // 2], state=0
+            )
         elif request.cmd == 0x40:
             write_count = request.write_count
             read_count = request.read_count
             payload = bytes((0xA5,)) * read_count
+        elif request.cmd == 0x42:
+            self.spi_infos[(report_id - 0x41) // 2] = replace(
+                self.spi_infos[(report_id - 0x41) // 2], state=0
+            )
         else:
             raise AssertionError(f"unexpected command 0x{request.cmd:02x}")
 
