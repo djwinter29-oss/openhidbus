@@ -29,7 +29,7 @@ shared host architecture. Neither document claims protocol conformance.
 | Component | Current scope |
 | --- | --- |
 | Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional I²C sentinel forms are capability-gated |
-| CLI | `device list`, `device info`, I²C/SPI commands and bounded `i2cdetect` |
+| CLI | `device list`, `device info`, confirmed `device reset`, I²C/SPI commands and bounded `i2cdetect` |
 | Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
@@ -419,6 +419,7 @@ commands, then inspect an adapter's identity and available channel INFO:
 ```sh
 ohbp device list
 ohbp device info
+ohbp device reset [--device PATH] [--timeout SECONDS] [-y]
 ```
 
 Paths are displayed as JSON strings to escape terminal controls; pass the
@@ -430,6 +431,18 @@ disconnect; recheck the selected device and board before bus access or reset.
 They are not serial numbers or proof of identity. `device info` is a discovery
 snapshot, not proof of descriptor conformance or a safe session for bus
 traffic.
+
+`device reset` sends one firmware System Reset after confirmation. Use it only
+when no other program uses the adapter, no earlier reset can still arrive and
+a board-wide reset is safe for every attached device, including SPI selects;
+`-y` asserts these conditions. The adapter interrupts every channel, reboots
+and re-enumerates on USB. The command waits up to `--timeout` seconds (default
+5, at most 60) for the adapter to return. It follows a changed HID path only
+when exactly one candidate is present, and reports success only after the
+returning adapter has the same fixed identity, a new session ID and `Ready`
+status. If the write outcome is uncertain or the return is not confirmed, the
+command exits 1 and does not repeat the reset; check the adapter or reconnect
+it.
 
 Bus commands also accept an explicitly named JSON configuration file:
 
@@ -478,8 +491,9 @@ collisions but cannot prove synchronization. The CLI reports detected errors
 without automatically retrying; users must coordinate access and decide whether
 another operation or board-specific recovery is safe. For common bus failures,
 the CLI reports relevant next steps; it does not automatically retry or reset.
-The CLI does not expose channel or System Reset; these are explicit library
-operations that require the evidence objects described below. The
+The CLI exposes System Reset only as the confirmed `device reset` command and
+does not expose channel reset; the library operations require the evidence
+objects described below. The
 [shared host policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 describes the recovery and hardware-safety boundaries.
 
@@ -559,7 +573,8 @@ operations are not retried.
 
 Parser errors exit 2; an interruption exits 130; device, transport, capability, validation, and
 declined-confirmation errors exit 1. `device info` reads HID identity and
-channel INFO only; it does not reset or probe the adapter.
+channel INFO only; it does not reset or probe the adapter. `device reset` exits
+0 only after the returning adapter is confirmed.
 
 The Python API can keep one unverified session open across multiple operations:
 
@@ -753,7 +768,8 @@ caller-supplied synchronized-history and board-safety evidence plus the known
 clock history needed to verify post-reset state. `HidAdapter.request_system_reset`
 requires explicit board-wide safety and prior-reset exclusion evidence, fences
 channel Output and writes report `0x02` once. `wait_for_system_reset()` closes
-the old session, waits within a caller-supplied bound, re-identifies the
+the old session, waits within a caller-supplied bound (following a changed
+path only when exactly one candidate is present), re-identifies the
 returning adapter and performs fresh read-only discovery. A completed Feature
 write confirms acceptance only; the recovery method does not report success
 until the returning adapter's `Ready` status and fixed identity match the

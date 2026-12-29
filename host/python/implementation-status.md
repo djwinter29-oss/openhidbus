@@ -76,7 +76,8 @@ threads or application policy.
 - Channel reset is available with explicit synchronized-history, board-safety
   and clock-history evidence. System Reset is available through an explicit
   authorization object and fences Output after one Feature write; the firmware
-  reset re-enumerates USB. The host issues no OS-level USB reset.
+  reset re-enumerates USB. The host issues no OS-level USB reset. The CLI
+  exposes it as the confirmed `ohbp device reset` command.
 
 ## Remaining implementation gaps
 
@@ -87,7 +88,8 @@ threads or application policy.
   behavior.
 - System Reset recovery is available through the bounded
   `wait_for_system_reset` workflow. It closes the old session, waits for a
-  matching adapter and performs fresh discovery. A reset write is never
+  matching adapter and performs fresh discovery. A changed HID path is followed
+  only when exactly one candidate is present. A reset write is never
   repeated automatically and does not prove that physical effects are gone.
 - No physical I²C/SPI transaction, timing, suspend, competing-client or
   external-select fixture has established conformance.

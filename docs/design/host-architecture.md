@@ -347,10 +347,15 @@ or completion is unresolved. Reopening must not bypass that quarantine. If
 the owner refuses before submission, release ownership without clearing any
 independent channel restrictions.
 
-Host backends are HID wrappers and do not issue OS-level USB resets. The
+Host backends are thin HID wrappers: they carry OHBP reports only through the
+platform HID API. They do not access USB devices directly, read OS device
+trees, issue OS-level USB resets, detach kernel drivers or clear halts, and
+cannot check USB interface or endpoint properties that the HID API hides. The
 firmware System Reset restarts the adapter, which re-enumerates on USB and
-starts a new session. Once an uncertain System Reset attempt has returned and
-left ownership in quarantine, keep it there. An externally caused USB reset or
+starts a new session; recovery re-discovers it and may follow a changed OS
+path only when the returning adapter is the sole candidate and its identity is
+confirmed. Once an uncertain System Reset attempt has returned and left
+ownership in quarantine, keep it there. An externally caused USB reset or
 re-enumeration neither cancels a pending reboot nor proves an earlier write
 cannot still arrive. Keep Output fenced until the reboot uncertainty is
 resolved and discovery, old-traffic and physical-safety checks permit reuse.

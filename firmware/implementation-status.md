@@ -63,6 +63,11 @@ protocol:
   overcount a failure that occurs before START.
 - Watchdog scratch storage is a candidate session-ID store. Whether it
   survives a RUN-pin reset or power cycle has not been verified.
+- No liveness watchdog runs during normal operation; the watchdog only
+  escalates an accepted System Reset. Hung firmware therefore needs a RUN-pin
+  reset or power cycle; neither a host request nor a USB reset can restart it.
+  A liveness watchdog can be added if needed; its restart must detach and
+  reattach like a requested reboot.
 - The board has no shared-hardware event sources that require unsafe-event
   handling.
 

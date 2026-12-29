@@ -85,26 +85,37 @@ pub enum BackendEvent {
     },
 }
 
-/// Interrupt transport with an atomic Input-versus-Output handoff.
+/// Upper bound on the adapter's interrupt polling interval required by the
+/// protocol. HID APIs hide endpoint descriptors, so wait allowances use this
+/// bound rather than a value read from the opened interface.
+const REPORT_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Report transport with an atomic Input-versus-Output handoff.
 ///
-/// The backend validates the opened interface and endpoints before starting,
-/// continuously reads Input, reports proven loss and disconnect, and preserves
-/// observed event order. `start_output` must not block and must atomically
-/// return an already observed Input or `NotReady` without submitting the
-/// supplied report, or initiate exactly one submission and return `Started`.
-/// Later Input and the terminal result are returned through `next_event`. Only one Output is
-/// outstanding. Successful completion guarantees in-order, exactly-once
-/// delivery with no later arrival; errors make no delivery claim. On timeout
-/// the backend continues tracking unresolved submissions until terminal or
-/// closed. Each `next_event` call returns within the requested duration.
+/// The backend continuously reads Input, reports known loss and disconnect,
+/// and preserves observed event order. `start_output` must not block and must
+/// atomically return an already observed Input or `NotReady` without
+/// submitting the supplied report, or initiate exactly one submission and
+/// return `Started`. Later Input and the terminal result are returned through
+/// `next_event`. Only one Output is outstanding. Successful completion
+/// guarantees exactly-once delivery with no later arrival; errors make no
+/// delivery claim. On timeout the backend continues tracking unresolved
+/// submissions until terminal or closed. Each `next_event` call returns within
+/// the requested duration.
 ///
 /// Feature reads must be safe while the stream is active. These are backend
 /// obligations; implementing this trait does not establish hardware evidence.
 pub trait ChannelBackend: FeatureReader {
-    /// Start the continuous Input stream and return the validated larger endpoint polling interval.
-    fn start_channel_input(&mut self) -> io::Result<Duration>;
+    /// Start the continuous Input stream.
+    fn start_channel_input(&mut self) -> io::Result<()>;
     fn start_output(&mut self, report: &[u8; 64]) -> io::Result<StartOutcome>;
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<BackendEvent>>;
+    /// Whether successive Output reports are established to arrive in
+    /// submission order and at most once. Without that evidence the session
+    /// rejects fragmented requests before any Output.
+    fn ordered_fragment_delivery(&self) -> bool {
+        false
+    }
     /// Check for pending Output, observed Input or a known stream failure.
     /// A successful check alone does not exclude old host-buffered traffic.
     fn check_handover(&mut self) -> io::Result<()> {
@@ -246,7 +257,6 @@ impl From<openhidbus_protocol::Error> for StreamError {
 pub struct TrackedSession<B: ChannelBackend> {
     session: HostSession<B>,
     previous: [u16; 32],
-    poll_interval: Duration,
     quarantined: bool,
     input_quarantined: [bool; 32],
     pending: [Option<I2cPending>; 16],
@@ -444,17 +454,13 @@ impl<B: ChannelBackend> TrackedSession<B> {
             return Err(StreamError::Blocked("adapter is rebooting"));
         }
 
-        let poll_interval = session
+        session
             .reader
             .start_channel_input()
             .map_err(|error| StreamError::Session(Error::Transport(error)))?;
-        if poll_interval.is_zero() || poll_interval > Duration::from_millis(1) {
-            return Err(StreamError::Blocked("invalid endpoint polling interval"));
-        }
         Ok(Self {
             session,
             previous,
-            poll_interval,
             quarantined: false,
             input_quarantined: [false; 32],
             pending: [None; 16],
@@ -834,10 +840,15 @@ impl<B: ChannelBackend> TrackedSession<B> {
         }
         let maximum = usize::from(max_message_size);
         let frames: Vec<_> = Frames::new(report_id, request, maximum)?.collect();
+        if frames.len() > 1 && !self.session.reader.ordered_fragment_delivery() {
+            return Err(StreamError::Blocked(
+                "backend does not establish ordered delivery for fragmented Output",
+            ));
+        }
         let max_frames = maximum.div_ceil(60) as u32;
         let channel_count =
             u32::from(self.session.identity.i2c_count) + u32::from(self.session.identity.spi_count);
-        let allowance = self.poll_interval * (max_frames * (channel_count + 1))
+        let allowance = REPORT_INTERVAL * (max_frames * (channel_count + 1))
             + Duration::from_millis(u64::from(operation_ms) + 100)
             + Duration::from_secs(30);
         let deadline = TotalDeadline::new(allowance);

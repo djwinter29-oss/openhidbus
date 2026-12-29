@@ -9,8 +9,8 @@ retry operations or reset. The availability and limitations below still apply.
 The bundled HID integration provides read-only candidate discovery and Feature
 access. The device-information CLI uses a Linux x64/arm64 hidraw reader; other
 platforms do not yet support it. Experimental I²C/SPI APIs run over the
-bundled Linux usbfs backend or a caller-supplied backend. The usbfs backend
-has not been tested with hardware. `System.Device` adapters are not
+bundled Linux HID report backend or a caller-supplied backend. The HID report
+backend has not been tested with hardware. `System.Device` adapters are not
 implemented. Do not use the historical codec for the current OHBP protocol.
 
 ## Implemented
@@ -24,10 +24,10 @@ implemented. Do not use the historical codec for the current OHBP protocol.
   clock-not-set state after observing a ready clock. A validated reboot
   observation stops writes on the old handle even if a later status is Ready.
   An application
-  may supply an `IHostBackend`, or open `UsbfsSession.Open(path, interface)`,
+  may supply an `IHostBackend`, or open `HidSession.Open(path)`,
   and explicitly call `EnableUnverifiedBusIo()` to obtain I²C and SPI handles.
-  The backend must satisfy the interface's USB validation, interrupt delivery,
-  ordering, error and lifecycle contract; declaring it does not prove that it
+  The backend must satisfy the interface's report delivery, ordering, error
+  and lifecycle contract; declaring it does not prove that it
   does. A successful-looking response may belong to earlier traffic.
   I²C operations use the current validated clock unless a different rate is
   requested or the channel is in its initial clock-not-set state. SPI exchange
@@ -41,9 +41,10 @@ implemented. Do not use the historical codec for the current OHBP protocol.
 - The tracked dispatcher permits one request at a time. Attributable Input
   faults quarantine only the affected channel when its Output is settled;
   shared faults and uncertain Output can quarantine the entire session.
-  Its total-wait allowance includes maximum
-  request and response frame polling time, an unmeasured 100 ms scheduling
-  allowance, and 30 seconds; system-sleep clock behavior is platform-dependent.
+  Backends that do not declare Input ordered with Output submission refuse
+  multi-frame requests before any Output.
+  Its total-wait allowance includes a fixed, unmeasured 10 ms per request and
+  response frame, an unmeasured 100 ms scheduling allowance, and 30 seconds; system-sleep clock behavior is platform-dependent.
   On Linux the allowance is measured with `CLOCK_BOOTTIME`, and growth of
   its difference from `CLOCK_MONOTONIC` marks an observed system resume.
   After a resume, Output not yet handed off waits for fresh Identity, INFO and
@@ -70,16 +71,27 @@ implemented. Do not use the historical codec for the current OHBP protocol.
   queued, and the reader is disposed only after the late call returns.
 - `OpenHidBus.HidSharp` provides read-only HID candidate discovery and Linux
   hidraw Feature access. The CLI provides `device list` and `device info`.
-- `UsbfsSession.Open` claims one interface of a Linux x64/arm64 usbfs device
-  node such as `/dev/bus/usb/001/004`. It never detaches a kernel driver; the
-  HID driver must be unbound first. It validates the active configuration,
-  alternate setting, speed, endpoints and report descriptor; Feature reads and
-  the System Reset write use bounded control transfers. One Input transfer
-  stays queued so the device holds further Input rather than the host dropping
-  it. Output is refused without submission if completed Input has not yet been
-  delivered. Endpoint halts, transfer errors and disconnects fail the whole
-  interface; no halt is cleared and no USB reset is issued. The open descriptor
-  is expected to prevent runtime autosuspend; this is not hardware-verified.
+- `HidSession.Open(path)` opens one discovered candidate (the path printed by
+  `device list`) on Linux x64/arm64 through a HidSharp stream and a hidraw
+  Feature reader; `HidSession.Open(HidDevice)` takes a HidSharp device. The
+  backend is a thin HID wrapper: it uses only interrupt Output writes, Input
+  reads, counted Feature reads and a Feature write for System Reset. It does
+  not use usbfs, read sysfs, detach drivers, clear halts or issue USB resets,
+  and it cannot check USB interface or endpoint descriptors; it checks that the
+  declared Input, Output and Feature reports are 64 bytes. One reader thread
+  delivers Input in arrival order; one Output write may be unresolved at a
+  time. Input is not ordered with Output submission, so only single-frame
+  requests are admitted. An invalid Input length, read error or disconnect
+  fails the whole interface. If the application falls more than the kernel
+  hidraw buffer behind, Input can be lost without notice; the session then
+  reports a mismatch or timeout rather than a result.
+- `HidSession.OpenAfterSystemReset(outcome, priorPath, timeout)` waits for
+  the adapter to re-enumerate after an accepted System Reset. It reopens the
+  prior path when present, follows a changed path only when exactly one
+  candidate is present, and returns a session only when Identity matches apart
+  from a new session ID and status is Ready. It never writes or resets. Pass
+  the session and outcome to `EnableBusIoAfterSystemReset`. Removal of the old
+  interface is observed through hidraw hangup.
 
 Feature reads and opening a session do not send channel Output or reset the
 adapter. Enabling unverified I/O also sends no Output or reset, but subsequent
@@ -89,8 +101,8 @@ traffic is absent or authenticate the device. The user must prevent other
 software, including WebHID clients, from accessing the interface while it is
 in use. Discovery on an opened interface restarts inconsistent snapshots
 within one 10-second budget and rejects late results. External-select
-coordination, cross-process handover, USB reset and automatic recovery are
-not implemented.
+coordination, cross-process handover, fragmented requests over the bundled
+backend and automatic recovery are not implemented.
 
 From this directory, list paths as JSON strings or inspect one adapter:
 
@@ -131,8 +143,8 @@ Those tests are not evidence for the current protocol.
 
 ## Planned
 
-Validate the usbfs backend, suspend observation and System Reset recovery
-on hardware. Add external-select coordination and backends for other
+Validate the HID report backend, suspend observation and System Reset
+recovery on hardware. Add external-select coordination and backends for other
 platforms. Provide asynchronous operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;
 cancelling a wait does not roll back a submitted transfer.

@@ -15,7 +15,6 @@ public class PublicChannelTests
         private readonly Dictionary<byte, byte[]> _reports;
         private Action<ReadOnlyMemory<byte>>? _input;
         internal readonly List<byte> Commands = [];
-        internal bool InvalidUsb;
         internal bool FailStart;
         internal int DisposeCount;
         internal int StartCount;
@@ -23,7 +22,7 @@ public class PublicChannelTests
         internal byte[]? LastTransferWrite;
         internal bool IncorrectI2cClock;
         private byte[]? _requestedI2cClock;
-        public TimeSpan MaximumEndpointPollInterval => TimeSpan.FromMilliseconds(1);
+        public bool SupportsFragmentedOutput { get; set; } = true;
 
         internal Backend()
         {
@@ -52,10 +51,6 @@ public class PublicChannelTests
         internal void Receive(byte reportId) => _input!(new byte[] { reportId });
         internal void RestoreI2cClock() => _requestedI2cClock!.CopyTo(_reports[0x20], 8);
         public void ValidateDeclaredReports(OpenHidBus.Protocol.V1.DeviceIdentity identity) { }
-        public void ValidateUsbInterface()
-        {
-            if (InvalidUsb) throw new IOException("invalid USB interface");
-        }
 
         public void StartChannelInput(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure)
         {
@@ -378,17 +373,6 @@ public class PublicChannelTests
         var result = await channel.ExchangeAsync(request, new byte[] { 1 }, 2);
         Assert.Equal(new byte[] { 1, 2 }, result.Exchange!.ReadData);
         Assert.Equal(new byte[] { 0x41, 0x40 }, backend.Commands);
-    }
-
-    [Fact]
-    public void InvalidUsbStopsChannelStartupWithoutClosingReadOnlySession()
-    {
-        var backend = new Backend { InvalidUsb = true };
-        using var session = HostSession.Open(backend);
-        Assert.Throws<IOException>(() => session.EnableUnverifiedBusIo());
-        Assert.Equal(0, backend.StartCount);
-        Assert.Equal(0, session.ReadI2cInfo(0).Channel);
-        Assert.Empty(backend.Commands);
     }
 
     [Fact]

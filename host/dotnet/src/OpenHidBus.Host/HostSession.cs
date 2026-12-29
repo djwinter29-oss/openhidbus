@@ -52,7 +52,7 @@ public sealed class SystemResetOutcome
     /// <summary>Why acceptance is unknown. Do not repeat the write automatically.</summary>
     public Exception? AcceptanceError { get; }
 
-    /// <summary>True when the backend observed removal of the old interface.</summary>
+    /// <summary>True when the backend observed removal of the old HID interface.</summary>
     public bool DisconnectObserved => DisconnectedAt is not null;
 
     /// <summary>A failure while waiting for removal, reported separately.</summary>
@@ -167,7 +167,6 @@ public sealed class HostSession : IDisposable
                 throw new InvalidOperationException("Channel I/O is already enabled");
             if (_reader is not IHostBackend backend)
                 throw new NotSupportedException("This backend does not provide tracked channel I/O");
-            _worker.Invoke(backend.ValidateUsbInterface, _managementLimit);
             AdapterInformation information = ReadInformation();
             if (information.ResetStatus != SystemResetStatus.Ready)
                 throw new InvalidOperationException("Adapter is rebooting");

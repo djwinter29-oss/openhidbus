@@ -3,13 +3,14 @@
 ## Host command-line tools
 
 The [Python CLI](python/README.md) implements a bounded set of I²C
-and SPI commands and read-only `device list` and `device info` on Linux. The
+and SPI commands and read-only `device list` and `device info` on Linux, plus a confirmed
+`device reset`. The
 [.NET CLI](dotnet/README.md) provides read-only discovery and Linux
 device information. Other frontends and the shared profile below are proposed.
 
 Current Python does not verify earlier session history or coordinate other
 processes. The CLI issues no OS-level USB reset; adapter recovery uses the
-firmware System Reset, which re-enumerates USB. SPI requires a board-wide polarity mask and an
+firmware System Reset (`ohbp device reset`), which re-enumerates USB. SPI requires a board-wide polarity mask and an
 explicit no-external-selects declaration; verify both before use. Python is
 the reference frontend; future frontends must match shared syntax, output,
 exit behavior and safety rules, though platform-specific diagnostics may vary.
@@ -35,6 +36,7 @@ repeated values.
 ```text
 ohbp device info [--device PATH]
 ohbp device list
+ohbp device reset [--device PATH] [--timeout SECONDS] [-y]
 
 ohbp i2cget [I2C-OPTIONS]
             I2CBUS CHIP [DATA [MODE [LENGTH]]]
@@ -244,7 +246,10 @@ accepted ACK or NACK `??`, including unattempted addresses, and report an
 incomplete scan on stderr. An interrupted probe may have executed; do not
 retry it automatically. These output guarantees apply while the output streams
 remain writable. `device list` reports candidate paths; `device info` reports
-adapter and channel information. Neither probes peripherals. Python prints
+adapter and channel information. Neither probes peripherals. `device reset`
+requests one confirmed System Reset, waits a bounded time for the adapter to
+return, and succeeds only when the returning adapter is confirmed; it never
+repeats the reset. Python prints
 reliable partial read data and preserves accepted scan cells on interruption.
 Its session-level interruption handling is not yet complete.
 
@@ -277,7 +282,8 @@ cells as they become available.
 `device list` prints candidate paths as the JSON strings described above;
 ordering is not identity. `device info` prints the selected path, protocol and
 session, channel counts, and each channel's information or an explicit
-unavailable indication. These examples and output shapes are test targets, not
+unavailable indication. A successful `device reset` prints a completion line,
+the returning path and its session. These examples and output shapes are test targets, not
 evidence that all frontends implement them.
 
 ### Examples and discovery

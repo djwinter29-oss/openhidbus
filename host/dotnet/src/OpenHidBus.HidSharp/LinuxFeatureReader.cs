@@ -14,11 +14,13 @@ using DeviceIdentity = OpenHidBus.Protocol.V1.DeviceIdentity;
 namespace OpenHidBus.HidSharp;
 
 /// <summary>Read-only Linux hidraw Feature access using the kernel's returned byte count.</summary>
-internal sealed class LinuxFeatureReader(SafeFileHandle handle, ReportDescriptor descriptor) : IFeatureReportReader
+internal sealed unsafe class LinuxFeatureReader(SafeFileHandle handle, ReportDescriptor descriptor) : IFeatureReportReader
 {
     private const uint GetDescriptorSize = 0x80044801;
     private const uint GetDescriptor = 0x90044802;
     private const uint GetFeature = 0xc0404807;
+    private const short PollErr = 0x8, PollHup = 0x10, PollNval = 0x20;
+    private const int Eintr = 4;
     private readonly SafeFileHandle _handle = handle;
     private readonly ReportDescriptor _descriptor = descriptor;
 
@@ -59,6 +61,38 @@ internal sealed class LinuxFeatureReader(SafeFileHandle handle, ReportDescriptor
     public void ValidateDeclaredReports(DeviceIdentity identity) =>
         HidDiscovery.ValidateDescriptor(_descriptor, identity);
 
+    /// <summary>
+    /// Wait up to <paramref name="timeout"/> for hidraw to report that this
+    /// interface was removed. Only removal sets hangup on a hidraw descriptor.
+    /// </summary>
+    internal bool WaitForRemoval(TimeSpan timeout)
+    {
+        bool added = false;
+        try
+        {
+            _handle.DangerousAddRef(ref added);
+            PollFd poll = new() { Fd = (int)_handle.DangerousGetHandle() };
+            long deadline = Environment.TickCount64 + (long)Math.Ceiling(Math.Clamp(timeout.TotalMilliseconds, 0, int.MaxValue));
+            while (true)
+            {
+                int left = (int)Math.Max(0, deadline - Environment.TickCount64);
+                poll.Revents = 0;
+                int result = Poll(&poll, 1, left);
+                if (result < 0)
+                {
+                    int error = Marshal.GetLastPInvokeError();
+                    if (error != Eintr) throw new IOException($"hidraw poll failed: {new Win32Exception(error).Message}");
+                }
+                else if ((poll.Revents & (PollErr | PollHup | PollNval)) != 0) return true;
+                if (left == 0) return false;
+            }
+        }
+        finally
+        {
+            if (added) _handle.DangerousRelease();
+        }
+    }
+
     internal static byte[] ReadCounted(byte reportId, Func<byte[], int> getFeature)
     {
         byte[] report = new byte[64];
@@ -80,8 +114,19 @@ internal sealed class LinuxFeatureReader(SafeFileHandle handle, ReportDescriptor
         return result;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollFd
+    {
+        public int Fd;
+        public short Events;
+        public short Revents;
+    }
+
     [DllImport("libc", EntryPoint = "ioctl", SetLastError = true)]
     private static extern int Ioctl(SafeFileHandle handle, nuint request, [In, Out] byte[] buffer);
+
+    [DllImport("libc", EntryPoint = "poll", SetLastError = true)]
+    private static extern int Poll(PollFd* fds, nuint count, int timeout);
 
     public void Dispose() => _handle.Dispose();
 }

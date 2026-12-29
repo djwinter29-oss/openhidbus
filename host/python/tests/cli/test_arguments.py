@@ -267,3 +267,17 @@ def test_device_reset_rejects_invalid_timeout(timeout, capsys):
     with pytest.raises(SystemExit) as exc:
         main(["device", "reset", "--timeout", timeout])
     assert exc.value.code == 2
+
+
+def test_device_reset_rejects_return_with_prior_session_id(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+
+    def reboot_keeping_session(data):
+        module.handle.feature_output.append(bytes(data))
+        return len(data)
+
+    monkeypatch.setattr(module.handle, "send_feature_report", reboot_keeping_session)
+
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    assert "reported the prior session ID" in capsys.readouterr().err
+    assert len(module.handle.feature_output) == 1

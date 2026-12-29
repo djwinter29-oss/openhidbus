@@ -67,6 +67,7 @@ struct State {
     spi_clock_set: bool,
     spi_reset_changes_settings: bool,
     handover_failure: bool,
+    single_frame_only: bool,
 }
 
 #[derive(Clone, Default)]
@@ -141,8 +142,12 @@ impl SystemResetWriter for Fake {
 }
 
 impl ChannelBackend for Fake {
-    fn start_channel_input(&mut self) -> io::Result<Duration> {
-        Ok(Duration::from_micros(1000))
+    fn start_channel_input(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn ordered_fragment_delivery(&self) -> bool {
+        !self.0.borrow().single_frame_only
     }
 
     fn start_output(&mut self, report: &[u8; 64]) -> io::Result<StartOutcome> {
@@ -326,6 +331,29 @@ fn clock_is_checked_before_one_combined_transfer() {
     assert_eq!(state.output[0][6], 0x21);
     assert_eq!(state.output[1][6], 0x20);
     assert_eq!(&state.output[1][14..16], &[0xaa, 0xbb]);
+}
+
+#[test]
+fn fragmented_output_is_rejected_before_submission_without_ordering_evidence() {
+    let fake = Fake::new();
+    fake.0.borrow_mut().single_frame_only = true;
+    let mut session = fake.session();
+    session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], 100_000)
+        .unwrap();
+    let submitted = fake.0.borrow().output.len();
+    assert!(matches!(
+        session.i2c(0).unwrap().write(0x50, false, &[0; 60], None),
+        Err(StreamError::Blocked(_))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), submitted);
+    session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[2], None)
+        .unwrap();
 }
 
 #[test]

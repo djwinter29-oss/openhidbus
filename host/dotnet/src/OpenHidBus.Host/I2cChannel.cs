@@ -23,7 +23,7 @@ public sealed class ChannelPreparationException : IOException
 
     internal static bool IsOperationFailure(Exception error) =>
         error is IOException or InvalidOperationException or ArgumentException
-            or Protocol.OhbpFormatException;
+            or NotSupportedException or Protocol.OhbpFormatException;
 }
 
 /// <summary>An I²C handle sharing rate preparation and state with its session.</summary>

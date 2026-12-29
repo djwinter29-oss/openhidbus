@@ -138,7 +138,9 @@ class HidAdapter:
                 return adapter
             adapter.close()
             last_error = TransportError(
-                "the returning adapter does not match the reset candidate"
+                "the returning adapter reported the prior session ID"
+                if current.session_id == prior.session_id
+                else "the returning adapter does not match the reset candidate"
             )
             sleep(min(0.05, max(0.0, deadline - monotonic())))
         error = TransportError("System Reset restart was not confirmed in time")

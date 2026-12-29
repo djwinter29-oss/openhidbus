@@ -394,10 +394,11 @@ def _system_reset(args: argparse.Namespace) -> int:
         try:
             returned = adapter.wait_for_system_reset(outcome, timeout=args.timeout)
         except (OpenHidBusError, OSError) as exc:
+            cause = f" ({exc.__cause__})" if exc.__cause__ is not None else ""
             print(
-                f"ohbp: System Reset was accepted but the restart was not confirmed: {exc}. "
-                "Do not repeat the reset: check `ohbp device list`, or reconnect the "
-                "adapter.",
+                f"ohbp: System Reset was accepted but the restart was not confirmed: "
+                f"{exc}{cause}. Do not repeat the reset: check `ohbp device list`, or "
+                "reconnect the adapter.",
                 file=sys.stderr,
             )
             return 1

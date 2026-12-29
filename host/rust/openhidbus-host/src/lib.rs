@@ -2,14 +2,12 @@
 // Copyright (c) 2026 Ji Dong
 
 //! OHBP v1 information and tracked I²C/SPI sessions over caller-supplied backends.
-//! The bundled HIDAPI integration provides Feature reads only.
 
 use openhidbus_protocol::{DeviceIdentity, I2cInfo, SpiInfo, SystemStatus};
 use std::{io, time::Duration};
 
 mod channel;
 use channel::TotalDeadline;
-pub mod usb;
 pub use channel::{
     BackendEvent, BusTransferResult, ChannelBackend, ChannelResetResult, ClockResult,
     FreshSessionEvidence, Handover, HandoverEvidence, HandoverFailure, HandoverImportFailure,
@@ -31,8 +29,9 @@ pub trait FeatureReader {
 
 /// Feature write support for explicitly authorized System Reset only.
 pub trait SystemResetWriter: FeatureReader {
-    /// `Ok` means the control transfer status stage completed. An error leaves
-    /// acceptance unknown and must not trigger an automatic retry.
+    /// `Ok` means the platform HID API reported the complete Feature report as
+    /// sent. An error leaves acceptance unknown and must not trigger an
+    /// automatic retry.
     fn write_system_reset(&mut self, report: &[u8; 64]) -> io::Result<()>;
 }
 

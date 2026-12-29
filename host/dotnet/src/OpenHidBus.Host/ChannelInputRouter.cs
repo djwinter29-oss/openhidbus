@@ -56,9 +56,14 @@ internal sealed class ChannelInputRouter
 
     private long NextEvent() => Interlocked.Increment(ref _events);
 
-    /// <summary>Reserve a nonzero sequence and register the request before Output.</summary>
+    /// <summary>
+    /// Reserve a nonzero sequence and register the request before Output.
+    /// Without <paramref name="fragmentedOutput"/>, a request needing more than
+    /// one Output frame is refused before any state changes.
+    /// </summary>
     internal PreparedChannelRequest<T> Prepare<T>(byte reportId,
-        Func<ushort, EncodedChannelRequest<T>> createRequest, bool recoveryReset = false)
+        Func<ushort, EncodedChannelRequest<T>> createRequest, bool recoveryReset = false,
+        bool fragmentedOutput = true)
     {
         ArgumentNullException.ThrowIfNull(createRequest);
         lock (_gate)
@@ -83,6 +88,9 @@ internal sealed class ChannelInputRouter
             if (route.InternalFailure && (!recoveryReset || !isReset))
                 throw new InvalidOperationException("Channel requires explicit recovery");
             IReadOnlyList<byte[]> frames = Frames.Fragment(reportId, message, route.Maximum);
+            if (frames.Count > 1 && !fragmentedOutput)
+                throw new NotSupportedException(
+                    "The backend cannot order Input with fragmented Output; the request was not sent");
             byte command = message[2];
             ushort target = BinaryPrimitives.ReadUInt16LittleEndian(message.AsSpan(8));
             var pending = Register(reportId, response =>

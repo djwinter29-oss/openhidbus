@@ -7,7 +7,9 @@ namespace OpenHidBus.Host;
 
 /// <summary>Backend contract for the internal tracked channel stream.</summary>
 /// <remarks>
-/// Input callbacks must be ordered with actual submission initiation. A successful
+/// Input callbacks must be delivered in arrival order. When
+/// <see cref="SupportsFragmentedOutput"/> is true they must also be ordered
+/// with actual submission initiation. A successful
 /// submission task proves that the report arrived exactly once in order and
 /// cannot arrive again. For END it must also report whether the current or a
 /// stale END could have completed the request before an already observed
@@ -18,7 +20,7 @@ namespace OpenHidBus.Host;
 /// </remarks>
 internal interface IChannelStreamBackend : IDisposable
 {
-    TimeSpan MaximumEndpointPollInterval { get; }
+    bool SupportsFragmentedOutput { get; }
     void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure);
     Task<OutputDelivery> SubmitOutput(ReadOnlyMemory<byte> report);
 }
@@ -27,17 +29,23 @@ internal sealed record TrackedChannelResult<T>(T Result, Exception? InfoError);
 
 /// <summary>
 /// Conservative single-request dispatcher for backends that satisfy
-/// <see cref="IChannelStreamBackend"/>. It is not connected to HidSharp.
+/// <see cref="IChannelStreamBackend"/>.
 /// </summary>
 internal sealed class TrackedChannelSession : IDisposable
 {
     private static readonly TimeSpan WaitSlice = TimeSpan.FromMilliseconds(250);
 
+    /// <summary>
+    /// Fixed per-frame delivery allowance. HID backends cannot observe endpoint
+    /// polling intervals, so this exceeds the protocol's 1 ms maximum to cover
+    /// OS buffering and scheduling.
+    /// </summary>
+    private static readonly TimeSpan FrameAllowance = TimeSpan.FromMilliseconds(10);
+
     private readonly IChannelStreamBackend _backend;
     private readonly ISessionClock _clock;
     private long _validatedEpoch;
     private readonly ChannelInputRouter _router;
-    private readonly TimeSpan _pollInterval;
     private readonly SemaphoreSlim _admission = new(1, 1);
     private readonly object _lifetimeGate = new();
     private readonly List<Task> _lateWrites = [];
@@ -66,9 +74,6 @@ internal sealed class TrackedChannelSession : IDisposable
         _router = new ChannelInputRouter(channels, lastSequences, unavailableReports);
         try
         {
-            _pollInterval = backend.MaximumEndpointPollInterval;
-            if (_pollInterval <= TimeSpan.Zero || _pollInterval > TimeSpan.FromMilliseconds(1))
-                throw new ArgumentOutOfRangeException(nameof(backend), "Invalid OHBP endpoint polling interval");
             _backend.Start(Receive, Fail);
         }
         catch (Exception error)
@@ -112,7 +117,7 @@ internal sealed class TrackedChannelSession : IDisposable
         if (additionalAllowance < TimeSpan.Zero || additionalAllowance > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(additionalAllowance));
         long frames = (maximumMessageSize + 59) / 60;
-        return TimeSpan.FromTicks(_pollInterval.Ticks * frames * 2)
+        return TimeSpan.FromTicks(FrameAllowance.Ticks * frames * 2)
             + TimeSpan.FromMilliseconds(100) + additionalAllowance;
     }
 
@@ -167,7 +172,8 @@ internal sealed class TrackedChannelSession : IDisposable
             if (_quarantined)
                 throw new InvalidOperationException("Earlier channel traffic is unresolved; session reuse is blocked");
             RevalidateIfResumed();
-            var request = _router.Prepare(reportId, createRequest, recoveryReset);
+            var request = _router.Prepare(reportId, createRequest, recoveryReset,
+                _backend.SupportsFragmentedOutput);
             TimeSpan started = _clock.Now;
             TimeSpan Left() => Remaining(totalWait, started);
             void GuardDeadline() => _ = Left();
