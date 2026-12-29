@@ -14,6 +14,8 @@ class Device:
         return [1]
 
     def get_feature_report(self, report_num: int, max_length: int) -> list[int]:
+        if report_num == 0xFF:
+            raise RuntimeError("native owner regression")
         return [report_num] + [0] * (max_length - 1)
 
     def send_feature_report(self, data: bytes) -> int:

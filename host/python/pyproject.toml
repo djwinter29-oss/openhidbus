@@ -18,7 +18,7 @@ classifiers = [
 Repository = "https://github.com/djwinter29-oss/openhidbus"
 
 [project.optional-dependencies]
-hid = ["hidapi>=0.16,<0.17"]
+hid = ["hidapi>=0.15,<0.17"]
 test = ["pytest>=7", "build>=1.2", "setuptools>=77"]
 quality = ["mypy>=1.10", "ruff>=0.11"]
 

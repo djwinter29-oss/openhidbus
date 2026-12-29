@@ -3,11 +3,15 @@
 
 """Process-isolated native HID backend behavior."""
 
+import subprocess
 from time import monotonic
 
 import pytest
 
-from openhidbus.backends.hidapi_process import ProcessHidDevice
+from openhidbus.backends.hidapi_process import (
+    HidProcessError,
+    ProcessHidDevice,
+)
 from openhidbus.session.native import NativeCallWorker
 
 
@@ -24,3 +28,34 @@ def test_blocked_native_call_cannot_hold_host_timeout_arbiter():
         assert worker.wait_idle(1)
         worker.close()
         device.close()
+
+
+def test_unexpected_child_error_retains_operation_and_remote_type():
+    device = ProcessHidDevice("tests.backends.process_device")
+    try:
+        device.open_path(b"fake")
+        with pytest.raises(HidProcessError) as caught:
+            device.get_feature_report(0xFF, 64)
+        assert caught.value.operation == "get_feature_report"
+        assert caught.value.remote_type == "RuntimeError"
+    finally:
+        device.close()
+
+
+def test_process_close_reports_pending_owner_for_retry(monkeypatch):
+    device = ProcessHidDevice("tests.backends.process_device")
+    device.open_path(b"fake")
+    original = device._process.wait
+    monkeypatch.setattr(
+        device._process,
+        "wait",
+        lambda timeout: (_ for _ in ()).throw(
+            subprocess.TimeoutExpired("hid-owner", timeout)
+        ),
+    )
+
+    with pytest.raises(OSError, match="cleanup is still pending"):
+        device.close()
+
+    monkeypatch.setattr(device._process, "wait", original)
+    device.close()

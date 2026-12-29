@@ -5,70 +5,60 @@
 
 from __future__ import annotations
 
-import multiprocessing
+import os
+import pickle
+import subprocess
+import sys
 from collections.abc import Iterable
-from importlib import import_module
-from multiprocessing.connection import Connection
 from threading import Lock
-from typing import Any
+from typing import IO, Any, cast
+
+from openhidbus.errors import TransportError
 
 
-def _hid_process(module_name: str, connection: Connection) -> None:
-    device = import_module(module_name).device()
-    try:
-        while True:
-            try:
-                operation, argument = connection.recv()
-            except EOFError:
-                return
-            try:
-                if operation == "open_path":
-                    device.open_path(argument)
-                    result: Any = None
-                elif operation == "get_report_descriptor":
-                    result = list(device.get_report_descriptor())
-                elif operation == "get_feature_report":
-                    report_id, length = argument
-                    result = list(device.get_feature_report(report_id, length))
-                elif operation == "send_feature_report":
-                    result = device.send_feature_report(argument)
-                elif operation == "write":
-                    result = device.write(argument)
-                elif operation == "read":
-                    length, timeout_ms = argument
-                    result = list(device.read(length, timeout_ms))
-                elif operation == "close":
-                    device.close()
-                    result = None
-                else:
-                    raise ValueError(f"unsupported HID process operation: {operation}")
-            except BaseException as exc:
-                connection.send(("error", exc.__class__.__name__, exc.args))
-                if operation == "close":
-                    return
-            else:
-                connection.send(("ok", result))
-                if operation == "close":
-                    return
-    finally:
-        connection.close()
+class HidProcessError(TransportError):
+    """An unexpected error reported by the isolated HIDAPI owner."""
+
+    def __init__(
+        self, operation: str, remote_type: str, remote_args: object
+    ) -> None:
+        self.operation = operation
+        self.remote_type = remote_type
+        self.remote_args = remote_args
+        super().__init__(
+            f"HID process operation {operation!r} failed in {remote_type}"
+        )
 
 
 class ProcessHidDevice:
     """HIDAPI-compatible proxy whose native calls cannot hold the host GIL."""
 
     def __init__(self, module_name: str = "hid") -> None:
-        context = multiprocessing.get_context("spawn")
-        self._connection, child_connection = context.Pipe()
         self._request_lock = Lock()
-        self._process = context.Process(
-            target=_hid_process,
-            args=(module_name, child_connection),
-            name="openhidbus-hidapi-owner",
+        environment = os.environ.copy()
+        current_path = [entry for entry in sys.path if entry]
+        if environment.get("PYTHONPATH"):
+            current_path.append(environment["PYTHONPATH"])
+        environment["PYTHONPATH"] = os.pathsep.join(current_path)
+        self._process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "openhidbus.backends.hidapi_process_owner",
+                module_name,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=environment,
         )
-        self._process.start()
-        child_connection.close()
+        if self._process.stdin is None or self._process.stdout is None:
+            self._process.kill()
+            raise OSError("failed to create HID owner process pipes")
+        self._stdin: IO[bytes] = self._process.stdin
+        self._stdout: IO[bytes] = self._process.stdout
         self._closed = False
+        self._close_started = False
 
     def open_path(self, path: bytes) -> None:
         self._call("open_path", path)
@@ -109,24 +99,45 @@ class ProcessHidDevice:
         with self._request_lock:
             if self._closed:
                 return
+            first_close = not self._close_started
+            self._close_started = True
+            close_error: BaseException | None = None
+            if first_close:
+                try:
+                    self._call_locked("close", None)
+                except BaseException as exc:
+                    close_error = exc
+            try:
+                self._process.wait(timeout=1)
+            except subprocess.TimeoutExpired as exc:
+                pending = OSError("HID process cleanup is still pending")
+                if close_error is not None:
+                    pending.__cause__ = close_error
+                else:
+                    pending.__cause__ = exc
+                raise pending
             self._closed = True
-        try:
-            self._call_locked("close", None)
-        finally:
-            self._process.join(1)
-            if not self._process.is_alive():
-                self._connection.close()
+            try:
+                self._stdin.close()
+            except OSError:
+                pass
+            self._stdout.close()
+            if close_error is not None:
+                raise close_error
 
     def _call(self, operation: str, argument: object) -> Any:
         with self._request_lock:
             return self._call_locked(operation, argument)
 
     def _call_locked(self, operation: str, argument: object) -> Any:
-        if operation != "close" and self._closed:
+        if (
+            operation != "close"
+            and (self._closed or self._close_started)
+        ):
             raise OSError("HID process owner is closed")
         try:
-            self._connection.send((operation, argument))
-            response = self._connection.recv()
+            self._write_request(operation, argument)
+            response = self._read_response()
         except (BrokenPipeError, EOFError, OSError) as exc:
             raise OSError("HID process owner is unavailable") from exc
         if (
@@ -143,6 +154,29 @@ class ProcessHidDevice:
         if status == "error" and len(response) == 3:
             name = response[1]
             args = response[2]
-            error_type = OSError if name in {"OSError", "IOError"} else ValueError
-            raise error_type(*args)
+            if not isinstance(name, str) or not isinstance(args, tuple):
+                raise OSError("invalid HID process error")
+            if name in {"OSError", "IOError"}:
+                raise OSError(*cast(tuple[object, ...], args))
+            if name in {"ValueError", "TypeError"}:
+                raise ValueError(*cast(tuple[object, ...], args))
+            raise HidProcessError(operation, name, cast(tuple[object, ...], args))
         raise OSError("invalid HID process status")
+
+    def _write_request(self, operation: str, argument: object) -> None:
+        stream = self._stdin
+        payload = pickle.dumps((operation, argument), protocol=5)
+        stream.write(len(payload).to_bytes(4, "little"))
+        stream.write(payload)
+        stream.flush()
+
+    def _read_response(self) -> tuple[object, ...]:
+        stream = self._stdout
+        size = stream.read(4)
+        if len(size) != 4:
+            raise OSError("HID process ended without a response")
+        payload = stream.read(int.from_bytes(size, "little"))
+        value = pickle.loads(payload)
+        if not isinstance(value, tuple):
+            raise OSError("invalid HID process response")
+        return value

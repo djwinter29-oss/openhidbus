@@ -22,7 +22,7 @@ from openhidbus.i2c.commands import I2cClock
 from openhidbus.session import channels, connection
 from openhidbus.session.reset import SystemResetAuthorization
 from openhidbus.spi import SpiSelectEvent, open_spi_channel, read_spi_info
-from tests.backends.fakes import install_fake_hid
+from tests.backends.fakes import FakeHidDevice, install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):
@@ -39,10 +39,38 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
 
 def test_open_adapter_rejects_unadmitted_hidapi_version(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.15.0"
+    module.__version__ = "0.14.0"
 
-    with pytest.raises(UnsupportedOperationError, match="hidapi 0.16"):
+    with pytest.raises(UnsupportedOperationError, match="hidapi 0.15 or 0.16"):
         open_adapter()
+
+
+def test_open_adapter_rejects_unprofiled_native_module(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    module.__file__ = "hid.pyd"
+
+    with pytest.raises(UnsupportedOperationError, match="admitted version profile"):
+        open_adapter()
+
+
+@pytest.mark.parametrize("version, handle_count", [("0.15.0", 1), ("0.16.0", 2)])
+def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    module.__version__ = version
+    devices = []
+
+    def process_device():
+        device = FakeHidDevice()
+        devices.append(device)
+        return device
+
+    monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
+    with open_adapter():
+        assert len(devices) == handle_count
+        assert all(device.path == b"hid-path-0" for device in devices)
+    assert all(device.closed for device in devices)
 
 
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
@@ -348,11 +376,20 @@ def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
+    module.__version__ = "0.16.0"
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    devices = []
+
+    def process_device():
+        device = FakeHidDevice()
+        devices.append(device)
+        return device
+
+    monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
     with pytest.raises(UnsupportedOperationError, match="OS backend"):
         open_adapter(unverified_bus_io=True)
-    assert module.handle.output == []
-    assert module.handle.closed
+    assert all(not device.output for device in devices)
+    assert all(device.closed for device in devices)
 
 
 def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch):

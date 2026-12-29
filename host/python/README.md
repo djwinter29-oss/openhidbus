@@ -631,20 +631,27 @@ Default `open_adapter()` provides read-only discovery.
 `unverified_bus_io=True` enables channel access without proof of prior session
 history; the caller accepts the stale traffic risks above. The CLI uses this
 mode. USB reset remains unavailable.
-The supported HIDAPI native profile is pinned to 0.16. One child process owns
-the main HID handle and serializes native calls; a separate child owns the
-failure-diagnostic handle. Open, close, Output, Input and Feature calls can
+The supported HIDAPI native profile admits 0.15 and 0.16. One child process
+owns the main HID handle and serializes native calls. HIDAPI 0.16 can also own
+a separate diagnostic handle; 0.15 uses the serialized main handle because
+that binding permits only one open of the selected interface. Open, close,
+Output, Input and Feature calls can
 therefore block without holding the host interpreter's runtime lock. Reserved
 Output, Input, management and diagnostic caller workers provide independent
 waits; an occupied role rejects later work rather than queueing it, and a late
-call retains the process owner and applicable channel quarantine. The generic
+call retains the process owner and applicable channel quarantine. Terminating
+an owner on shutdown does not cancel a USB operation or prove that earlier
+Output did not execute. The generic
 adapter serializes access to the shared HID stream; bus wrappers read INFO
 after errors and check clock/configuration results with fresh INFO.
 Session close rejects new I/O and waits
 for already-entered native calls before closing the HID handle, so close can
 also wait indefinitely. A native caller may use
 `adapter.close(native_wait_timeout=seconds)` to bound the wait for active
-native I/O and a concurrent close. If it expires while waiting for active I/O,
+native I/O and a concurrent close. A requested zero wait gets one explicit
+10 ms cleanup-grace turn so an already-idle backend can finish close without
+turning scheduler latency into an idle-session failure. If the bounded wait
+expires while waiting for active I/O,
 `TimeoutError` is raised, the adapter rejects new I/O, and the handle remains
 open until a later explicit `close()` after the calls finish. If another close
 is in progress, timeout does not cancel it; wait for its result before reusing

@@ -55,6 +55,7 @@ _DISCOVERY_TIMEOUT_S = 10.0
 _NATIVE_FEATURE_TIMEOUT_S = 5.0
 _NATIVE_WRITE_TIMEOUT_S = 5.0
 _NATIVE_READ_TIMEOUT_S = 1.0
+_ZERO_CLOSE_CLEANUP_GRACE_S = 0.01
 
 
 def _new_discovery_deadline() -> float:
@@ -106,6 +107,7 @@ class HidSession:
         native_pool: NativeCallPool | None = None,
         fragmented_output: bool = True,
         diagnostic_device: HidDevice | None = None,
+        native_process: bool = False,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
@@ -121,6 +123,7 @@ class HidSession:
         self._reset_owned = False
         self._native_pool = native_pool or NativeCallPool()
         self._fragmented_output = fragmented_output
+        self._native_process = native_process
         self._data_report_ids = frozenset(
             data_id
             for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
@@ -231,7 +234,7 @@ class HidSession:
     def _complete_protocol_write_discovery(self) -> None:
         if self._write_discovery_done:
             return
-        if sys.platform != "linux":
+        if self._native_process and sys.platform != "linux":
             raise UnsupportedOperationError(
                 "System Reset is not admitted for this OS backend"
             )
@@ -447,7 +450,7 @@ class HidSession:
                     None if deadline is None else max(0.0, deadline - monotonic())
                 )
                 if remaining == 0:
-                    if self._native_pool.wait_closed(0.01):
+                    if self._native_pool.wait_closed(_ZERO_CLOSE_CLEANUP_GRACE_S):
                         break
                     raise TimeoutError(
                         "native HID I/O is still active; the interface remains open "
@@ -485,10 +488,14 @@ def _load_hid() -> HidModule:
 def _requires_process_hidapi(hid_module: HidModule) -> bool:
     version = getattr(hid_module, "__version__", None)
     if version is None:
+        if getattr(hid_module, "__file__", None):
+            raise UnsupportedOperationError(
+                "the HIDAPI binding has no admitted version profile"
+            )
         return False
-    if not isinstance(version, str) or not version.startswith("0.16."):
+    if not isinstance(version, str) or not version.startswith(("0.15.", "0.16.")):
         raise UnsupportedOperationError(
-            "the admitted HIDAPI binding profile requires hidapi 0.16"
+            "the admitted HIDAPI binding profile requires hidapi 0.15 or 0.16"
         )
     return True
 
@@ -574,9 +581,10 @@ def _open_candidate(
                 device = pool.management.invoke(
                     ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
                 )
-                diagnostic_device = pool.management.invoke(
-                    ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
-                )
+                if str(getattr(hid_module, "__version__", "")).startswith("0.16."):
+                    diagnostic_device = pool.management.invoke(
+                        ProcessHidDevice, _DISCOVERY_TIMEOUT_S, remaining=remaining
+                    )
             else:
                 device = pool.management.invoke(
                     hid_module.device, _DISCOVERY_TIMEOUT_S, remaining=remaining
@@ -604,7 +612,7 @@ def _open_candidate(
             raise TransportError(message) from exc
         _check_discovery_deadline(deadline)
         if bus_io:
-            if sys.platform != "linux":
+            if process_hidapi and sys.platform != "linux":
                 raise UnsupportedOperationError(
                     "direct bus I/O is not admitted for this OS backend"
                 )
@@ -650,6 +658,7 @@ def _open_candidate(
             discovery_deadline=deadline if retain_discovery_deadline else None,
             native_pool=pool,
             diagnostic_device=diagnostic_device,
+            native_process=process_hidapi,
             fragmented_output=False,
         )
     except BaseException:

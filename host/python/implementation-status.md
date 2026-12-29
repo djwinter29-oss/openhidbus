@@ -47,10 +47,14 @@ threads or application policy.
 - Conservative report-declaration checks and mapped Linux interface/endpoint
   checks before direct Output. Windows, macOS and unmapped Linux paths do not
   receive direct bus admission.
-- The admitted native profile pins HIDAPI 0.16. A child process owns its
+- The admitted native profile supports HIDAPI 0.15 and 0.16. A child process owns its
   C-level handle, so a blocked `hidapi` call or open/close cannot hold the host
   interpreter. Normal calls are serialized on one process-owned handle and
-  failure diagnostics use a separate process-owned handle.
+  failure diagnostics use a separate process-owned handle for HIDAPI 0.16. The
+  0.15 binding permits only one open, so its diagnostic calls share the
+  serialized process-owned handle and can time out without queueing. Owner processes are
+  terminated with the parent on normal shutdown; an incomplete close remains an
+  explicit cleanup-pending failure until the child exits.
 - Reserved Output, Input, management and diagnostic caller workers provide
   independent waits and retain late calls. Later use of an occupied worker is
   rejected rather than queued.
@@ -92,6 +96,37 @@ python3 -m ruff check src tests
 python3 -m mypy src/openhidbus
 python3 -m build
 ```
+
+With an exclusively selected physical adapter and HIDAPI 0.15 or 0.16 installed, run
+the opt-in native discovery check:
+
+```sh
+OPENHIDBUS_HID_PATH=/path/to/hid-interface \
+  python3 -m pytest tests/integration/test_hidapi_native.py
+```
+
+The second integration case is separately authorized and changes only the
+selected channel clock; it verifies one complete interrupt Output/Input and
+post-command INFO cycle without starting a bus transaction:
+
+```sh
+OPENHIDBUS_HID_PATH=/path/to/hid-interface \
+OPENHIDBUS_CONFIRM_CLOCK_CHANGE=1 \
+OPENHIDBUS_I2C_CHANNEL=0 \
+OPENHIDBUS_I2C_RATE_HZ=100000 \
+  python3 -m pytest tests/integration/test_hidapi_native.py
+```
+
+On 2026-12-29, that process-isolated check passed on Linux
+`7.0.0-42-generic` x86-64 with Python 3.14.4 and HIDAPI 0.16.0. The selected
+adapter reported board `Pico 2`, MCU `RP2350`, unknown firmware version, one I²C
+channel and one SPI channel. Its 76-byte descriptor contained eight matching
+report declarations, and System Reset status was `READY`. The run issued no
+channel Output, changed no clock or configuration, and does not establish
+interrupt I/O, bus transactions, suspend, reconnect or physical behavior.
+On the same day, the installed HIDAPI 0.15.0 profile also passed the same
+process-isolated read-only discovery check against that adapter, including its
+single-open limitation and full `device info` CLI path.
 
 They are regression and quality checks, not native USB, OS-backend or hardware
 conformance evidence. Run the applicable current-contract scenarios from the
