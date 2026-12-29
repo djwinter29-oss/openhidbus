@@ -5,8 +5,9 @@ Pico (`PICO_BOARD=pico`, RP2040) and non-wireless Pico 2
 (`PICO_BOARD=pico2`, RP2350). Both targets expose one I²C channel and one SPI
 channel over a single USB HID interface. It is not a released or fully
 conformant implementation of the current OHBP protocol.
-The [device architecture](../docs/design/device-architecture.md) separates the
-protocol-aligned target from this firmware's current implementation.
+See the [firmware implementation status](implementation-status.md) for the
+current mapping and gaps and the
+[device architecture](../docs/design/device-architecture.md) for the target.
 
 ## Board wiring
 

@@ -33,6 +33,12 @@ Package coexistence and the route format remain to be designed.
 All bindings follow the shared [I²C channel](../docs/design/host-architecture.md#i2c-channel) clock and
 serialization rules.
 
+Native APIs preserve the explicit seven-bit or ten-bit address tag. A
+compatibility facade must preserve the upstream API's address mode when it
+expresses one; a seven-bit-only surface must reject out-of-range values
+rather than infer ten-bit addressing. Read-direction probes are seven-bit
+only on every surface.
+
 Reject empty reads, writes and empty phases of combined APIs locally rather than
 turning them into probes or different transactions. Only an explicit probe
 API, such as `write_quick`, may submit two zero lengths, and only when

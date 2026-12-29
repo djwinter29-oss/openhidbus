@@ -1,24 +1,21 @@
 # OpenHIDBus architecture
 
-This overview describes the system boundaries and shared design choices, not
-an implementation inventory. The [protocol reference](../reference/openhidbus-protocol.md)
-owns wire behavior; its current profile covers I²C and SPI. Protocol, host
-libraries, CLI and firmware are released together under the
-[release policy](../../README.md#release-policy).
+OpenHIDBus carries I²C and SPI operations over USB HID. This overview explains
+the shared design; the [protocol reference](../reference/openhidbus-protocol.md)
+defines the wire. Protocol, host libraries, CLI and firmware
+[release together](../../README.md#release-policy).
 
 ![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and HID or direct USB backend. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](../diagrams/architecture-system.svg)
 
 ## System responsibilities
 
-The [host architecture](host-architecture.md) describes language libraries,
-their shared session and optional CLI frontends. A library validates and
-coordinates operations using a HID or direct USB backend; a CLI calls the
-library rather than implementing a separate protocol stack.
-
-The [device architecture](device-architecture.md) describes the target
-adapter's USB, channel, resource and platform responsibilities, and maps the
-current Pico firmware separately. An adapter implements the protocol, not a
-particular MCU, SDK or operating system.
+- **[Host](host-architecture.md):** Language libraries validate and
+  coordinate operations through a shared session and a HID or direct USB
+  backend. CLI frontends use the library, not a separate protocol stack.
+- **[Device](device-architecture.md):** The adapter manages USB, channels
+  and shared resources; platform code drives the hardware. The protocol is
+  independent of MCU, SDK and operating system. See the
+  [firmware snapshot](../../firmware/implementation-status.md) for what exists today.
 
 The USB interface and bus pins are trust and physical-safety boundaries.
 Access can cause bus activity or reboot; identifiers do not authenticate a
@@ -55,15 +52,10 @@ it if admitted and prepares the response.
 | SPI `0x40` exchange | One exchange carries its select, mode, order, duplex choice and fill. The bus operation is not split at frame boundaries; the host checks settings and board safety first. |
 | SPI `0x41` clock; `0x42` reset; `0x43` configuration | Select a clock at or below the requested ceiling, recover a channel, or atomically replace its SPI configuration. After `OK`, the host checks fresh INFO before another request. |
 
-For example, an I²C write-read is encoded once, fragmented as needed,
-reassembled and executed with a repeated START; its response returns reliable
-progress and data. A count-prefixed read or read-direction probe uses the
-specified sentinel form, not a larger numeric allocation or an ordinary empty
-transfer. An SPI exchange similarly carries one fill byte and its write data;
-the device returns the reliable requested prefix. In both streams, a rejected
-request, a bus failure with partial progress and a missing response are
-different outcomes. The host validates the command-specific response before
-exposing a result; an unanswered request remains completion unknown.
+A count-prefixed read or read-direction probe uses the specified sentinel, not
+a larger numeric allocation or an ordinary empty transfer. An SPI exchange
+carries one fill byte and its write data; the device returns the reliable
+requested prefix.
 
 See the authoritative [I²C transfer](../reference/openhidbus-protocol.md#i²c-transfer),
 [SPI exchange](../reference/openhidbus-protocol.md#spi-exchange) and
@@ -72,20 +64,20 @@ encodings, applicable statuses and exceptional forms.
 
 ### Flow and failure boundaries
 
-The host validates discovery and channel capabilities and registers the
-request before sending Output. The adapter prepares any required response
-after execution and cleanup, if execution took place. The host validates the
-response against the outstanding request. Feature reads are snapshots, not
-proof that the channel is idle.
+The host validates discovery and capabilities and registers each request
+before Output. The adapter prepares any required response after execution
+and cleanup when execution took place. The host validates the command-specific
+response against the outstanding request. Feature snapshots do not prove
+the channel is idle.
 
-Validation is directional: the adapter handles invalid Output according to the
+The adapter handles invalid Output under the
 [frame rules](../reference/openhidbus-protocol.md#invalid-frames), while
 invalid or unexpected Input is a host transport failure, subject to the
-[late-Input rules](../reference/openhidbus-host.md#handling-failures). A missing
-response does not prove that bus work failed or never ran. Preserve unknown
-completion and reliable progress; do not automatically replay an operation or
-reset the adapter. Session changes fence device-side work and stream state but
-do not exclude old host-buffered traffic. Suspend and deadlines follow the
+[late-Input rules](../reference/openhidbus-host.md#handling-failures).
+Distinguish a rejection from a bus failure with reliable partial progress
+and from a missing response with unknown completion. Never replay or reset
+automatically. Session changes fence device-side work and stream state, not
+old host-buffered traffic. Suspend and deadlines follow the
 [protocol lifecycle](../reference/openhidbus-protocol.md#sessions-and-channel-state).
 
 The [host design](host-architecture.md#host-session-and-channel-lifetime)
@@ -107,150 +99,82 @@ maps requirements to test scenarios.
 | [Identity and discovery](../reference/openhidbus-protocol.md#device-identity-report-0x01), including INFO | [Opening and information](host-architecture.md#session-and-adapter-information) | [Session ownership](device-architecture.md#state-concurrency-and-lifecycle) |
 | [Frames](../reference/openhidbus-protocol.md#frames) and [messages](../reference/openhidbus-protocol.md#messages) | [Request and response flow](host-architecture.md#request-and-response-flow) | [Request and response flow](device-architecture.md#request-and-response-flow) |
 | [Requests, statuses, sequences, deadlines and transport failures](../reference/openhidbus-protocol.md#requests-and-responses) | [Request flow and failures](host-architecture.md#host-session-and-channel-lifetime) | [Task handoff](device-architecture.md#task-ownership-and-handoff) and [failures](device-architecture.md#failures-reset-and-safe-state) |
-| [Sessions, channel state, shared hardware and suspend](../reference/openhidbus-protocol.md#sessions-and-channel-state) | [Opening and ownership](host-architecture.md#opening-and-ownership) and [backend evidence](host-architecture.md#backend-capability-and-evidence) | [State, concurrency and lifecycle](device-architecture.md#state-concurrency-and-lifecycle) |
+| [Sessions, channel state, shared hardware and suspend](../reference/openhidbus-protocol.md#sessions-and-channel-state) | [Opening and ownership](host-architecture.md#opening-and-ownership) and [backend admission](host-architecture.md#backend-admission-and-verification) | [State, concurrency and lifecycle](device-architecture.md#state-concurrency-and-lifecycle) |
 | [Counters](../reference/openhidbus-protocol.md#counters) | [Adapter information](host-architecture.md#session-and-adapter-information) | [Task handoff](device-architecture.md#task-ownership-and-handoff) and [observability](device-architecture.md#security-observability-and-deployment) |
 | [Channel reset](../reference/openhidbus-protocol.md#channel-reset) and [System Reset](../reference/openhidbus-protocol.md#system-reset-report-0x02) | [Channel restrictions](host-architecture.md#channel-reset-and-restrictions) and [adapter reset](host-architecture.md#session-and-adapter-information) | [Reset and safe state](device-architecture.md#failures-reset-and-safe-state) |
 | [I²C INFO, clock and transfers](../reference/openhidbus-protocol.md#i²c), including probes and count-prefixed reads | [I²C channel](host-architecture.md#i2c-channel) | [Bus capability boundaries](device-architecture.md#bus-capability-boundaries) |
 | [SPI INFO, configuration, clock and exchanges](../reference/openhidbus-protocol.md#spi), including select, three-wire and delays | [SPI channel](host-architecture.md#spi-channel) | [Bus capability boundaries](device-architecture.md#bus-capability-boundaries) and [safe state](device-architecture.md#bus-abort-and-safe-state) |
 | [Security](../reference/openhidbus-protocol.md#security) | [Ownership](host-architecture.md#opening-and-ownership) and [errors](host-architecture.md#errors-and-recovery) | [Security and observability](device-architecture.md#security-observability-and-deployment) |
 
-### Critical requirement and evidence trace
+### Target verification trace
 
-This trace identifies project owners and starting points for verification; it
-does not replace the complete conformance map or claim that a scenario passed.
-The linked unit tests exercise selected behavior with fakes or models, not
-necessarily every variation of the named scenario.
+For each active [catalog variation](../reference/openhidbus-conformance.md#scenarios),
+use its expected result as the acceptance condition and assign the owners
+below for each side it exercises. Apply the catalog's
+[side, profile and applicability rules](../reference/openhidbus-conformance.md#writing-a-test-case)
+per variation, not per family. The shared conformance suite owner records the
+exact variation and coordinates cross-side cases.
 
-| Requirement | Project owner and planned conformance cases | Existing runnable starting point and remaining evidence |
+| Scenario family and acceptance conditions | Host target owner | Device target owner |
 | --- | --- | --- |
-| Framing, per-channel admission and final-frame commitment | Host session and device USB owner; [LC-001, LC-061 and LC-082](../reference/openhidbus-conformance.md#request-lifecycle) | Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise framing and commitment; backend endpoint ordering, delayed completion and hardware delivery still need separate tests. |
-| Unsafe shared hardware and response/counter publication | Device resource coordinator, channel task and USB owner; [LC-025, LC-027, LC-083 and LC-098](../reference/openhidbus-conformance.md#request-lifecycle) | The target's shared-resource and publication races need an instrumented device harness; a scenario description is not an executable result. |
-| Deadlines, suspend and uncertain delivery | Host session and device channel task; [TR-036](../reference/openhidbus-conformance.md#transport) and [US-013](../reference/openhidbus-conformance.md#usb-sessions-and-ownership) | Python [session tests](../../host/python/tests/session/test_channels.py) include fake-backed deadline and write-reconciliation cases. Backend blocked-call, suspend and device scheduling behavior need their own evidence. |
-| Session changes and System Reset acceptance | Host session, device session owner and USB backend; [US-026](../reference/openhidbus-conformance.md#usb-sessions-and-ownership), [RC-049, RC-061 and RC-062](../reference/openhidbus-conformance.md#clock-and-recovery) | Python [session tracking tests](../../host/python/tests/session/test_channels_tracking.py) cover selected session failures. The target reset latch, endpoint gates and detach/restart races require device and hardware tests. |
-| I²C status and reliable progress | Host I²C channel and device channel task/platform; [I2-024 and I2-040](../reference/openhidbus-conformance.md#i²c) | Firmware [validation](../../firmware/tests/test_request_validation.c), [probe](../../firmware/tests/test_i2c_probe.c) and [transfer](../../firmware/tests/test_i2c_transfer.c) tests cover selected preflight, probe and SDK-result handling. Controller failure, physical progress and waveform evidence are separate. |
-| SPI settings, select and abort timing | Host SPI channel and coordinator; device channel task/platform; [SP-051 and SP-061](../reference/openhidbus-conformance.md#spi) | Python [SPI channel tests](../../host/python/tests/spi/test_host_channel.py) cover selected settings and request behavior. Select levels, clock edges and abort cleanup require instrumented board traces. |
+| TR: [Transport](../reference/openhidbus-conformance.md#transport) | Host session; backend owns native I/O, ordering and queue evidence | USB owner; backend owns descriptor, control and endpoint behavior |
+| LC: [Request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle) | Host session owns tracking and post-command checks | USB owner owns admission and delivery; channel task owns validation and publication; resource coordinator owns shared safety |
+| DI: [Discovery and INFO](../reference/openhidbus-conformance.md#discovery-and-info) | Host session owns discovery and snapshot eligibility; codec owns report validation | Session owner owns capability and Identity consistency; USB owner serves snapshots |
+| I2: [I²C](../reference/openhidbus-conformance.md#i²c) | I²C channel owns addressing, capabilities, preparation and results | I²C channel task owns validation and status; platform driver owns signaling, progress and cleanup |
+| SP: [SPI](../reference/openhidbus-conformance.md#spi) | SPI channel owns settings and results; external-select coordinator owns physical selection assurances where applicable | SPI channel task owns validation, settings and status; platform driver owns signaling, progress and cleanup |
+| US: [USB sessions and ownership](../reference/openhidbus-conformance.md#usb-sessions-and-ownership) | Host session owns discovery, ownership policy and old-traffic fencing; backend supplies lifecycle observations | Session owner owns generation and retention; USB backend supplies lifecycle ordering; channel task and platform fence old execution |
+| RC: [Clock and recovery](../reference/openhidbus-conformance.md#clock-and-recovery) | Channel owns clock preparation and channel reset; host session owns adapter reset and bounded return | Channel task owns clock and channel reset; session owner, USB backend and platform own acceptance, teardown and restart |
 
-For each claim, record the exact revision, implementation, backend, board,
-scenario variations, result and omissions using the
-[run-record requirements](../reference/openhidbus-conformance.md#recording-a-run).
-A host-native test or a successful build does not establish backend, device or
-hardware conformance. The [historical corpus](../../tests/conformance/README.md)
-is not evidence for the current contract.
+For each claimed host/backend or board/fixture combination, the owners record
+each variation's profile, acceptance condition and test assignment, or a
+specific non-applicability reason supported by the catalog's criteria.
+Missing equipment or observations are gaps, not exemptions. A new scenario
+in an existing family inherits its target ownership, but still needs a
+variation-level assignment before suite approval. Keep evidence and results
+out of this trace; the target assignment is not a pass.
 
-#### Device requirement-to-evidence index
+#### Cross-component acceptance cases
 
-The [conformance coverage map](../reference/openhidbus-conformance.md#requirement-coverage)
-lists the scenarios for every protocol section. The following assigns each
-device-applicable family to an owner and identifies starting points and gaps.
-A linked test is not a result for every scenario in that family.
+These are target-specific variations of the catalog cases, not new wire
+requirements or recorded results.
 
-| Requirement family | Target owner and scenario families | Current executable starting point and remaining evidence |
+| Case | Accountable owner | Acceptance condition |
 | --- | --- | --- |
-| USB reports, Feature control, framing and discovery | USB backend and session owner; [transport](../reference/openhidbus-conformance.md#transport) and [discovery](../reference/openhidbus-conformance.md#discovery-and-info) | Firmware [descriptor](../../firmware/tests/test_usb_descriptor.py), [Output decoding](../../firmware/tests/test_hid_output.c) and [channel buffers](../../firmware/tests/test_channel_buffer.c) cover selected shapes. Control-stage stalls, endpoint ordering, malformed traffic and physical USB remain open. |
-| Request validation, sequence, state, deadlines and counters | USB owner and channel tasks; [request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle) | Firmware [validation](../../firmware/tests/test_request_validation.c) and [buffer](../../firmware/tests/test_channel_buffer.c) tests cover selected paths. Event-time counters, in particular I²C START, blocked drivers, scheduling and transport-failure races remain open. |
-| Session identity, suspend, channel and System Reset | Session owner, backend and platform; [USB sessions](../reference/openhidbus-conformance.md#usb-sessions-and-ownership) and [recovery](../reference/openhidbus-conformance.md#clock-and-recovery) | Session persistence across powered restarts, actual status-stage fencing, suspend preservation and bounded reboot escalation lack current device evidence. |
-| I²C clock, transfer, probes, progress and optional sentinels | I²C channel and platform; [I²C](../reference/openhidbus-conformance.md#i²c) | Firmware [probe](../../firmware/tests/test_i2c_probe.c), [transfer](../../firmware/tests/test_i2c_transfer.c) and [validation](../../firmware/tests/test_request_validation.c) tests cover selected fake-backed results. Actual START, STOP, stretching, abort timing and electrical recovery remain unverified; unsupported sentinel forms are not advertised. |
-| SPI clocks, configuration, exchange and abort | SPI channel and platform; [SPI](../reference/openhidbus-conformance.md#spi) | Firmware [clock selection](../../firmware/tests/test_spi_clock.c), [validation](../../firmware/tests/test_request_validation.c) and [transfer-result](../../firmware/tests/test_spi_transfer.c) tests cover selected rates and response shapes. Sampling-edge progress, select timing, controller abort and physical signals remain open; unsupported settings are not advertised. |
-| Security, input bounds and counter privacy | USB/channel owners; [security coverage](../reference/openhidbus-conformance.md#requirement-coverage) | Selected malformed requests are exercised by firmware validation tests. Counter privacy, cross-channel isolation, hardware access and deployment controls require separate evidence. |
+| Reboot confirmation ([RC-049, RC-051](../reference/openhidbus-conformance.md#clock-and-recovery)) | Host session owner, with backend status-read ordering | Delay a pre-acceptance `Ready` result until after reset acceptance, and separately until after `Rebooting`. Neither unblocks Output. A fresh, correctly ordered `Ready` from the re-identified adapter can confirm restart; still apply old-traffic checks. |
+| Ordinary USB session cutover ([US-026, US-057](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)) | Device session owner, with USB backend and platform driver | Accept repeated configuration or same alternate setting with queued OUT, armed IN and a deferred hardware start. No old frame, deferred start or late result crosses the boundary. Publish the new snapshot without waiting for cleanup; retain old storage until fenced. Newly delivered OUT is checked against the new session. |
+| Channel-reset entry and success ([LC-083 to LC-086, LC-100, LC-103](../reference/openhidbus-conformance.md#request-lifecycle)) | Device channel task, with resource coordinator | Read INFO while waiting and at execution entry. Waiting does not publish state 2 or count a control; entry publishes both before recovery. Inject an unsafe event immediately before the success decision, after success but before response preparation, and after preparation. Require renewed safety and settings confirmation or a failure in the first case; keep `OK` unchanged and publish inhibition in the latter two. A successful reset does not clear inhibition on affected peers. |
+| Bounded post-command INFO ([LC-050](../reference/openhidbus-conformance.md#request-lifecycle)) | Host session owner, with Feature I/O backend | A blocked check after a committed `OK` returns `OK` plus a failed check at the verification limit and blocks further requests. A late read cannot unblock them. A later safe, bounded read can satisfy the original expectations; no command is resent. |
+| Verified handover ([US-053](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)) | Host session owner, with the handing-over owner | With matching numeric clocks on inhibited channels, exercise known clock-set, known unset and missing histories. Verify state 0 or 3 as appropriate after an authorized reset; refuse the attempt when clock history is missing. In the verified cases, preserve pending expectations and restrictions and avoid repeating the preceding sequence. Compare otherwise eligible ready channels with and without a prior transport failure: only the clean history permits verified same-session handover. |
+| Transport failure during execution ([LC-098](../reference/openhidbus-conformance.md#request-lifecycle)) | Device channel task, with USB owner, resource coordinator and driver | Inject failure before entry, after partial bus progress but before preparation, and after preparation. In the first case no bus work starts; in the second no response-derived counts accrue; in the third committed counts remain. A peer can acquire the shared controller only after safe release; unsafe cleanup inhibits dependent channels. |
+| Competing adapter resets and quarantine takeover ([RC-057, RC-060](../reference/openhidbus-conformance.md#clock-and-recovery)) | Host session's adapter-wide reset owner | Race System Reset and USB reset from separate handles, and race two System Reset callers. Reject competing calls while the first owner is active. After an uncertain System Reset returns and transfers ownership to quarantine, reject a second System Reset; separately try an authorized and safe USB reset. Permit only that explicitly authorized takeover, without lifting the Output barrier or losing earlier-write evidence. Neither opening another handle nor completion of USB reset permits reuse by itself. |
+| Physical health across cutover ([US-026, US-057](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)) | Device resource coordinator, with session owner and platform driver | End the session during a shared-controller operation. Read new INFO before cleanup finishes, then fail cleanup while a dependent channel tries to enter execution. Dependent channels remain inhibited and no new bus work starts; old command results, settings and counters do not cross the cutover. |
+| Inhibition during post-command INFO ([LC-050](../reference/openhidbus-conformance.md#request-lifecycle), [SP-044](../reference/openhidbus-conformance.md#spi)) | Host session and channel owners | Compare matching INFO, valid state 1, and valid state 1 with a post-SPI-reset settings mismatch. Matching INFO allows otherwise eligible work; inhibition blocks bus work but permits an explicitly authorized safe reset on a synchronized channel. The SPI mismatch still bars the channel for the session. |
+| Valid execution-fault responses ([Host failure handling](../reference/openhidbus-host.md#handling-failures)) | Host channel owner | Return valid `BUS_TIMEOUT` or `BUS_ERROR`, then vary fresh INFO between eligible and inhibited. Admit no more work until the INFO decision. For `INTERNAL`, retain the result and reliable counts, but a fresh INFO read alone cannot authorize further bus work. |
+| First Output after configuration ([US-048, US-057](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)) | Device session owner, with USB backend | Deliver the first OUT immediately after configuration without a preceding Feature read. Process it only after the new Identity, INFO and channel state are installed; do not use old or partially initialized state, even while old hardware cleanup is still pending. |
+| Armed IN after channel transport failure ([transport failure rules](../reference/openhidbus-protocol.md#transport-failures)) | Device USB owner and backend | Fail OUT ordering on one channel with its IN frame armed and another channel ready. No unsent frame from the failed channel transmits after restriction, its buffer is retained until release, and the peer channel continues. Compare with a frame already transmitted before restriction. |
+| Host revalidation on USB resume ([session-change guidance](../reference/openhidbus-host.md#detecting-a-session-change)) | Host session owner, with backend resume observation | Resume with an END still queued for an admitted request, both with session state preserved and after a reset during suspend. If the resume gate wins the handoff race, hold END until validation succeeds and the original request remains eligible. If END handoff wins, retain its delivery evidence. Keep the Input reader and original deadlines running. Expiry or a session change must prevent the held END from being released. Rediscover and apply old-traffic checks before reuse after a change. |
+| Interface-wide Input failure ([TR-007](../reference/openhidbus-conformance.md#transport), [RC-023](../reference/openhidbus-conformance.md#clock-and-recovery)) | Host session owner, with backend error attribution | With two outstanding requests and one committed result, compare an unidentifiable invalid report, an endpoint halt and a malformed report attributable to one channel. The first two fence unsent Output and fail both unresolved requests with INFO attempts; preserve the committed result. Only the halt requires a new session on account of this failure alone. A channel-local failure leaves independently tracked peers usable. |
+| Fresh INFO before caller-directed continuation ([RC-011, RC-023](../reference/openhidbus-conformance.md#clock-and-recovery)) | Host session owner | Return ready INFO in the failure diagnostic, then inhibited INFO on fresh admission. Do not send bus work or treat the earlier snapshot as authorization. Also exercise ready fresh INFO with an unsatisfied original post-command check: admission remains blocked. Never automatically replay the failed operation. |
+| Diagnostic capacity on a shared failure ([RC-023](../reference/openhidbus-conformance.md#clock-and-recovery)) | Host session owner and backend | With two channels outstanding, inject a shared Input failure and block the first diagnostic read. A backend admitted for both channels must safely start both INFO reads within the diagnostic limit and report both unresolved outcomes as unknown. A backend whose serialized path can strand the second read must not admit both requests. |
+| Superseded resume validation ([session-change guidance](../reference/openhidbus-host.md#detecting-a-session-change)) | Host session owner and backend | Hold an END fragment and delay the first resume's ready INFO result across a second suspend and resume. Complete the old read while the current check is pending, and in a separate run complete it last. Only the current check can authorize release; if it finds a session change, do not release the old END. Do not renew response deadlines. |
+| SPI settings before external select ([SP-067](../reference/openhidbus-conformance.md#spi)) | Host SPI channel owner and external-select coordinator | Change clock or configuration for an external-select exchange. Block or fail each required control response or INFO check in turn: do not invoke selection preparation, assert or arm select, or send exchange Output. On success, verify settings first, then establish first-edge and selection assurances before submitting the exchange. |
+| Adapter-wide reset versus external-select preparation ([host reset safety](../reference/openhidbus-host.md#recovery)) | Host adapter-wide reset owner, SPI channel owner and external-select coordinator | Race each adapter-wide reset kind against selection preparation for an already admitted exchange. If the barrier wins, no callback starts or select arms. If the preparation handoff wins, delay callback entry, then separately delay a trigger after observing select inactive. Do not submit reset without board-specific evidence that covers the deferred effects and remains valid through reset. Preserve earlier outcomes and send no exchange Output while the barrier is in force. |
 
-For a complete device claim, enumerate each applicable scenario and variation
-from the conformance map, record its implementation-specific test or gap, and
-record non-applicable cases and reasons. Include board, controller, USB backend,
-host and instrument details in the run record. Neither this index nor a
-scenario description is a passing result.
-
-#### Host requirement-to-evidence index
-
-This index covers the host-applicable protocol families. A test-file link
-means only that related executable tests exist; it does not assert that every
-listed scenario or variation passed. The two recorded Python runs below cover
-the linked Python files, not .NET, Rust, native USB behavior or a board.
-
-| Host responsibility | Conformance starting point | Runnable coverage and open evidence |
-| --- | --- | --- |
-| HID discovery, identity, report layout and INFO validation | [Transport and identity](../reference/openhidbus-conformance.md#transport) | Python [identity](../../host/python/tests/test_codecs_identity.py), [adapter information](../../host/python/tests/adapter/test_information.py) and [HID discovery](../../host/python/tests/backends/test_hidapi.py) tests cover selected validation and failures. OS-parsed layouts and endpoint behavior remain backend-specific. |
-| Framing, sequencing, response correlation and ordering | [Transport](../reference/openhidbus-conformance.md#transport), [request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle) | Python [framing](../../host/python/tests/test_codecs_framing.py) and [session tracking](../../host/python/tests/session/test_channels_tracking.py) tests cover selected vectors and interleaving. Native Output ordering and queue loss remain unverified. |
-| Deadlines, suspend, Input loss and failure INFO attempts | [TR-036 and TR-052](../reference/openhidbus-conformance.md#transport) | Python [session tests](../../host/python/tests/session/test_channels.py) cover selected fake deadlines and failures. Native writes, reads and failure INFO reads are synchronous; a blocked call can prevent timely reporting. A safe independent INFO path, actual USB suspend and native queue capacity are not established. |
-| Session change, ownership, stale traffic and handover | [USB sessions and ownership](../reference/openhidbus-conformance.md#usb-sessions-and-ownership) | Python [session tracking](../../host/python/tests/session/test_channels_tracking.py) and [adapter information](../../host/python/tests/adapter/test_information.py) tests cover selected changes. Cross-process handover, backend queues and physical reconnect need independent evidence. |
-| Channel state, pending checks and channel reset | [Request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle), [clock and recovery](../reference/openhidbus-conformance.md#clock-and-recovery) | Python [session](../../host/python/tests/session/test_channels.py) and [SPI channel](../../host/python/tests/spi/test_host_channel.py) tests cover selected INFO and inhibition behavior. Python channel reset and its post-reset checks are not implemented. |
-| System Reset and adapter identity on return | [Clock and recovery](../reference/openhidbus-conformance.md#clock-and-recovery) | Python does not implement a System Reset write; acceptance, reconfiguration, return identity and old-traffic fencing require separate host/backend evidence. |
-| I²C clocks, transfers, sentinels and partial progress | [I²C](../reference/openhidbus-conformance.md#i²c) | Python [transfer codecs](../../host/python/tests/i2c/test_commands_transfer.py) and [I²C channel](../../host/python/tests/i2c/test_host_channel.py) tests cover selected forms, failures and preparation. Physical bus progress is outside those fakes. |
-| SPI clocks, configuration, exchanges and external selection | [SPI](../reference/openhidbus-conformance.md#spi) | Python [configuration codecs](../../host/python/tests/spi/test_commands_config.py) and [SPI channel](../../host/python/tests/spi/test_host_channel.py) tests cover selected settings and exchanges. External-select coordination and physical edge safety are not established. |
-| Counters and privacy of diagnostics | [Requirement coverage](../reference/openhidbus-conformance.md#requirement-coverage) | Python [adapter information](../../host/python/tests/adapter/test_information.py) exercises selected INFO handling, not a cross-binding logging audit. Counter privacy and default-log checks remain to be recorded per implementation. |
-
-For a complete claim, assign each applicable scenario and variation to a
-specific executable test or documented gap and use a
-[conformance run record](../reference/openhidbus-conformance.md#recording-a-run).
-Neither this index nor its grouped test counts is a per-scenario result.
-
-#### Scenario assignment and open gaps
-
-The [scenario tables](../reference/openhidbus-conformance.md#scenarios) are the
-complete ID inventory. For **every** listed ID and variation, the assignment
-is **untriaged** for each Python, .NET and Rust host/backend combination and
-for each Pico and Pico 2 firmware/fixture combination, except for the partial
-assignments below. Untriaged means applicability and coverage have not been
-established; it is not a pass, failure or non-applicability decision. This
-default also applies to newly added scenarios until explicitly assessed.
-
-| Scenario | Partial executable assignment | Remaining assignment |
-| --- | --- | --- |
-| TR-001 | Python [framing](../../host/python/tests/test_codecs_framing.py), .NET [framing](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/V1FrameTests.cs) and Rust [vector tests](../../host/rust/openhidbus-protocol/tests/v1_vectors.rs) check frame counts and exact headers for 60- and 61-byte messages, then reassemble them. | Assign backend and device cases for both boards. |
-| TR-002 | The same three host codec test files exercise a received frame with nonzero unused padding. Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise padded request reassembly. | Assign actual backend and endpoint delivery on each claimed host platform and both boards. |
-| TR-003, TR-005 | Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise skipped, repeated and reversed indices, replacement START and recovery with a new START in a host-native buffer. | Assign discard accounting, full endpoint behavior and both board runs. |
-| TR-007 | Python [tracking tests](../../host/python/tests/session/test_channels_tracking.py) reject an unadvertised report ID with two pending channels and check both outcomes and admission restrictions. | Assign late Input, other bindings and each native backend. |
-| TR-008, TR-009 | Python [tracking](../../host/python/tests/session/test_channels_tracking.py) checks a reserved frame flag with another active channel; [framing](../../host/python/tests/test_codecs_framing.py) rejects a replacement Input START while reassembling. | Assign the remaining malformed and ordering cases, full dispatcher effects for replacement START, and other bindings/backends. |
-| TR-014, TR-024 | Python [tracking tests](../../host/python/tests/session/test_channels_tracking.py) reject a complete unsolicited response, ignore later Input on the failed channel and allow another channel to start. | Assign partial unsolicited frames, active-session transport behavior and other bindings/backends. |
-| TR-040, TR-041, TR-045, TR-046 | Python [framing tests](../../host/python/tests/test_codecs_framing.py) exercise report-ID normalization for 63-byte and canonical 64-byte inputs and reject selected invalid lengths and IDs. | Assign actual data and Feature reports on each backend and the remaining invalid shapes. |
-| LC-001, LC-061 | The same firmware tests exercise the busy gate and final-frame buffer commitment. | Assign real endpoint commitment, counter publication, delayed completion and next-request deadlines on both boards. |
-| I2-010, I2-011 | Firmware [GPIO-probe tests](../../firmware/tests/test_i2c_probe.c) model an address NACK and ACK followed by STOP. | Assign complete protocol responses and measured bus behavior for both boards. |
-| SP-011 | Firmware [request-validation test](../../firmware/tests/test_request_validation.c) checks the maximum numeric read count against the advertised limit, including an inhibited channel. | Assign other over-limit cases, complete response and absence of select assertion on both boards. |
-| SP-006, SP-028 | Firmware [clock-selection tests](../../firmware/tests/test_spi_clock.c) compare selected nominal rates with the controller divider space for selected ceilings and source clocks. | Assign reported INFO and clock responses, hardware programming, remaining ceilings and physical measurements on both boards. |
-| TR-036, TR-052 | Python [session tests](../../host/python/tests/session/test_channels.py) exercise selected fake-backed deadline and failure handling. | Assign blocked native I/O, safe failure INFO, OS/backend behavior and the remaining variations independently. |
-| RC-061 | Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise the gate that stops dispatch of queued work after the reboot flag is set. | Assign status-stage ordering, in-flight work, endpoint fencing and board runs; the gate alone does not establish reset acceptance fencing. |
-| US-013, RC-062 | Target interleavings are listed in [device verification](device-architecture.md#verification). | No device harness or board run is assigned for suspend during resource waiting or stuck-cleanup escalation. |
-
-These are test **assignments**, not recorded results. A partial assignment does
-not cover unlisted variations or other implementations. For each completed
-assignment, record the exact test, implementation, backend or board, result
-and omissions; mark a case not applicable only with a specific reason. Do not
-replace a missing hardware result with a host-native pass.
-
-**Recorded partial host check (2026-12-29 UTC):** On Linux, Python 3.14.4 and
-pytest 9.0.2, at repository commit
-`6f9be57e2ece6d9edf4765f3f6cc68f1fc876a31` with the host Python source,
-tests and project configuration unchanged, run from `host/python`:
-
-```sh
-python3 -m pytest -q tests/session/test_channels.py tests/session/test_channels_tracking.py tests/i2c/test_host_channel.py tests/spi/test_host_channel.py
-```
-
-Result: 263 passed. These host tests use controlled backends and do not establish
-complete conformance scenarios, a blocked native call's finite return, USB
-suspend, device reset races, controller progress, or board behavior. No device,
-USB backend or physical board was exercised by this run.
-
-**Additional partial host check (2026-12-29 UTC):** In the same environment and
-with the same unchanged Python source, tests and project configuration, run
-from `host/python`:
-
-```sh
-python3 -m pytest -q tests/test_codecs_framing.py tests/test_codecs_identity.py tests/i2c/test_commands_transfer.py tests/spi/test_commands_config.py tests/adapter/test_information.py tests/backends/test_hidapi.py
-```
-
-Result: 125 passed. These are vector and fake-backed checks only; the same
-backend, platform and hardware omissions apply.
+Current test assignments and recorded results are maintained separately in the
+[architecture evidence record](../evidence/architecture-evidence.md).
 
 ## Example lifetime
 
-For a register read, the host obtains ownership, validates the adapter and
-channel, applies its history policy and prepares the clock when required. It
-checks combined-transfer support and limits, then sends a request that may span
-several Output reports. The device reassembles and validates it before one
-combined bus transaction; USB frames do not create extra START or STOP
-boundaries. The response may also span reports. A lost response leaves
-completion unknown; even a read may have consumed peripheral data and must not
-be automatically replayed.
+1. **Open:** Obtain ownership, validate the adapter and channel, and apply the
+   history policy.
+2. **Prepare:** Check combined-transfer support and limits before sending the
+   request; prepare the clock when required.
+3. **Transfer:** Encode one write-read request. It can span several Output
+   reports, but the adapter validates and runs one transaction with a repeated
+   START. The response can also span reports.
+4. **Resolve:** Return reliable progress and data. If the response is lost,
+   completion is unknown. Even a read can consume peripheral data; do not
+   replay it automatically.
 
 ## Design choices and costs
 

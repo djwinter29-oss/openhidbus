@@ -1,19 +1,13 @@
 # Device architecture
 
-This document describes a **target architecture** for OpenHIDBus adapter
-designers, firmware implementers and reviewers. It separates the vendor-neutral
-protocol from implementation and board choices. FreeRTOS, one task per channel
-and a separate USB task are project choices, not OHBP requirements. Logical
-components do not prescribe a file layout or API.
-
-The [protocol reference](../reference/openhidbus-protocol.md) is authoritative
-for wire format and observable behavior. The independent
-[device reference](../reference/openhidbus-device.md) gives generic
-implementation guidance. This architecture adds no wire requirements. The
-[shared design](architecture.md#shared-hid-and-message-stream-design) describes
-the HID and message-stream boundaries used on both sides. The
-[Pico firmware mapping](#current-pico-firmware) below describes the current
-implementation separately from the target.
+This is the target firmware design for OpenHIDBus adapters. The
+[protocol reference](../reference/openhidbus-protocol.md) governs wire format
+and observable behavior; the [device reference](../reference/openhidbus-device.md)
+gives generic implementation guidance. FreeRTOS, a USB-owner task and one
+task per channel are project choices, not protocol requirements. The design
+does not prescribe a file layout or internal API. See the [system design](architecture.md)
+for shared boundaries and [Pico firmware status](../../firmware/implementation-status.md)
+for the current implementation.
 
 ## Context and boundaries
 
@@ -48,34 +42,34 @@ interface or operating system.
 
 ![Target request and response flow for one channel: the host sends Output reports; the USB owner assembles and accepts the request and hands it to the channel task. The task validates and reserves resources, executes a bus transaction, cleans up and publishes a response. The USB owner sends Input frames and clears busy at final-frame commitment, which does not guarantee delivery.](../diagrams/device-architecture-request-response.svg)
 
-The diagram illustrates a normal I²C transfer or SPI exchange; clock,
-configuration and reset commands have their own execution paths. Feature reads
-return coherent snapshots independently of bus execution and initiate no bus
-work.
+1. **Assemble.** The USB owner checks framing, lengths and order. Invalid or
+   oversized messages do not start bus work.
+2. **Admit.** The channel task validates the complete request in the
+   [specified order](../reference/openhidbus-protocol.md#checking-a-request)
+   and reserves resources within the remaining budget. A rejection starts
+   no transaction.
+3. **Execute and prepare.** Use committed settings and preserve START,
+   repeated START, STOP and chip-select boundaries. USB frames never split a
+   transaction; probes are explicit, supported operations, not fallbacks.
+   After cleanup, commit the result, state and applicable counters before
+   making the response eligible for Input.
+   Report reliable progress and data without inventing bytes or implying
+   rollback.
+4. **Send.** The USB owner schedules eligible Input. Final-frame commitment
+   ends busy; it does not guarantee delivery.
 
-Assembly checks framing, bounded lengths and ordering; invalid or oversized
-messages are handled as specified without bus execution. The channel task
-checks the complete request in the
-[specified order](../reference/openhidbus-protocol.md#checking-a-request) and
-reserves shared hardware within the remaining budget. A rejection starts no
-transaction.
+The diagram shows a transfer or exchange. Clock, configuration and reset
+have separate execution paths; Feature reads return coherent snapshots
+without starting or waiting for bus work.
 
-Transfers use committed settings and preserve START, repeated START, STOP and
-chip-select boundaries; USB frames do not split the bus operation. Send probes
-only when explicitly requested and supported, never as a fallback. After
-execution and cleanup, publish the result, state and response-preparation
-counter changes coherently before exposing the response. Report reliable
-progress and data without inventing bytes or implying rollback.
-
-The [task handoff](#task-ownership-and-handoff) assigns publication and counter
-updates; no byte counts are added when no response is prepared. The
-[device reference](../reference/openhidbus-device.md#running-a-request) details
-publication and counters, and the
-[protocol time limits](../reference/openhidbus-protocol.md#time-limits)
-distinguish response preparation from USB delivery. `operation_ms` must cover
-validation, waiting, execution, cleanup and preparation, with a cutoff that
-leaves time for cleanup. Chosen clocks, message limits and contention policies
-must make those obligations achievable; nominal bus time alone is insufficient.
+The [task handoff](#task-ownership-and-handoff) defines publication and
+counter ownership. The [device reference](../reference/openhidbus-device.md#running-a-request)
+details request execution. Under the
+[protocol time limits](../reference/openhidbus-protocol.md#time-limits),
+`operation_ms` covers validation, waiting, execution, cleanup and response
+preparation, not USB delivery. Set the execution cutoff early enough for
+cleanup and preparation. Clocks, message limits and contention must fit that
+budget; nominal bus time alone is insufficient.
 
 ## Logical responsibilities
 
@@ -111,6 +105,16 @@ The boundary must preserve:
   stack-specific report-ID convention; ordered OUT delivery and IN submission
   without adding a control-endpoint path for channel traffic. Malformed input
   is handled by OHBP rules, not silently repaired or replayed by the backend.
+  The backend reports failures to deliver OUT in order separately from
+  malformed reports it successfully delivers. Never halt an interrupt
+  endpoint because of a report's length or contents.
+- **Transmit buffer contents:** the USB owner clears unused bytes when it
+  constructs a report. If the backend constructs or repacks the final report
+  in its own storage, it must also initialize every unused transmitted byte
+  before handing the report to the endpoint. Neither path may transmit
+  leftover data. Receivers still ignore unused fragment bytes, including
+  nonzero values, as specified by the
+  [frame layout](../reference/openhidbus-protocol.md#frame-layout).
 - **Ownership and completion:** distinguish submission to a software queue
   from commitment to the IN endpoint and from later completion or failure.
   Keep buffers valid for the backend's ownership lifetime. An API accepting a
@@ -147,17 +151,16 @@ driver scratch space before publishing limits.
 
 - The USB task owns OHBP access to the USB abstraction and endpoints. It
   handles Feature reports and frames, assembles each channel's Output in order,
-  publishes discard counts except after an accepted System Reset, and
-  atomically marks the channel busy when a
+  and atomically marks the channel busy when a
   complete request is accepted. It records the acceptance time and hands an
   immutable request to that channel task without waiting for bus work. Further
   Output for a busy channel is dropped as required by the protocol.
 - Each channel task validates its admitted request in protocol order and
   executes only that channel's commands. It acquires shared resources within
   the remaining budget, applies committed settings, performs the bus operation
-  and cleanup, then publishes an immutable response with the result, state,
-  byte counts and applicable fault count. It publishes control and transaction
-  counts at their event times. For a short or zero-sequence request, it signals
+  and cleanup, then assembles any required response privately. It publishes
+  control and transaction counts at their event times. For a short or
+  zero-sequence request, it signals
   the USB task to drop the request and clear busy together, without a response.
   Per-channel handoff does not add another request queue behind the busy gate.
   Resource coordination notifies affected waiters when shared hardware becomes
@@ -180,11 +183,17 @@ driver scratch space before publishing limits.
   See the [endpoint fairness rule](../reference/openhidbus-protocol.md#interface-and-endpoints).
 - The session owner coordinates initialization and teardown of shared channel
   state. The USB owner publishes transport-failure restrictions; resource
-  coordination publishes unsafe shared-hardware events. Channel tasks publish
-  command results and settings without losing or double-counting those events
-  or concurrent discard counts. Synchronize shared updates and INFO snapshots with
-  short, bounded publication mechanisms; transfer buffer ownership explicitly
-  at handoff and fence old work before reuse.
+  coordination publishes unsafe shared-hardware events. The channel task
+  commits a prepared response, result state and settings, and applicable byte
+  and fault counts together before making any IN frame eligible. Order this
+  commit with transport failure, session end, accepted reboot and unsafe
+  hardware updates. If transport failure wins, there is no prepared response
+  and no response-derived count; if preparation wins, later delivery failure
+  does not undo those counts. A later unsafe event keeps its inhibition
+  without altering an already determined reset result. Preserve unrelated
+  event and discard counts. Publish coherent INFO with short, bounded
+  synchronization; transfer buffer ownership explicitly and fence old work
+  before reuse.
   USB callbacks must not wait for a channel task, controller lock, DMA or
   cleanup; Feature reads use coherent snapshots and do not wait for bus work.
   Shared-resource coordination must not hold locks across unrelated channel or
@@ -195,6 +204,21 @@ operation with bounded completion or an abort mechanism that establishes safe
 state within the cutoff and preparation budget. Without evidence, do not claim
 the advertised deadlines or recovery guarantees.
 
+#### Output disposition
+
+The USB task distinguishes malformed reports delivered in order from a
+backend ordering failure:
+
+| Condition | Effect on partial assembly | Discard count |
+| --- | --- | --- |
+| Wrong-size report with a known data report ID | Preserve; drop the report before reassembly. | One |
+| Unknown report ID | Preserve; drop the report before reassembly. | None |
+| Malformed continuation on an assembling channel | Drop both the invalid frame and partial message. | Two |
+| Backend cannot deliver OUT in order | Clear the partial message and apply the channel's [transport restriction](#transport-failure) until session end. | None for clearing the partial; count each later dropped report on the restricted channel. |
+
+Apply the full [discard rules](../reference/openhidbus-protocol.md#counters),
+including suppression after an accepted System Reset.
+
 #### Pico and Pico 2 feasibility gates
 
 These are admission criteria for the target, not claims about the current
@@ -204,19 +228,26 @@ SDK and USB-stack revisions:
 | Boundary | Required decision and evidence |
 | --- | --- |
 | Bus execution | Select bounded controller operations or an interrupt/DMA driver with a bounded abort. An SDK timeout alone does not establish STOP, idle hardware, line release or accurate progress. Verify those outcomes and keep unsafe hardware inhibited. |
-| USB control and IN | Demonstrate validation before the status stage, acceptance ordered with the IN gate, and nonblocking callback handling. The current TinyUSB HID SET_REPORT callback runs after the status stage in the inspected SDK; it cannot reject an invalid payload before acceptance by itself. A backend must provide an earlier validation path as well as an acceptance event. |
+| USB control and IN | Demonstrate validation before the status stage, acceptance ordered with the IN gate, and nonblocking callback handling. A backend must provide an earlier validation path as well as an acceptance event. |
 | Scheduling and storage | Reserve each channel task and stack, complete request and response storage, and transport-owned final-frame storage. Bound worst-case interrupt masking, priority inversion, validation, shared-resource waiting, execution, cleanup and response publication under simultaneous channel and USB load. |
 | Session identity | Select storage that remains valid across every supported powered MCU reset, including debugger and watchdog resets. Increment and publish atomically before a session becomes usable; verify reset sources and interrupted updates on both boards. Ordinary initialized RAM does not meet this requirement. |
-| Reboot and suspend | Establish an independently bounded reboot escalation path, powered-state retention, and fencing of USB, controller and DMA work. Verify the supported USB host and hub paths rather than inferring detach or resume behavior from a delay. |
+| Reboot and suspend | Establish independently bounded reboot escalation and fencing of USB, controller and DMA work. Verify on each board that continuing work fits the USB suspend power budget, or that a bounded safe abort can precede power reduction. Preserve the required session state or detach and reattach. Verify the supported USB host and hub paths rather than inferring detach or resume behavior from a delay. |
 
-For budgeting, the current two channels reserve 256 request bytes and 256
-response bytes each, the SPI transfer arrays total 492 bytes, and the USB task
-reserves 1,024 32-bit stack entries. These are only part of the RAM budget:
-task control blocks, transport buffers, SDK state, additional channel stacks
-and worst-case overlap must also fit. At the advertised minimum rates, the
-nominal maximum combined I²C transfer uses 993 clock units, or 39.72 ms at
-25 kHz, and the maximum SPI exchange takes 98.4 ms at 20 kHz with no requested
-delays. These calculations are not measurements or deadline guarantees.
+The platform integration owner makes these release decisions independently.
+Both boards start blocked at each gate until the respective decision and
+observations are recorded. Passing on one MCU cannot unblock the other.
+
+| Board target | Stop conditions and falsifying checks |
+| --- | --- |
+| Pico (RP2040) | Stop if the RP2040 USB controller/backend cannot stall invalid reset writes before acceptance and fence already armed IN at status completion. Delay the USB task with IN armed and poll immediately after acceptance. Stop if the selected session store repeats the prior ID after any supported powered restart or interrupted update. Stop if a stuck driver or DMA path prevents independent detach/restart, allows old work after restart, or violates the suspend gate. Inject those faults on RP2040. |
+| Pico 2 (RP2350) | Stop on the same observable failures, tested with the RP2350 controller/backend, reset sources, retention domain and FreeRTOS port. Re-run the armed-IN race, powered restart and interrupted-update cases, and stalled cleanup and repeated suspend cases with Pico 2 instrumentation; do not inherit Pico's result or assumptions about retention and escalation. |
+
+If a mandatory gate fails, choose another mechanism or leave that board
+combination outside the supported target profile. For an optional bus
+capability, reject its advertisement if its signaling or limits fail the
+gate. The gates are decisions to make before claiming support, not evidence
+that a mechanism has been validated.
+
 For each supported workload, budget validation, scheduling, contention,
 setup and bus time before cutoff, and cleanup, publication and margin after
 cutoff, within `operation_ms`. Measure and retain the worst-case evidence.
@@ -231,6 +262,18 @@ actually occurred, reliable progress and whether old hardware work can resume.
 If the controller cannot provide those facts, choose a different signaling
 mechanism or reject that board capability rather than infer them from queue
 submission. Preserve whole bus transactions and never replay them.
+
+The driver reports where execution stopped, the first failure if known,
+whether cutoff or suspend stopped it, confirmed progress, and whether cleanup
+established safe state. The resource coordinator reports shared-hardware
+waiting separately from the I²C driver's bus acquisition before START.
+The channel task owns the final protocol status: apply the
+[cutoff rules](../reference/openhidbus-protocol.md#time-limits) to that phase
+and preserve the first failure when cleanup reaches safe state. For example,
+an address NACK followed by failed STOP stays `ADDRESS_NACK` if the adapter
+establishes safe release. If safe state cannot be established after execution
+begins, return `INTERNAL` instead and inhibit affected channels. See
+[status values](../reference/openhidbus-protocol.md#status-values).
 
 Prototype the USB backend against the selected TinyUSB and controller revision.
 An application HID class driver can be investigated for data-stage validation,
@@ -259,7 +302,7 @@ cannot close the board gates.
 Keep OHBP framing, state, validation and bus semantics independent of the SDK.
 Platform integration owns board pin routing and safe-state handling; SDK
 callbacks and interrupts must not publish stale results. This boundary does not
-require wrapping every SDK call and is not yet complete in the current firmware.
+require wrapping every SDK call.
 
 Use the MCU's matching FreeRTOS port and configure scheduling, synchronization,
 interrupts, storage and waits to keep USB service, deadlines and cleanup
@@ -268,6 +311,32 @@ cutoff and cleanup. Synchronous, interrupt-driven and DMA drivers remain
 implementation choices subject to the same contract.
 
 ### Bus capability boundaries
+
+The session owner validates one capability description for the configured
+interface before advertising it. Platform integration supplies the board,
+controller and timing constraints. Derive Identity channel counts, HID
+declarations, INFO capabilities and limits, and memory and task reservations
+from that description. Cross-check them before exposing the interface;
+reject configurations whose buffers, execution and cleanup cannot meet the
+advertised limits. Freeze capabilities and limits within the session; update
+only the runtime fields permitted by
+[I²C INFO](../reference/openhidbus-protocol.md#i²c-info) and
+[SPI INFO](../reference/openhidbus-protocol.md#spi-info).
+
+Platform integration supplies the validated timing limits for runtime
+settings as well as startup settings. Before execution, the channel task
+checks the fixed advertised transfer limits at the
+[requested I²C rate](../reference/openhidbus-protocol.md#i²c-clock) or at
+the [lowest advertised SPI rate](../reference/openhidbus-protocol.md#spi-info)
+with the requested delays. Include setup and scheduling before the cutoff,
+and leave time for cleanup and response
+preparation within `operation_ms`; the nominal wire-time inequalities alone
+are not sufficient. In the protocol's validation order, reject an otherwise
+valid I²C rate that cannot meet the cutoff with `UNSUPPORTED`, and an
+over-budget SPI delay configuration with `LIMIT`. Neither rejection changes
+committed settings, begins hardware work or increments the control counter.
+Do not lower advertised limits, round the I²C rate or shorten SPI delays to
+accept the request.
 
 The channel protocol validates commands and advertised capabilities; platform
 integration and the selected controller or GPIO implementation must perform
@@ -280,6 +349,17 @@ identify the governing contract, not additional requirements:
 | I²C optional forms | Decode sentinels before sizing buffers. Advertise [count-prefixed reads](../reference/openhidbus-protocol.md#count-prefixed-read) or [read-direction probes](../reference/openhidbus-protocol.md#read-direction-address-probe) only when the platform can perform their exact in-transaction signaling and cleanup. |
 | SPI configuration and exchanges | Apply [SPI configuration](../reference/openhidbus-protocol.md#spi-configuration) atomically at the protocol boundary, preserve committed settings on failure, and implement the requested [exchange](../reference/openhidbus-protocol.md#spi-exchange) and [clock selection](../reference/openhidbus-protocol.md#spi-clock). |
 | SPI optional settings | Advertise [select polarity and disable](../reference/openhidbus-protocol.md#chip-select-polarity-and-disable), [three-wire mode](../reference/openhidbus-protocol.md#three-wire-mode), and [delays](../reference/openhidbus-protocol.md#spi-delays) only when the board and driver meet their respective signaling, timing and cleanup rules. |
+
+Platform integration owns the physical SCK behavior when automatic select is
+disabled, including during clock commands, `SET_CONFIG`, controller setup
+and shared-controller pin routing. Those paths must not generate extra
+edges; an externally selected device can see them even while every
+adapter-controlled select is inactive. Permit only the protocol's specified
+idle-alignment edge before exchange data and idle-restoration edge after an
+abort or during channel reset, when SCK is not already at the required idle
+level. Verify this at the affected bus pins before advertising disable
+support. See the
+[SCK edge rules](../reference/openhidbus-protocol.md#chip-select-polarity-and-disable).
 
 ## State, concurrency and lifecycle
 
@@ -304,25 +384,51 @@ rules and complete state transitions are in
   settings. If hardware becomes unsafe afterward, keep the successful response
   unchanged while inhibiting the channel. See
   [shared hardware](../reference/openhidbus-protocol.md#shared-hardware).
-- **Sessions.** Stop old work and fence tasks, controllers, DMA and callbacks
-  before reusing their state or storage. Never replay an admitted operation or
-  leak an old response into the new session. Initialize the new session with
-  no old requests, partial messages, responses, sequence history or transport
-  restrictions; zero counters, initialize channel state and SPI defaults, and
-  publish one new ID in Device Identity and every INFO snapshot. Switch the
-  published view without waiting for cleanup and show unsafe channels as
-  inhibited. Detach if a valid new session cannot be established. Consecutive
-  IDs differ while power is maintained, including across MCU restart, but
-  neither authenticate a peer nor exclude host-buffered traffic. An accepted
-  [System Reset](#system-reset) continues to suppress channel traffic across
-  session changes. See [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
+- **Sessions.** The session owner coordinates the cutover at the
+  [protocol's USB session boundary](../reference/openhidbus-protocol.md#usb-sessions),
+  including accepted same-value reconfiguration or alternate-setting requests.
+  At that boundary the backend closes the old generation's admission and
+  transmission gates: discard its queued OUT and prevent its pending IN
+  from transmitting, even if armed. Order channel execution entry and the
+  first hardware bus action against the same cutover. Stop already-started
+  work; old deferred work must not start after cutover. Use an internal
+  generation distinct from the wire session ID to fence late results and
+  callbacks. Retain old state and buffers until endpoint, controller, DMA
+  and task ownership ends. Newly delivered host traffic goes through normal
+  new-session checks even if buffered by the host before cutover, unless
+  an accepted System Reset still suppresses it.
+
+  Initialize the new session with no old requests, partial messages,
+  responses, sequence history or transport restrictions. Zero counters,
+  initialize channel state and SPI defaults, and publish one new ID in Device
+  Identity and every INFO snapshot. Install that state and published view
+  before the backend admits the first new-generation Output; do not wait
+  for the host to read Feature reports. An accepted System Reset still
+  keeps channel admission closed.
+
+  Switch the published view without waiting for cleanup. The resource
+  coordinator owns physical health independently of USB generation:
+  if old work still owns the hardware or safe cleanup is unconfirmed,
+  start its dependent channels inhibited. Discard old command results,
+  but apply a newly observed cleanup failure to the dependent channels
+  in the active session without copying old counters or settings. Do not
+  start bus work until isolation and safety are established and the
+  applicable channel recovery succeeds. Detach if a valid new session
+  cannot be established.
+  Consecutive IDs differ while power is maintained, including across MCU
+  restart, but neither authenticate a peer nor exclude host-buffered traffic.
+  See [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
 - **Suspend.** Preserve session state, partial messages and prepared responses,
   or detach and reattach. Synchronize suspend with execution entry, including
   shared-resource waiting. If suspend wins, preserve the unstarted request,
   validation and busy state, and remaining budget; resume without a timeout
-  caused only by the suspended interval. Otherwise complete or safely abort
-  the bus transaction; never pause it mid-transaction. Count execution,
-  cleanup and response preparation during suspend toward `operation_ms`, but
+  caused only by the suspended interval. For work already in execution,
+  platform integration determines whether the board can finish within the
+  USB suspend power budget and the existing cutoff. If it cannot, use the
+  bounded abort and cleanup path before lowering power; do not pause a bus
+  transaction. If the board cannot meet either path, it fails the suspend
+  feasibility gate. Count execution, cleanup and response preparation during
+  suspend toward `operation_ms`, but
   exclude other suspended time, including over repeated suspend/resume cycles.
   See [suspend and resume](../reference/openhidbus-protocol.md#suspend-and-resume).
 
@@ -344,6 +450,29 @@ reads remain available. A channel reset cannot clear the restriction because it
 uses the restricted channel path. Follow the
 [adapter-side transport failure](../reference/openhidbus-protocol.md#transport-failures)
 rules rather than treating every host timeout as proof of this condition.
+
+The USB owner discards queued Input for the restricted channel and orders
+publication of the restriction with the backend's transmission gate. A
+frame already transmitted before the restriction took effect stays sent.
+An armed frame that has not transmitted must be fenced at the endpoint,
+not just removed from a software queue. Keep its buffer owned until the
+backend releases it. Fence the failed channel without dropping another
+channel's frames or stopping its service. A backend unable to establish
+this ordering on the shared IN endpoint does not meet the target.
+
+Order the restriction against execution entry and the initial hardware start.
+If it wins before execution, discard the unstarted request and return any
+resource grant without bus setup; the request must not start later. If work
+has already entered execution, the channel task remains responsible for
+stopping it safely. Request a bounded abort, or let the transaction finish
+within a bounded driver window if that is the safe stop path. Do not start a
+deferred transaction after the restriction takes effect. Keep controller and buffer ownership through
+cleanup; release resources to peers only after safety and isolation are
+established. If safety cannot be established, the resource coordinator
+inhibits every dependent channel and prevents reuse until recovery. The
+transport-failed channel does not send a response. Counts for events that
+already happened still stand; apply the preparation commit rule to byte and
+fault counters. Do not extend the transport restriction to unaffected peers.
 
 ### Bus abort and safe state
 
@@ -373,16 +502,34 @@ whether it can be attempted. The host or operator decides on recovery at the
 permitted boundary; do not implicitly reset or retry a potentially executed
 operation.
 
+At execution entry, after validation and shared-resource acquisition, the
+channel task publishes state 2 and the single control-counter increment
+together before starting recovery. A reset rejected or still waiting for
+resources changes neither. An unsafe shared-hardware event can replace
+state 2 with inhibition while recovery runs.
+
+The channel task and resource coordinator order the reset's success decision
+with unsafe-hardware events, separately from preparing the response. Commit
+success only with confirmation that the hardware is safe for every dependent
+channel and that this channel's committed clock and any SPI settings have
+been restored, after any unsafe event ordered before success. If a new
+unsafe event wins that ordering, the prior confirmation cannot authorize
+`OK`; recover again only if safe and within the original budget, or report
+the applicable failure. If success wins, a later event inhibits affected
+channels without changing or delaying the `OK`, even before preparation.
+Commit the applicable state before offering the response to IN without
+overriding that inhibition. A successful reset restores only that channel's
+eligibility; other inhibited channels sharing the hardware still need their
+own resets. See
+[channel reset](../reference/openhidbus-protocol.md#channel-reset) and
+[shared hardware](../reference/openhidbus-protocol.md#shared-hardware).
+
 ### System Reset
 
-System Reset is an adapter-wide reboot, accepted at the control transfer's
-status stage. Teardown and reboot then take precedence even across USB
-reconfiguration. The USB owner keeps accepted-reboot state outside the
-session: until detach it drops Output, sends no more Input, returns `Rebooting`
-to accessible System Reset reads and stalls further writes to that report. A
-session change must not cancel, restart or delay the reboot. Stop bus work,
-fence old work and pending IN frames, detach long enough for the supported host
-path to notice removal, and reattach with a new session.
+System Reset is an adapter-wide reboot. Once accepted, teardown and reboot
+take precedence: USB reconfiguration cannot cancel, restart or delay them.
+
+#### Accept and fence traffic
 
 The backend and session owner share an accepted-reboot latch whose transition
 is ordered with successful status-stage completion and the IN gate. Pending
@@ -393,23 +540,26 @@ boundary without waiting for the USB-owner task. Order each execution entry
 against that transition: work that entered first is stopped for reboot; work
 that has not entered cannot start afterward. Entry alone does not authorize a
 deferred bus start after acceptance: the platform must also order the initial
-hardware start against the latch. Work already in progress may require cleanup
-to stop; that cleanup is not rollback. Drop queued as well as newly
-arriving Output without counting discards, and prevent it from being dispatched.
+hardware start against the latch. Stop work already in progress; cleanup is
+not rollback. Until detach, send no further Input and drop queued and new
+Output before dispatch without counting discards.
 Accessible System Reset reads ordered after acceptance return `Rebooting` and
 further writes stall, even before the USB owner handles the notification.
 The latch survives session reconfiguration until detach; stale callbacks cannot
 clear it. The backend and platform must establish these guarantees without
 blocking a control callback on bus work or cleanup.
 
+#### Detach and restart
+
 Give bus cleanup, endpoint and DMA fencing, and reset preparation separate
 finite bounds. If any phase fails or exceeds its bound, continue to detach and
 restart rather than waiting indefinitely. The platform must provide a bounded
 escalation path that works even if the ordinary USB or driver path is stuck.
 Keep suppressing channel traffic until detach, and do not reuse transport-owned
-storage while it can still be accessed. On restart, isolate old controller and
-DMA work before reuse; start affected channels inhibited if their hardware is
-unsafe. Reattach with a new session even if bus cleanup failed, without
+storage while it can still be accessed. Detach long enough for the supported
+host path to notice removal. On restart, isolate old controller and DMA work
+before reuse; start affected channels inhibited if their hardware is unsafe.
+Reattach with a new session even if bus cleanup failed, without
 claiming that the bus or attached peripherals were reset. A platform unable to
 guarantee these outcomes cannot claim the accepted-reboot behavior. See the
 [device reboot guidance](../reference/openhidbus-device.md#reboot-and-watchdog),
@@ -451,66 +601,7 @@ clock stretching, SPI timing and supported host/hub re-enumeration; build
 success or a configured delay is not such evidence. See
 [board documentation](../reference/openhidbus-device.md#board-documentation).
 
-## Current Pico firmware
-
-The [firmware README](../../firmware/README.md) is the source for board
-configuration, supported operations and build instructions. The following
-mapping is an implementation snapshot, **not** evidence that the target
-architecture or protocol is fully implemented:
-
-| Logical responsibility | Current implementation |
-| --- | --- |
-| Startup and scheduling | [`main.c`](../../firmware/src/main.c) initializes the board and starts FreeRTOS. One statically allocated USB-owner task initializes TinyUSB after a 100 ms USB-controller reset interval. |
-| USB, session and channels | [`src/app/usb/`](../../firmware/src/app/usb/) contains the descriptor, HID handling, session/channel state, separate bounded request and response buffers, framing and request dispatch. It calls TinyUSB directly rather than through the proposed USB abstraction. One I²C and one SPI channel are advertised. |
-| Bus execution | The USB-owner task calls synchronous Pico SDK I²C/SPI functions. An additional [GPIO driver](../../firmware/src/drivers/i2c/i2c_probe.c) implements the advertised write-direction I²C probe; its electrical behavior is hardware-unvalidated. |
-| Platform and configuration | [`src/platform/`](../../firmware/src/platform/) initializes controllers and pins; [`src/config/`](../../firmware/src/config/) selects the shared Pico and Pico 2 board wiring. SDK calls are also present in the USB-owner task, so the proposed boundary is not yet complete. |
-| Vendor SDK and USB stack | The Pico SDK supplies hardware facilities for RP2040 and RP2350; TinyUSB supplies the device stack. They are separate from the protocol and FreeRTOS kernel, although their integration depends on the selected platform. |
-| FreeRTOS runtime | The build integrates the pinned FreeRTOS kernel and selects a port for the target. [`FreeRTOSConfig.h`](../../firmware/src/integration/freertos/FreeRTOSConfig.h) configures the runtime; its presence alone does not establish deadline or concurrency guarantees. |
-
-The present single-task synchronous dispatch does not implement the target's
-per-channel tasks or isolate USB servicing or the other channel from a
-blocking bus operation, so the target's responsiveness,
-concurrency and deadline properties are not established. The current session
-counter is initialized in ordinary firmware state, rather than a demonstrated
-reset-surviving store. Suspend callbacks do not implement the target's
-preservation or abort handling. System Reset currently starts a watchdog reboot
-from the [HID callback](../../firmware/src/app/usb/usb_task.c). Once that
-callback sets the reboot flag, the USB owner no longer dispatches queued
-channel requests; [host-native tests](../../firmware/tests/test_channel_buffer.c)
-cover the dispatch gate. Further reset callbacks do not restart the watchdog
-delay; [validation tests](../../firmware/tests/test_request_validation.c)
-cover that gate. This does not establish status-stage ordering,
-in-flight cleanup, endpoint fencing or detach guarantees. These are
-implementation gaps or unverified properties, not changes to the protocol.
-The firmware now validates I²C and SPI requests before channel-state rejection
-and checks I²C clock representability before changing the controller. These
-focused changes do not establish the remaining timing, bus or lifecycle
-guarantees. I²C short writes now return confirmed progress without starting a
-combined read, and failed reads do not expose an unknown buffer prefix. The
-channel is inhibited with `INTERNAL` on these failures because safe cleanup has
-not been established. Inhibited channel reset is rejected because this board
-backend cannot establish that recovery is safe. The GPIO probe attempts STOP
-after a post-START failure within a separate cleanup budget unless arbitration
-was lost; its physical waveform and timing remain unverified. A short SPI
-completion, if one is reported, returns unknown write progress and zero
-unverified read bytes. SPI clock selection considers all controller divider
-combinations and INFO advertises the highest selected nominal rate at or below
-1 MHz for the peripheral clock. Those rates and the controller programming
-remain hardware-unverified. The blocking SDK paths still lack demonstrated operation
-deadlines or hardware evidence of line release. I²C transaction counting
-currently precedes the SDK call rather than confirmed START and can overcount a
-failure before START.
-
 ## Verification
-
-The existing host-native tests exercise per-channel buffers, request
-validation, I²C clock preflight, the GPIO probe model and HID output decoding,
-and a separate check inspects the HID descriptor. They do not establish device
-conformance, electrical timing or safe recovery. The
-[current conformance plan](../reference/openhidbus-conformance.md) describes
-scenarios to execute; the [historical corpus](../../tests/conformance/README.md)
-is not current-contract evidence. Hardware claims require recorded tests with
-the relevant board, target, host and bus instrumentation.
 
 Use the [conformance coverage map](../reference/openhidbus-conformance.md#requirement-coverage)
 to select applicable cases. In particular, use
@@ -530,10 +621,34 @@ supplement, not replace, the target-specific interleavings below:
   before acquisition, and verify inhibition before bus setup. Delay final-frame
   completion while accepting the next request; verify immutable transport data
   and response preparation within the applicable deadline.
+  With a partial Output message pending, separately deliver a wrong-size
+  report with a known ID, a report with an unknown ID, and a malformed
+  continuation. Verify the disposition and discard deltas, including that
+  the original END still completes assembly after either preassembly drop.
+  Separately inject
+  a backend ordering failure: verify session-long restriction on the affected
+  channel, no discard for the cleared partial, and a discard for the next
+  dropped report. See
+  [TR-049, TR-053 and TR-059](../reference/openhidbus-conformance.md#transport).
+  Race transport failure before and after the preparation commit; only a
+  prepared response contributes response-derived counters. Check that Identity,
+  HID declarations, INFO and reservations agree, and reject a capability
+  description that exceeds the selected board's timing or storage budget.
+  Race an unsafe event against reset success, separately before that decision,
+  after it but before preparation, and after preparation. In the first case,
+  require renewed confirmation or a failure; in the latter two, preserve
+  `OK` and publish inhibition. See
+  [LC-083 to LC-086 and LC-100](../reference/openhidbus-conformance.md#request-lifecycle).
 - **Lifecycle and recovery:** Feature reads at session initialization,
   unstarted-request suspend, cutoff and unsafe-cleanup failures. Race suspend
   against resource acquisition and execution entry, on both sides of the
-  boundary and across repeated suspend/resume. Exercise System Reset during
+  boundary and across repeated suspend/resume. On each board, test the
+  power decision during controller setup and cleanup: where finishing is
+  permitted, verify it fits the budget; otherwise verify safe abort before
+  reducing power. Check cutoff,
+  status and response retention under the
+  [suspend scenarios](../reference/openhidbus-conformance.md#usb-sessions-and-ownership).
+  Exercise System Reset during
   active work, with pending IN and reconfiguration before detach. Delay the USB
   task's status-stage notification while the host polls an armed IN endpoint,
   submits OUT and reads or writes System Reset. Race acceptance against channel
@@ -549,10 +664,22 @@ supplement, not replace, the target-specific interleavings below:
   rolled back.
 - **Bus behavior:** I²C arbitration loss without automatic bus clearing;
   advertised I²C sentinel forms; and SPI settings, select, three-wire and abort
-  boundaries.
+  boundaries. Exercise [I2-003](../reference/openhidbus-conformance.md#i²c)
+  and [SP-057](../reference/openhidbus-conformance.md#spi) with a runtime rate
+  or delay that passes the nominal timing formula but fails the board cutoff
+  budget. Verify the corresponding rejection before execution, unchanged
+  INFO settings and control count, and no controller or pin changes. With
+  automatic select disabled, capture SCK through clock
+  commands, `SET_CONFIG` and shared-controller routing changes, as well as
+  exchange and abort. Verify no extra transitions and only the permitted
+  alignment and restoration edges. Use [SP-061 and SP-062](../reference/openhidbus-conformance.md#spi).
 - **USB backend and hardware:** control-stage acceptance and cancellation,
   required stalls, report-ID normalization, endpoint commitment versus
-  completion, buffer lifetime and session fencing for each backend. Separately
-  measure USB detach and bus waveforms on each claimed board and host path.
+  completion, buffer lifetime and session fencing for each backend. For
+  [TR-051](../reference/openhidbus-conformance.md#transport), reuse report
+  storage containing a distinctive prior payload, including any backend
+  repacking buffer, and verify that no old data appears in a shorter frame's
+  unused bytes. Separately measure USB detach and bus waveforms on each
+  claimed board and host path.
 
 These scenarios are not evidence until run and recorded.

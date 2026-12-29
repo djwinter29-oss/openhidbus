@@ -1,15 +1,12 @@
 # Host architecture
 
-This is a target design for Python, .NET and Rust host libraries. Shared
-responsibilities and behavior do not require shared source code, package names
-or concurrency primitives. The [protocol reference](../reference/openhidbus-protocol.md)
-defines the wire contract; the [host reference](../reference/openhidbus-host.md)
-provides implementation guidance. The
-[shared design](architecture.md#shared-hid-and-message-stream-design) describes
-the HID and message-stream boundaries used on both sides.
-
-The target is not a claim that every language implements it or that a backend
-has passed protocol or hardware conformance tests.
+This target design defines how Python, .NET and Rust libraries share an
+adapter safely. They share behavior, not necessarily code, package names or
+concurrency primitives. The [protocol reference](../reference/openhidbus-protocol.md)
+defines the wire; the [host reference](../reference/openhidbus-host.md) gives
+implementation guidance. See the [system design](architecture.md) for shared
+boundaries and [host implementation status](../../host/implementation-status.md)
+for current bindings and backends. This target is not conformance evidence.
 
 ## Contents
 
@@ -21,7 +18,7 @@ has passed protocol or hardware conformance tests.
 - [Errors and recovery](#errors-and-recovery)
 - [Logical host APIs](#logical-host-apis)
 - [Host command-line tools](#host-command-line-tools)
-- [Language bindings and evidence](#language-bindings-and-evidence)
+- [Verification requirements](#verification-requirements)
 - [Proposed language API mapping](#proposed-language-api-mapping)
 - [Design verification scenarios](#design-verification-scenarios)
 
@@ -63,11 +60,21 @@ transactions or reset the adapter.
 
 ### Request and response flow
 
-Feature reads use the control path; channel Output and Input use interrupt
-reports. The [host reference](../reference/openhidbus-host.md) details
+1. **Admit:** Validate the session and channel, reserve backend capacity and
+   register the request before sending Output.
+2. **Send and receive:** Submit Output in order; assemble Input after END
+   handoff begins. Keep the validated response provisional until END delivery
+   evidence is reconciled.
+3. **Resolve:** Commit the response before the deadline or report the
+   applicable failure. Keep any required INFO check or quarantine in force
+   before admitting further work.
+
+The host reference details
 [sending requests](../reference/openhidbus-host.md#sending-requests),
 [reading results](../reference/openhidbus-host.md#reading-results) and
 [handling failures](../reference/openhidbus-host.md#handling-failures).
+
+#### Admission and ownership
 
 Each channel owns its operation gate, sequence, outstanding request, response
 assembly, confirmed settings and pending INFO checks. Hold the gate through
@@ -82,74 +89,79 @@ They must not wait to acquire that gate or run blocking INFO reads or user
 callbacks on the shared Input reader. Coordinate request-state updates without
 holding a state lock across a response wait or backend call.
 
-The target isolates potentially blocking native reads, writes and Feature reads
-in workers from the request owner, deadline arbiter and shared state. A backend
-with independently verified bounded calls may instead provide the same
-guarantee directly. Before admitting channel Output, reject a backend if
-neither approach can provide the finite response-wait result and preserve
-uncertain I/O as described below. An unbounded native call is not cancelled by
-this design. Worker and handle capacity must be reserved before Output;
-exhaustion rejects new work rather than blocking its deadline or creating
-unbounded workers. Worker isolation must also keep the arbiter runnable while
-native code is blocked: a thread is insufficient if a binding can hold a
-runtime-wide lock indefinitely. Establish that property for the actual binding
-or use an isolation boundary that provides it. Admission also requires a
-backend path on which a transport-failure INFO read can actually be issued
-safely despite an outstanding native call. A separate handle or worker alone
-is not evidence that concurrent access is safe or that old traffic is
-excluded. Reject a backend before Output when those guarantees are unavailable.
-Existing implementations may not yet satisfy this target.
+Reserve two kinds of capacity before Output:
 
-After admission, preparation and request registration, the arbiter starts the
-response deadline and suspend-inclusive total wait limit immediately before
-the first Output submission, as specified by the host reference. Submission
-on the worker path must hand off without waiting for the native call; any
-bounded-call alternative must leave the arbiter independently runnable. Timers, Input
-dispatch, write-completion notifications, session failure and close compete
-through a short-held request-state lock; no worker owns that lock or the
-channel operation gate while inside native I/O. The arbiter samples the
-applicable deadline under the lock before committing any response: a response
-is committed only if fully validated, its END delivery reconciled, and the
-commit occurs before the applicable limit. A late event cannot replace an
-already published outcome. A session-end event processed before expiry reports
-session end and unknown completion; if the applicable limit has already
-elapsed, timeout wins. A previously committed response remains known. Output
-handoff and deadline transitions are ordered under that lock: after failure or
-expiry, no queued Output whose handoff has not begun may be handed off. An
-earlier handoff remains uncertain even if the native invocation starts or
-returns later. The total-wait timer uses a clock that advances through USB
-suspend, and uses the reference's suspend policy for the separate response
-deadline. These guarantees assume the host process, deadline clock and
-scheduler remain operational; they are not hard real-time guarantees against
-process death or indefinite OS scheduling suspension.
+- **Native I/O.** Use workers for potentially blocking reads, writes and
+  Feature calls, or independently verify that the backend's bounded calls
+  provide the same guarantees. Keep the deadline arbiter runnable and retain
+  uncertain I/O: a worker thread is insufficient if native code can hold a
+  runtime-wide lock indefinitely. Reserve workers and handles; reject new
+  work rather than delaying its deadline or creating unbounded workers.
+- **Failure diagnostics.** Reserve capacity to safely start every required
+  transport-failure INFO read within the diagnostic limit, even if a shared
+  failure affects all outstanding requests. Account for blocked calls and
+  other Feature work. A serialized path is suitable only if a blocked first
+  read cannot strand the rest past that limit.
 
-When a limit wins, the arbiter records a transport failure and completion
-unknown exactly once, wakes the caller and issues the required INFO read on
-the independently safe path. A read that was issued but remains blocked is
-reported as a failed INFO check within a finite diagnostic limit on an
-independent timer; that limit starts at the failure event and uses a
-suspend-inclusive clock. Enqueuing work without entering the backend read does
-not count as issuing it. If an unforeseen failure makes the read unsafe to
-issue, explicitly report that it was not attempted and why. Do not equate
-that report with the required attempt or claim the requirement was met. Keep
-the affected use quarantined and surface the limitation. The check cannot delay
-the response-wait result indefinitely. If a single API return contains both,
-it returns no later than that additional finite limit. Preserve any original
-result and report the diagnostic separately. The caller's channel
-gate may be released only after a durable quarantine replaces its admission
-protection. Neither native cleanup nor a user callback can block delivery of
-the response-wait result; any remaining physical-safety cleanup proceeds
-separately under the external-select restrictions. Expose pending cleanup and
-deliver any later failure through a separate observable diagnostic, without
-revising the original outcome. The session owns this diagnostic until it has
-been observed or explicitly reported as undeliverable on shutdown; closing a
-channel handle cannot silently discard it. That quarantine
-retains the request, worker, handle, buffers, provisional response and all
-submitted-write evidence; it prevents later Output wherever an old call or
-queued frame could interfere. A worker's eventual completion is reconciled
-under the state lock but never changes the already reported outcome. Neither
-timeout nor caller consent proves the write stopped, permits another fragment,
-or removes the quarantine.
+Admit fewer requests if necessary. Reject the backend before Output if it
+cannot support even one request with a finite result and retained uncertain
+I/O. Separate handles or workers alone prove neither diagnostic capacity nor
+exclusion of old traffic.
+
+#### Deadlines and result commitment
+
+Start the response deadline and total wait limit after admission, preparation
+and registration, immediately before submitting the first Output. The total
+wait clock advances through USB suspend; the response deadline follows the
+host reference's suspend policy. Worker handoff does not wait for native I/O;
+bounded direct calls must also leave the arbiter independently runnable.
+
+Use a short-held request-state lock to order Output handoff, Input dispatch,
+write completion, expiry, session failure and close. A native I/O worker holds
+neither this lock nor the channel gate during its call. Under the lock:
+
+- **Response:** Check the deadline before committing. A response must be
+  fully validated and END delivery reconciled before the applicable limit.
+  Once committed, the result stays known.
+- **Session end or expiry:** Report session end and unknown completion if
+  processed before expiry; otherwise timeout wins. A late event cannot
+  replace a published outcome.
+- **Output:** After failure or expiry, do not hand off queued fragments.
+  Preserve uncertainty for earlier handoffs, even if the native invocation
+  starts or returns later.
+
+These are not hard real-time guarantees: the host process, clock and
+scheduler must remain operational.
+
+A backend I/O timeout ends a call, not necessarily the request. Keep the
+adapter preparation limit, host response deadline, total wait limit and native
+I/O deadline distinct. Expose unbounded native calls: a finite response-wait
+result does not mean the call was interrupted.
+
+#### Timeout diagnostics and quarantine
+
+When a limit wins, the arbiter records one transport failure with completion
+unknown, wakes the caller and issues the required INFO read on the
+independently safe path. The diagnostic has its own finite, suspend-inclusive
+timer starting at failure. Enqueuing is not issuing: the backend read must
+begin. Report a blocked read as a failed check by the diagnostic limit. If
+issuing is unexpectedly unsafe, report that it was not attempted and why;
+the requirement has not been met, and the affected use stays quarantined.
+A combined API return is due by that additional limit; preserve the original
+result separately from the diagnostic.
+
+Release the caller's channel gate only after durable quarantine takes over
+admission. It retains the request, worker, handle, buffers, provisional
+response and all submitted-write evidence. It blocks Output wherever an old
+call or queued frame could interfere. Reconcile late completion under the
+state lock without revising the outcome. Neither timeout nor caller consent
+proves that a write stopped, permits another fragment or lifts quarantine.
+
+Native cleanup and user callbacks must not delay the response-wait result.
+Continue physical cleanup separately under the external-select restrictions.
+Expose pending cleanup and report any later failure separately. The session
+owns that diagnostic until observed or explicitly reported as undeliverable
+on shutdown; closing a channel handle cannot silently discard it.
 
 Quarantine the whole interface if the backend cannot isolate the affected
 channel, shared reader, handle or Output ordering; otherwise unaffected
@@ -161,6 +173,8 @@ quarantine indefinitely or reject reuse; a new handle or session alone is not
 proof that old host-buffered Output cannot arrive. Do not retry or reset
 implicitly. A process-isolated worker is acceptable only if its termination
 also cannot be mistaken for cancellation or exclusion of queued traffic.
+
+#### Output ordering and Input validation
 
 The session submits each channel's Output fragments in index order and ensures
 the adapter cannot receive them out of order or more than once. The backend
@@ -194,6 +208,28 @@ every channel whose response could occupy that queue; preserve their unknown
 outcomes and attempt the required INFO reads. Do not infer queue loss from a
 generic I/O error. See the [queue guidance](../reference/openhidbus-host.md#sending-requests).
 
+#### Shared Input failures
+
+An interrupt endpoint halt is an interface-wide failure, even if the backend
+can identify the last channel. Invalid Input that cannot reliably be assigned
+to an advertised channel is also interface-wide. Invalid Input attributable
+to one channel follows the channel-failure rules unless a shared failure is
+known. For either interface-wide cause, fence all Output whose handoff has
+not begun, retain evidence for earlier handoffs, discard partial Input and
+report every unresolved request as completion unknown.
+Attempt bounded INFO reads for each affected outstanding operation on the safe
+Feature path, independently of interrupt I/O. Preserve committed results and
+any applicable pending checks.
+
+An unidentifiable report alone does not require a new session. Later
+caller-directed use must pass the transport-failure continuation checks below.
+For a halt, clearing it does not authorize reuse in the same session: require
+a new session and the applicable old-traffic checks before resuming Output.
+Do not automatically reset or replay. See the
+[transport failure rules](../reference/openhidbus-protocol.md#transport-failures).
+
+#### Provisional responses and control checks
+
 After END handoff begins, the channel reassembles and validates the response,
 including sequence, command and target, but keeps it provisional until the END
 submission has a terminal result and its delivery evidence is reconciled. If
@@ -213,12 +249,7 @@ the outcome already reported to the caller. If attribution remains unresolved,
 leave the channel unused or establish a new session and exclude old traffic.
 Caller acceptance of uncertainty cannot waive the possible pending check.
 
-A backend I/O timeout ends one call, not necessarily the request. Keep the
-adapter preparation limit, host response deadline, total wait limit and
-backend I/O deadline distinct as described in
-[sending requests](../reference/openhidbus-host.md#sending-requests). A
-backend that cannot bound a native call must expose that limitation; the
-isolated response-wait result is not a claim that the call was interrupted.
+#### USB power and resume
 
 The session also owns the host-side USB power policy while requests are
 outstanding. Where the backend can do so, it keeps the interface active or
@@ -230,6 +261,27 @@ If an interface cannot be resumed, retain outstanding work until its applicable
 limit or a session failure, then report unknown completion. A failed power
 operation is surfaced, not treated as proof that pending I/O stopped.
 
+On observed resume, the session owner:
+
+1. **Gates Output.** Order the gate with handoff: hold every fragment not
+   yet handed off, including END for an admitted request. Track earlier
+   handoffs; do not assume cancellation. Keep Input and the original response
+   budgets running.
+2. **Revalidates.** On the bounded management path, check fresh INFO against
+   Device Identity's session ID and look for unexpected clock or state
+   changes. Tie the attempt to this resume. A later observed suspend, resume,
+   reset, disconnect or other session change invalidates it. Order
+   invalidation and reopening with Output handoff; stale or expired results
+   cannot change admission.
+3. **Reopens only on current success.** Release held Output only for requests
+   still eligible under the original deadlines, delivery order and channel
+   restrictions. A failure leaves Output blocked; on evidence of session
+   change, follow rediscovery and old-traffic checks without releasing old
+   fragments. A matching ID alone does not exclude buffered traffic.
+
+See
+[detecting a session change](../reference/openhidbus-host.md#detecting-a-session-change).
+
 ### Opening and ownership
 
 Open revalidates the candidate, derives channel IDs from validated identity and
@@ -238,8 +290,8 @@ The user must prevent other software, including WebHID clients, from accessing
 the interface: competing access can disrupt traffic or leave outcomes
 uncertain. OS permissions or exclusive open may help, but are platform
 dependent. A process-local lock or declaration cannot exclude other programs;
-no host library provides a broker. Rust's experimental in-process handover
-token neither coordinates ownership nor proves old traffic is absent.
+an in-process handover token does not coordinate ownership or prove old
+traffic is absent.
 
 Invalidate the session and its handles on session change or disconnect;
 closing one channel handle leaves the others open. Opening does not necessarily
@@ -248,6 +300,26 @@ does not prove synchronization. The caller must explicitly decide how to handle
 unknown history. See [discovery](../reference/openhidbus-host.md#opening-an-adapter),
 [recovery](../reference/openhidbus-host.md#recovery) and
 [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
+
+#### Discovering and invalidating a session
+
+The host session owner sets a finite elapsed-time deadline for each discovery
+attempt, including rediscovery after a reset. It covers backend calls and
+restarts after inconsistent snapshots; retries do not renew it. Apply the
+[discovery gates](../reference/openhidbus-protocol.md#discovery) before writes.
+Invalid channel INFO excludes only that channel, while a validated
+session-ID mismatch restarts discovery. An invalid or failed reset-status
+read cannot authorize channel Output; a `Rebooting` observation requires
+waiting for return and restarting discovery.
+
+Use bounded backend calls or isolated workers and an independent management
+deadline, including when a Feature call blocks. On expiry, the session owner
+reports one outcome, invalidates the attempt's results and fences its queued
+work. Do not publish a late snapshot or install a session from an expired
+attempt. Retain the handle and any potentially effective call under the
+same ownership and quarantine rules as channel I/O. Reject a backend for
+an operation if it cannot contain a late call or report the deadline
+independently of that call.
 
 The session also detects a possible change when `CLOCK_NOT_SET` is unexpected
 or validated INFO shows state 3 after a confirmed clock for that channel, even
@@ -263,14 +335,50 @@ the caller accepts uncertainty. Apply the
 and old-traffic boundary before resuming; if the necessary evidence is
 unavailable, leave the affected use blocked.
 
-For a host-directed System Reset or USB reset, establish an interface-wide
-admission barrier and continue tracking admitted work. Stop further Output,
-including unsent fragments, before reset. Assess all affected SPI channels,
-including unopened ones, and notify their owners as described in
-[recovery](../reference/openhidbus-host.md#recovery). If safety cannot be
-established, do not reset: release the barrier but keep unsafe channels
-blocked. Notify owners of an externally initiated reset when detected and
-re-establish safety before reuse. Recovery never automatically replays work.
+#### Serializing adapter-wide reset
+
+The host session grants one adapter-wide reset owner across System Reset and
+USB reset, including requests from management handles. Acquire ownership
+before the interface-wide admission barrier, safety assessment and
+earlier-write exclusion checks. Reject a competing reset request as already
+in progress; do not queue it for automatic submission after recovery.
+Retain ownership through recovery or transfer it to quarantine if acceptance
+or completion is unresolved. Reopening must not bypass that quarantine. If
+the owner refuses before submission, release ownership without clearing any
+independent channel restrictions.
+
+Once an uncertain System Reset attempt has returned and left ownership in
+quarantine, a separately authorized USB reset may take that ownership if
+the backend and OS support it and a new board-wide safety assessment permits
+it, including the possibility of the earlier reboot. Transfer ownership
+without lifting the Output barrier or discarding earlier write, status or
+delivery evidence. Do not take over while the original owner is active or
+admit a competing System Reset through this path. A USB reset neither
+cancels a pending reboot nor proves an earlier write cannot still arrive.
+Keep Output fenced until the reboot uncertainty is resolved and discovery,
+old-traffic and physical-safety checks permit reuse. If takeover cannot
+proceed safely or recovery remains unresolved, keep ownership in quarantine
+and report the limitation; do not queue another reset. See the
+[recovery guidance](../reference/openhidbus-host.md#recovery).
+
+The reset owner establishes the admission barrier and continues tracking
+admitted work. Stop further Output, including unsent fragments, before
+reset. Order the barrier with the
+[external-select preparation handoff](#spi-channel): a preparation not yet handed off must not start
+while the barrier is in force, even for an already admitted exchange.
+Treat a preparation handed off before the barrier as potentially able to
+assert or arm select, even if its callback has not started yet.
+
+Assess all affected SPI channels, including unopened ones, and notify their
+owners as described in [recovery](../reference/openhidbus-host.md#recovery).
+Account for earlier preparation handoffs, active callbacks and pending
+triggers. A snapshot showing select inactive is not sufficient if earlier
+work can still assert or rearm it. Submit reset only when the board-specific
+procedure establishes safety through reset; keep the barrier and the agreed
+safety measures in force throughout. If safety cannot be established, do not
+reset: release the barrier but keep unsafe channels blocked. Notify owners
+of an externally initiated reset when detected and re-establish safety
+before reuse. Recovery never automatically replays work.
 
 ## Normal operation and recovery guidance
 
@@ -325,6 +433,29 @@ Follow the host reference for
 [failure handling](../reference/openhidbus-host.md#handling-failures) and
 [recovery](../reference/openhidbus-host.md#recovery), including pending
 checks, uncertain traffic and board-wide reset safety.
+
+After a transport failure, the diagnostic INFO attempt reports a snapshot
+from the failure investigation; it does not authorize reuse. Before handing off
+any Output for a later caller-requested operation, the session owner must
+validate a fresh INFO snapshot obtained for that continuation and verify
+channel eligibility. Complete all known pending post-command checks against
+their original expectations, subject to the explicitly authorized reset
+path for a synchronized inhibited channel. Honor any unresolved provisional
+control check, session-long restriction or delivery quarantine. A ready
+snapshot and caller authorization do not prove that earlier work or traffic
+is gone.
+
+For a valid peer `BUS_TIMEOUT` or `BUS_ERROR`, preserve the status and
+reliable progress. For transfer, exchange, clock and configuration commands,
+require a fresh validated INFO before more channel work: resume ordinary
+admission only if eligibility and settings are confirmed; if inhibited,
+leave the channel unused or permit only a safe, caller-directed reset.
+A failed channel reset remains inhibited; do not automatically repeat it.
+A valid `INTERNAL` is also a peer result, not a lost response. Preserve its
+status and progress, but keep the channel unavailable for bus work; neither
+the response nor a fresh INFO read proves that hardware stopped safely.
+Require a safe, caller-directed recovery with successful post-reset checks
+before reuse, or leave the channel unused.
 
 ### Close and interruption
 
@@ -387,6 +518,25 @@ ambiguously ordered observation cannot overwrite a newer confirmed state or
 satisfy a post-command check. Submit each such check after the command response
 without blocking the shared Input reader.
 
+For verified handover, `history` carries evidence for the same adapter and
+session: exclusive ownership, exclusion of earlier writes and mistakable
+Input, and channel eligibility. For each channel to be used, require
+evidence that it has had no transport failure in that session. An otherwise
+ready channel with a known sequence and no old traffic is not eligible for
+verified same-session handover after such a failure. This does not bar
+independently eligible channels. Retain the preceding sequence or evidence
+the channel is unused, whether the clock was successfully set, any
+session-long restriction, and the original expectations for each pending
+INFO check. These include the command,
+session, state and clock, plus accepted SPI settings or the verified
+pre-reset settings where applicable. Compare fresh INFO against those
+expectations before Output and use a nonzero sequence different from the
+previous request's. An inhibited channel's reported clock does not say
+whether it was set in the session; if that history is missing, do not reset
+to discover it. Refuse verified use when required evidence is missing or
+contradicted. Do not silently downgrade the policy or send a trial request;
+see [sharing and handover](../reference/openhidbus-host.md#sharing-and-handover).
+
 Validate channel numbers against Device Identity. SPI handles share a trusted
 board-wide polarity mask and require separate
 [physical-safety evidence](../reference/openhidbus-host.md#spi-configuration);
@@ -422,9 +572,13 @@ The two reset kinds have different recovery boundaries:
   choice cannot waive that boundary. Follow the
   [ownership rules](../reference/openhidbus-protocol.md#usb-sessions).
 
-  A completed reset write confirms acceptance, not completion. A later valid
-  `Ready` from the same adapter confirms restart after an accepted write or an
-  observation of `Rebooting`. A changed session ID alone does not. If
+  A completed reset write confirms acceptance, not completion. The session
+  owner accepts `Ready` as restart evidence only from a new status read on
+  the re-identified adapter, submitted after observing write acceptance or
+  a valid `Rebooting` in that recovery attempt. A read already submitted
+  before that observation cannot confirm restart even if it completes later.
+  Keep status observations tied to their recovery attempt; neither a read
+  from an earlier attempt nor a changed session ID confirms restart. If
   acceptance is uncertain, `Ready` alone does not prove that the write was
   accepted or completed. Keep Output stopped until completion is confirmed, or
   reliable evidence establishes that the write was not accepted and cannot
@@ -434,18 +588,35 @@ The two reset kinds have different recovery boundaries:
   automatically repeat the write or assume a USB reset cancels an accepted
   reboot. See the [System Reset contract](../reference/openhidbus-protocol.md#system-reset-report-0x02).
 
+The session owner bounds the reset write independently of the reboot-return
+wait. When the write returns or its deadline expires with acceptance unresolved,
+start a finite elapsed-time return budget for re-identification and confirmation.
+Discovery during recovery has its own limit and cannot extend the return budget.
+If acceptance is possible but confirmation expires, report acceptance evidence
+and unconfirmed completion separately, keep channel Output blocked, and
+quarantine any write that may still arrive. Late evidence may establish safety
+for a later caller decision; it does not revise the reported outcome or
+automatically resume Output.
+
 ### I2C channel
 
 ```text
 i2c.read_info()                               -> I2cInfo
 i2c.set_clock(rate_hz)                        -> ControlResult
-i2c.transfer(address, write_data, read_length, rate_hz?) -> BusResult
-i2c.read_counted(address, write_data, rate_hz?) -> BusResult
-i2c.probe_write(address, rate_hz?)            -> BusResult
-i2c.probe_read(address, rate_hz?)             -> BusResult
+i2c.transfer(address: I2cAddress, write_data, read_length, rate_hz?) -> BusResult
+i2c.read_counted(address: I2cAddress, write_data, rate_hz?) -> BusResult
+i2c.probe_write(address: I2cAddress, rate_hz?) -> BusResult
+i2c.probe_read(address: I2cAddress, rate_hz?)  -> BusResult
 i2c.reset()                                   -> ControlResult
 i2c.close()
 ```
+
+`I2cAddress` is a tagged value: `SevenBit(value)` or `TenBit(value)`. The tag,
+not the magnitude, selects the [target format](../reference/openhidbus-protocol.md#target-address).
+For example, `SevenBit(0x50)` and `TenBit(0x50)` address different targets on
+the wire. Check the range, advertised ten-bit support and operation
+capability before clock preparation or channel Output. A read-direction probe
+accepts only `SevenBit`, even if the channel supports ten-bit addressing.
 
 `transfer` performs one write, read or combined transaction; empty transfers
 are rejected, not converted into probes. Count-prefixed reads and explicit
@@ -538,10 +709,24 @@ outcome = not_executed(error) |
 attribution = established | unverified
 ```
 
-`prepare_exchange` provides the selection and first-edge assurances in the
-[host reference](../reference/openhidbus-host.md#spi-configuration). Hold the
-channel gate through `finish_exchange`, including cleanup after potentially
-effective preparation or an uncertain result. On response-wait failure,
+Under the channel gate, finish any required clock and configuration commands
+and their INFO checks before calling `prepare_exchange` or otherwise asserting
+or arming external selection for the exchange. If a command or check fails,
+do not call the coordinator to prepare selection or send the exchange.
+With the required settings verified, `prepare_exchange` establishes the
+selection and first-edge assurances in the
+[host reference](../reference/openhidbus-host.md#spi-configuration) before
+exchange Output. Before handing off the callback or otherwise initiating
+selection, check the [adapter-wide reset barrier](#opening-and-ownership)
+and record the handoff in the same ordered state transition. Do not hold a
+session state lock while invoking the callback or waiting for it. If the
+barrier wins, do not hand off the preparation. If the handoff wins, retain
+it for the reset owner's safety assessment until the board-specific
+procedure accounts for its possible effects. Do not change clock or
+configuration between selection preparation and the exchange. Hold the
+channel gate through `finish_exchange`,
+including cleanup after potentially effective preparation or an uncertain
+result. On response-wait failure,
 quarantine may replace the gate only as described in
 [request and response flow](#request-and-response-flow); pending cleanup must
 not block delivery of the finite result. Preserve the original outcome and any
@@ -617,21 +802,38 @@ is distinct from zero. Count-prefixed data includes Count. A lost response
 reports unknown completion rather than a fabricated result.
 
 `ControlResult` preserves the command result and its required INFO check,
-including failure. A binding may raise an error containing both. Retain pending
-checks while the session remains active; never resend a successful command.
+including failure. A binding may raise an error containing both. When a
+command's `OK` commits, the host session owner starts a finite elapsed-time
+verification budget for the INFO check, including any rereads. Use bounded
+calls or an isolated worker and a deadline that reports independently of
+the native read. If verification fails or expires, return the command's
+`OK` and the separate failed check; do not report the command response as
+lost. The pending check replaces the admission gate before returning.
+A result from an expired verification
+attempt cannot satisfy the check or revise the reported outcome. Fence it
+from current state and retain the handle if the call can still interfere.
+A later bounded read may resolve the pending check while the session remains
+valid and the read can be issued safely. Apply these outcomes to the initial
+read and to any valid reread, in order:
+
+1. A validated session change invalidates the old check and starts session recovery.
+2. A verified same-session SPI settings mismatch after a successful reset bars
+   the channel for the session, even if INFO also shows inhibition.
+3. If INFO confirms the original expectations, allow the next eligible command.
+4. If valid same-session INFO instead shows inhibition, do not mark the check
+   verified or admit bus work. A synchronized host may send a caller-directed
+   channel reset only when safe to attempt and no session-long restriction
+   applies. Check that reset's own result and INFO before resuming.
+
+Otherwise keep the channel blocked. Never resend a successful command.
 Follow the [host reference](../reference/openhidbus-host.md#handling-failures)
 for reconciliation and recovery. No operation is silently split or replayed.
 
 ## Host command-line tools
 
-Python provides the reference frontend, with a bounded I²C/SPI CLI and read-only
-information on Linux. .NET and Rust currently provide read-only subsets. The
-[shared CLI profile](../../host/cli-profile.md) is a target, not a claim of
-complete implementation or drop-in i2c-tools or spidev_test compatibility.
-It preserves library-owned transaction, safety and recovery boundaries.
-Python uses unverified history, does not coordinate other processes and rejects
-USB reset until adapter-wide SPI safety can be assessed. SPI use requires a
-verified board-wide polarity mask and no-external-selects declaration.
+The [shared CLI profile](../../host/cli-profile.md) defines the target CLI.
+It preserves library-owned transaction, safety and recovery boundaries and
+is not a promise of drop-in i2c-tools or spidev_test compatibility.
 
 <a id="shared-command-syntax"></a>
 <a id="cli-configuration"></a>
@@ -644,13 +846,7 @@ The profile specifies [syntax and limits](../../host/cli-profile.md#shared-comma
 [output and exits](../../host/cli-profile.md#shared-output-and-exit-behavior),
 and [examples](../../host/cli-profile.md#examples-and-discovery).
 
-## Language bindings and evidence
-
-| Language | Intended surface | Current scope |
-| --- | --- | --- |
-| Python | Python-native channels, optional SMBus-style and spidev-style facades, and the CLI | The [Python project](../../host/python/README.md) contains a pre-alpha library, direct HID support and fake-backed tests. It is not a drop-in replacement. |
-| .NET | Idiomatic disposable APIs and optional `System.Device` mappings | The [.NET project](../../host/dotnet/README.md) has a historical codec, current-protocol codecs, a read-only HidSharp/Linux path and experimental bus APIs requiring a caller-supplied backend and explicitly unverified history. No bundled channel-I/O backend is available. |
-| Rust | A Rust-native host API and optional compatible trait adapters | The [Rust project](../../host/rust/README.md) has unpublished current-protocol codecs, Linux HIDAPI discovery/Feature access, a read-only CLI subset and experimental tracked I²C and automatic-select SPI APIs. Its explicit-path Linux usbfs backend uses `nusb` rather than HIDAPI writes and has not been hardware-validated. Channel reset requires caller-evidenced fresh or in-process handed-over history; an explicitly authorized System Reset write is also available. External-select coordination, cross-process handover and automatic recovery are not implemented. |
+## Verification requirements
 
 Use the same protocol scenarios and independently reviewed current vectors for each
 implementation, with fake backends for framing, concurrency, error, close and
@@ -661,25 +857,13 @@ not itself execution evidence; the existing
 conformance. Record what was actually tested and do not infer cross-language,
 OS or hardware compatibility from another implementation's results.
 
-### Backend capability and evidence
-
-These are current documentation and investigation targets, not conformance pass
-claims. Record the exact OS, backend and version with each result; an unknown
-entry is not an unsupported-feature verdict.
-
-| Candidate | Report layout and discovery | Ownership and native waits | Suspend, queue loss and reconnect |
-| --- | --- | --- | --- |
-| Python HIDAPI on Linux | Candidate discovery, INFO decoding, conservative report-declaration checks and sysfs interface/endpoint checks have fake-backed tests | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
-| Python HIDAPI on Windows or macOS | Bus access requires a supported clock and validated report declarations; USB interface and endpoint properties are not checked | Exclusivity and wait behavior are unverified | Unverified |
-| .NET HidSharp / Linux hidraw | Read-only candidate listing, report declaration checks and counted Linux x64/arm64 Feature reads implemented; USB interface and endpoint checks remain incomplete | Ownership and native waits are unverified | Unverified |
-| Rust HIDAPI / Linux | Read-only discovery, report declaration checks and counted Feature reads implemented; endpoint checks remain incomplete | Unverified | Unverified |
-| Rust nusb / Linux usbfs | Explicit USB path, report and active interface checks implemented | Claims the interface without detaching its kernel driver; hardware behavior unverified | Queue and ordering logic has fake-backed tests; suspend and reconnect on hardware unverified |
+### Backend admission and verification
 
 For each claimed combination, record tests for report ID and length
 normalization, interrupt versus Feature I/O, descriptor or OS-parsed
 capabilities, Output fragment ordering and delivery, exclusivity, native-call
-deadlines, suspend timing, queue capacity and loss reporting, and
-disconnect/reconnect with buffered traffic.
+deadlines, shared-failure INFO capacity, suspend timing, queue capacity and
+loss reporting, and disconnect/reconnect with buffered traffic.
 Record any OS-issued or deliberately probed `GET_REPORT(Input)`, its result
 and whether interrupt traffic continues, as described in the
 [conformance plan](../reference/openhidbus-conformance.md#what-a-result-shows).
@@ -741,6 +925,10 @@ Also verify these boundaries:
 
 | Situation | Expected host behavior |
 | --- | --- |
+| Same numeric address in both I²C modes; ten-bit features missing or a ten-bit read-direction probe requested | Encode distinct target forms when supported. Reject unsupported modes or invalid probe forms before clock preparation and Output. |
+| Discovery keeps seeing inconsistent session snapshots, a Feature call stays blocked, or the adapter never returns after reboot | Stop at the applicable outer deadline. Reject late discovery results and keep channel Output blocked while reboot is unresolved. |
+| Interrupt endpoint halts or invalid Input cannot be assigned to a channel, with requests pending on two channels and partial Input buffered | Fence interface-wide Output, discard partial Input, report both unresolved outcomes as unknown and attempt both INFO reads. Preserve a committed result on a third channel. Only the halt requires a new session on account of this failure alone. |
+| A caller requests another operation after a transport failure whose diagnostic INFO showed ready | Read fresh INFO for the new admission and check the original pending expectations before Output. If fresh INFO shows inhibition, do not send bus work. |
 | SPI reset succeeds but INFO settings mismatch; later INFO matches or the owner hands over | Keep the channel unused for the session; do not send corrective `SET_CONFIG`. Preserve the known restriction across handover. |
 | A provisional control `OK` remains unattributed at timeout | Report unknown completion and attempt the transport-failure INFO read, but block later requests. If attributed, perform the post-command check after attribution; if excluded, discard the candidate. If unresolved, caller consent does not unblock it. |
 | An unanswered automatic-select exchange or old Output can still clock before external selection | Do not call `prepare_exchange` until earlier work and old Output are excluded. Test close, handover and new session with and without evidence; also require inactive, disarmed external selects with no pending rearm. |
