@@ -15,6 +15,7 @@ from openhidbus.session.connection import (
     discover_selectors,
     open_session,
 )
+from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.spi import SpiInfo
 
 
@@ -65,6 +66,12 @@ class HidAdapter:
     def read_system_status(self) -> SystemStatus:
         """Read the adapter's current System Reset status without writing."""
         return self._information.read_system_status()
+
+    def request_system_reset(
+        self, authorization: SystemResetAuthorization
+    ) -> SystemResetOutcome:
+        """Submit one authorized reboot and keep Output fenced."""
+        return self._session.request_system_reset(authorization)
 
     def refresh(self) -> AdapterStatus:
         """Read every advertised channel INFO into a facade view."""

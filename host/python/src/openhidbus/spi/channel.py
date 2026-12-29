@@ -6,6 +6,10 @@
 from dataclasses import dataclass
 from typing import Protocol
 
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 
 
@@ -94,6 +98,8 @@ class SpiChannel(Protocol):
     def set_clock(self, ceiling_hz: int) -> SpiClockResult: ...
 
     def set_config(self, settings: SpiSettings) -> SpiConfigResult: ...
+
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
     def exchange(
         self, chip_select: int, mode: int, lsb_first: bool, cs_high: bool,

@@ -10,6 +10,7 @@ from openhidbus.errors import TransportError, UnsupportedOperationError
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 
 _CLOCK_STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
+_RESET_STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,26 @@ class SpiClock:
         ):
             raise TransportError("invalid SPI clock response")
         return status, committed
+
+
+@dataclass(frozen=True)
+class SpiReset:
+    """A caller-authorized SPI channel reset."""
+
+    requires_info = True
+    seq: int
+
+    def __post_init__(self) -> None:
+        StreamHeader(self.seq, 0x42, 0, 0, 0, 0)
+
+    def encode(self) -> bytes:
+        return StreamHeader(self.seq, 0x42, 0, 0, 0, 0).encode()
+
+    def parse_response(self, message: bytes) -> int:
+        status, _ = _control_response(
+            message, self.seq, 0x42, 0, _RESET_STATUSES
+        )
+        return status
 
 
 _CONFIG_STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))

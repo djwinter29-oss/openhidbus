@@ -39,6 +39,8 @@ class HidDevice(Protocol):
         self, report_num: int, max_length: int
     ) -> Iterable[int]: ...
 
+    def send_feature_report(self, data: bytes) -> int: ...
+
     def write(self, data: bytes) -> int: ...
 
     def read(self, max_length: int, timeout_ms: int = 0) -> Iterable[int]: ...
@@ -148,10 +150,9 @@ def validate_usb_interface(path: bytes) -> None:
         else:
             match = _LINUX_HIDRAW.fullmatch(path)
             if match is None:
-                _logger.warning(
-                    "USB interface properties are unavailable for the selected HID path"
+                raise UnsupportedOperationError(
+                    "cannot map the selected HID path to a USB interface"
                 )
-                return
             hid_device = (
                 _LINUX_HIDRAW_SYSFS / os.fsdecode(match.group(1)) / "device"
             ).resolve(strict=True)

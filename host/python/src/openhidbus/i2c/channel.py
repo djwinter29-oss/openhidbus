@@ -9,6 +9,10 @@ from typing import Protocol
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.info import I2cCapabilities, I2cInfo
 from openhidbus.i2c.validation import I2cAddress
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,8 @@ class I2cChannel(Protocol):
     def set_clock(self, rate_hz: int) -> I2cClockResult:
         """Set and verify a clock without reserving it for later calls."""
         ...
+
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
     def transfer(self, address: int | I2cAddress, write: bytes, read_length: int) -> bytes: ...
 

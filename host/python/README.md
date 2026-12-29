@@ -21,7 +21,7 @@ describes host handling.
 
 ## Project outline
 
-The [Python host architecture](architecture.md) describes the current
+The [Python host implementation status](implementation-status.md) describes the current
 implementation, its remaining design targets and its relationship to the
 shared host architecture. Neither document claims protocol conformance.
 

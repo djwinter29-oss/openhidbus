@@ -18,7 +18,12 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
 )
 from openhidbus.i2c.channel import I2cClockResult
-from openhidbus.i2c.commands import I2cClock, I2cTransfer, I2cTransferResult
+from openhidbus.i2c.commands import (
+    I2cClock,
+    I2cReset,
+    I2cTransfer,
+    I2cTransferResult,
+)
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.i2c.validation import I2cAddress
 from openhidbus.session.channels import (
@@ -27,6 +32,10 @@ from openhidbus.session.channels import (
     _control_rejected_before_execution,
 )
 from openhidbus.session.lifetime import ChannelLifetime
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 
 
 class I2cHidAdapter(Protocol):
@@ -87,7 +96,7 @@ class HidI2cChannel:
     ) -> None:
         if rate_hz is not None:
             _validate_rate(rate_hz)
-        if info.state not in (0, 3):
+        if info.state not in (0, 1, 3):
             state_error = UnsupportedOperationError("I2C channel is inhibited or resetting")
             state_error.channel_info = info
             raise state_error
@@ -145,6 +154,55 @@ class HidI2cChannel:
             self._recover()
             self._prepare_clock(rate_hz, force=True)
             return I2cClockResult(0, rate_hz, self._info)
+
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult:
+        """Reset this channel only with explicit stream and board evidence."""
+        if not isinstance(authorization, ChannelResetAuthorization):
+            raise ValueError("validated channel reset authorization is required")
+        if not authorization.synchronized_history or not authorization.board_reset_safe:
+            raise UnsupportedOperationError(
+                "channel reset requires synchronized history and board safety"
+            )
+        with self._operation():
+            if self._state.clock_outcome_unknown:
+                raise UnsupportedOperationError(
+                    "I2C clock outcome is unknown; old traffic is not excluded"
+                )
+            before = self._read_checked_info()
+            if before.state == 2:
+                raise UnsupportedOperationError("I2C reset is already in progress")
+            expected_state = 0 if authorization.clock_was_set else 3
+            if (
+                before.state == 0
+                and not authorization.clock_was_set
+                or before.state == 3
+                and authorization.clock_was_set
+            ):
+                raise ValueError(
+                    "reset clock history contradicts the current I2C state"
+                )
+            result = self._transport.exchange(
+                I2cReset,
+                verify_info=lambda value: self._confirm_reset(
+                    value,
+                    before,
+                    expected_state,
+                ),
+                recovery_reset=True,
+            )
+            if not isinstance(result, int) or isinstance(result, bool):
+                raise TransportError("invalid I2C reset result")
+            if result:
+                raise DeviceError(result, 0)
+            try:
+                self._transport.confirm_info(
+                    lambda: self._confirm_reset(result, before, expected_state)
+                )
+            except BaseException as exc:
+                setattr(exc, "control_result", result)
+                raise
+            self._state.clock_confirmed = authorization.clock_was_set
+            return ChannelResetResult(0, self._info)
 
     def transfer(
         self, address: int | I2cAddress, write: bytes, read_length: int,
@@ -379,6 +437,25 @@ class HidI2cChannel:
             raise TransportError("I2C INFO does not confirm the command")
         self._info = info
         self._state.clock_confirmed = True
+
+    def _confirm_reset(
+        self, result: object, before: I2cInfo, expected_state: int
+    ) -> None:
+        if result != 0:
+            raise TransportError("I2C reset command was not confirmed")
+        info = self._transport.checked_info_read(
+            lambda: read_i2c_info(self._adapter, before.channel)
+        )
+        if (
+            info.session_id != before.session_id
+            or info.state != expected_state
+            or info.clock_hz != before.clock_hz
+            or info.capabilities != before.capabilities
+            or info.stretch_ms != before.stretch_ms
+            or info.operation_ms != before.operation_ms
+        ):
+            raise TransportError("I2C INFO does not confirm the reset")
+        self._info = info
 
     def invalidate(self) -> None:
         with self._transport.operation():

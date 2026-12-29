@@ -11,6 +11,7 @@ from openhidbus.i2c.info import I2cCapabilities
 from openhidbus.i2c.validation import I2cAddress, _address
 
 _CLOCK_STATUSES = frozenset((0, 1, 4, 5, 8, 9, 10, 0x13, 0x14, 0x15))
+_RESET_STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))
 
 
 @dataclass(frozen=True)
@@ -45,6 +46,26 @@ class I2cClock:
         if committed != self.rate_hz:
             raise TransportError("I2C clock response does not match requested rate")
         return status, committed
+
+
+@dataclass(frozen=True)
+class I2cReset:
+    """A caller-authorized I²C channel reset."""
+
+    requires_info = True
+    seq: int
+
+    def __post_init__(self) -> None:
+        StreamHeader(self.seq, 0x22, 0, 0, 0, 0)
+
+    def encode(self) -> bytes:
+        return StreamHeader(self.seq, 0x22, 0, 0, 0, 0).encode()
+
+    def parse_response(self, message: bytes) -> int:
+        status, _ = _control_response(
+            message, self.seq, 0x22, 0, _RESET_STATUSES
+        )
+        return status
 
 
 _REJECTED = frozenset((0x01, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B))

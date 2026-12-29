@@ -25,6 +25,12 @@ from openhidbus.i2c import (
     SMBus,
     i2c_msg,
 )
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+)
 from openhidbus.spi import (
     SpiCapabilities,
     SpiChannel,
@@ -42,6 +48,8 @@ from openhidbus.spi import (
 
 __all__ = [
     "CompletionUnknownError",
+    "ChannelResetAuthorization",
+    "ChannelResetResult",
     "DeviceError",
     "DeviceIdentity",
     "I2cAddress",
@@ -69,6 +77,8 @@ __all__ = [
     "SpiSettings",
     "SpiTransferResult",
     "SystemStatus",
+    "SystemResetAuthorization",
+    "SystemResetOutcome",
     "TransportError",
     "UnsupportedOperationError",
     "i2c_msg",

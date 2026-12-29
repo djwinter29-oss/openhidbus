@@ -23,6 +23,10 @@ from openhidbus.session.channels import (
     _control_rejected_before_execution,
 )
 from openhidbus.session.lifetime import ChannelLifetime
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 from openhidbus.spi.channel import (
     SpiChannel,
     SpiClockResult,
@@ -34,6 +38,7 @@ from openhidbus.spi.commands import (
     SpiClock,
     SpiConfiguration,
     SpiExchange,
+    SpiReset,
     SpiTransferResult,
 )
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
@@ -105,7 +110,7 @@ class HidSpiChannel:
             or not 0 <= expected_cs_high < 1 << info.capabilities.cs_count
         ):
             raise ValueError("invalid board-wide SPI polarity mask")
-        if info.state not in (0, 3):
+        if info.state not in (0, 1, 3):
             state_error = UnsupportedOperationError("SPI channel is inhibited or resetting")
             state_error.channel_info = info
             raise state_error
@@ -181,6 +186,58 @@ class HidSpiChannel:
             configuration = self._configuration(settings)
             self._prepare_settings(configuration, force=True)
             return SpiConfigResult(0, settings, self._info)
+
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult:
+        """Reset this channel only with explicit stream and board evidence."""
+        if not isinstance(authorization, ChannelResetAuthorization):
+            raise ValueError("validated channel reset authorization is required")
+        if not authorization.synchronized_history or not authorization.board_reset_safe:
+            raise UnsupportedOperationError(
+                "channel reset requires synchronized history and board safety"
+            )
+        with self._operation():
+            if self._state.preparation_unknown is not None:
+                raise UnsupportedOperationError(
+                    "SPI control outcome is unknown; old traffic is not excluded"
+                )
+            before = self._read_checked_info()
+            if before.state == 2:
+                raise UnsupportedOperationError("SPI reset is already in progress")
+            if before.capabilities.cs_high != self._expected_cs_high:
+                raise UnsupportedOperationError(
+                    "SPI reset conflicts with the trusted board polarity mask"
+                )
+            expected_state = 0 if authorization.clock_was_set else 3
+            if (
+                before.state == 0
+                and not authorization.clock_was_set
+                or before.state == 3
+                and authorization.clock_was_set
+            ):
+                raise ValueError(
+                    "reset clock history contradicts the current SPI state"
+                )
+            result = self._transport.exchange(
+                SpiReset,
+                verify_info=lambda value: self._confirm_reset(
+                    value, before, expected_state
+                ),
+                recovery_reset=True,
+            )
+            if not isinstance(result, int) or isinstance(result, bool):
+                raise TransportError("invalid SPI reset result")
+            if result:
+                raise DeviceError(result, 0)
+            try:
+                self._transport.confirm_info(
+                    lambda: self._confirm_reset(result, before, expected_state)
+                )
+            except BaseException as exc:
+                setattr(exc, "control_result", result)
+                raise
+            self._state.preparation_unknown = None
+            self._state.clock_ceiling = None
+            return ChannelResetResult(0, self._info)
 
     def exchange(
         self,
@@ -410,6 +467,27 @@ class HidSpiChannel:
             raise TransportError("invalid SPI clock response")
         self._check_clock_info(result[1])
         self._state.clock_ceiling = ceiling
+
+    def _confirm_reset(
+        self, result: object, before: SpiInfo, expected_state: int
+    ) -> None:
+        if result != 0:
+            raise TransportError("SPI reset command was not confirmed")
+        info = self._transport.checked_info_read(
+            lambda: read_spi_info(self._adapter, before.channel)
+        )
+        if (
+            info.session_id != before.session_id
+            or info.state != expected_state
+            or info.clock_hz != before.clock_hz
+            or info.capabilities != before.capabilities
+            or info.config_features != before.config_features
+            or info.settings != before.settings
+            or info.word_delay_us != before.word_delay_us
+            or info.post_transfer_delay_us != before.post_transfer_delay_us
+        ):
+            raise TransportError("SPI INFO does not confirm the reset")
+        self._info = info
 
     def _record_error_status(self, error: BaseException) -> None:
         try:

@@ -46,7 +46,7 @@ OS/backend combination rather than claiming general HID class compliance. Bus
 codecs may live with channel modules if independent of the backend and
 application code. For the current Python implementation and targets, see the
 [Python project](../../host/python/README.md) and its
-[architecture](../../host/python/architecture.md).
+[architecture](../../host/python/implementation-status.md).
 
 Adapter information is read-only and shares the host session and validated
 state with the bus channels; it is not a protocol channel. Feature reports are

@@ -23,6 +23,8 @@ class _Pending:
     header: StreamHeader
     response: ResponseReassembler
     previous_sequence: int
+    previous_failed: bool
+    previous_recovery_status: int
 
 
 @dataclass

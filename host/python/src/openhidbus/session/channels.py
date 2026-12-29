@@ -107,14 +107,19 @@ class _RequestTracker:
             self._channels[report_id] = _ChannelState(maximum, sequence)
 
     def start(
-        self, report_id: int, make_request: Callable[[int], _Request]
+        self,
+        report_id: int,
+        make_request: Callable[[int], _Request],
+        *,
+        recovery_reset: bool = False,
     ) -> tuple[bytes, ...]:
         """Reserve a sequence and return Output reports."""
         with self._lock:
             channel = self._channel(report_id)
-            if channel.failed:
+            if channel.failed and not recovery_reset:
                 raise TransportError("channel status must be checked after a transport failure")
-            _require_recovered(channel.recovery_status)
+            if not recovery_reset:
+                _require_recovered(channel.recovery_status)
             if channel.pending is not None:
                 raise ValueError("channel already has an outstanding request")
             if channel.info_check_pending:
@@ -131,9 +136,12 @@ class _RequestTracker:
             frames = fragment_message(report_id, message, channel.maximum)
             channel.pending = _Pending(
                 request, header, ResponseReassembler(report_id, channel.maximum),
-                channel.last_sequence,
+                channel.last_sequence, channel.failed, channel.recovery_status,
             )
             channel.last_sequence = sequence
+            channel.failed = False
+            if recovery_reset:
+                channel.recovery_status = 0
             return frames
 
     def feed(self, report: bytes) -> tuple[int, object] | None:
@@ -195,6 +203,8 @@ class _RequestTracker:
             if channel.pending is None or channel.failed:
                 raise TransportError("unsubmitted request can no longer be released")
             channel.last_sequence = channel.pending.previous_sequence
+            channel.failed = channel.pending.previous_failed
+            channel.recovery_status = channel.pending.previous_recovery_status
             channel.pending = None
 
     def confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:
@@ -367,6 +377,8 @@ class HidChannels:
         operation_ms: int,
         make_request: Callable[[int], _Request],
         verify_info: Callable[[object], None] | None = None,
+        *,
+        recovery_reset: bool = False,
     ) -> object:
         waiter = _ExchangeWaiter()
         request_not_submitted = False
@@ -377,10 +389,16 @@ class HidChannels:
                 raise TransportError("channel status must be checked after a transport failure")
             if report_id in self._unresolved_delivery:
                 raise TransportError("response delivery is unresolved; channel cannot be reused")
-            _require_recovered(self._tracker.recovery_status(report_id))
-            if report_id in self._unresolved_channel_recovery:
+            if not recovery_reset:
+                _require_recovered(self._tracker.recovery_status(report_id))
+            if (
+                not recovery_reset
+                and report_id in self._unresolved_channel_recovery
+            ):
                 raise TransportError("channel recovery is unresolved; channel cannot be reused")
-            frames = self._tracker.start(report_id, make_request)
+            frames = self._tracker.start(
+                report_id, make_request, recovery_reset=recovery_reset
+            )
             self._info_checks.pop(report_id, None)
             self._initial_info_deadlines.pop(report_id, None)
             if verify_info is not None:
@@ -389,6 +407,12 @@ class HidChannels:
                 )
             self._waiters[report_id] = waiter
         try:
+            if len(frames) > 1 and not getattr(
+                self._adapter, "_fragmented_output", True
+            ):
+                raise UnsupportedOperationError(
+                    "the HID backend does not support evidenced fragmented Output"
+                )
             try:
                 with self._write_lock:
                     total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
@@ -407,7 +431,14 @@ class HidChannels:
                             if frame[1] & 0x02:
                                 waiter.end_handed_off = True
                                 waiter.overlapping_read = self._active_read
-                        written = self._adapter._write_report(frame)
+                        deadline_write = getattr(
+                            self._adapter, "_write_report_with_deadline", None
+                        )
+                        written = (
+                            deadline_write(frame, deadline)
+                            if deadline_write is not None
+                            else self._adapter._write_report(frame)
+                        )
                         if written != len(frame):
                             raise OSError("short HID Output write")
                         if frame[1] & 0x02:
@@ -566,8 +597,16 @@ class HidChannels:
                             read_number = self._read_number
                             self._active_read = read_number
                         try:
-                            raw = self._adapter._read_report(
-                                64, min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
+                            timeout_ms = min(
+                                _READ_SLICE_MS, max(1, int(remaining * 1000))
+                            )
+                            deadline_read = getattr(
+                                self._adapter, "_read_report_with_deadline", None
+                            )
+                            raw = (
+                                deadline_read(64, timeout_ms, deadline)
+                                if deadline_read is not None
+                                else self._adapter._read_report(64, timeout_ms)
                             )
                             if raw:
                                 self._held_input = (bytes(raw), read_number)
@@ -803,6 +842,21 @@ class HidChannels:
                 self._fail_session_locked(TransportError("HID session is closed"))
                 self._unresolved_waiters.clear()
 
+    def begin_reset_barrier(self) -> None:
+        """Fence channel Output before an explicitly authorized reset."""
+        with self._waiters_lock:
+            if any(
+                not waiter.event.is_set() for waiter in self._waiters.values()
+            ):
+                raise TransportError(
+                    "a channel request is active; adapter reset is refused"
+                )
+            if not self._closed:
+                self._closed = True
+                self._fail_session_locked(
+                    TransportError("adapter reset requested; channel Output is fenced")
+                )
+
     def recover(
         self, report_id: int, read_status: Callable[[], None], observed: int
     ) -> int:
@@ -859,6 +913,7 @@ class HidChannels:
         else:
             with self._waiters_lock:
                 self._info_checks.pop(report_id, None)
+                self._unresolved_channel_recovery.discard(report_id)
 
     def _verify_info(self, report_id: int, verify: Callable[[], object]) -> object:
         with self._waiters_lock:
@@ -935,10 +990,15 @@ class HidChannel:
         make_request: Callable[[int], _Request],
         *,
         verify_info: Callable[[object], None] | None = None,
+        recovery_reset: bool = False,
     ) -> object:
         with self._owner._channel_locks[self.report_id]:
             return self._owner.exchange(
-                self.report_id, self.operation_ms, make_request, verify_info
+                self.report_id,
+                self.operation_ms,
+                make_request,
+                verify_info,
+                recovery_reset=recovery_reset,
             )
 
     @contextmanager
