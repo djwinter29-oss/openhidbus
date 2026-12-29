@@ -127,7 +127,7 @@ refrain from what action and, when useful, what happens instead.
 ## OpenHIDBus context
 
 When working in OpenHIDBus, use `docs/reference/openhidbus-protocol.md` as the
-governing contract and read `docs/architecture.md` and the release policy in
+governing contract and read `docs/design/architecture.md` and the release policy in
 `README.md`. Protocol, hosts and devices release together; target the current
 contract without requiring backward compatibility or checks against earlier
 OpenHIDBus releases. Place the protocol release tag only at the beginning of

@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 508" width="900" height="508"
      role="img" aria-labelledby="title description">
   <title id="title">OpenHIDBus proposed architecture</title>
-  <desc id="description">The Python reference CLI calls its language library, which sends requests through its session, protocol codec and USB HID transport. One HID interface carries every channel; each report ID serves one independent I²C or SPI controller, allowing separate controllers to execute concurrently. Results return through the same layers in reverse.</desc>
+  <desc id="description">The Python reference CLI calls its language library. The session coordinates framing using pure protocol codecs, and a HID or direct USB backend carries reports. One HID interface carries every channel; each report ID serves one independent I²C or SPI controller, allowing separate controllers to execute concurrently. Results return through the same layers in reverse.</desc>
   <style>
     text { font-family: system-ui, sans-serif; text-anchor: middle; fill: #132e45; }
     .heading { font-size: 16px; font-weight: bold; letter-spacing: 2px; }
@@ -31,14 +31,14 @@
       <text x="160" y="171">Language API library</text>
       <text x="160" y="257">Host session</text>
       <text x="160" y="343">OHBP codec</text>
-      <text x="160" y="429">Host HID transport</text>
+      <text x="160" y="429">HID or direct USB backend</text>
     </g>
     <g class="detail">
       <text x="160" y="109">i2c-tools-inspired commands</text>
       <text x="160" y="195">Python, Rust and C# libraries</text>
-      <text x="160" y="281">Discovery, ownership and errors</text>
-      <text x="160" y="367">Encode requests, decode results</text>
-      <text x="160" y="453">Report framing and OS backend</text>
+      <text x="160" y="281">Framing, ownership and errors</text>
+      <text x="160" y="367">Encode and validate reports</text>
+      <text x="160" y="453">Normalize and exchange reports</text>
     </g>
     <path class="link" d="M160 128v9"/>
     <path class="link" d="M160 214v9"/>

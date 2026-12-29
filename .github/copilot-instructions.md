@@ -12,7 +12,7 @@
   Other documentation refers to the current protocol without release labels;
   preserve actual wire identifiers, field values and evidence provenance.
 - Read the relevant [protocol](../docs/reference/openhidbus-protocol.md),
-  [architecture](../docs/architecture.md), and host or device reference before
+  [architecture](../docs/design/architecture.md), and host or device reference before
   changing behavior. Treat plans and proposals as targets, not evidence that a
   feature exists.
 - Before adding code, check whether it is needed, already exists, or can use

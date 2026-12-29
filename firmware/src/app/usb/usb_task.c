@@ -11,6 +11,7 @@
 #include "pico/unique_id.h"
 #include "task.h"
 #include "tusb.h"
+#include "app/usb/channel_buffer.h"
 #include "app/usb/hid_output.h"
 #include "app/usb/usb_task.h"
 #include "config/board.h"
@@ -27,7 +28,6 @@
 #define OHBP_REPORT_I2C_DATA 0x21u
 #define OHBP_REPORT_SPI_INFO 0x40u
 #define OHBP_REPORT_SPI_DATA 0x41u
-#define OHBP_MAX_MESSAGE 256u
 #define OHBP_OPERATION_MS 100u
 #define OHBP_SPI_OPERATION_MS 250u
 #define OHBP_SPI_MAX_EXCHANGE 246u
@@ -54,20 +54,9 @@ typedef struct {
 static i2c_channel_t i2c_channel;
 static bool i2c_clock_set;
 static uint16_t next_session_id = 1;
-static uint8_t partial[OHBP_MAX_MESSAGE];
-static uint16_t partial_length;
-static uint8_t expected_fragment_index;
-static bool partial_started;
-static bool channel_busy;
-static bool i2c_request_ready;
+static ohbp_channel_buffer_t i2c_buffer;
 static uint64_t i2c_request_cutoff;
 
-static uint8_t response[OHBP_MAX_MESSAGE];
-static uint16_t response_length;
-static uint16_t response_sent;
-static uint16_t last_i2c_sequence;
-static uint16_t pending_i2c_sequence;
-static bool has_last_i2c_sequence;
 static bool rebooting;
 
 typedef struct {
@@ -84,18 +73,7 @@ typedef struct {
 
 static spi_channel_t spi_channel;
 static bool spi_clock_set;
-static uint8_t spi_partial[OHBP_MAX_MESSAGE];
-static uint16_t spi_partial_length;
-static uint8_t spi_expected_fragment_index;
-static bool spi_partial_started;
-static bool spi_channel_busy;
-static bool spi_request_ready;
-static uint8_t spi_response[OHBP_MAX_MESSAGE];
-static uint16_t spi_response_length;
-static uint16_t spi_response_sent;
-static uint16_t last_spi_sequence;
-static uint16_t pending_spi_sequence;
-static bool has_last_spi_sequence;
+static ohbp_channel_buffer_t spi_buffer;
 static uint8_t spi_rx[OHBP_SPI_MAX_EXCHANGE];
 static uint8_t spi_tx[OHBP_SPI_MAX_EXCHANGE];
 static bool send_spi_first;
@@ -135,15 +113,7 @@ static void clear_channel_session(void)
     i2c_channel.rx_bytes = 0;
     i2c_channel.faults = 0;
     i2c_channel.discards = 0;
-    partial_length = 0;
-    partial_started = false;
-    i2c_request_ready = false;
-    channel_busy = false;
-    response_length = 0;
-    response_sent = 0;
-    last_i2c_sequence = 0;
-    pending_i2c_sequence = 0;
-    has_last_i2c_sequence = false;
+    ohbp_channel_buffer_reset(&i2c_buffer);
     i2c_clock_set = false;
     spi_channel.state = 3;
     spi_channel.session_id = i2c_channel.session_id;
@@ -154,15 +124,7 @@ static void clear_channel_session(void)
     spi_channel.rx_bytes = 0;
     spi_channel.faults = 0;
     spi_channel.discards = 0;
-    spi_partial_length = 0;
-    spi_partial_started = false;
-    spi_request_ready = false;
-    spi_channel_busy = false;
-    spi_response_length = 0;
-    spi_response_sent = 0;
-    last_spi_sequence = 0;
-    pending_spi_sequence = 0;
-    has_last_spi_sequence = false;
+    ohbp_channel_buffer_reset(&spi_buffer);
     spi_clock_set = false;
 }
 
@@ -231,8 +193,9 @@ static void prepare_response(const uint8_t *request, uint16_t status,
                              uint16_t target, const uint8_t *payload,
                              uint16_t payload_length)
 {
+    uint8_t *response = i2c_buffer.response;
     memset(response, 0, OHBP_MAX_MESSAGE);
-    response_length = 10 + payload_length;
+    i2c_buffer.response_length = 10 + payload_length;
     write_u16(&response[0], read_u16(&request[0]));
     response[2] = request[2];
     response[3] = (uint8_t)status;
@@ -240,8 +203,8 @@ static void prepare_response(const uint8_t *request, uint16_t status,
     write_u16(&response[6], read_count);
     write_u16(&response[8], target);
     if (payload_length) memcpy(&response[10], payload, payload_length);
-    response_sent = 0;
-    pending_i2c_sequence = read_u16(request);
+    i2c_buffer.response_sent = 0;
+    i2c_buffer.pending_sequence = read_u16(request);
 }
 
 static void queue_status(const uint8_t *request, uint8_t status)
@@ -462,17 +425,18 @@ static void prepare_spi_response(const uint8_t *request, uint16_t status,
                                  uint16_t target, const uint8_t *payload,
                                  uint16_t payload_length)
 {
-    memset(spi_response, 0, sizeof(spi_response));
-    spi_response_length = 10 + payload_length;
-    write_u16(&spi_response[0], read_u16(&request[0]));
-    spi_response[2] = request[2];
-    spi_response[3] = (uint8_t)status;
-    write_u16(&spi_response[4], write_count);
-    write_u16(&spi_response[6], read_count);
-    write_u16(&spi_response[8], target);
-    if (payload_length) memcpy(&spi_response[10], payload, payload_length);
-    spi_response_sent = 0;
-    pending_spi_sequence = read_u16(request);
+    uint8_t *response = spi_buffer.response;
+    memset(response, 0, OHBP_MAX_MESSAGE);
+    spi_buffer.response_length = 10 + payload_length;
+    write_u16(&response[0], read_u16(&request[0]));
+    response[2] = request[2];
+    response[3] = (uint8_t)status;
+    write_u16(&response[4], write_count);
+    write_u16(&response[6], read_count);
+    write_u16(&response[8], target);
+    if (payload_length) memcpy(&response[10], payload, payload_length);
+    spi_buffer.response_sent = 0;
+    spi_buffer.pending_sequence = read_u16(request);
 }
 
 static void queue_spi_status(const uint8_t *request, uint8_t status)
@@ -635,169 +599,41 @@ static void execute_spi_request(const uint8_t *request, uint16_t length)
                          read_count ? &spi_rx[rx_offset] : NULL, read_count);
 }
 
-static void process_complete_message(void)
-{
-    if (partial_length < 10) {
-        i2c_channel.discards++;
-        partial_length = 0;
-        partial_started = false;
-        return;
-    }
-    if (read_u16(partial) == 0) {
-        i2c_channel.discards++;
-        partial_length = 0;
-        partial_started = false;
-        return;
-    }
-    channel_busy = true;
-    i2c_request_cutoff = time_us_64() + (OHBP_OPERATION_MS - 5u) * 1000u;
-    i2c_request_ready = true;
-    partial_started = false;
-}
-
-static void process_complete_spi_message(void)
-{
-    if (spi_partial_length < 10 || read_u16(spi_partial) == 0) {
-        spi_channel.discards++;
-        spi_partial_length = 0;
-        spi_partial_started = false;
-        return;
-    }
-    spi_channel_busy = true;
-    spi_request_ready = true;
-    spi_partial_started = false;
-}
-
 static void dispatch_pending_requests(void)
 {
-    if (i2c_request_ready) {
-        if (has_last_i2c_sequence &&
-            read_u16(partial) == last_i2c_sequence) {
-            queue_status(partial, 0x08);
+    if (i2c_buffer.request_ready) {
+        if (i2c_buffer.has_last_sequence &&
+            read_u16(i2c_buffer.request) == i2c_buffer.last_sequence) {
+            queue_status(i2c_buffer.request, 0x08);
         } else {
-            execute_i2c_request(partial, partial_length);
+            execute_i2c_request(i2c_buffer.request, i2c_buffer.request_length);
         }
-        i2c_request_ready = false;
-        partial_length = 0;
+        i2c_buffer.request_ready = false;
+        i2c_buffer.request_length = 0;
     }
 
-    if (spi_request_ready) {
-        if (has_last_spi_sequence &&
-            read_u16(spi_partial) == last_spi_sequence) {
-            queue_spi_status(spi_partial, 0x08);
+    if (spi_buffer.request_ready) {
+        if (spi_buffer.has_last_sequence &&
+            read_u16(spi_buffer.request) == spi_buffer.last_sequence) {
+            queue_spi_status(spi_buffer.request, 0x08);
         } else {
-            execute_spi_request(spi_partial, spi_partial_length);
+            execute_spi_request(spi_buffer.request, spi_buffer.request_length);
         }
-        spi_request_ready = false;
-        spi_partial_length = 0;
+        spi_buffer.request_ready = false;
+        spi_buffer.request_length = 0;
     }
 }
 
-static void receive_report(const uint8_t report[64])
+static bool receive_report(ohbp_channel_buffer_t *channel, uint16_t *discards,
+                           const uint8_t report[64])
 {
-    if (report[0] != OHBP_REPORT_I2C_DATA) return;
-    uint8_t flags = report[1];
-    uint8_t index = report[2];
-    uint8_t fragment_length = report[3];
-
-    if ((flags & 0xfcu) || fragment_length == 0 || fragment_length > 60 ||
-        (fragment_length < 60 && !(flags & 0x02u))) {
-        i2c_channel.discards++;
-        partial_length = 0;
-        partial_started = false;
-        return;
+    ohbp_frame_result_t result = ohbp_channel_buffer_receive(channel, report);
+    if (result == OHBP_FRAME_PARTIAL) return false;
+    if (result != OHBP_FRAME_COMPLETE) {
+        *discards += result == OHBP_FRAME_INVALID_WITH_PARTIAL ? 2u : 1u;
+        return false;
     }
-    for (uint8_t i = (uint8_t)(4 + fragment_length); i < 64; ++i) {
-        if (report[i] != 0) {
-            i2c_channel.discards++;
-            partial_length = 0;
-            partial_started = false;
-            return;
-        }
-    }
-
-    if (flags & 0x01u) {
-        if (index != 0) {
-            i2c_channel.discards++;
-            partial_length = 0;
-            partial_started = false;
-            return;
-        }
-        partial_length = 0;
-        partial_started = true;
-        expected_fragment_index = 1;
-    } else {
-        if (!partial_started || index != expected_fragment_index) {
-            i2c_channel.discards++;
-            partial_length = 0;
-            partial_started = false;
-            return;
-        }
-        expected_fragment_index++;
-    }
-
-    if (partial_length + fragment_length > OHBP_MAX_MESSAGE) {
-        i2c_channel.discards++;
-        partial_length = 0;
-        partial_started = false;
-        return;
-    }
-    memcpy(&partial[partial_length], &report[4], fragment_length);
-    partial_length += fragment_length;
-
-    if (flags & 0x02u) process_complete_message();
-}
-
-static void receive_spi_report(const uint8_t report[64])
-{
-    if (report[0] != OHBP_REPORT_SPI_DATA) return;
-    uint8_t flags = report[1];
-    uint8_t index = report[2];
-    uint8_t fragment_length = report[3];
-
-    if ((flags & 0xfcu) || fragment_length == 0 || fragment_length > 60 ||
-        (fragment_length < 60 && !(flags & 0x02u))) {
-        spi_channel.discards++;
-        spi_partial_length = 0;
-        spi_partial_started = false;
-        return;
-    }
-    for (uint8_t i = (uint8_t)(4 + fragment_length); i < 64; ++i) {
-        if (report[i] != 0) {
-            spi_channel.discards++;
-            spi_partial_length = 0;
-            spi_partial_started = false;
-            return;
-        }
-    }
-    if (flags & 0x01u) {
-        if (index != 0) {
-            spi_channel.discards++;
-            spi_partial_length = 0;
-            spi_partial_started = false;
-            return;
-        }
-        spi_partial_length = 0;
-        spi_partial_started = true;
-        spi_expected_fragment_index = 1;
-    } else {
-        if (!spi_partial_started || index != spi_expected_fragment_index) {
-            spi_channel.discards++;
-            spi_partial_length = 0;
-            spi_partial_started = false;
-            return;
-        }
-        spi_expected_fragment_index++;
-    }
-    if (spi_partial_length + fragment_length > OHBP_MAX_MESSAGE) {
-        spi_channel.discards++;
-        spi_partial_length = 0;
-        spi_partial_started = false;
-        return;
-    }
-    memcpy(&spi_partial[spi_partial_length], &report[4], fragment_length);
-    spi_partial_length += fragment_length;
-    if (flags & 0x02u) process_complete_spi_message();
+    return true;
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t instance, uint8_t report_id,
@@ -828,6 +664,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
 {
     (void)instance;
     if (report_type == HID_REPORT_TYPE_OUTPUT) {
+        if (rebooting) return;
         uint8_t report[64] = {0};
         if (!decode_hid_output(report_id, buffer, bufsize, report)) {
             uint8_t id = report_id ? report_id : (bufsize ? buffer[0] : 0);
@@ -836,11 +673,11 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
             return;
         }
         if (report[0] == OHBP_REPORT_I2C_DATA) {
-            if (!channel_busy && !rebooting) receive_report(report);
-            else i2c_channel.discards++;
+            if (receive_report(&i2c_buffer, &i2c_channel.discards, report)) {
+                i2c_request_cutoff = time_us_64() + (OHBP_OPERATION_MS - 5u) * 1000u;
+            }
         } else if (report[0] == OHBP_REPORT_SPI_DATA) {
-            if (!spi_channel_busy && !rebooting) receive_spi_report(report);
-            else spi_channel.discards++;
+            (void)receive_report(&spi_buffer, &spi_channel.discards, report);
         }
         return;
     }
@@ -855,60 +692,15 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id,
     }
 }
 
-static bool send_i2c_response(void)
+static bool send_channel_response(ohbp_channel_buffer_t *channel, uint8_t report_id)
 {
-    if (!channel_busy || response_length == 0 || !tud_hid_ready()) return false;
-
     uint8_t frame[64];
-    memset(frame, 0, sizeof(frame));
-    uint16_t remaining = response_length - response_sent;
-    uint8_t length = remaining > 60 ? 60 : (uint8_t)remaining;
-    frame[0] = OHBP_REPORT_I2C_DATA;
-    frame[1] = (uint8_t)((response_sent == 0 ? 0x01u : 0u) |
-                         (length == remaining ? 0x02u : 0u));
-    frame[2] = (uint8_t)(response_sent / 60);
-    frame[3] = length;
-    memcpy(&frame[4], &response[response_sent], length);
-
-    if (tud_hid_report(OHBP_REPORT_I2C_DATA, &frame[1], 63)) {
-        response_sent += length;
-        if (response_sent == response_length) {
-            last_i2c_sequence = pending_i2c_sequence;
-            has_last_i2c_sequence = true;
-            channel_busy = false;
-            response_length = 0;
-            response_sent = 0;
-        }
-        return true;
-    }
-    return false;
-}
-
-static bool send_spi_response(void)
-{
-    if (!spi_channel_busy || spi_response_length == 0 || !tud_hid_ready()) {
+    if (!tud_hid_ready() ||
+        !ohbp_channel_buffer_response_frame(channel, report_id, frame)) {
         return false;
     }
-
-    uint8_t frame[64] = {0};
-    uint16_t remaining = spi_response_length - spi_response_sent;
-    uint8_t length = remaining > 60 ? 60 : (uint8_t)remaining;
-    frame[0] = OHBP_REPORT_SPI_DATA;
-    frame[1] = (uint8_t)((spi_response_sent == 0 ? 0x01u : 0u) |
-                         (length == remaining ? 0x02u : 0u));
-    frame[2] = (uint8_t)(spi_response_sent / 60);
-    frame[3] = length;
-    memcpy(&frame[4], &spi_response[spi_response_sent], length);
-
-    if (tud_hid_report(OHBP_REPORT_SPI_DATA, &frame[1], 63)) {
-        spi_response_sent += length;
-        if (spi_response_sent == spi_response_length) {
-            last_spi_sequence = pending_spi_sequence;
-            has_last_spi_sequence = true;
-            spi_channel_busy = false;
-            spi_response_length = 0;
-            spi_response_sent = 0;
-        }
+    if (tud_hid_report(report_id, &frame[1], 63)) {
+        (void)ohbp_channel_buffer_commit_frame(channel);
         return true;
     }
     return false;
@@ -918,9 +710,11 @@ static void send_ready_response(void)
 {
     if (rebooting || !tud_hid_ready()) return;
     if (send_spi_first) {
-        if (!send_spi_response()) send_i2c_response();
+        if (!send_channel_response(&spi_buffer, OHBP_REPORT_SPI_DATA))
+            send_channel_response(&i2c_buffer, OHBP_REPORT_I2C_DATA);
     } else {
-        if (!send_i2c_response()) send_spi_response();
+        if (!send_channel_response(&i2c_buffer, OHBP_REPORT_I2C_DATA))
+            send_channel_response(&spi_buffer, OHBP_REPORT_SPI_DATA);
     }
     send_spi_first = !send_spi_first;
 }

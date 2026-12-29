@@ -54,15 +54,21 @@ SWD or other restart. This is not a recovery action during normal operation.
 The task services TinyUSB, admits reports, runs one pending
 request per channel, and schedules response reports. I²C/SPI setup and board
 pin assignments are separated into platform and configuration modules; the
-I²C probe helper is under drivers. The firmware has not been validated against
-peripherals, USB hosts, timing limits, disconnects, or the shared conformance
-suite. In particular, do not treat successful compilation or enumeration as
-evidence of electrical safety or full protocol conformance.
+I²C probe helper is under drivers. Each channel has its own fixed-size request
+and response storage, managed by the USB-owner task. Inspired by
+[PicoUart's per-channel buffers](https://github.com/djwinter29-oss/PicoUart/blob/0652662ddc603772ddc0bba445bb2eee172507ce/docs/design/uart/ring-buffer-design.md),
+the buffers isolate channel state and retain response frames until submission.
+OHBP uses complete messages rather than PicoUart's overwrite or backpressure
+streaming policy; this does not add channel tasks or DMA. The firmware has not
+been validated against peripherals, USB hosts, timing limits, disconnects, or
+the shared conformance suite. In particular, do not treat successful compilation
+or enumeration as evidence of electrical safety or full protocol conformance.
 
 ## Firmware layout
 
 - `src/main.c` initializes the board services and starts the FreeRTOS scheduler.
-- `src/app/usb/` owns the OpenHIDBus USB task, reports and descriptors.
+- `src/app/usb/` owns the OpenHIDBus USB task, per-channel message buffers,
+  reports and descriptors.
 - `src/config/board.h` contains the shared Pico and Pico 2 GPIO assignments.
 - `src/platform/board.c` initializes the board's I²C and SPI peripherals.
 - `src/drivers/i2c/` contains the experimental GPIO probe driver.

@@ -1,89 +1,87 @@
 # Host architecture
 
-This is an informative design for Python, .NET and Rust host libraries. They
-can share responsibilities and observable behavior without sharing source code,
-package names, or concurrency primitives. The
-[protocol reference](../reference/openhidbus-protocol.md) defines the wire
-contract; the [host reference](../reference/openhidbus-host.md) gives
-implementation guidance.
+This is a target design for Python, .NET and Rust host libraries. Shared
+responsibilities and behavior do not require shared source code, package names
+or concurrency primitives. The [protocol reference](../reference/openhidbus-protocol.md)
+defines the wire contract; the [host reference](../reference/openhidbus-host.md)
+provides implementation guidance.
 
-This is a target architecture, not a claim that every language implements it or
-that any backend has passed protocol or hardware conformance tests.
+The target is not a claim that every language implements it or that a backend
+has passed protocol or hardware conformance tests.
 
 ## Contents
 
 - [Layers](#layers)
 - [Host session and channel lifetime](#host-session-and-channel-lifetime)
+  - [Request and response flow](#request-and-response-flow)
+  - [Opening and ownership](#opening-and-ownership)
 - [Normal operation and recovery guidance](#normal-operation-and-recovery-guidance)
-- [Logical host APIs](#logical-host-apis)
-- [Request and response flow](#request-and-response-flow)
 - [Errors and recovery](#errors-and-recovery)
+- [Logical host APIs](#logical-host-apis)
 - [Host command-line tools](#host-command-line-tools)
 - [Language bindings and evidence](#language-bindings-and-evidence)
 - [Proposed language API mapping](#proposed-language-api-mapping)
+- [Design verification scenarios](#design-verification-scenarios)
 
 ## Layers
 
-![Host layers connect applications through language APIs to adapter information, I2C and SPI channels, a shared host session and an existing HID library. The session handles request tracking and framing, and uses the HID library for channel data and Feature reports. A thin wrapper is optional. Pure codecs support these components. The OpenHIDBus adapter is the physical hardware.](../diagrams/host-architecture.svg)
+![Host layers connect applications through language APIs to adapter information, I2C and SPI channels, a shared host session and a HID or direct USB backend. The session handles request tracking and framing; the backend carries Feature and interrupt reports. A thin wrapper is optional. Pure codecs support these components. The OpenHIDBus adapter is the physical hardware.](../diagrams/host-architecture.svg)
 
 | Layer | Responsibility |
 | --- | --- |
-| Application and CLI | Select the adapter and operation; present results. A CLI calls the library rather than implementing wire or bus behavior. |
-| Language API | Expose idiomatic resource lifetime, operations and errors. Optional compatibility facades translate supported existing APIs without changing transaction semantics. |
-| Adapter information | Expose validated Device Identity, System Reset status and I2C/SPI channel INFO snapshots through the shared host session. |
-| I2C and SPI channels | Validate addresses, settings, capabilities and limits; prepare clocks and SPI settings; encode bus-specific commands and interpret results. |
-| Host session | Manage the host-side connection to one OpenHIDBus interface. Discover and validate identity and channel INFO and track session changes. Serialize each channel, allocate sequences, frame and reassemble messages, route Input by channel, correlate responses and apply deadlines. |
-| Codecs | Encode and validate reports, frames and command messages using explicit limits. Keep them independent of USB, OS handles, CLI and application policy. |
-| HID library integration | Use an existing HID library to enumerate and open interfaces and transfer Feature and interrupt reports. Where needed, use a thin wrapper to normalize report-ID conventions and surface available I/O, disconnect and queue errors. It does not decide bus semantics or recovery policy. |
+| Application and CLI | Select the adapter and operation and present results; the CLI calls the library. |
+| Language API | Expose idiomatic lifetimes, operations and errors; optional compatibility facades preserve transaction semantics. |
+| Adapter information | Expose validated Identity, System Reset status and I²C/SPI INFO snapshots through the session. |
+| I²C and SPI channels | Validate addresses, settings, capabilities and limits; prepare settings, encode commands and interpret results. |
+| Host session | Manage one interface, discovery and session changes; serialize channels, allocate sequences, frame and route messages, correlate responses and apply deadlines. |
+| Codecs | Encode and validate reports, frames and messages independently of USB, OS handles, CLI and application policy. |
+| Backend integration | Use an existing HID library or direct USB library for discovery and Feature and interrupt I/O. An optional thin wrapper normalizes report IDs and surfaces available I/O, disconnect and queue errors, without deciding bus or recovery policy. |
 
-These are logical boundaries, not a required directory layout. Feature reads
-use the HID library through the session; channel commands use the tracked data
-stream. The term *backend* below means the selected HID library and any thin
-integration wrapper, not a new HID driver. Each language can select an existing
-library that supports the required operations; platform behavior must be
-verified separately. Bus-specific codecs may live with their channel modules
-provided they remain independent of HID and application code. For Python's
-current module layout, see the [Python project](../../host/python/README.md);
-the [Python host architecture](../../host/python/architecture.md) describes
-its current implementation and remaining design targets.
+These are logical boundaries, not a required directory layout. *Backend* means
+the selected HID or direct USB library and any thin wrapper, not a new driver;
+verify each platform separately. Both paths use control transfers for Feature
+reports and interrupt endpoints for channel traffic; neither substitutes
+control-endpoint Input or Output for that traffic. Bus codecs may live with
+channel modules if independent of the backend and application code. For the
+current Python implementation and targets, see the
+[Python project](../../host/python/README.md) and its
+[architecture](../../host/python/architecture.md).
 
-The OpenHIDBus adapter is the physical USB hardware; the host session is its
-host-side connection. Adapter information is a read-only interface alongside
-the bus channels, not a new protocol channel. It uses the same host session
-and validated state as the channel interfaces. Individual Feature reports are
-snapshots taken at different times; an aggregate status view is not an atomic
-snapshot of the whole adapter. Surface failed reads and do not present old data
-as a fresh result. Information reads do not issue bus transactions or reset
-the adapter.
+Adapter information is read-only and shares the host session and validated
+state with the bus channels; it is not a protocol channel. Feature reports are
+individual snapshots, not an atomic adapter-wide view. Surface failed reads
+instead of presenting stale data as fresh. Information reads do not start bus
+transactions or reset the adapter.
 
 ## Host session and channel lifetime
 
-![The host session sends Feature reads separately from channel Output. A shared Input reader identifies the channel and checks for an outstanding request before per-channel reassembly and response validation.](../diagrams/host-session.svg)
+![The host session sends Feature reads separately from channel Output. A shared Input reader checks the channel, outstanding request and END handoff before reassembly. A validated response remains provisional until the END submission and delivery evidence are reconciled.](../diagrams/host-session.svg)
 
-The diagram shows logical responsibilities and paths, not required modules.
+### Request and response flow
+
 Feature reads use the control path; channel Output and Input use interrupt
-reports. The [host reference](../reference/openhidbus-host.md) describes the
-detailed transport, concurrency and recovery rules.
+reports. The [host reference](../reference/openhidbus-host.md) details
+[sending requests](../reference/openhidbus-host.md#sending-requests),
+[reading results](../reference/openhidbus-host.md#reading-results) and
+[handling failures](../reference/openhidbus-host.md#handling-failures).
 
-- **Session connection** manages discovery, identity and lifetime. Feature reads
-  validate identity, reset status and channel INFO without using the channel
-  stream.
-- **Per-channel state** owns the operation gate, sequence, outstanding request,
-  response reassembly, confirmed settings and pending INFO checks. Register the
-  request before sending Output; normally at most one request is outstanding
-  on a channel. Independently tracked channels can progress concurrently
-  subject to backend capacity; do not hold a session-wide state lock while
-  waiting for one channel's response.
-- **Input dispatch** uses a shared reader to identify the channel and check
-  its outstanding request before buffering fragments. The channel then
-  reassembles and validates the response, including sequence, command and
-  target, before delivering the result. Follow the
-  [failure rules](../reference/openhidbus-host.md#handling-failures) for late
-  Input on a failed channel.
-- **Shared session behavior** applies deadlines and handles failures. Notify
-  each affected caller, preserve unknown completion and reliable progress, and
-  attempt required INFO reads. The caller decides whether to continue or
-  recover; there is no automatic replay or reset.
+Each channel owns its operation gate, sequence, outstanding request, response
+assembly, confirmed settings and pending INFO checks. Hold the gate through
+preparation and bus work, and register the request before Output; normally at
+most one request is outstanding per channel. Independent channels can progress
+concurrently within backend capacity; do not hold a session-wide state lock
+while waiting for a channel response.
+
+The shared Input reader identifies the channel and checks for an outstanding
+request and begun END handoff before buffering fragments. Input before that
+handoff is a transport failure, not proof of non-execution. The channel
+reassembles and validates the response, including sequence, command and
+target, but keeps it provisional until the END submission has a terminal
+result and its delivery evidence is reconciled. If the deadline expires first,
+report unknown completion rather than a committed result. Attempt required INFO
+checks, notify affected callers and preserve reliable progress. The caller
+decides whether to continue or recover. Do not split, retry or substitute
+operations to fit a backend.
 
 A backend I/O timeout ends one call, not necessarily the request. Keep the
 adapter preparation limit, host response deadline, total wait limit and
@@ -94,32 +92,22 @@ must not claim that its response deadline can interrupt that call.
 
 ### Opening and ownership
 
-Open revalidates the selected candidate, derives channel IDs from its validated
-identity and creates a host session with one Input reader. The application uses
-one session per adapter and shares it among its channel handles.
+Open revalidates the candidate, derives channel IDs from validated identity and
+creates one host session and Input reader per adapter, shared by its handles.
+The user must prevent other software, including WebHID clients, from accessing
+the interface: competing access can disrupt traffic or leave outcomes
+uncertain. OS permissions or exclusive open may help, but are platform
+dependent. A process-local lock or declaration cannot exclude other programs;
+no host library provides a broker. Rust's experimental in-process handover
+token neither coordinates ownership nor proves old traffic is absent.
 
-The user must ensure that no other application instance or software, including
-WebHID clients, accesses the same interface while it is in use. The library
-coordinates operations within its own session; it cannot control independent
-HID clients or guarantee that the OS prevents their access. Competing access
-can disrupt requests and responses or leave outcomes uncertain.
-
-OS permissions or an exclusive open can help prevent competing access, but
-their availability and enforcement depend on the platform. A process-local
-lock or caller declaration does not exclude other programs. No host library
-provides a broker. The Rust implementation provides an experimental,
-in-process handover token; it does not coordinate ownership or establish that
-old traffic is absent.
-
-On session change or disconnect, invalidate the old session and its handles.
-Closing one channel handle does not close the others. Opening a host session
-does not necessarily start a new USB session or exclude earlier traffic.
-Unknown earlier history requires the caller's explicit decision under the
-[failure and recovery guidance](../reference/openhidbus-host.md#recovery);
-neither an open nor a matching session ID proves synchronization. Follow the
-[host reference](../reference/openhidbus-host.md#opening-an-adapter) for
-discovery and the [protocol](../reference/openhidbus-protocol.md#usb-sessions)
-for session changes and ownership.
+Invalidate the session and its handles on session change or disconnect;
+closing one channel handle leaves the others open. Opening does not necessarily
+start a new USB session or exclude earlier traffic, and a matching session ID
+does not prove synchronization. The caller must explicitly decide how to handle
+unknown history. See [discovery](../reference/openhidbus-host.md#opening-an-adapter),
+[recovery](../reference/openhidbus-host.md#recovery) and
+[USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
 
 For a host-directed System Reset or USB reset, establish an interface-wide
 admission barrier and continue tracking admitted work. Stop further Output,
@@ -165,15 +153,44 @@ subject to that uncertainty; avoid routine warnings, but keep the risk in help
 and documentation and expose actual failures. A verified handover must still
 check its stated evidence and reject contradictions.
 
+## Errors and recovery
+
+Expose local validation, peer errors, transport failures and unknown completion
+as distinct outcomes. Preserve reliable progress and any INFO or cleanup
+failure alongside the original result. Resolve each request once even when
+response, deadline and close race; notify every channel affected by a shared
+failure. The library never automatically replays, resets or reboots.
+
+Follow the host reference for
+[failure handling](../reference/openhidbus-host.md#handling-failures) and
+[recovery](../reference/openhidbus-host.md#recovery), including pending
+checks, uncertain traffic and board-wide reset safety.
+
+### Close and interruption
+
+Cancellation APIs and cancellable native HID calls are not required. Closing a
+channel handle prevents new calls and waits for its admitted calls to complete
+or fail; each caller receives its own outcome. Calls racing with close are
+either admitted and tracked or rejected as closed. Other handles remain usable
+subject to the channel gate. Expose an unbounded native call rather than
+claiming a deadline can interrupt it or that close is bounded.
+
+Close or interruption does not roll back submitted I/O. If the session remains
+open, retain a pending request until it resolves or its deadline; do not release
+the channel for a replacement while awaiting its response. If the session ends
+without a committed response, report unknown completion. A committed response
+remains known even if a later INFO check or external-select cleanup fails;
+report that failure separately. Session close prevents new calls and invalidates
+handles. After transport failure, continuation requires the caller's direction
+under the applicable uncertainty.
+
 ## Logical host APIs
 
-The following language-neutral signatures describe the proposed shared
-OpenHIDBus-native capabilities, not implemented method names or a wire change.
-They are not signatures from an existing library. The
-[language API mapping](#proposed-language-api-mapping) distinguishes proposed
-compatibility surfaces from OpenHIDBus extensions. Language bindings may use
-idiomatic names, resource management and error types. All handles use the same
-host session and validated per-channel state.
+These language-neutral signatures describe proposed OpenHIDBus-native
+capabilities, not existing method names or a wire change. Bindings may use
+idiomatic names, resource management and errors; their handles share the
+session and validated channel state. The [language API mapping](#proposed-language-api-mapping)
+distinguishes compatibility surfaces from OpenHIDBus extensions.
 
 ### Session and adapter information
 
@@ -198,7 +215,11 @@ responsible for [exclusive access](#opening-and-ownership). A `management_only`
 open permits information reads and an explicitly requested adapter-wide reset,
 but no channel Output. It is not a guarantee that the session cannot change
 device state: a reset affects the adapter. Information calls themselves do not
-reset it. They return validated snapshots, not proof that the stream is idle.
+reset it. Before any protocol write, including a System Reset Feature write,
+complete the protocol's [discovery](../reference/openhidbus-protocol.md#discovery),
+including report-declaration checks. A read-only management open may not have
+gathered that evidence; complete discovery before the write. Information calls
+return validated snapshots, not proof that the stream is idle.
 Order INFO reads and state commits per channel: an older or
 ambiguously ordered observation cannot overwrite a newer confirmed state or
 satisfy a post-command check. Submit each such check after the command response
@@ -383,57 +404,6 @@ checks while the session remains active; never resend a successful command.
 Follow the [host reference](../reference/openhidbus-host.md#handling-failures)
 for reconciliation and recovery. No operation is silently split or replayed.
 
-## Request and response flow
-
-The library validates the operation, holds its channel gate through preparation
-and bus work, and registers the request before Output. A shared Input reader
-routes responses to per-channel trackers; independent channels may progress
-concurrently. Successful control results include their required INFO check.
-
-The host reference defines
-[sending requests](../reference/openhidbus-host.md#sending-requests) and
-[reading results](../reference/openhidbus-host.md#reading-results), including
-fragment ordering, response attribution and deadlines. The API preserves I2C
-and SPI transaction boundaries; it does not split, retry or substitute
-operations to fit a backend.
-
-## Errors and recovery
-
-Expose local validation, peer errors, transport failures and unknown completion
-as distinct outcomes. Preserve reliable progress and any INFO or cleanup
-failure alongside the original result. Resolve each request once even when
-response, deadline and close race; notify every channel affected by a shared
-failure. The library never automatically replays, resets or reboots.
-
-Follow the host reference for
-[failure handling](../reference/openhidbus-host.md#handling-failures) and
-[recovery](../reference/openhidbus-host.md#recovery), including pending
-checks, uncertain traffic and board-wide reset safety.
-
-### Close and interruption
-
-The shared architecture does not require a cancellation API or cancellable
-native HID calls. Closing a channel handle prevents new calls through that
-handle and waits for calls already admitted through it to reach their normal
-result or an error. Each original caller receives that outcome; close does not
-replace it. Calls racing with close are either admitted and tracked, or
-rejected as closed. Other handles and channels remain usable, subject to the
-same per-channel gate. A backend with an unbounded native call can make close
-unbounded; expose that limitation rather than claiming a deadline can interrupt
-it.
-
-When the host session is closed or a caller is interrupted, do not imply that
-submitted I/O was rolled back: retain a pending request until it resolves or
-its deadline if the session remains open. If the session ends without a
-committed response, report unknown completion to the affected caller. A
-committed response remains known even if a later
-INFO check or external-select cleanup cannot complete; report that separate
-failure as well. Session close prevents new calls and invalidates channel
-handles. Do not silently release the channel for a replacement while still
-awaiting that request's response.
-After a transport failure, only caller-directed continuation may proceed under
-the uncertainty described above.
-
 ## Host command-line tools
 
 The [Python CLI](../../host/python/README.md) implements a bounded set of I²C
@@ -444,14 +414,9 @@ device information. Other frontends and the shared profile below are proposed.
 Current Python does not verify earlier session history or coordinate other
 processes. Its USB reset entry point is unavailable until adapter-wide SPI
 safety can be assessed. SPI requires a board-wide polarity mask and an
-explicit no-external-selects declaration; verify both before use.
-
-### Boundary
-
-Each CLI calls its language library rather than implementing protocol or bus
-behavior itself. Python is the reference frontend. Future frontends must match
-the shared syntax, output, exit behavior and safety rules; platform-specific
-diagnostic details may vary.
+explicit no-external-selects declaration; verify both before use. Python is
+the reference frontend; future frontends must match shared syntax, output,
+exit behavior and safety rules, though platform-specific diagnostics may vary.
 
 ### Shared command syntax
 
@@ -772,7 +737,7 @@ entry is not an unsupported-feature verdict.
 | Candidate | Report layout and discovery | Ownership and native waits | Suspend, queue loss and reconnect |
 | --- | --- | --- | --- |
 | Python HIDAPI on Linux | Candidate discovery, INFO decoding, conservative report-declaration checks and sysfs interface/endpoint checks have fake-backed tests | External ownership coordination is required; synchronous native calls may be unbounded | Not established for the current direct path |
-| Python HIDAPI on Windows or macOS | Direct bus access is refused without required clock and interface evidence | Exclusivity and wait behavior are unverified | Unverified |
+| Python HIDAPI on Windows or macOS | Bus access requires a supported clock and validated report declarations; USB interface and endpoint properties are not checked | Exclusivity and wait behavior are unverified | Unverified |
 | .NET HidSharp / Linux hidraw | Read-only candidate listing, report declaration checks and counted Linux x64/arm64 Feature reads implemented; USB interface and endpoint checks remain incomplete | Ownership and native waits are unverified | Unverified |
 | Rust HIDAPI / Linux | Read-only discovery, report declaration checks and counted Feature reads implemented; endpoint checks remain incomplete | Unverified | Unverified |
 | Rust nusb / Linux usbfs | Explicit USB path, report and active interface checks implemented | Claims the interface without detaching its kernel driver; hardware behavior unverified | Queue and ordering logic has fake-backed tests; suspend and reconnect on hardware unverified |
@@ -787,45 +752,12 @@ or one OS result to hardware or cross-platform evidence. See the
 and [conformance evidence levels](../../tests/conformance/README.md#evidence-levels).
 
 For the target architecture, missing mandatory report-layout evidence prevents
-Output; OS-parsed capabilities may establish it where the raw descriptor is
-unavailable. The user must ensure exclusive access regardless of whether the
-backend enforces it. Follow the [deadline and queue guidance](../reference/openhidbus-host.md#sending-requests)
+protocol writes, including channel Output and System Reset Feature writes;
+OS-parsed capabilities may establish it where the raw descriptor is unavailable.
+The user must ensure exclusive access regardless of whether the backend enforces
+it. Follow the [deadline and queue guidance](../reference/openhidbus-host.md#sending-requests)
 when suspend timing, native waits or capacity are unavailable; do not promise
 losslessness or an interruptible deadline without evidence.
-
-### Design verification scenarios
-
-The following are proposed host-level checks, not a record of executed tests:
-
-| Area | Proposed checks |
-| --- | --- |
-| Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that history policy and its risks are documented without routine history-difference warnings or assuming exclusive access proves synchronization. |
-| Channel settings | Interleave handles with different I²C rates and SPI settings. Check clock initialization, shared polarity, ceiling reuse and failure before dependent bus work. |
-| External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include a stale matching response accepted under unverified history while the current exchange is still clocking, plus uncertain completion and `INTERNAL`. |
-| Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |
-| Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. Include changed, reused and ambiguous paths on return, fresh board confirmation and unattended failure without another reset. Verify `management_only` information reads do not reset or send channel Output; a reset needs explicit intent and safety assurance. |
-| API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare supported compatibility APIs against their pinned upstream versions, including SPI failure-time select behavior. |
-| CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test history selection and guidance, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
-
-These are proposed checks, not evidence that the API or CLI profile is
-implemented.
-
-For System Reset, also exercise these proposed host-level scenarios:
-
-| Situation | Expected host behavior |
-| --- | --- |
-| Earlier System Reset write may still arrive | Do not submit a new System Reset write. |
-| Reset is accepted with earlier channel traffic not yet excluded; the caller selects `unverified` | Keep new-session Output blocked until old traffic is excluded, even after restart and re-identification. |
-| Reset write completes, then `session_id` changes before detach | Keep Output blocked; the changed ID does not confirm reboot completion. A subsequent valid `Ready` from the same adapter confirms restart; still apply the old-traffic boundary. |
-| Reset write times out, followed by `Ready`, with acceptance and delivery unresolved | Report the reset outcome as uncertain; do not resume Output or repeat the write. A subsequent `Rebooting` observation followed by valid `Ready` from the same adapter can confirm restart; still apply the old-traffic boundary. |
-| Reset write fails and reliable delivery evidence shows it was not accepted and cannot still arrive | Report the failure; do not claim a reboot occurred. Any continuation or separate recovery remains caller-directed and subject to the applicable safety and history rules. |
-
-Use the [transport](../reference/openhidbus-conformance.md#transport),
-[request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle),
-[SPI](../reference/openhidbus-conformance.md#spi), and
-[ownership](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)
-scenarios alongside these host API checks. Record actual backend and hardware
-evidence separately.
 
 ## Proposed language API mapping
 
@@ -1003,3 +935,37 @@ procedure. No such compatibility has been established.
 * [`.NET I2cDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.i2c.i2cdevice)
 * [`.NET SpiDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.spi.spidevice)
 * [`embedded-hal` 1.0 API](https://docs.rs/embedded-hal/1.0.0/embedded_hal/) (optional adapter target, not the native API)
+
+## Design verification scenarios
+
+The following are proposed host-level checks, not a record of executed tests:
+
+| Area | Proposed checks |
+| --- | --- |
+| Session and ownership | Exercise ambiguous selection, handles sharing one session, INFO ordering, close and session change. Check that history policy and its risks are documented without routine history-difference warnings or assuming exclusive access proves synchronization. |
+| Channel settings | Interleave handles with different I²C rates and SPI settings. Check clock initialization, shared polarity, ceiling reuse and failure before dependent bus work. |
+| External selection | Test direct and hardware-coordinated selection, callback re-entry, process loss, cleanup failure and later loss of safety assurance. Include a stale matching response accepted under unverified history while the current exchange is still clocking, plus uncertain completion and `INTERNAL`. |
+| Request lifecycle | Race Input, END handoff, write completion, timeout and close. Include stale END, late control responses, independent-channel failures and shared queue loss; preserve outcomes and delivery evidence separately. |
+| Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. Include changed, reused and ambiguous paths on return, fresh board confirmation and unattended failure without another reset. Verify `management_only` information reads do not reset or send channel Output; a reset needs explicit intent and safety assurance. A System Reset write also requires completed discovery, including report-declaration checks. |
+| API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare supported compatibility APIs against their pinned upstream versions, including SPI failure-time select behavior. |
+| CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test history selection and guidance, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
+
+These are proposed checks, not evidence that the API or CLI profile is
+implemented.
+
+For System Reset, also exercise these proposed host-level scenarios:
+
+| Situation | Expected host behavior |
+| --- | --- |
+| Earlier System Reset write may still arrive | Do not submit a new System Reset write. |
+| Reset is accepted with earlier channel traffic not yet excluded; the caller selects `unverified` | Keep new-session Output blocked until old traffic is excluded, even after restart and re-identification. |
+| Reset write completes, then `session_id` changes before detach | Keep Output blocked; the changed ID does not confirm reboot completion. A subsequent valid `Ready` from the same adapter confirms restart; still apply the old-traffic boundary. |
+| Reset write times out, followed by `Ready`, with acceptance and delivery unresolved | Report the reset outcome as uncertain; do not resume Output or repeat the write. A subsequent `Rebooting` observation followed by valid `Ready` from the same adapter can confirm restart; still apply the old-traffic boundary. |
+| Reset write fails and reliable delivery evidence shows it was not accepted and cannot still arrive | Report the failure; do not claim a reboot occurred. Any continuation or separate recovery remains caller-directed and subject to the applicable safety and history rules. |
+
+Use the [transport](../reference/openhidbus-conformance.md#transport),
+[request lifecycle](../reference/openhidbus-conformance.md#request-lifecycle),
+[SPI](../reference/openhidbus-conformance.md#spi), and
+[ownership](../reference/openhidbus-conformance.md#usb-sessions-and-ownership)
+scenarios alongside these host API checks. Record actual backend and hardware
+evidence separately.

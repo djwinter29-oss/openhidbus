@@ -100,7 +100,7 @@ or programming language defines OHBP.
 | [Conformance plan](docs/reference/openhidbus-conformance.md) | Current test scenarios and how to record results; not an executed conformance suite |
 | [Device architecture](docs/design/device-architecture.md) | Vendor-neutral device design, implementation boundaries and Pico firmware mapping |
 | [Shared host architecture](docs/design/host-architecture.md) | Common host-library design, language APIs and CLI design (informative) |
-| [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
+| [Architecture overview](docs/design/architecture.md) | Layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Historical vectors and verification limits; not evidence for the current contract |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |

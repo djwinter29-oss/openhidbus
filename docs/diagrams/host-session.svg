@@ -3,14 +3,16 @@
   <title id="title">Host session data and control flow</title>
   <desc id="description">Adapter information uses session connection and
     Feature report access. Channel requests use shared per-channel state, then
-    register and fragment Output before sending it through an existing HID
-    library. On Input, the shared reader validates the report, identifies
-    the channel and checks for an outstanding request before buffering.
-    The channel reassembles frames and validates the response. Successful
-    control commands attempt the required INFO check before the combined
-    outcome is returned. Feature reports use a separate path. Shared session
-    behavior handles deadlines and failures. Pure codecs support validation.
-    Components are logical responsibilities, not required modules.</desc>
+    register and fragment Output before sending it through a HID or direct USB
+    backend. On Input, the shared reader validates the report, identifies the
+    channel and checks for an outstanding request and begun END handoff before
+    buffering. The channel reassembles and validates the response, then keeps
+    it provisional until END submission is terminal and delivery evidence is
+    reconciled. Successful control commands attempt the required INFO check
+    before the combined outcome is returned. Feature reports use a separate
+    path. Shared session behavior handles deadlines and failures. Pure codecs
+    support validation. Components are logical responsibilities, not required
+    modules.</desc>
   <defs>
     <marker id="output-arrow" viewBox="0 0 10 10" refX="9" refY="5"
             markerWidth="7" markerHeight="7" orient="auto">
@@ -66,8 +68,8 @@
   <path class="output" d="M600 402V441"/>
   <path class="output" d="M600 534V738"/>
   <path class="input" d="M960 741V679"/>
-  <path class="input" d="M960 577V537"/>
-  <path class="input" d="M960 444V405"/>
+  <path class="input" d="M960 577V553"/>
+  <path class="input" d="M960 460V443"/>
   <path class="input" d="M960 306V157"/>
 
   <rect x="82" y="96" width="281" height="58" rx="10"
@@ -103,11 +105,13 @@
   <text x="425" y="370" class="detail">Reassembly; pending INFO checks</text>
   <text x="425" y="390" class="detail">Confirmed clock and settings</text>
 
-  <rect x="736" y="306" width="281" height="96" rx="10" class="component"/>
+  <rect x="736" y="306" width="281" height="134" rx="10" class="component"/>
   <text x="752" y="329" class="heading">Complete response</text>
   <text x="752" y="350" class="detail">4  Match seq, cmd and target</text>
-  <text x="752" y="370" class="detail">5  Validate status, length and counts</text>
-  <text x="752" y="390" class="detail">    Validate data; check INFO if required</text>
+  <text x="752" y="370" class="detail">5  Validate status, counts and data</text>
+  <text x="752" y="390" class="detail">    Hold provisional until END terminal</text>
+  <text x="752" y="410" class="detail">6  Reconcile delivery before commit</text>
+  <text x="752" y="430" class="detail">    Check INFO if required</text>
 
   <rect x="82" y="444" width="281" height="90" rx="10" class="component"/>
   <text x="98" y="469" class="heading">Feature report access</text>
@@ -119,10 +123,10 @@
   <text x="425" y="491" class="detail">Register request before sending</text>
   <text x="425" y="511" class="detail">Fragment into Output reports</text>
 
-  <rect x="736" y="444" width="281" height="90" rx="10" class="component"/>
-  <text x="752" y="469" class="heading">Channel reassembly</text>
-  <text x="752" y="491" class="detail">3  Validate frames and reassemble</text>
-  <text x="752" y="511" class="detail">    Apply per-channel limits</text>
+  <rect x="736" y="460" width="281" height="90" rx="10" class="component"/>
+  <text x="752" y="485" class="heading">Channel reassembly</text>
+  <text x="752" y="507" class="detail">3  Validate frames and reassemble</text>
+  <text x="752" y="527" class="detail">    Apply per-channel limits</text>
 
   <text x="98" y="593" class="detail">Snapshots do not prove</text>
   <text x="98" y="613" class="detail">the stream is idle.</text>
@@ -132,12 +136,12 @@
   <rect x="736" y="577" width="281" height="99" rx="10" class="component"/>
   <text x="752" y="602" class="heading">Shared Input reader</text>
   <text x="752" y="624" class="detail">1  Validate report; identify channel</text>
-  <text x="752" y="644" class="detail">2  Check outstanding request</text>
+  <text x="752" y="644" class="detail">2  Check request and END handoff</text>
   <text x="752" y="664" class="detail">    before buffering fragments</text>
 
   <rect x="82" y="741" width="935" height="67" rx="10"
         fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
-  <text x="550" y="768" class="heading center">Existing HID library</text>
+  <text x="550" y="768" class="heading center">HID or direct USB backend</text>
   <text x="550" y="790" class="detail center">Feature reports and interrupt I/O; thin wrapper only if needed</text>
 
   <text x="42" y="840" class="subtitle">Transport failure: preserve unknown completion, attempt required INFO reads and notify affected waiters.</text>

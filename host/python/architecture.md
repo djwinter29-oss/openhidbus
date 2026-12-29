@@ -381,10 +381,11 @@ that a board-specific recovery is safe.
 
 `i2cdetect` issues explicit address probes only when the adapter advertises
 the chosen direction. Probes can affect peripherals; the caller must establish
-that scanning is safe. The default firmware configuration does not advertise
-probes. Scanning preserves confirmed cells and marks unfinished cells rather
-than retrying; errors and interruptions can leave the last probe's completion
-unknown.
+that scanning is safe. The reference firmware advertises write-direction
+probing, but its implementation is hardware-unvalidated; it does not advertise
+read-direction probing. Scanning preserves confirmed cells and marks unfinished
+cells rather than retrying; errors and interruptions can leave the last probe's
+completion unknown.
 
 The [shared CLI contract](../../docs/design/host-architecture.md#host-command-line-tools)
 also specifies literal backend paths, per-invocation selection when multiple

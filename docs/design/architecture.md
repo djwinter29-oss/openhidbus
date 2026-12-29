@@ -1,22 +1,22 @@
 # OpenHIDBus architecture
 
 Design overview, not an implementation inventory. The
-[OHBP specification](reference/openhidbus-protocol.md) owns all field definitions, validation
+[OHBP specification](../reference/openhidbus-protocol.md) owns all field definitions, validation
 rules and bus effects. Adapters implement a contract, not a particular SDK.
 The current profile covers I²C and SPI; additional interface families require
 an explicit protocol revision.
 
-The [I²C transfer](reference/openhidbus-protocol.md#i²c-transfer) includes
+The [I²C transfer](../reference/openhidbus-protocol.md#i²c-transfer) includes
 optional count-prefixed reads and read-direction probes within these same
 layers, reports and transaction boundaries. It does not introduce a general
 message-list engine. Specification support is separate from implementation
 support.
 
 The protocol, host libraries and device firmware are developed and released
-together under the [release policy](../README.md#release-policy). Earlier
+together under the [release policy](../../README.md#release-policy). Earlier
 OpenHIDBus releases are not a backward-compatibility target.
 
-![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and USB HID transport. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](diagrams/architecture.svg)
+![Proposed OHBP architecture: host CLI tools use a language library, which manages the session, codec and HID or direct USB backend. The adapter dispatches complete transactions through its bus layers; responses return through the same stack.](../diagrams/architecture.svg)
 
 ## Host layers
 
@@ -24,17 +24,17 @@ The host has two user-facing layers:
 
 1. **Language libraries** provide the Rust, Python and C# APIs. Each owns
    discovery, capabilities, transaction validation, correlation, errors and
-   the HID transport backend for its language.
+   integration with a HID or direct USB backend for its language.
 2. **CLI tools** provide familiar, scriptable operations inspired by
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
-   framing, USB HID access or bus semantics independently.
+   framing, USB access or bus semantics independently.
 
-The [shared host architecture](design/host-architecture.md) describes the common
+The [shared host architecture](host-architecture.md) describes the common
 library responsibilities for Python, .NET and Rust. Its
-[operating policy](design/host-architecture.md#normal-operation-and-recovery-guidance)
+[operating policy](host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings by default and requires actionable, safe
 recovery guidance for faults without automatic reset or replay.
-The [device architecture](design/device-architecture.md) describes adapter
+The [device architecture](device-architecture.md) describes adapter
 responsibilities and the boundary between the protocol and vendor-specific
 hardware and firmware choices.
 
@@ -42,7 +42,7 @@ Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature
 report `0x20 + 2i` and data report `0x21 + 2i`, and SPI channel `i` uses
 `0x40 + 2i` and `0x41 + 2i` (see the
-[allocation table](reference/openhidbus-protocol.md#report-ids)).
+[allocation table](../reference/openhidbus-protocol.md#report-ids)).
 Each channel has independent request state; sessions for independent
 controllers can execute bus operations concurrently. The diagram shows one
 channel's data path.
@@ -65,16 +65,17 @@ instances or software, including WebHID clients, from accessing its interface
 while it is in use. The library cannot control independent HID clients.
 
 The reference CLI is Python, built on the Python host library. The
-[CLI design](design/host-architecture.md#host-command-line-tools) specifies a common
+[CLI design](host-architecture.md#host-command-line-tools) specifies a common
 command syntax for Python, .NET and Rust front ends, using
 `i2c-tools` and `spidev_test` as references with explicit OpenHIDBus
 extensions. Python remains the reference; the other front ends implement
 subsets and require shared behavior tests before broader compatibility claims.
 
 Results travel back through the same boundaries. Keep the core codec pure:
-given bytes and limits, produce validated fields or a typed error. It
-knows neither endpoints nor pins. The HID layer owns report IDs, offsets,
-padding and descriptor sizes. A session distinguishes local validation,
+it encodes and validates reports, frames and messages without USB or OS
+dependencies. The session coordinates framing and routing; the HID or direct
+USB backend normalizes API-specific report IDs and carries Feature and
+interrupt reports. A session distinguishes local validation,
 transport failure, peer status and unknown completion. Preserve the original
 status and partial counts even when mapping to a narrower language API.
 
@@ -121,12 +122,12 @@ Defer at most one validated operation per channel outside USB callbacks.
 Service channels independently and budget cleanup within each deadline.
 After an uncertain exchange, do not treat reopening a handle as proof of
 recovery. A synchronized state-1 channel can use a
-[channel reset](reference/openhidbus-protocol.md#channel-reset). A transport
+[channel reset](../reference/openhidbus-protocol.md#channel-reset). A transport
 failure requires a status check and an explicit caller decision before another
 operation. Old work or responses can still be mistaken for the new operation;
 a new session and exclusion of old traffic provide a stronger boundary.
 Some failures cannot be recovered from the host at all; the
-[host recovery guidance](reference/openhidbus-host.md#recovery) says when to
+[host recovery guidance](../reference/openhidbus-host.md#recovery) says when to
 stop and report.
 
 ## Portability boundaries
@@ -140,9 +141,9 @@ access to raw descriptors. If sizes or ownership cannot be established
 reliably, report that limitation rather than guessing. USB identity is not a
 trust boundary; opening a device can grant physical bus access.
 
-The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
-and [.NET](../host/dotnet/README.md) projects share [fixtures and plans](../tests/conformance/README.md),
+The [Rust](../../host/rust/README.md), [Python](../../host/python/README.md)
+and [.NET](../../host/dotnet/README.md) projects share [fixtures and plans](../../tests/conformance/README.md),
 not a mandatory runtime. The historical corpus targets an older protocol;
-selected current-contract vectors provide codec-level evidence only. The [reference board](../firmware/README.md)
+selected current-contract vectors provide codec-level evidence only. The [reference board](../../firmware/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.
