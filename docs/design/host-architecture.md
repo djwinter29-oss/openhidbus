@@ -1,4 +1,4 @@
-# Shared host architecture
+# Host architecture
 
 This is an informative design for Python, .NET and Rust host libraries. They
 can share responsibilities and observable behavior without sharing source code,

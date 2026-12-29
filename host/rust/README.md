@@ -1,6 +1,6 @@
 # Rust host (pre-alpha)
 
-The [shared host operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+The [shared host operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings unless a change is requested and treats
 ordinary setting differences as normal. Applications should present actual
 faults and safety-qualified recovery options; hosts do not automatically
@@ -149,5 +149,5 @@ hardware. Complete tracked channel concurrency, history, recovery, and the
 remaining native I²C/SPI operations. Preserve
 transaction boundaries, partial progress and unknown completion; never retry
 or reset implicitly. Optional `embedded-hal` support is subject to the
-[architecture's limitations](../../docs/host/architecture.md#spi-api).
+[architecture's limitations](../../docs/design/host-architecture.md#spi-api).
 Python remains the reference CLI; the Rust frontend is an incomplete subset.

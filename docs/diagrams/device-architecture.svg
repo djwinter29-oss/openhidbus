@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1320"
+     viewBox="0 0 1440 1320" role="img" aria-labelledby="title description">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Copyright (c) 2026 Ji Dong -->
+  <title id="title">Target device architecture and boundaries</title>
+  <desc id="description">
+    This is a target design, not a statement of current implementation.
+    An application or host library communicates across the OHBP USB HID trust
+    boundary with an adapter. An SDK-provided or external USB backend connects
+    through a USB abstraction to the USB-owner task. The owner dispatches to
+    one FreeRTOS task per channel; I2C and SPI tasks are shown as examples.
+    Channel tasks coordinate shared resources and use platform integration
+    and a separate vendor SDK to access controllers and pins. Pins cross an
+    electrical safety boundary to peripherals. FreeRTOS provides scheduling
+    and synchronization across the firmware, not an inline data path. The USB
+    backend and the FreeRTOS port may depend on the vendor SDK. Arrows show
+    logical interactions in both directions.
+  </desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path d="M0 0L10 5 0 10Z" fill="#637e98"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #17344e; }
+    .title { font-size: 32px; font-weight: 750; }
+    .subtitle { font-size: 17px; fill: #526b82; }
+    .section { font-size: 13px; font-weight: 700; letter-spacing: 1.4px; fill: #536f89; }
+    .heading { font-size: 21px; font-weight: 700; }
+    .detail { font-size: 16px; fill: #4c6880; }
+    .note { font-size: 15px; fill: #4c6880; }
+    .tag { font-size: 12px; font-weight: 700; letter-spacing: .8px; fill: #50708d; }
+    .boundary-label { font-size: 14px; font-weight: 700; fill: #80580c; }
+    .center { text-anchor: middle; }
+    .flow { fill: none; stroke: #637e98; stroke-width: 2; marker-start: url(#arrow); marker-end: url(#arrow); }
+    .boundary { fill: none; stroke: #c49335; stroke-width: 2; stroke-dasharray: 7 6; }
+  </style>
+
+  <rect width="1440" height="1320" rx="20" fill="#f7f9fc"/>
+  <text x="54" y="52" class="title">Device architecture</text>
+  <text x="54" y="80" class="subtitle">From host request to physical bus - target design</text>
+  <rect x="1142" y="34" width="245" height="34" rx="17" fill="#e9f1fb"/>
+  <text x="1265" y="56" class="tag center">TARGET, NOT CURRENT STATE</text>
+
+  <rect x="95" y="118" width="750" height="72" rx="12" fill="#e6f0ff" stroke="#a9c8ec" stroke-width="1.5"/>
+  <text x="118" y="148" class="heading">Application / host library</text>
+  <text x="118" y="172" class="detail">Discovers the adapter and sends requests</text>
+  <text x="820" y="158" class="tag" text-anchor="end">HOST</text>
+
+  <rect x="40" y="260" width="1360" height="872" rx="18" fill="#f1faf7" stroke="#a6d2c4" stroke-width="1.5"/>
+  <text x="69" y="290" class="section">ADAPTER</text>
+  <text x="1369" y="290" class="section" text-anchor="end">BOARD AND FIRMWARE</text>
+
+  <rect x="72" y="410" width="795" height="505" rx="14" fill="#eef5ff" stroke="#bfd3ec" stroke-width="1.5"/>
+  <text x="96" y="438" class="section">DEVICE FIRMWARE</text>
+  <text x="844" y="438" class="tag" text-anchor="end">OHBP + PROJECT LOGIC</text>
+
+  <path class="boundary" d="M48 225H1392"/>
+  <rect x="96" y="209" width="352" height="32" rx="8" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="272" y="230" class="boundary-label center">USB HID - OHBP trust boundary</text>
+
+  <path class="flow" d="M470 192V303"/>
+  <path class="flow" d="M470 382V453"/>
+  <path class="flow" d="M470 520V543"/>
+  <path class="flow" d="M278 610V633"/>
+  <path class="flow" d="M663 610V633"/>
+  <path class="flow" d="M278 702V725"/>
+  <path class="flow" d="M663 702V725"/>
+  <path class="flow" d="M470 792V816"/>
+  <path class="flow" d="M470 883V942"/>
+  <path class="flow" d="M470 1012V1036"/>
+  <path class="flow" d="M278 1101V1203"/>
+  <path class="flow" d="M663 1101V1203"/>
+
+  <rect x="95" y="305" width="750" height="75" rx="12" fill="#fff7e8" stroke="#e8cc94" stroke-width="1.5"/>
+  <text x="118" y="336" class="heading">USB backend</text>
+  <text x="118" y="361" class="detail">SDK USB stack or external library and controller driver</text>
+  <text x="820" y="345" class="tag" text-anchor="end">DEPENDENCY</text>
+
+  <rect x="95" y="455" width="750" height="63" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="118" y="481" class="heading">USB abstraction</text>
+  <text x="118" y="503" class="detail">Control stages, reports, endpoints and lifecycle events</text>
+
+  <rect x="95" y="545" width="750" height="63" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="118" y="571" class="heading">USB-owner task</text>
+  <text x="118" y="593" class="detail">Session, framing and fair response dispatch</text>
+
+  <rect x="95" y="635" width="365" height="65" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <rect x="480" y="635" width="365" height="65" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="118" y="662" class="heading">I2C channel task</text>
+  <text x="118" y="685" class="detail">One task per I2C channel</text>
+  <text x="503" y="662" class="heading">SPI channel task</text>
+  <text x="503" y="685" class="detail">One task per SPI channel</text>
+
+  <rect x="95" y="727" width="750" height="63" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="118" y="753" class="heading">Shared-resource coordination</text>
+  <text x="118" y="775" class="detail">Arbitration, serialization and unsafe-state propagation</text>
+
+  <rect x="95" y="818" width="750" height="63" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="118" y="844" class="heading">Platform and board integration</text>
+  <text x="118" y="866" class="detail">Controller selection, routing, timing and safe states</text>
+  <text x="820" y="853" class="tag" text-anchor="end">SDK BOUNDARY</text>
+
+  <rect x="95" y="944" width="750" height="66" rx="11" fill="#fff7e8" stroke="#e8cc94" stroke-width="1.5"/>
+  <text x="118" y="971" class="heading">Vendor SDK and drivers</text>
+  <text x="118" y="994" class="detail">MCU-specific hardware facilities</text>
+  <text x="820" y="983" class="tag" text-anchor="end">DEPENDENCY</text>
+
+  <rect x="95" y="1038" width="750" height="61" rx="11" fill="#dcf6ee" stroke="#83c7b6" stroke-width="1.5"/>
+  <text x="118" y="1064" class="heading">Controllers, pins and board</text>
+  <text x="118" y="1086" class="detail">Physical routing, electrical behavior and safe states</text>
+
+  <rect x="914" y="305" width="430" height="172" rx="12" fill="#fff" stroke="#d4e0e9" stroke-width="1.5"/>
+  <text x="938" y="336" class="section">HOW TO READ</text>
+  <rect x="939" y="355" width="18" height="18" rx="4" fill="#fff" stroke="#a8bfd8" stroke-width="1.5"/>
+  <text x="970" y="370" class="note">OHBP and project responsibilities</text>
+  <rect x="939" y="387" width="18" height="18" rx="4" fill="#fff7e8" stroke="#e8cc94" stroke-width="1.5"/>
+  <text x="970" y="402" class="note">SDK, library or runtime dependency</text>
+  <path d="M939 428H959" stroke="#637e98" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="970" y="433" class="note">Logical interaction, both directions</text>
+  <path d="M939 453H959" stroke="#c49335" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="970" y="458" class="note">Trust or electrical safety boundary</text>
+
+  <rect x="914" y="501" width="430" height="128" rx="12" fill="#fff7e8" stroke="#e8cc94" stroke-width="1.5"/>
+  <text x="938" y="534" class="heading">FreeRTOS runtime + MCU port</text>
+  <text x="938" y="561" class="note">Scheduling and synchronization across</text>
+  <text x="938" y="582" class="note">firmware; not an inline data path.</text>
+  <text x="938" y="609" class="tag">PROJECT CHOICE, NOT AN OHBP REQUIREMENT</text>
+
+  <rect x="914" y="653" width="430" height="155" rx="12" fill="#fff" stroke="#d4e0e9" stroke-width="1.5"/>
+  <text x="938" y="686" class="heading">Portability boundaries</text>
+  <text x="938" y="714" class="note">USB abstraction separates OHBP from</text>
+  <text x="938" y="735" class="note">the selected stack and controller driver.</text>
+  <text x="938" y="765" class="note">The USB backend and FreeRTOS port</text>
+  <text x="938" y="786" class="note">may depend on the vendor SDK.</text>
+
+  <rect x="914" y="832" width="430" height="105" rx="12" fill="#fff" stroke="#d4e0e9" stroke-width="1.5"/>
+  <text x="938" y="864" class="heading">Channel tasks are examples</text>
+  <text x="938" y="892" class="note">The target uses one task per advertised</text>
+  <text x="938" y="913" class="note">channel, not one task per bus type.</text>
+
+  <path class="boundary" d="M48 1165H1392"/>
+  <rect x="925" y="1149" width="392" height="32" rx="8" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="1121" y="1170" class="boundary-label center">Bus pins - electrical safety boundary</text>
+
+  <rect x="95" y="1205" width="365" height="63" rx="11" fill="#dcf6ee" stroke="#83c7b6" stroke-width="1.5"/>
+  <rect x="480" y="1205" width="365" height="63" rx="11" fill="#dcf6ee" stroke="#83c7b6" stroke-width="1.5"/>
+  <text x="278" y="1244" class="heading center">I2C peripherals</text>
+  <text x="663" y="1244" class="heading center">SPI peripherals</text>
+</svg>

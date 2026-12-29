@@ -12,9 +12,9 @@
   Other documentation refers to the current protocol without release labels;
   preserve actual wire identifiers, field values and evidence provenance.
 - Read the relevant [protocol](../docs/reference/openhidbus-protocol.md),
-  [architecture](../docs/architecture.md), host or device reference, and
-  implementation guide before changing behavior. Treat plans and proposals as
-  targets, not evidence that a feature exists.
+  [architecture](../docs/architecture.md), and host or device reference before
+  changing behavior. Treat plans and proposals as targets, not evidence that a
+  feature exists.
 - Before adding code, check whether it is needed, already exists, or can use
   the standard library or an installed dependency. Prefer the smallest
   implementation and avoid unrequested abstractions or dependencies.
@@ -34,7 +34,7 @@
   and limits. Never retry a potentially executed operation automatically or
   imply that cancellation rolls it back.
   Follow the documented recovery boundary and do not reset implicitly.
-- Apply the [shared host operating policy](../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+- Apply the [shared host operating policy](../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
   across host libraries and applications: use validated current settings
   unless explicitly changed, avoid routine history-difference warnings, and
   report actual failures with appropriate, safety-qualified recovery guidance.

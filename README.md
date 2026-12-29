@@ -38,7 +38,7 @@ Hosts use validated current channel settings unless the caller requests a
 change. Ordinary differences from earlier settings are not bus faults.
 Report bus failures and appropriate operator actions; suggest a reset only
 when it is safe and supported, never automatically reset or replay work.
-See the [shared host policy](docs/host/architecture.md#normal-operation-and-recovery-guidance)
+See the [shared host policy](docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 for protocol preparation, uncertainty and recovery boundaries.
 
 ## Python host project
@@ -98,8 +98,8 @@ or programming language defines OHBP.
 | [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP wire specification |
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the current contract |
 | [Conformance plan](docs/reference/openhidbus-conformance.md) | Current test scenarios and how to record results; not an executed conformance suite |
-| [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
-| [Shared host architecture](docs/host/architecture.md) | Common host-library design, language APIs and CLI design (informative) |
+| [Device architecture](docs/design/device-architecture.md) | Vendor-neutral device design, implementation boundaries and Pico firmware mapping |
+| [Shared host architecture](docs/design/host-architecture.md) | Common host-library design, language APIs and CLI design (informative) |
 | [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Historical vectors and verification limits; not evidence for the current contract |

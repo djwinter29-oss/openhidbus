@@ -1,6 +1,6 @@
 # C#/.NET host (pre-alpha)
 
-The [shared host operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+The [shared host operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings unless a change is requested and treats
 ordinary setting differences as normal. Applications should present actual
 faults and safety-qualified recovery options; hosts do not automatically
@@ -98,7 +98,7 @@ cancelling a wait does not roll back a submitted transfer.
 Target integration with the established `System.Device.I2c` and
 `System.Device.Spi` APIs, plus an optional asynchronous OHBP-specific API.
 This is a plan, not a claim to implement every behavior of those abstractions.
-The [I²C and SPI API mapping](../../docs/host/architecture.md#proposed-language-api-mapping)
+The [I²C and SPI API mapping](../../docs/design/host-architecture.md#proposed-language-api-mapping)
 summarizes the intended surface.
 Preserve combined writes/reads and select boundaries. Reject unrepresentable
 settings instead of silently changing speeds or splitting transfers.

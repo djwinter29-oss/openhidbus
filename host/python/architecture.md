@@ -2,7 +2,7 @@
 
 This document describes the current pre-alpha Python host and the remaining
 design targets for its library and `ohbp` frontend. It applies the
-[shared host architecture](../../docs/host/architecture.md) to Python. The
+[shared host architecture](../../docs/design/host-architecture.md) to Python. The
 [protocol](../../docs/reference/openhidbus-protocol.md) owns the wire contract;
 the [host reference](../../docs/reference/openhidbus-host.md) owns generic
 host guidance. Neither this document nor a Python API changes those rules.
@@ -42,7 +42,7 @@ information reads where supported. The sections below distinguish current
 behavior from design requirements; an architecture requirement alone does not
 establish that it has been implemented or verified.
 
-The [shared operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+The [shared operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 applies to Python: use validated current settings when no change is requested,
 without treating ordinary differences from earlier settings as faults. Report
 actual errors and preserve unknown outcomes. The CLI provides fault-specific
@@ -126,7 +126,7 @@ bus callers opt into `unverified_bus_io=True`. `open_i2c_channel` and
 `SpiDev` own the handles passed to them. See the [API guide](README.md#i²c-library)
 for the supported methods and the [SPI guide](README.md#spi-library) for
 board declarations. These APIs apply the
-[shared logical operations](../../docs/host/architecture.md#logical-host-apis):
+[shared logical operations](../../docs/design/host-architecture.md#logical-host-apis):
 
 - A management-only open permits information reads, not channel Output.
   The current bus-capable open requires explicit acceptance of unverified
@@ -177,7 +177,7 @@ The current `SpiDev` facade supports 8-bit words and only zero explicitly
 requested delay, but retains channel delays that were already configured.
 Its `xfer`, `xfer2` and `xfer3` currently each issue one full-duplex exchange;
 this is not a claim of upstream block-select compatibility.
-The [shared Python profiles](../../docs/host/architecture.md#python-compatibility-goal)
+The [shared Python profiles](../../docs/design/host-architecture.md#python-compatibility-goal)
 are targets, not a present drop-in compatibility claim. Package coexistence
 and logical route format remain unresolved; do not publish replacement
 `smbus2` or `spidev` import names until those decisions and their tests exist.
@@ -298,7 +298,7 @@ reuse into verified history. The [I²C](tests/i2c/test_host_channel.py) and
 preparation and subsequent clock changes with report-level fakes.
 
 External selection requires a coordinator implementing the
-[shared coordinator contract](../../docs/host/architecture.md#spi-channel).
+[shared coordinator contract](../../docs/design/host-architecture.md#spi-channel).
 It supplies first-edge and selection assurance, receives the actual outcome and
 attribution, and reports cleanup failures separately. A stale-looking accepted
 response, `INTERNAL` or unknown completion does not prove clocks stopped.
@@ -333,7 +333,7 @@ not reset. Preserve uncertain reset outcomes and do not repeat them
 automatically. Rediscover and identify the intended adapter before reuse; a new
 session alone does not exclude host-buffered traffic. System Reset also has
 the distinct acceptance, restart and old-traffic requirements in the
-[shared architecture](../../docs/host/architecture.md#opening-and-ownership).
+[shared architecture](../../docs/design/host-architecture.md#opening-and-ownership).
 
 Backend capability must be backed by evidence, not guessed from an OS name.
 Record report-layout and I/O conventions, ordering and queue-loss behavior,
@@ -386,7 +386,7 @@ probes. Scanning preserves confirmed cells and marks unfinished cells rather
 than retrying; errors and interruptions can leave the last probe's completion
 unknown.
 
-The [shared CLI contract](../../docs/host/architecture.md#host-command-line-tools)
+The [shared CLI contract](../../docs/design/host-architecture.md#host-command-line-tools)
 also specifies literal backend paths, per-invocation selection when multiple
 candidates exist, saved-board confirmation and safe JSON path presentation.
 Saved configuration does not select an adapter implicitly when multiple

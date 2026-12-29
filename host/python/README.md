@@ -360,7 +360,7 @@ def read_id(channel: SpiChannel) -> list[int]:
 `readbytes` uses fill byte `00` and `writebytes` / `writebytes2` write only.
 This current `openhidbus.SpiDev` behavior is not a claim that `xfer` preserves
 upstream `spidev` block-select behavior. The proposed
-[compatibility profile](../../docs/host/architecture.md#python-spidev)
+[compatibility profile](../../docs/design/host-architecture.md#python-spidev)
 rejects `xfer` rather than claiming that equivalence.
 Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
@@ -458,7 +458,7 @@ without automatically retrying; users must coordinate access and decide whether
 another operation or board-specific recovery is safe. For common bus failures,
 the CLI reports relevant next steps; it does not automatically retry or reset.
 Reset operations are not currently available through the Python adapter. The
-[shared host policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+[shared host policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 describes the recovery and hardware-safety boundaries.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word

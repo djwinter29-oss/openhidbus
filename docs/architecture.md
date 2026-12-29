@@ -29,11 +29,14 @@ The host has two user-facing layers:
    `i2c-tools`. A CLI calls its language library; it does not implement OHBP
    framing, USB HID access or bus semantics independently.
 
-The [shared host architecture](host/architecture.md) describes the common
+The [shared host architecture](design/host-architecture.md) describes the common
 library responsibilities for Python, .NET and Rust. Its
-[operating policy](host/architecture.md#normal-operation-and-recovery-guidance)
+[operating policy](design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings by default and requires actionable, safe
 recovery guidance for faults without automatic reset or replay.
+The [device architecture](design/device-architecture.md) describes adapter
+responsibilities and the boundary between the protocol and vendor-specific
+hardware and firmware choices.
 
 Each adapter has **one** OHBP HID interface. Report ID `0x01` is the
 read-only Device Identity Feature report; I²C channel `i` uses Feature
@@ -62,7 +65,7 @@ instances or software, including WebHID clients, from accessing its interface
 while it is in use. The library cannot control independent HID clients.
 
 The reference CLI is Python, built on the Python host library. The
-[CLI design](host/architecture.md#host-command-line-tools) specifies a common
+[CLI design](design/host-architecture.md#host-command-line-tools) specifies a common
 command syntax for Python, .NET and Rust front ends, using
 `i2c-tools` and `spidev_test` as references with explicit OpenHIDBus
 extensions. Python remains the reference; the other front ends implement
