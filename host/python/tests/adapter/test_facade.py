@@ -94,6 +94,47 @@ def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch)
     assert diagnostic_reads == [0x20]
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux hidraw backend")
+def test_hidapi_015_bus_session_uses_independent_hidraw_diagnostics(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    module.__version__ = "0.15.0"
+    reader = FakeHidDevice()
+    reader_closed = []
+    reader.close = lambda: reader_closed.append(True)
+    opened_paths = []
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: module.handle)
+    monkeypatch.setattr(
+        connection,
+        "LinuxHidrawFeatureReader",
+        lambda path: opened_paths.append(path) or reader,
+    )
+    module.handle.get_feature_report_if_idle = lambda *_args: pytest.fail(
+        "HIDAPI owner must not be used for independent diagnostics"
+    )
+
+    with open_adapter(unverified_bus_io=True) as adapter:
+        assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
+
+    assert opened_paths == [b"hid-path-0"]
+    assert reader_closed == [True]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux hidraw backend")
+def test_hidapi_015_hidraw_open_failure_closes_main_handle(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    module.__version__ = "0.15.0"
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda: module.handle)
+
+    def fail_open(_path):
+        raise TransportError("hidraw mapping failed")
+
+    monkeypatch.setattr(connection, "LinuxHidrawFeatureReader", fail_open)
+    with pytest.raises(TransportError, match="hidraw mapping failed"):
+        open_adapter(unverified_bus_io=True)
+
+    assert module.handle.closed
+
+
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
     install_fake_hid(monkeypatch)
     adapter = open_adapter()

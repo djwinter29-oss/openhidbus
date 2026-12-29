@@ -30,22 +30,24 @@ class InvalidFeatureReportError(TransportError):
     """A Feature report has an invalid canonical length or ID."""
 
 
-class HidDevice(Protocol):
-    def open_path(self, path: bytes) -> None: ...
-
-    def get_report_descriptor(self) -> Iterable[int]: ...
-
+class HidFeatureDevice(Protocol):
     def get_feature_report(
         self, report_num: int, max_length: int
     ) -> Iterable[int]: ...
+
+    def close(self) -> None: ...
+
+
+class HidDevice(HidFeatureDevice, Protocol):
+    def open_path(self, path: bytes) -> None: ...
+
+    def get_report_descriptor(self) -> Iterable[int]: ...
 
     def send_feature_report(self, data: bytes) -> int: ...
 
     def write(self, data: bytes) -> int: ...
 
     def read(self, max_length: int, timeout_ms: int = 0) -> Iterable[int]: ...
-
-    def close(self) -> None: ...
 
 
 class HidModule(Protocol):
@@ -208,6 +210,36 @@ def validate_usb_interface(path: bytes) -> None:
         raise TransportError("cannot validate USB interface and endpoint properties") from exc
 
 
+def linux_hidraw_path(path: bytes) -> Path:
+    """Resolve the selected Linux USB HID interface to its hidraw node."""
+    if sys.platform != "linux":
+        raise UnsupportedOperationError("independent hidraw access requires Linux")
+    if _LINUX_HIDRAW.fullmatch(path):
+        return Path(os.fsdecode(path))
+    if not _LINUX_INTERFACE.fullmatch(path):
+        raise UnsupportedOperationError(
+            "cannot map the selected HID path to a Linux USB interface"
+        )
+    try:
+        interface = (_LINUX_USB_SYSFS / os.fsdecode(path)).resolve(strict=True)
+        matches = []
+        for entry in _LINUX_HIDRAW_SYSFS.glob("hidraw[0-9]*"):
+            if not _LINUX_HIDRAW.fullmatch(
+                os.fsencode(f"/dev/{entry.name}")
+            ):
+                continue
+            hid_device = (entry / "device").resolve(strict=True)
+            if interface in (hid_device, *hid_device.parents):
+                matches.append(Path("/dev") / entry.name)
+    except OSError as exc:
+        raise TransportError("cannot map USB interface to a hidraw node") from exc
+    if len(matches) != 1:
+        raise TransportError(
+            "selected USB interface does not map to exactly one hidraw node"
+        )
+    return matches[0]
+
+
 def enumerate_candidates(hid_module: HidModule) -> list[Candidate]:
     candidates = []
     try:
@@ -245,7 +277,7 @@ def select_candidate(
     )
 
 
-def read_feature_report(device: HidDevice, report_id: int) -> bytes:
+def read_feature_report(device: HidFeatureDevice, report_id: int) -> bytes:
     return read_feature_report_from(device.get_feature_report, report_id)
 
 

@@ -19,6 +19,7 @@ from openhidbus.backends.descriptor import (
 from openhidbus.backends.hidapi import (
     Candidate,
     HidDevice,
+    HidFeatureDevice,
     HidModule,
     enumerate_candidates,
     read_feature_report,
@@ -28,6 +29,7 @@ from openhidbus.backends.hidapi import (
     validate_usb_interface,
 )
 from openhidbus.backends.hidapi_process import ProcessHidDevice
+from openhidbus.backends.linux_hidraw import LinuxHidrawFeatureReader
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -68,14 +70,14 @@ def _check_discovery_deadline(deadline: float | None) -> None:
         raise TransportError("HID adapter discovery deadline expired")
 
 
-def _close_device(device: HidDevice) -> None:
+def _close_device(device: HidFeatureDevice) -> None:
     try:
         device.close()
     except OSError as exc:
         raise TransportError("failed to close HID interface") from exc
 
 
-def _close_devices(devices: tuple[HidDevice, ...]) -> None:
+def _close_devices(devices: tuple[HidFeatureDevice, ...]) -> None:
     errors: list[BaseException] = []
     seen: set[int] = set()
     for device in devices:
@@ -108,12 +110,14 @@ class HidSession:
         native_pool: NativeCallPool | None = None,
         fragmented_output: bool = True,
         diagnostic_device: HidDevice | None = None,
+        diagnostic_feature_device: HidFeatureDevice | None = None,
         diagnostic_feature_reader: Callable[[int], bytes] | None = None,
         native_process: bool = False,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
         self._diagnostic_device = diagnostic_device or device
+        self._diagnostic_feature_device = diagnostic_feature_device
         self._diagnostic_feature_reader = diagnostic_feature_reader
         self.identity = identity
         self._path = path
@@ -373,10 +377,18 @@ class HidSession:
             if diagnostic
             else self._native_pool.management
         )
-        device = self._diagnostic_device if diagnostic else self._device
+        device = (
+            self._diagnostic_feature_device or self._diagnostic_device
+            if diagnostic
+            else self._device
+        )
 
         def read() -> bytes:
-            if diagnostic and self._diagnostic_feature_reader is not None:
+            if (
+                diagnostic
+                and self._diagnostic_feature_device is None
+                and self._diagnostic_feature_reader is not None
+            ):
                 return self._diagnostic_feature_reader(report_id)
             return read_feature_report(device, report_id)
 
@@ -451,7 +463,17 @@ class HidSession:
                 except BaseException as exc:
                     channel_error = exc
             def close_devices() -> None:
-                _close_devices((self._device, self._diagnostic_device))
+                _close_devices(
+                    (
+                        self._device,
+                        self._diagnostic_device,
+                        *(
+                            (self._diagnostic_feature_device,)
+                            if self._diagnostic_feature_device is not None
+                            else ()
+                        ),
+                    )
+                )
 
             self._native_pool.close(close_devices)
             while True:
@@ -581,8 +603,25 @@ def _open_candidate(
     device: HidDevice | None = None
     process_device: ProcessHidDevice | None = None
     diagnostic_device: HidDevice | None = None
+    diagnostic_feature_device: HidFeatureDevice | None = None
+    late_diagnostic_devices: list[HidFeatureDevice] = []
     diagnostic_feature_reader: Callable[[int], bytes] | None = None
     process_hidapi = _requires_process_hidapi(hid_module)
+    hidapi_015 = str(getattr(hid_module, "__version__", "")).startswith("0.15.")
+
+    def close_opened() -> None:
+        devices = tuple(
+            opened
+            for opened in (
+                device,
+                diagnostic_device,
+                diagnostic_feature_device,
+                *late_diagnostic_devices,
+            )
+            if opened is not None
+        )
+        _close_devices(devices)
+
     def remaining() -> float:
         return deadline - monotonic()
 
@@ -636,6 +675,18 @@ def _open_candidate(
                     "direct bus I/O is not admitted for this OS backend"
                 )
             validate_usb_interface(candidate.path)
+            if process_hidapi and hidapi_015:
+                def open_linux_diagnostic_reader() -> HidFeatureDevice:
+                    reader = LinuxHidrawFeatureReader(candidate.path)
+                    late_diagnostic_devices.append(reader)
+                    return reader
+
+                diagnostic_feature_device = pool.management.invoke(
+                    open_linux_diagnostic_reader,
+                    _DISCOVERY_TIMEOUT_S,
+                    remaining=remaining,
+                )
+                diagnostic_feature_reader = None
         declarations = None
         if bus_io:
             raw = pool.management.invoke(
@@ -650,13 +701,6 @@ def _open_candidate(
         _check_discovery_deadline(deadline)
     except BaseException as exc:
         if device is not None:
-            def close_opened() -> None:
-                devices = (
-                    (device,) if diagnostic_device is None
-                    else (device, diagnostic_device)
-                )
-                _close_devices(devices)
-
             pool.close(close_opened)
         else:
             pool.close(lambda: None)
@@ -677,18 +721,12 @@ def _open_candidate(
             discovery_deadline=deadline if retain_discovery_deadline else None,
             native_pool=pool,
             diagnostic_device=diagnostic_device,
+            diagnostic_feature_device=diagnostic_feature_device,
             diagnostic_feature_reader=diagnostic_feature_reader,
             native_process=process_hidapi,
             fragmented_output=False,
         )
     except BaseException:
-        def close_opened() -> None:
-            devices = (
-                (device,) if diagnostic_device is None
-                else (device, diagnostic_device)
-            )
-            _close_devices(devices)
-
         pool.close(close_opened)
         raise
 

@@ -633,17 +633,22 @@ history; the caller accepts the stale traffic risks above. The CLI uses this
 mode. USB reset remains unavailable.
 The supported HIDAPI native profile admits 0.15 and 0.16. One child process
 owns the main HID handle and serializes native calls. HIDAPI 0.16 can also own
-a separate diagnostic handle; 0.15 uses the serialized main handle because
-that binding permits only one open of the selected interface. If a normal
-native call occupies the HIDAPI 0.15 owner, the diagnostic INFO request fails
-fast as explicitly not attempted and its reason is retained with the original
-operation error; the affected channel remains quarantined. If the diagnostic
-call itself blocks, its own deadline still bounds the caller wait. Independent
-diagnostic initiation is not guaranteed.
+a separate diagnostic handle. For Linux direct-bus sessions using HIDAPI 0.15,
+the host maps the selected USB interface to exactly one hidraw node and opens a
+separate read-only descriptor for diagnostic Feature reads. If that mapping or
+open fails, session admission fails explicitly. This path does not use the
+HIDAPI process lock, but shares the kernel HID device and control endpoint; a
+blocked ioctl retains its diagnostic worker, and the affected channel remains
+quarantined. A caller timeout does not stop the underlying request. Session
+close waits for active native calls; a bounded close can return pending while
+the ioctl remains active.
+For 0.15 sessions without direct bus access, a diagnostic that finds the
+process owner busy still fails fast as explicitly not attempted, and its reason
+is preserved with the original operation error.
 **Recommendation only, not a compatibility restriction:** prefer HIDAPI 0.16
-when the application requires independent INFO diagnostics during blocked
-native calls. HIDAPI 0.15 remains supported and admitted; this recommendation
-does not impose a version gate. Open, close,
+for a uniform process-owned diagnostic handle. Linux direct-bus diagnostics
+also have the independent read-only hidraw path under 0.15; 0.15 remains
+supported and admitted, with no version gate. Open, close,
 Output, Input and Feature calls can
 therefore block without holding the host interpreter's runtime lock. Reserved
 Output, Input, management and diagnostic caller workers provide independent
