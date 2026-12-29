@@ -96,7 +96,7 @@
   <rect x="82" y="306" width="281" height="96" rx="10" class="component"/>
   <text x="98" y="329" class="heading">Session connection</text>
   <text x="98" y="350" class="detail">Select and validate the interface</text>
-  <text x="98" y="370" class="detail">Coordinate exclusive ownership</text>
+  <text x="98" y="370" class="detail">Require exclusive access</text>
   <text x="98" y="390" class="detail">Track session changes and close</text>
 
   <rect x="409" y="306" width="281" height="96" rx="10" class="component"/>

@@ -47,6 +47,13 @@ The workspace has three unpublished crates:
   endpoints, report descriptor and Identity. It does not use HIDAPI writes:
   those may fall back to control transfers.
 
+A read-direction probe can leave a target holding SDA low and block the entire
+bus even if INFO reports ready. An ACK does not identify a device, and a bus
+error or timeout does not prove that none is present. If later operations keep
+returning `BUS_BUSY`, stop probing and follow a board-specific recovery
+procedure; an adapter or USB reset is not guaranteed to free the bus. See the
+[host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
+
 There is **no external SPI coordinator, automatic reboot recovery, Rust CLI
 bus commands or `embedded-hal` adapter**. The Linux Rust CLI currently supports
 only read-only `device list` and `device info`. HIDAPI discovery remains read-only; it does not validate USB

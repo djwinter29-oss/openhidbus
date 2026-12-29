@@ -190,6 +190,13 @@ operation is split or retried.
 
 The native channel similarly uses `probe_write` and `probe_read`; an empty
 `transfer` is rejected rather than interpreted as a probe.
+`probe_read` and `read_quick` can leave a target holding SDA low and block the
+whole bus even if INFO reports ready. An ACK does not identify a device, and a
+bus error or timeout does not prove that none is present. If later operations
+keep returning `BUS_BUSY`, stop probing and follow a board-specific recovery
+procedure; an adapter or USB reset is not guaranteed to free the bus. See the
+[host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
+
 Both native bus channels offer `read_info()` for a validated snapshot. Reading
 INFO does not establish stream synchronization or clear pending recovery.
 Its `set_clock(rate_hz)` explicitly sends and verifies a clock command and

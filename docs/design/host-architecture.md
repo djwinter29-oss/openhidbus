@@ -4,7 +4,9 @@ This is a target design for Python, .NET and Rust host libraries. Shared
 responsibilities and behavior do not require shared source code, package names
 or concurrency primitives. The [protocol reference](../reference/openhidbus-protocol.md)
 defines the wire contract; the [host reference](../reference/openhidbus-host.md)
-provides implementation guidance.
+provides implementation guidance. The
+[shared design](architecture.md#shared-hid-and-message-stream-design) describes
+the HID and message-stream boundaries used on both sides.
 
 The target is not a claim that every language implements it or that a backend
 has passed protocol or hardware conformance tests.
@@ -57,7 +59,7 @@ transactions or reset the adapter.
 
 ## Host session and channel lifetime
 
-![The host session sends Feature reads separately from channel Output. A shared Input reader checks the channel, outstanding request and END handoff before reassembly. A validated response remains provisional until the END submission and delivery evidence are reconciled.](../diagrams/host-session.svg)
+![The host session sends Feature reads separately from channel Output. A shared Input reader checks the channel, outstanding request and END handoff before reassembly. A validated response remains provisional until the END submission and delivery evidence are reconciled.](../diagrams/host-architecture-session.svg)
 
 ### Request and response flow
 
@@ -82,8 +84,18 @@ target, but keeps it provisional until the END submission has a terminal
 result and its delivery evidence is reconciled. If the deadline expires first,
 report unknown completion rather than a committed result. Attempt required INFO
 checks, notify affected callers and preserve reliable progress. The caller
-decides whether to continue or recover. Do not split, retry or substitute
-operations to fit a backend.
+decides whether to continue or recover within the applicable restrictions.
+Do not split, retry or substitute operations to fit a backend.
+
+If a provisional `OK` for a clock, channel reset or SPI configuration could
+belong to the request, retain it and the unresolved delivery evidence in the
+channel state and block further channel requests. Still attempt the INFO read
+required after transport failure. If later evidence attributes the response
+to the command in the same session, perform its post-command INFO check after
+attribution; if attribution is excluded, discard the candidate. Do not change
+the outcome already reported to the caller. If attribution remains unresolved,
+leave the channel unused or establish a new session and exclude old traffic.
+Caller acceptance of uncertainty cannot waive the possible pending check.
 
 A backend I/O timeout ends one call, not necessarily the request. Keep the
 adapter preparation limit, host response deadline, total wait limit and
@@ -292,6 +304,13 @@ are rejected, not converted into probes. Count-prefixed reads and explicit
 probes require the corresponding capabilities. Validate addresses and limits
 as specified by the [protocol](../reference/openhidbus-protocol.md#i²c-transfer).
 
+Document for native API callers that a read-direction probe can leave a target
+holding the entire bus even when INFO reports ready. An ACK does not identify a
+device, and `BUS_ERROR` or `BUS_TIMEOUT` does not mean no device is present.
+If later operations persistently report `BUS_BUSY`, stop probing and use a
+board-specific recovery procedure; an adapter or USB reset is not guaranteed to
+free the bus. See [I²C sentinel transfers](../reference/openhidbus-host.md#i2c-sentinel-transfers).
+
 Capture an exact I²C rate with each operation and hold the channel gate through
 clock preparation, INFO and bus work. Reject rates outside 1 Hz to 1 MHz
 locally; the caller must select a rate safe for the bus. An omitted rate uses
@@ -371,6 +390,18 @@ attribution = established | unverified
 channel gate through `finish_exchange`, including cleanup after potentially
 effective preparation or an uncertain result. Preserve the original outcome
 and any cleanup failure; block reuse when safety cannot be confirmed.
+
+Before calling `prepare_exchange`, the session must establish that neither
+earlier SPI work nor old host-buffered Output can still produce clocks on that
+channel, including after an unanswered automatic-select exchange. A new session
+plus exclusion of old host-buffered traffic, or equivalent evidence, can
+establish that boundary. An inactive select, INFO, caller consent or a new
+session alone cannot. Carry physical uncertainty across close, disconnect,
+handover and session change; reopening does not disarm hardware. Before a new
+owner exchanges, changes SPI configuration or resets the channel, require
+board-specific evidence that external selects are inactive and disarmed with
+no pending rearm. If the evidence is unavailable, block those operations.
+
 `not_executed` describes the exchange, not physical effects of preparation;
 use it only when execution is excluded by delivery and ordering evidence,
 including any stale Output. For an outstanding request that fails or loses
@@ -393,6 +424,26 @@ inactive and disarmed with no pending rearm. Callbacks must not block the Input
 reader or wait for operations on their owning session; reject direct
 same-session re-entry and expose unbounded waits. A binding unable to provide
 the required coordination must reject external-select exchanges.
+
+### Channel reset and restrictions
+
+A channel reset is caller-directed and requires a board-specific safety
+assessment. Reset cannot synchronize a stream or resolve earlier work; an
+inhibited channel requires a synchronized stream before reset. For SPI, retain
+a verified pre-reset INFO snapshot and the clock history needed to determine
+the expected state. After `OK`, check fresh INFO against the expected session,
+state, clock and every pre-reset SPI setting before another request. A failed
+INFO read preserves the `OK` and leaves the check pending; follow the
+[host reference](../reference/openhidbus-host.md#preparing-a-channel) for
+bounded rereads and an inhibited channel.
+
+If valid same-session INFO shows an SPI setting mismatch after a successful
+reset, the session's channel state records a restriction for the rest of that
+session. Leave the channel unused; neither later matching INFO nor
+`SET_CONFIG` clears it. Preserve the snapshot, pending check and any known
+session-long restriction across a trusted handover. A new session clears the
+old session's restriction but does not itself exclude old host-buffered traffic
+or establish physical safety.
 
 ### Results and shared rules
 
@@ -884,8 +935,7 @@ configuration are supplied separately from the `spidev` API.
 nonzero delays and oversized transfers instead of splitting them. The current
 Python facade preserves existing channel settings, including delays, and
 rejects an unsafe polarity or unsupported selection rather than reconfiguring
-them. The .NET target profile uses automatic select, four-wire mode and zero
-configured delays.
+them.
 
 #### C# / .NET: `System.Device.Spi`
 
@@ -893,12 +943,20 @@ configured delays.
 [`System.Device.Spi.SpiDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.spi.spidevice).
 Each read, write or full-duplex transfer uses one select interval.
 
-**OpenHIDBus extensions:** `OpenHidBusSpi.Open(settings, boardPolarityMask)`
-is a proposed factory, not a `System.Device` method. It uses the trusted
-board-wide mask, not a polarity inferred from one device.
+**OpenHIDBus extensions:** `OpenHidBusSpi.Open(settings, boardPolarityMask,
+selectionSafety)` is a proposed factory, not a `System.Device` method. The
+caller or backend supplies the trusted board-wide mask and board-specific
+physical-safety evidence; neither is inferred from one select or from INFO.
+Missing or invalid assurance prevents configuration changes and exchanges.
 
 **Limits and differences:** Unsupported widths, unequal full-duplex buffers
-and over-limit transfers fail.
+and over-limit transfers fail. This profile requires automatic select,
+four-wire mode and zero configured delays. Check the current validated settings
+under the channel gate before each exchange, treating INFO's `0xff` word delay
+as unsupported rather than a configured delay. If the settings do not meet the
+profile, reject the operation rather than silently changing them. A caller may
+explicitly request a safe configuration through the native API before using the
+profile.
 
 #### Rust: OpenHIDBus-native API
 
@@ -953,6 +1011,16 @@ The following are proposed host-level checks, not a record of executed tests:
 | Recovery | Test explicit resets, including `RESOURCE_BUSY`, and both adapter-wide reset kinds with unopened SPI channels, unavailable owners and unsafe cleanup. Include changed, reused and ambiguous paths on return, fresh board confirmation and unattended failure without another reset. Verify `management_only` information reads do not reset or send channel Output; a reset needs explicit intent and safety assurance. A System Reset write also requires completed discovery, including report-declaration checks. |
 | API mapping and results | Test routes, capability failures, transaction boundaries, partial progress and failed INFO checks. Compare supported compatibility APIs against their pinned upstream versions, including SPI failure-time select behavior. |
 | CLI contract | Test zero, one and multiple candidates; literal paths, old-selector collisions, JSON escaping and unrepresentable paths; path reuse and saved-board confirmation before Output or reset. Test history selection and guidance, deferred verified mode, explicit reset, UTF-8 payloads, the successful output examples, partial word and SPI reads, unknown counts, interrupted scans and exit classes across frontends. |
+
+Also verify these boundaries:
+
+| Situation | Expected host behavior |
+| --- | --- |
+| SPI reset succeeds but INFO settings mismatch; later INFO matches or the owner hands over | Keep the channel unused for the session; do not send corrective `SET_CONFIG`. Preserve the known restriction across handover. |
+| A provisional control `OK` remains unattributed at timeout | Report unknown completion and attempt the transport-failure INFO read, but block later requests. If attributed, perform the post-command check after attribution; if excluded, discard the candidate. If unresolved, caller consent does not unblock it. |
+| An unanswered automatic-select exchange or old Output can still clock before external selection | Do not call `prepare_exchange` until earlier work and old Output are excluded. Test close, handover and new session with and without evidence; also require inactive, disarmed external selects with no pending rearm. |
+| .NET SPI profile lacks safety evidence or current settings do not meet its profile | Reject before configuration changes or exchange, including when another handle changed the settings. Accept INFO's unsupported word-delay sentinel as no configured word delay. An explicit safe native configuration may precede a later attempt. |
+| A read-direction probe is followed by persistent `BUS_BUSY` | Preserve the failure, do not probe again automatically, and give board-specific recovery guidance without promising that adapter or USB reset frees the bus. |
 
 These are proposed checks, not evidence that the API or CLI profile is
 implemented.

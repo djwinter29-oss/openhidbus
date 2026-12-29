@@ -148,7 +148,7 @@ Each data report carries one frame. A sender splits a message across frames
 when it is too large for one report. The receiver reassembles frames separately
 for each channel and direction.
 
-![A message is split into HID frames, then validated and reassembled by the receiver.](../diagrams/hid-message-flow.svg)
+![A message is split into HID frames, then validated and reassembled by the receiver.](../diagrams/shared-hid-message-flow.svg)
 
 ### Frame layout
 
@@ -167,9 +167,9 @@ unused bytes, and the sender MUST NOT leave old data in them.
 A channel finishes one message before it starts the next in the same direction.
 Frames from different channels can be mixed.
 
-![One 64-byte report with the channel ID, header 03 00 23, 35 message bytes and 25 unused bytes.](../diagrams/hid-single-frame-example.svg)
+![One 64-byte report with the channel ID, header 03 00 23, 35 message bytes and 25 unused bytes.](../diagrams/protocol-hid-single-frame-example.svg)
 
-![Three 64-byte reports with the same channel ID: the first has header 01 00 3c and 60 message bytes; the second has header 00 01 3c and 60 message bytes; the third has header 02 02 0a, 10 message bytes and 50 unused bytes.](../diagrams/hid-three-frame-example.svg)
+![Three 64-byte reports with the same channel ID: the first has header 01 00 3c and 60 message bytes; the second has header 00 01 3c and 60 message bytes; the third has header 02 02 0a, 10 message bytes and 50 unused bytes.](../diagrams/protocol-hid-three-frame-example.svg)
 
 ### Invalid frames
 
@@ -250,7 +250,7 @@ startup rate chosen by the adapter. Rates are nominal.
 
 ## Requests and responses
 
-![Normal exchange: the host sends an Output request and validates the adapter's Input response. After a successful clock, channel reset or SET_CONFIG, it checks fresh INFO.](../diagrams/channel-request-response.svg)
+![Normal exchange: the host sends an Output request and validates the adapter's Input response. After a successful clock, channel reset or SET_CONFIG, it checks fresh INFO.](../diagrams/protocol-channel-request-response.svg)
 
 Each channel handles one request at a time. During a session, the host MUST wait
 for a valid response before sending the next request, except when it knows the
@@ -271,7 +271,7 @@ passed every [check](#checking-a-request), including controller setup. Checking
 a request and waiting for shared hardware come before execution; waiting for a
 free I²C bus is part of it.
 
-![Request lifecycle: a short or zero-sequence request is discarded, another may be rejected or executed, and the host validates any response. A missing or invalid response may leave the outcome unknown.](../diagrams/channel-stream-lifecycle.svg)
+![Request lifecycle: a short or zero-sequence request is discarded, another may be rejected or executed, and the host validates any response. A missing or invalid response may leave the outcome unknown.](../diagrams/protocol-channel-stream-lifecycle.svg)
 
 ### Checking a request
 

@@ -10,6 +10,8 @@ The [protocol reference](../reference/openhidbus-protocol.md) is authoritative
 for wire format and observable behavior. The independent
 [device reference](../reference/openhidbus-device.md) gives generic
 implementation guidance. This architecture adds no wire requirements. The
+[shared design](architecture.md#shared-hid-and-message-stream-design) describes
+the HID and message-stream boundaries used on both sides. The
 [Pico firmware mapping](#current-pico-firmware) below describes the current
 implementation separately from the target.
 
@@ -44,7 +46,7 @@ interface or operating system.
 
 ## Request and response flow
 
-![Target request and response flow for one channel: the host sends Output reports; the USB owner assembles and accepts the request and hands it to the channel task. The task validates and reserves resources, executes a bus transaction, cleans up and publishes a response. The USB owner sends Input frames and clears busy at final-frame commitment, which does not guarantee delivery.](../diagrams/device-request-response.svg)
+![Target request and response flow for one channel: the host sends Output reports; the USB owner assembles and accepts the request and hands it to the channel task. The task validates and reserves resources, executes a bus transaction, cleans up and publishes a response. The USB owner sends Input frames and clears busy at final-frame commitment, which does not guarantee delivery.](../diagrams/device-architecture-request-response.svg)
 
 The diagram illustrates a normal I²C transfer or SPI exchange; clock,
 configuration and reset commands have their own execution paths. Feature reads
