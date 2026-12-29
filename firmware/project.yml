@@ -11,6 +11,9 @@
   :source:
     - src/app/usb
     - src/drivers/i2c
+    - src/drivers/spi
   :include:
+    - src
     - src/app/usb
     - src/drivers/i2c
+    - src/drivers/spi

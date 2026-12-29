@@ -15,6 +15,7 @@ typedef struct {
     bool stop_stuck;
     bool sda_cannot_drive;
     bool scl_cannot_drive;
+    bool expire_on_rise;
     unsigned arbitration_rise;
     unsigned rises;
     unsigned starts;
@@ -69,7 +70,13 @@ static bool scl_high(void *context)
 static bool expired(void *context)
 {
     fake_bus_t *bus = context;
-    return ++bus->ticks >= bus->limit;
+    return ++bus->ticks >= bus->limit || (bus->expire_on_rise && bus->rises);
+}
+
+static bool cleanup_expired(void *context)
+{
+    fake_bus_t *bus = context;
+    return ++bus->ticks >= bus->limit + 20;
 }
 
 static void half_period(void *context)
@@ -80,7 +87,8 @@ static void half_period(void *context)
 static i2c_probe_result_t run(fake_bus_t *bus)
 {
     i2c_probe_io_t io = {
-        bus, sda_low, scl_low, sda_high, scl_high, expired, half_period,
+        bus, sda_low, scl_low, sda_high, scl_high, expired, cleanup_expired,
+        half_period,
     };
     if (bus->limit == 0) bus->limit = 100;
     return i2c_probe_write(&io, 0x50);
@@ -126,7 +134,7 @@ void test_i2c_probe_write_reports_busy_and_stretch_timeout(void)
     result = run(&stretched);
     TEST_ASSERT_EQUAL_UINT8(0x13, result.status);
     TEST_ASSERT_TRUE(result.started);
-    TEST_ASSERT_EQUAL_UINT(1, stretched.rises);
+    TEST_ASSERT_EQUAL_UINT(2, stretched.rises);
     TEST_ASSERT_FALSE(stretched.sda_low);
     TEST_ASSERT_FALSE(stretched.scl_low);
 
@@ -140,6 +148,29 @@ void test_i2c_probe_write_reports_busy_and_stretch_timeout(void)
     TEST_ASSERT_EQUAL_UINT(1, transient_stretch.stops);
     TEST_ASSERT_FALSE(transient_stretch.sda_low);
     TEST_ASSERT_FALSE(transient_stretch.scl_low);
+}
+
+void test_i2c_probe_attempts_stop_after_cutoff_but_not_after_arbitration_loss(void)
+{
+    fake_bus_t interrupted = {.limit = 4};
+    i2c_probe_result_t result = run(&interrupted);
+    TEST_ASSERT_EQUAL_UINT8(0x13, result.status);
+    TEST_ASSERT_TRUE(result.started);
+    TEST_ASSERT_EQUAL_UINT(1, interrupted.stops);
+    TEST_ASSERT_FALSE(interrupted.sda_low);
+    TEST_ASSERT_FALSE(interrupted.scl_low);
+
+    fake_bus_t arbitration = {.arbitration_rise = 1};
+    result = run(&arbitration);
+    TEST_ASSERT_EQUAL_UINT8(0x12, result.status);
+    TEST_ASSERT_EQUAL_UINT(0, arbitration.stops);
+    TEST_ASSERT_EQUAL_UINT(1, arbitration.rises);
+
+    fake_bus_t simultaneous = {.arbitration_rise = 1, .expire_on_rise = true};
+    result = run(&simultaneous);
+    TEST_ASSERT_EQUAL_UINT8(0x12, result.status);
+    TEST_ASSERT_EQUAL_UINT(0, simultaneous.stops);
+    TEST_ASSERT_EQUAL_UINT(1, simultaneous.rises);
 }
 
 void test_i2c_probe_write_releases_both_lines_at_every_cutoff(void)

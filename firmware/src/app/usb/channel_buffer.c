@@ -62,6 +62,21 @@ ohbp_frame_result_t ohbp_channel_buffer_receive(ohbp_channel_buffer_t *channel,
     return OHBP_FRAME_COMPLETE;
 }
 
+void ohbp_channel_buffer_dispatch(
+    ohbp_channel_buffer_t *channel, bool enabled,
+    void (*dispatch)(void *context, const uint8_t *request, uint16_t length,
+                     bool duplicate),
+    void *context)
+{
+    if (!enabled || !channel->request_ready) return;
+    uint16_t sequence = (uint16_t)channel->request[0] |
+                        ((uint16_t)channel->request[1] << 8);
+    bool duplicate = channel->has_last_sequence && sequence == channel->last_sequence;
+    dispatch(context, channel->request, channel->request_length, duplicate);
+    channel->request_ready = false;
+    channel->request_length = 0;
+}
+
 bool ohbp_channel_buffer_response_frame(const ohbp_channel_buffer_t *channel,
                                         uint8_t report_id,
                                         uint8_t report[OHBP_REPORT_SIZE])

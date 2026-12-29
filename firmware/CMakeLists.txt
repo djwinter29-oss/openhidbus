@@ -49,9 +49,13 @@ add_executable(${OHBP_TARGET}
     src/main.c
     src/app/usb/channel_buffer.c
     src/app/usb/hid_output.c
+    src/app/usb/request_validation.c
     src/app/usb/usb_descriptors.c
     src/app/usb/usb_task.c
     src/drivers/i2c/i2c_probe.c
+    src/drivers/i2c/i2c_transfer.c
+    src/drivers/spi/spi_clock.c
+    src/drivers/spi/spi_transfer.c
     src/platform/board.c
 )
 

@@ -17,6 +17,12 @@ def test_framing_and_reassembly(size):
     frames = fragment_message(0x21, message, 1022)
     assert all(len(frame) == 64 for frame in frames)
     assert frames[0][1] & 1 and frames[-1][1] & 2
+    if size == 60:
+        assert tuple(frame[:4] for frame in frames) == (b"\x21\x03\x00\x3c",)
+    elif size == 61:
+        assert tuple(frame[:4] for frame in frames) == (
+            b"\x21\x01\x00\x3c", b"\x21\x02\x01\x01"
+        )
     assert all(not any(frame[4 + frame[3]:]) for frame in frames)
     assembler = ResponseReassembler(0x21, 1022)
     for frame in frames[:-1]:
@@ -31,6 +37,9 @@ def test_known_wire_frame():
     assert fragment_message(0x21, message, 64) == (
         b"\x21\x03\x00\x0b" + message + bytes(49),
     )
+    received = bytearray(fragment_message(0x21, message, 64)[0])
+    received[-1] = 0x7f
+    assert ResponseReassembler(0x21, 64).feed(bytes(received)) == message
 
 
 @pytest.mark.parametrize("mutation", ["size", "id", "flags", "index", "length", "short"])

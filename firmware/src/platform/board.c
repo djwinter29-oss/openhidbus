@@ -4,6 +4,8 @@
 #include "platform/board.h"
 
 #include "config/board.h"
+#include "drivers/spi/spi_clock.h"
+#include "hardware/clocks.h"
 #include "hardware/i2c.h"
 #include "hardware/spi.h"
 #include "pico/stdlib.h"
@@ -25,6 +27,9 @@ uint32_t ohbp_board_i2c_set_baudrate(uint32_t clock_hz)
 void ohbp_board_spi_init(uint32_t clock_hz)
 {
     spi_init(spi0, clock_hz);
+    if (ohbp_board_spi_set_baudrate(clock_hz) != clock_hz) {
+        panic("Cannot restore SPI clock");
+    }
     gpio_set_function(OHBP_SPI_RX_PIN, GPIO_FUNC_SPI);
     gpio_set_function(OHBP_SPI_SCK_PIN, GPIO_FUNC_SPI);
     gpio_set_function(OHBP_SPI_TX_PIN, GPIO_FUNC_SPI);
@@ -41,7 +46,27 @@ void ohbp_board_spi_init(uint32_t clock_hz)
 
 uint32_t ohbp_board_spi_set_baudrate(uint32_t clock_hz)
 {
-    return spi_set_baudrate(spi0, clock_hz);
+    ohbp_spi_clock_t clock;
+    if (!ohbp_spi_select_clock(clock_get_hz(clk_peri), clock_hz, &clock)) {
+        panic("Cannot select SPI clock");
+    }
+    spi_hw_t *hw = spi_get_hw(spi0);
+    uint32_t enabled = hw->cr1 & SPI_SSPCR1_SSE_BITS;
+    hw_clear_bits(&hw->cr1, SPI_SSPCR1_SSE_BITS);
+    hw->cpsr = clock.prescale;
+    hw_write_masked(&hw->cr0, (uint32_t)(clock.postdiv - 1u) << SPI_SSPCR0_SCR_LSB,
+                    SPI_SSPCR0_SCR_BITS);
+    hw_set_bits(&hw->cr1, enabled);
+    return clock.hz;
+}
+
+uint32_t ohbp_board_spi_selected_baudrate(uint32_t ceiling_hz)
+{
+    ohbp_spi_clock_t clock;
+    if (!ohbp_spi_select_clock(clock_get_hz(clk_peri), ceiling_hz, &clock)) {
+        panic("Cannot select SPI clock");
+    }
+    return clock.hz;
 }
 
 void ohbp_board_init(void)

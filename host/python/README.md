@@ -367,7 +367,7 @@ def read_id(channel: SpiChannel) -> list[int]:
 `readbytes` uses fill byte `00` and `writebytes` / `writebytes2` write only.
 This current `openhidbus.SpiDev` behavior is not a claim that `xfer` preserves
 upstream `spidev` block-select behavior. The proposed
-[compatibility profile](../../docs/design/host-architecture.md#python-spidev)
+[compatibility profile](../api-profiles.md#python-spidev)
 rejects `xfer` rather than claiming that equivalence.
 Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
@@ -617,7 +617,12 @@ The generic adapter serializes access to the shared HID stream; bus wrappers
 read INFO after errors and check clock/configuration results with fresh INFO.
 HIDAPI's synchronous calls are not independently
 cancellable, so deadlines bound channel response waiting but cannot guarantee
-a timeout for a blocked native call. Session close rejects new I/O and waits
+a timeout for a blocked native write or read. The failure-time INFO read is
+also synchronous and may block, and safe independent INFO access while another
+native call is stuck has not been established. Bus admission does not yet
+verify that capability. This does not yet meet the
+[target finite response-wait guarantee](../../docs/design/host-architecture.md#request-and-response-flow).
+Session close rejects new I/O and waits
 for already-entered native calls before closing the HID handle, so close can
 also wait indefinitely. A native caller may use
 `adapter.close(native_wait_timeout=seconds)` to bound the wait for active

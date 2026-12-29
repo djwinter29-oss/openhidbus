@@ -181,3 +181,61 @@ void test_session_reset_clears_only_the_selected_channel(void)
     TEST_ASSERT_EQUAL_UINT16(60, b.request_length);
     TEST_ASSERT_TRUE(b.has_last_sequence);
 }
+
+typedef struct {
+    unsigned calls;
+    uint16_t length;
+    uint8_t first_byte;
+    bool duplicate;
+} dispatch_capture_t;
+
+static void capture_request(void *context, const uint8_t *request,
+                            uint16_t length, bool duplicate)
+{
+    dispatch_capture_t *capture = context;
+    capture->calls++;
+    capture->length = length;
+    capture->first_byte = request[0];
+    capture->duplicate = duplicate;
+}
+
+void test_dispatch_blocks_pending_work_when_rebooting(void)
+{
+    ohbp_channel_buffer_t channel = {0};
+    dispatch_capture_t capture = {0};
+    uint8_t report[OHBP_REPORT_SIZE];
+    frame(report, 3, 0, 10, 0x11);
+    TEST_ASSERT_EQUAL(OHBP_FRAME_COMPLETE,
+                      ohbp_channel_buffer_receive(&channel, report));
+
+    ohbp_channel_buffer_dispatch(&channel, false, capture_request, &capture);
+    TEST_ASSERT_EQUAL_UINT(0, capture.calls);
+    TEST_ASSERT_TRUE(channel.request_ready);
+    TEST_ASSERT_EQUAL_UINT16(10, channel.request_length);
+
+    ohbp_channel_buffer_dispatch(&channel, true, capture_request, &capture);
+    TEST_ASSERT_EQUAL_UINT(1, capture.calls);
+    TEST_ASSERT_EQUAL_UINT16(10, capture.length);
+    TEST_ASSERT_EQUAL_HEX8(0x11, capture.first_byte);
+    TEST_ASSERT_FALSE(capture.duplicate);
+    TEST_ASSERT_FALSE(channel.request_ready);
+    TEST_ASSERT_EQUAL_UINT16(0, channel.request_length);
+    ohbp_channel_buffer_dispatch(&channel, true, capture_request, &capture);
+    TEST_ASSERT_EQUAL_UINT(1, capture.calls);
+}
+
+void test_dispatch_preserves_duplicate_sequence_detection(void)
+{
+    ohbp_channel_buffer_t channel = {0};
+    dispatch_capture_t capture = {0};
+    uint8_t report[OHBP_REPORT_SIZE];
+    channel.has_last_sequence = true;
+    channel.last_sequence = 0x1111;
+    frame(report, 3, 0, 10, 0x11);
+    TEST_ASSERT_EQUAL(OHBP_FRAME_COMPLETE,
+                      ohbp_channel_buffer_receive(&channel, report));
+
+    ohbp_channel_buffer_dispatch(&channel, true, capture_request, &capture);
+    TEST_ASSERT_EQUAL_UINT(1, capture.calls);
+    TEST_ASSERT_TRUE(capture.duplicate);
+}

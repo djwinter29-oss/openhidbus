@@ -156,5 +156,5 @@ hardware. Complete tracked channel concurrency, history, recovery, and the
 remaining native I²C/SPI operations. Preserve
 transaction boundaries, partial progress and unknown completion; never retry
 or reset implicitly. Optional `embedded-hal` support is subject to the
-[architecture's limitations](../../docs/design/host-architecture.md#spi-api).
+[profile's limitations](../api-profiles.md#spi-api).
 Python remains the reference CLI; the Rust frontend is an incomplete subset.

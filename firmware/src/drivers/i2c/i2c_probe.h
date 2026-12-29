@@ -14,6 +14,7 @@ typedef struct {
     bool (*sda_high)(void *context);
     bool (*scl_high)(void *context);
     bool (*expired)(void *context);
+    bool (*cleanup_expired)(void *context);
     void (*half_period)(void *context);
 } i2c_probe_io_t;
 

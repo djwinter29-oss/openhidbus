@@ -39,6 +39,11 @@ typedef struct {
 void ohbp_channel_buffer_reset(ohbp_channel_buffer_t *channel);
 ohbp_frame_result_t ohbp_channel_buffer_receive(ohbp_channel_buffer_t *channel,
                                                 const uint8_t report[OHBP_REPORT_SIZE]);
+void ohbp_channel_buffer_dispatch(
+    ohbp_channel_buffer_t *channel, bool enabled,
+    void (*dispatch)(void *context, const uint8_t *request, uint16_t length,
+                     bool duplicate),
+    void *context);
 bool ohbp_channel_buffer_response_frame(const ohbp_channel_buffer_t *channel,
                                         uint8_t report_id,
                                         uint8_t report[OHBP_REPORT_SIZE]);

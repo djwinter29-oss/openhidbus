@@ -32,16 +32,39 @@ board schematic and peripheral wiring before connecting hardware.
 
 - Device Identity advertises one I²C and one SPI channel.
 - I²C uses `i2c0` on GP4/GP5; it supports seven-bit write, read and combined
-  write-read transfers, with a 25 kHz–1 MHz selectable clock.
+  write-read transfers. It accepts clock requests from 25 kHz through 1 MHz
+  only when the Pico SDK divider produces the exact nominal requested rate,
+  without relying on the SDK's truncated integer return value. Rates
+  from 1 to 24,999 Hz and requests in the 25 kHz–1 MHz range that the SDK
+  cannot produce exactly return `UNSUPPORTED`; zero and rates above 1 MHz
+  return `INVALID`.
+  A short SDK write reports confirmed progress, does not start a combined
+  read, and inhibits the channel with `INTERNAL`: the firmware does not
+  establish the required safe state after that failure. Negative SDK results
+  likewise inhibit the channel; a negative read exposes no buffer contents
+  because the SDK does not report the received prefix. No transfer is retried.
+  The blocking SDK calls do not enforce the advertised operation deadline;
+  STOP completion and line release have not been independently verified.
+  The transaction counter is incremented before the SDK call, rather than at
+  confirmed START, so it can overcount a failure before START.
 - A GPIO-driven write-direction address probe is always enabled and advertised;
   read-direction probes remain unsupported. The Pico SDK I²C controller API
-  cannot send a zero-byte transfer. The GPIO probe is hardware-unvalidated.
+  cannot send a zero-byte transfer. After a post-START failure it attempts STOP
+  within a separate cleanup budget unless arbitration was lost, then releases
+  the lines. The GPIO probe is hardware-unvalidated.
 - SPI uses `spi0` on GP16/GP18/GP19 and two chip selects on GP17/GP21. It
   supports modes 0–3, MSB-first transfers, full and half duplex, and
-  20 kHz–1 MHz selectable clocks.
+  selectable nominal clocks from 20 kHz up to the highest controller rate at
+  or below 1 MHz. INFO reports that actual maximum. Clock selection considers
+  all controller divider combinations and chooses the highest rate at or below
+  the requested ceiling. The rate depends on the peripheral clock; physical
+  clock accuracy and timing remain unmeasured.
 - SPI selects are fixed active-low. `SET_CONFIG` accepts only the fixed
   configuration; configurable polarity, delays and three-wire mode are not
-  advertised.
+  advertised. A short SDK exchange returns `INTERNAL` with no unverified read
+  data; write progress remains unknown when writes were requested. SPI request
+  counts are numeric: a read count above the advertised maximum, including
+  `0xffff`, returns `LIMIT` after earlier validation checks.
 - Both channels advertise a 256-byte maximum message and a 100 ms I²C / 250 ms
   SPI processing limit.
 - The USB report descriptor and TinyUSB callbacks use 64-byte OHBP reports
@@ -64,6 +87,11 @@ been validated against peripherals, USB hosts, timing limits, disconnects, or
 the shared conformance suite. In particular, do not treat successful compilation
 or enumeration as evidence of electrical safety or full protocol conformance.
 
+An inhibited channel rejects a channel reset with `CONTROLLER_INHIBITED`:
+the current board backend cannot establish that recovery is safe after a
+fault. Do not treat reopening the host interface or a reset request as proof
+that a stuck bus or peripheral has recovered.
+
 ## Firmware layout
 
 - `src/main.c` initializes the board services and starts the FreeRTOS scheduler.
@@ -71,7 +99,8 @@ or enumeration as evidence of electrical safety or full protocol conformance.
   reports and descriptors.
 - `src/config/board.h` contains the shared Pico and Pico 2 GPIO assignments.
 - `src/platform/board.c` initializes the board's I²C and SPI peripherals.
-- `src/drivers/i2c/` contains the experimental GPIO probe driver.
+- `src/drivers/i2c/` contains the experimental GPIO probe and transfer helpers.
+- `src/drivers/spi/` maps SPI transfer completion to protocol progress.
 - `src/integration/freertos/FreeRTOSConfig.h` configures the selected
   FreeRTOS port and static task memory.
 

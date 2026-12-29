@@ -98,8 +98,11 @@ cancelling a wait does not roll back a submitted transfer.
 Target integration with the established `System.Device.I2c` and
 `System.Device.Spi` APIs, plus an optional asynchronous OHBP-specific API.
 This is a plan, not a claim to implement every behavior of those abstractions.
-The [I²C and SPI API mapping](../../docs/design/host-architecture.md#proposed-language-api-mapping)
+The [I²C and SPI API mapping](../api-profiles.md)
 summarizes the intended surface.
+The proposed SPI profile treats `ClockFrequency` as a nominal ceiling; the
+adapter may select a lower rate. Its `System.Device.Gpio` version is a test
+target, not an installed dependency or a compatibility claim.
 Preserve combined writes/reads and select boundaries. Reject unrepresentable
 settings instead of silently changing speeds or splitting transfers.
 Keep raw status and progress accessible in typed errors. Test API mapping,

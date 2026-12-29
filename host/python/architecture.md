@@ -24,7 +24,7 @@ These observations are not a complete conformance audit:
 | --- | --- | --- |
 | Discovery | [HIDAPI discovery](src/openhidbus/backends/hidapi.py) identifies candidates. Management-only access does not validate the report layout or USB endpoints. Bus access validates a conservative report descriptor against Device Identity, channel INFO and a final reset-status check. On Linux, mapped USB interface and endpoint properties are also checked. Invalid INFO excludes that channel; a session mismatch restarts discovery with bounded attempts. | Expand backend evidence and supported descriptor representations without bypassing validation. |
 | Channel state | [I²C](src/openhidbus/i2c/host_channel.py) and [SPI](src/openhidbus/spi/host_channel.py) wrappers share INFO and clock state under the channel gate. An omitted rate uses a ready channel's current clock without sending a clock command; state 3 still requires preparation. Omitted SPI settings use current validated values, and explicit settings are prepared for the operation. Probes are explicit and capability-gated. | Continue to verify ordered INFO and failure handling across handles, including native backend evidence. |
-| Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts a suspend-inclusive total-wait limit before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original limit; unattributed writes remain blocked. | Establish backend ordering, delivery and queue-loss evidence and resolve remaining attribution and close races. |
+| Request lifecycle | [The dispatcher](src/openhidbus/session/channels.py) tracks END handoff and provisional responses, rejects an Input read overlapping END handoff when its order cannot be established, and starts a suspend-inclusive total-wait limit before Output. Interrupted calls continue tracking submitted work synchronously to a response or their original limit; unattributed writes remain blocked. Native calls can block beyond that limit, so the finite response-wait target is not yet met. | Isolate blocking native calls or reject incapable backends; establish backend ordering, delivery and queue-loss evidence and resolve remaining attribution and close races. |
 | Lifetime | Per-handle close waits for admitted calls; session close fails unresolved waiters and waits for active native calls before closing the HID handle. A caller may bound the active-I/O wait and retry close after a timeout; native calls and the backend close itself may remain blocked. | Resolve admitted work and close races according to the shared architecture; do not imply that closing cancels physical work. |
 | Physical safety and recovery | [Reset authorization](src/openhidbus/session/reset.py) refuses USB reset; channel reset and System Reset writes are not implemented. SPI requires a caller-supplied board-wide polarity mask and a no-external-selects declaration. | Complete board-wide coordination and recovery; retain uncertainty and fail closed. |
 | CLI and bindings | The CLI uses literal paths, documents its default unverified history and requires explicit confirmation of saved board settings. SMBus and SpiDev expose subsets; logical routes and drop-in imports are not implemented. | Keep compatibility facades separate from the native API and make unsupported operations explicit. |
@@ -177,7 +177,7 @@ The current `SpiDev` facade supports 8-bit words and only zero explicitly
 requested delay, but retains channel delays that were already configured.
 Its `xfer`, `xfer2` and `xfer3` currently each issue one full-duplex exchange;
 this is not a claim of upstream block-select compatibility.
-The [shared Python profiles](../../docs/design/host-architecture.md#python-compatibility-goal)
+The [shared Python profiles](../api-profiles.md#python-compatibility-goal)
 are targets, not a present drop-in compatibility claim. Package coexistence
 and logical route format remain unresolved; do not publish replacement
 `smbus2` or `spidev` import names until those decisions and their tests exist.
@@ -274,9 +274,11 @@ confirmed clock preparation under the chosen unverified-history policy; this
 is normal operation, not a gap. A matching response may be stale in that
 mode, so confirmation does not prove that the current command executed or
 exclude earlier traffic. For an explicit SPI ceiling, reuse is tied to the
-same ceiling. An omitted rate on a ready channel uses its current clock without
-a clock command; state 3 still requires preparation. One exchange is one select
-interval; never split it.
+same ceiling and the channel's current confirmed clock preparation, shared by
+its handles. A later confirmed clock command replaces that association. An
+omitted rate on a ready channel uses its current clock without a clock command;
+state 3 still requires preparation. One exchange is one select interval; never
+split it.
 The implemented standalone SPI configuration and clock methods send their
 commands and return accepted values and verified INFO without reserving them.
 
@@ -387,7 +389,7 @@ read-direction probing. Scanning preserves confirmed cells and marks unfinished
 cells rather than retrying; errors and interruptions can leave the last probe's
 completion unknown.
 
-The [shared CLI contract](../../docs/design/host-architecture.md#host-command-line-tools)
+The [shared CLI contract](../cli-profile.md)
 also specifies literal backend paths, per-invocation selection when multiple
 candidates exist, saved-board confirmation and safe JSON path presentation.
 Saved configuration does not select an adapter implicitly when multiple
