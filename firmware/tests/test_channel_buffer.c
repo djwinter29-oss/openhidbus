@@ -58,6 +58,29 @@ void test_request_frames_ignore_padding_and_reject_invalid_sequences(void)
     TEST_ASSERT_EQUAL(OHBP_FRAME_INVALID, ohbp_channel_buffer_receive(&channel, report));
 }
 
+void test_skipped_repeated_and_reversed_indices_discard_partial_request(void)
+{
+    const uint8_t invalid_indices[] = {3, 1, 0};
+    for (unsigned i = 0; i < sizeof(invalid_indices); ++i) {
+        ohbp_channel_buffer_t channel = {0};
+        uint8_t report[OHBP_REPORT_SIZE];
+        frame(report, 1, 0, 60, 0x11);
+        TEST_ASSERT_EQUAL(OHBP_FRAME_PARTIAL, ohbp_channel_buffer_receive(&channel, report));
+        frame(report, 0, 1, 60, 0x22);
+        TEST_ASSERT_EQUAL(OHBP_FRAME_PARTIAL, ohbp_channel_buffer_receive(&channel, report));
+        frame(report, 2, invalid_indices[i], 10, 0x33);
+        TEST_ASSERT_EQUAL(OHBP_FRAME_INVALID_WITH_PARTIAL,
+                          ohbp_channel_buffer_receive(&channel, report));
+        TEST_ASSERT_FALSE(channel.receiving);
+        TEST_ASSERT_EQUAL_UINT16(0, channel.request_length);
+        frame(report, 2, 2, 10, 0x33);
+        TEST_ASSERT_EQUAL(OHBP_FRAME_INVALID, ohbp_channel_buffer_receive(&channel, report));
+        frame(report, 3, 0, 10, 0x44);
+        TEST_ASSERT_EQUAL(OHBP_FRAME_COMPLETE, ohbp_channel_buffer_receive(&channel, report));
+        TEST_ASSERT_EQUAL_HEX8(0x44, channel.request[0]);
+    }
+}
+
 void test_request_capacity_and_invalid_frame_boundaries(void)
 {
     ohbp_channel_buffer_t channel = {0};

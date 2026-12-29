@@ -28,28 +28,16 @@ old host-buffered traffic is absent.
 
 ## Shared HID and message-stream design
 
-The host and adapter implement the same protocol boundaries, not necessarily
-the same source code. The [protocol reference](../reference/openhidbus-protocol.md)
-defines the wire; the designs on each side assign ownership of these
-responsibilities without changing it.
+The host and adapter share protocol boundaries, not necessarily source code.
+The linked protocol sections define the wire; the table below shows who owns
+each boundary.
 
 | Layer | Shared design responsibility |
 | --- | --- |
-| HID binding | One interface carries Feature reports on the control endpoint and channel data on interrupt OUT and IN. Feature reports provide identity, channel INFO and System Reset; they do not pass through the message stream. Report IDs identify channels. Backends preserve report identity, length, endpoint direction and control-transfer outcomes. |
-| Frame stream | Each channel-data report carries a frame. Senders fragment complete messages; receivers validate and reassemble them independently per channel and direction, within the advertised message limit. START, END and fragment indices establish message boundaries and order. Frames from different channels may interleave. |
-| Messages | A common header carries sequence, command, status, counts and target; command-specific data follows. Channel logic validates a complete message and applies I²C or SPI semantics. A frame boundary does not create a bus transaction boundary. |
-| Session and channel | Host and adapter maintain independent per-channel state while sharing the HID endpoints. The host tracks requests and correlates responses; the adapter admits and executes requests and returns results. Independent channels can progress concurrently, subject to shared hardware and transport limits. |
-
-![A sender fragments a complete message into channel-data HID reports; the receiver validates and reassembles them. Output travels from host to adapter and Input from adapter to host.](../diagrams/shared-hid-message-flow.svg)
-
-Every report is 64 bytes. A channel-data report uses four bytes for its frame
-header, leaving at most 60 message bytes per report. Each message has a
-10-byte common header. A one-frame I²C request therefore carries up to 50
-message-data bytes; a one-frame SPI request carries up to 49 write-data bytes
-because it also carries `fill`. The protocol defines the exact
-[report binding](../reference/openhidbus-protocol.md#usb-hid-binding),
-[frame](../reference/openhidbus-protocol.md#frames) and
-[message](../reference/openhidbus-protocol.md#messages) rules.
+| [HID binding](../reference/openhidbus-protocol.md#usb-hid-binding) | Backends preserve report identity, length, endpoint direction and control-transfer outcomes. Feature handling stays separate from channel-data I/O. |
+| [Frame stream](../reference/openhidbus-protocol.md#frames) | The host session and adapter USB owner manage framing and bounded reassembly per channel and direction. |
+| [Messages](../reference/openhidbus-protocol.md#messages) | Channel logic validates complete messages and applies I²C or SPI semantics. Frame boundaries do not split bus transactions. |
+| Session and channel | Host and adapter keep independent per-channel state while sharing the HID endpoints. Channels can progress concurrently within shared hardware and transport limits. |
 
 ### Channel command streams
 
@@ -84,13 +72,11 @@ encodings, applicable statuses and exceptional forms.
 
 ### Flow and failure boundaries
 
-The host validates discovery and channel capabilities, registers a request and
-sends its frames in order. The adapter reassembles and validates the complete
-request, then rejects it or executes it as specified. Where a response is
-required, the adapter prepares it after any execution and cleanup and sends its
-frames; the host reassembles and validates them against the outstanding
-request. Feature reads remain separate snapshots, not proof that the channel
-is idle.
+The host validates discovery and channel capabilities and registers the
+request before sending Output. The adapter prepares any required response
+after execution and cleanup, if execution took place. The host validates the
+response against the outstanding request. Feature reads are snapshots, not
+proof that the channel is idle.
 
 Validation is directional: the adapter handles invalid Output according to the
 [frame rules](../reference/openhidbus-protocol.md#invalid-frames), while
@@ -209,8 +195,13 @@ default also applies to newly added scenarios until explicitly assessed.
 
 | Scenario | Partial executable assignment | Remaining assignment |
 | --- | --- | --- |
-| TR-001 | Python [framing test](../../host/python/tests/test_codecs_framing.py) exercises 60- and 61-byte messages with a codec reassembler. | Independently check all specified frame fields and assign backend and device cases for both boards. |
-| TR-003, TR-005 | Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise a skipped index and replacement START in a host-native buffer. | Assign repeated and reversed indices, discard accounting, full endpoint behavior and both board runs. |
+| TR-001 | Python [framing](../../host/python/tests/test_codecs_framing.py), .NET [framing](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/V1FrameTests.cs) and Rust [vector tests](../../host/rust/openhidbus-protocol/tests/v1_vectors.rs) check frame counts and exact headers for 60- and 61-byte messages, then reassemble them. | Assign backend and device cases for both boards. |
+| TR-002 | The same three host codec test files exercise a received frame with nonzero unused padding. Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise padded request reassembly. | Assign actual backend and endpoint delivery on each claimed host platform and both boards. |
+| TR-003, TR-005 | Firmware [channel-buffer tests](../../firmware/tests/test_channel_buffer.c) exercise skipped, repeated and reversed indices, replacement START and recovery with a new START in a host-native buffer. | Assign discard accounting, full endpoint behavior and both board runs. |
+| TR-007 | Python [tracking tests](../../host/python/tests/session/test_channels_tracking.py) reject an unadvertised report ID with two pending channels and check both outcomes and admission restrictions. | Assign late Input, other bindings and each native backend. |
+| TR-008, TR-009 | Python [tracking](../../host/python/tests/session/test_channels_tracking.py) checks a reserved frame flag with another active channel; [framing](../../host/python/tests/test_codecs_framing.py) rejects a replacement Input START while reassembling. | Assign the remaining malformed and ordering cases, full dispatcher effects for replacement START, and other bindings/backends. |
+| TR-014, TR-024 | Python [tracking tests](../../host/python/tests/session/test_channels_tracking.py) reject a complete unsolicited response, ignore later Input on the failed channel and allow another channel to start. | Assign partial unsolicited frames, active-session transport behavior and other bindings/backends. |
+| TR-040, TR-041, TR-045, TR-046 | Python [framing tests](../../host/python/tests/test_codecs_framing.py) exercise report-ID normalization for 63-byte and canonical 64-byte inputs and reject selected invalid lengths and IDs. | Assign actual data and Feature reports on each backend and the remaining invalid shapes. |
 | LC-001, LC-061 | The same firmware tests exercise the busy gate and final-frame buffer commitment. | Assign real endpoint commitment, counter publication, delayed completion and next-request deadlines on both boards. |
 | I2-010, I2-011 | Firmware [GPIO-probe tests](../../firmware/tests/test_i2c_probe.c) model an address NACK and ACK followed by STOP. | Assign complete protocol responses and measured bus behavior for both boards. |
 | SP-011 | Firmware [request-validation test](../../firmware/tests/test_request_validation.c) checks the maximum numeric read count against the advertised limit, including an inhibited channel. | Assign other over-limit cases, complete response and absence of select assertion on both boards. |

@@ -148,7 +148,7 @@ Each data report carries one frame. A sender splits a message across frames
 when it is too large for one report. The receiver reassembles frames separately
 for each channel and direction.
 
-![A message is split into HID frames, then validated and reassembled by the receiver.](../diagrams/shared-hid-message-flow.svg)
+![A message is split into HID frames, then validated and reassembled by the receiver.](../diagrams/protocol-hid-message-flow.svg)
 
 ### Frame layout
 

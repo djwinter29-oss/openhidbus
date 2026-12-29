@@ -283,63 +283,48 @@ identify the governing contract, not additional requirements:
 
 ## State, concurrency and lifecycle
 
-- **Per-channel state.** A session starts with each channel clock unset or
-  inhibited if unsafe. Ready, inhibited, resetting and clock-not-set states
-  have different admission rules; a reported clock value alone does not make
-  a state-3 channel ready. Channel busy is distinct from INFO state.
-- **Concurrency.** The target has one task per channel. The protocol permits
-  independent channels to execute concurrently but does not require parallel
-  execution. Shared controllers and pins still serialize incompatible work.
-  Scheduling and contention must not compromise deadlines, Feature
-  responsiveness, shared OUT handling or IN fairness. Hardware sharing must
-  not cause another channel's bus activity or replace its committed settings.
-- **Publication and ownership.** Provide coherent INFO snapshots and keep a
-  prepared response immutable even if bus buffers change. Stop or fence old
-  controller, DMA and callback work before reusing storage for a later request
-  or session. Publish an unsafe shared-resource event promptly to all affected
-  channels; a command result based on state before that event must not
-  overwrite the inhibited state. A reset that is safe to continue may succeed
-  only after it makes shared hardware safe and restores the channel's committed
-  settings. Preserve intervening discard and other counter updates when
-  publishing a result. If hardware becomes unsafe after a reset completed,
-  keep the channel inhibited while delivering its successful reset response
-  unchanged, as specified for
+![Target device channel state, concurrency and session and suspend lifecycle](../diagrams/device-architecture-state-concurrency-lifecycle.svg)
+
+The diagram summarizes the **target**, not the current firmware. Admission
+rules and complete state transitions are in
+[channel states](../reference/openhidbus-protocol.md#channel-states).
+
+- **Channel state.** A session starts with the clock not set (state 3), or
+  inhibited (state 1) if unsafe. A reported clock value alone does not make
+  state 3 ready (state 0). Resetting (state 2), busy and
+  [transport restrictions](#transport-failure) are distinct.
+- **Concurrency and publication.** Independent channel tasks may run
+  concurrently; incompatible use of shared controllers or pins is serialized.
+  Sharing must not start another channel's bus activity or replace its committed
+  settings. Meet deadlines, Feature responsiveness, shared OUT and IN fairness;
+  see [task ownership and handoff](#task-ownership-and-handoff). Publish coherent
+  INFO and counters and keep prepared responses immutable. Inhibit every channel
+  affected by unsafe shared hardware; an older result must not overwrite that
+  event. A successful reset makes shared hardware safe and restores committed
+  settings. If hardware becomes unsafe afterward, keep the successful response
+  unchanged while inhibiting the channel. See
   [shared hardware](../reference/openhidbus-protocol.md#shared-hardware).
-- **Sessions.** USB reset, disconnect, reconfiguration and adapter restart
-  have the session effects specified in
-  [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
-  Ended-session work and responses must not leak into the next session. The
-  session ID changes between consecutive sessions while power is maintained,
-  including across MCU restart; it is not an authentication token or proof
-  that host-side buffered traffic is absent. Session teardown fences channel
-  tasks, controller activity and late callbacks before their state or storage
-  can be reused; a session change does not replay an admitted operation. The
-  session owner coordinates channel initialization at the new session boundary:
-  clear old requests, partial messages, responses, sequence history and
-  transport-failure restrictions; zero counters; establish the specified
-  startup channel states and SPI session defaults; and publish the same new
-  session ID in Device Identity and all INFO snapshots. Feature snapshots
-  taken in the new session must reflect its ID and current state, starting
-  with initialized state even before the first Output; switching the published
-  view must not wait for bus cleanup. Stop old work, fence late callbacks and
-  report an unsafe channel as inhibited rather than exposing stale or falsely
-  ready state. If a valid new session cannot be established,
-  detach instead of presenting it as operational. An accepted System Reset
-  still prevents channel traffic across intervening session changes.
-- **Suspend.** Preserve required session state, partial messages and prepared
-  responses, or detach and reattach. For a complete request that has not begun
-  execution, preserve the request, validation and busy state, and remaining
-  time; resume it without reporting `BUS_TIMEOUT` merely because of suspend.
-  The USB owner and channel task synchronize suspend with execution entry,
-  including the transition from waiting for a shared resource. If suspend
-  precedes entry, do not start execution until resume; retain the remaining
-  budget and ensure resource-wait expiry cannot win merely because of the
-  suspended interval. If execution entered first, apply the executing-work
-  rule instead. Account for each repeated suspend and resume.
-  A bus transaction must complete or stop safely, not pause mid-transaction.
-  Time executing, cleaning up or preparing a response during suspend counts
-  toward `operation_ms`; other suspended time does not. See
-  [suspend and resume](../reference/openhidbus-protocol.md#suspend-and-resume).
+- **Sessions.** Stop old work and fence tasks, controllers, DMA and callbacks
+  before reusing their state or storage. Never replay an admitted operation or
+  leak an old response into the new session. Initialize the new session with
+  no old requests, partial messages, responses, sequence history or transport
+  restrictions; zero counters, initialize channel state and SPI defaults, and
+  publish one new ID in Device Identity and every INFO snapshot. Switch the
+  published view without waiting for cleanup and show unsafe channels as
+  inhibited. Detach if a valid new session cannot be established. Consecutive
+  IDs differ while power is maintained, including across MCU restart, but
+  neither authenticate a peer nor exclude host-buffered traffic. An accepted
+  [System Reset](#system-reset) continues to suppress channel traffic across
+  session changes. See [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
+- **Suspend.** Preserve session state, partial messages and prepared responses,
+  or detach and reattach. Synchronize suspend with execution entry, including
+  shared-resource waiting. If suspend wins, preserve the unstarted request,
+  validation and busy state, and remaining budget; resume without a timeout
+  caused only by the suspended interval. Otherwise complete or safely abort
+  the bus transaction; never pause it mid-transaction. Count execution,
+  cleanup and response preparation during suspend toward `operation_ms`, but
+  exclude other suspended time, including over repeated suspend/resume cycles.
+  See [suspend and resume](../reference/openhidbus-protocol.md#suspend-and-resume).
 
 ## Failures, reset and safe state
 

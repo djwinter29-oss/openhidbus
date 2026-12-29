@@ -3,6 +3,9 @@
 
 #include "request_validation.h"
 
+#include "channel_buffer.h"
+#include "config/board.h"
+
 bool ohbp_should_start_reboot(bool rebooting, const uint8_t *report, uint16_t length)
 {
     if (rebooting || length != 63u || report[0] != 1u) return false;
@@ -11,9 +14,6 @@ bool ohbp_should_start_reboot(bool rebooting, const uint8_t *report, uint16_t le
     }
     return true;
 }
-
-#include "channel_buffer.h"
-#include "config/board.h"
 
 #define OHBP_STATUS_OK 0x00u
 #define OHBP_STATUS_MALFORMED 0x01u
