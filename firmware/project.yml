@@ -5,15 +5,19 @@
   :use_mocks: FALSE
   :release_build: FALSE
 
+# Host-native tests cover the SDK-independent modules only: protocol rules,
+# bus algorithms and the TinyUSB report-ID convention. Test folders mirror src.
 :paths:
   :test:
-    - tests
+    - tests/**
   :source:
-    - src/app/usb
+    - src/protocol
     - src/drivers/i2c
     - src/drivers/spi
+    - src/integration/tinyusb
   :include:
     - src
-    - src/app/usb
+    - src/protocol
     - src/drivers/i2c
     - src/drivers/spi
+    - src/integration/tinyusb

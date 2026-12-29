@@ -13,7 +13,7 @@ from openhidbus.errors import (
     SessionMismatchError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import SMBus
+from openhidbus.i2c import I2cAddress, SMBus
 from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.session.channels import HidChannels
@@ -33,6 +33,62 @@ def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
     assert adapter.i2c_infos[0].state == 0
     assert adapter.i2c_infos[0].clock_hz == 100_000
     assert not adapter._channels._session_failed
+
+
+def test_native_i2c_explicit_address_mode_changes_wire_target():
+    class AddressAdapter(ReportAdapter):
+        targets = []
+
+        def _write_report(self, report):
+            request = StreamHeader.decode(report[4:4 + report[3]])
+            if request.cmd == 0x20:
+                self.targets.append(request.target)
+            return super()._write_report(report)
+
+    report = bytearray(i2c_info_report())
+    report[2] |= 1
+    info = I2cInfo.from_report(_identity(), 0, bytes(report))
+    adapter = AddressAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
+    for address in (0x50, I2cAddress.seven_bit(0x50), I2cAddress.ten_bit(0x50)):
+        assert channel.transfer(address, b"\x10", 0) == b""
+
+    assert adapter.targets == [0x0050, 0x0050, 0x8050]
+
+
+def test_native_i2c_ten_bit_limits_are_checked_before_clock_preparation():
+    report = bytearray(i2c_info_report())
+    report[2] &= ~1
+    info = I2cInfo.from_report(_identity(), 0, bytes(report))
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
+    with pytest.raises(UnsupportedOperationError, match="ten-bit"):
+        channel.transfer(I2cAddress.ten_bit(0x50), b"\x10", 0)
+    with pytest.raises(ValueError, match="seven-bit"):
+        channel.probe_read(I2cAddress.ten_bit(0x50))
+    with pytest.raises(ValueError, match="0x3ff"):
+        I2cAddress.ten_bit(0x400)
+
+    assert adapter.commands == []
+
+
+def test_native_i2c_per_operation_rate_overrides_handle_default_once():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
+
+    with pytest.raises(ValueError, match="I2C rate"):
+        channel.probe_write(0x50, rate_hz=0)
+    assert adapter.commands == []
+
+    result = channel.transfer_result(0x50, b"\x10", 1, rate_hz=400_000)
+    assert (result.status, result.write_count, result.read_data) == (0, 1, b"\x00")
+    assert adapter.i2c_infos[0].clock_hz == 400_000
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    assert adapter.i2c_infos[0].clock_hz == 100_000
+    assert adapter.commands == [0x21, 0x20, 0x21, 0x20]
 
 
 def test_i2c_channel_without_rate_uses_reported_clock():
@@ -162,7 +218,8 @@ def test_native_i2c_empty_transfer_is_not_a_probe():
     assert adapter.commands == []
 
 
-def test_smbus_block_process_call_uses_counted_wire_request():
+@pytest.mark.parametrize("native", [False, True])
+def test_counted_api_uses_counted_wire_request(native):
     class CountedAdapter(ReportAdapter):
         def __init__(self, info):
             super().__init__(i2c_info=info)
@@ -183,8 +240,13 @@ def test_smbus_block_process_call_uses_counted_wire_request():
         capabilities=replace(original.capabilities, count_prefixed_read=True),
     )
     adapter = CountedAdapter(info)
-    with SMBus(HidI2cChannel(adapter, info, rate_hz=None)) as bus:
-        assert bus.block_process_call(0x50, 0x10, [0xAA, 0xBB]) == [0x34, 0x56]
+    channel = HidI2cChannel(adapter, info, rate_hz=None)
+    if native:
+        result = channel.read_counted(0x50, b"\x10\x02\xaa\xbb")
+        assert (result.write_count, result.read_data) == (4, b"\x02\x34\x56")
+    else:
+        with SMBus(channel) as bus:
+            assert bus.block_process_call(0x50, 0x10, [0xAA, 0xBB]) == [0x34, 0x56]
     assert len(adapter.reports) == 1
     report = adapter.reports[0]
     request = StreamHeader.decode(report[4:4 + report[3]])
@@ -242,7 +304,11 @@ def test_i2c_rejects_changed_address_capability_on_new_handle():
     adapter = ReportAdapter(i2c_info=info)
     HidI2cChannel(adapter, info, rate_hz=100_000)
     with pytest.raises(SessionMismatchError, match="capabilities changed"):
-        HidI2cChannel(adapter, replace(info, ten_bit=not info.ten_bit), rate_hz=100_000)
+        HidI2cChannel(
+            adapter,
+            replace(info, capabilities=replace(info.capabilities, ten_bit=not info.ten_bit)),
+            rate_hz=100_000,
+        )
     assert adapter._channels._session_failed
     assert adapter.commands == []
 

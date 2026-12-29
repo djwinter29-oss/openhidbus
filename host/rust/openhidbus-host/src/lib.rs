@@ -5,9 +5,10 @@
 //! The bundled HIDAPI integration provides Feature reads only.
 
 use openhidbus_protocol::{DeviceIdentity, I2cInfo, SpiInfo, SystemStatus};
-use std::io;
+use std::{io, time::Duration};
 
 mod channel;
+use channel::TotalDeadline;
 pub mod usb;
 pub use channel::{
     BackendEvent, BusTransferResult, ChannelBackend, ChannelResetResult, ClockResult,
@@ -19,7 +20,8 @@ pub use channel::{
 /// A counted, canonical Feature-report reader for one opened HID interface.
 ///
 /// The returned bytes must reflect the actual report length and include the
-/// report ID; an implementation must not pad a short read to look successful.
+/// report ID when present. Return malformed report bytes as received so the
+/// session can distinguish invalid channel INFO from a transport failure.
 /// `validate_reports` checks the opened interface's report declarations
 /// against the Identity, not merely a previously enumerated candidate.
 pub trait FeatureReader {
@@ -124,6 +126,14 @@ pub struct HostSession<R: FeatureReader> {
     reader: R,
     identity: DeviceIdentity,
     invalidated: bool,
+    reboot_observed: bool,
+}
+
+fn check_discovery_deadline(deadline: Option<&TotalDeadline>) -> Result<(), Error> {
+    if deadline.is_some_and(|deadline| deadline.remaining().is_none()) {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "adapter discovery expired").into());
+    }
+    Ok(())
 }
 
 impl<R: FeatureReader> HostSession<R> {
@@ -132,15 +142,32 @@ impl<R: FeatureReader> HostSession<R> {
     /// The caller must prevent competing interface access. Opening does not
     /// establish that old requests or responses are absent.
     pub fn open(mut reader: R) -> Result<Self, Error> {
-        let identity = DeviceIdentity::parse(&reader.read_feature(1)?)?;
-        reader.validate_reports(&identity)?;
-        let mut session = Self {
-            reader,
-            identity,
-            invalidated: false,
-        };
-        session.read_information()?;
-        Ok(session)
+        let deadline = TotalDeadline::new(Duration::from_secs(10));
+        loop {
+            check_discovery_deadline(Some(&deadline))?;
+            let identity = reader.read_feature(1);
+            check_discovery_deadline(Some(&deadline))?;
+            let identity = DeviceIdentity::parse(&identity?)?;
+            let declarations = reader.validate_reports(&identity);
+            check_discovery_deadline(Some(&deadline))?;
+            declarations?;
+            let mut session = Self {
+                reader,
+                identity,
+                invalidated: false,
+                reboot_observed: false,
+            };
+            match session.read_information_until(Some(&deadline)) {
+                Ok(_) => return Ok(session),
+                Err(Error::SessionChanged) => {
+                    reader = session.reader;
+                    if let Some(remaining) = deadline.remaining() {
+                        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -181,6 +208,9 @@ impl<R: SystemResetWriter> HostSession<R> {
             return Err(Error::Blocked(
                 "board-wide reset safety has not been established",
             ));
+        }
+        if self.reboot_observed {
+            return Err(Error::SessionChanged);
         }
         let information = self.read_information()?;
         if information.system_status != SystemStatus::Ready {
@@ -232,12 +262,24 @@ impl<R: FeatureReader> HostSession<R> {
 
     pub fn read_system_status(&mut self) -> Result<SystemStatus, Error> {
         self.check_session(self.identity.session_id)?;
-        Ok(SystemStatus::parse(&self.reader.read_feature(2)?)?)
+        let status = SystemStatus::parse(&self.reader.read_feature(2)?)?;
+        self.reboot_observed |= status == SystemStatus::Rebooting;
+        Ok(status)
     }
 
     pub fn read_information(&mut self) -> Result<AdapterInformation, Error> {
+        self.read_information_until(None)
+    }
+
+    fn read_information_until(
+        &mut self,
+        deadline: Option<&TotalDeadline>,
+    ) -> Result<AdapterInformation, Error> {
+        check_discovery_deadline(deadline)?;
         self.check_session(self.identity.session_id)?;
-        let identity = DeviceIdentity::parse(&self.reader.read_feature(1)?)?;
+        let identity = self.reader.read_feature(1);
+        check_discovery_deadline(deadline)?;
+        let identity = DeviceIdentity::parse(&identity?)?;
         self.check_session(identity.session_id)?;
         if identity.i2c_count != self.identity.i2c_count
             || identity.spi_count != self.identity.spi_count
@@ -245,29 +287,40 @@ impl<R: FeatureReader> HostSession<R> {
             self.invalidated = true;
             return Err(Error::SessionChanged);
         }
-        self.reader.validate_reports(&identity)?;
+        check_discovery_deadline(deadline)?;
+        let declarations = self.reader.validate_reports(&identity);
+        check_discovery_deadline(deadline)?;
+        declarations?;
         let mut i2c = Vec::new();
         let mut spi = Vec::new();
         for channel in 0..identity.i2c_count {
-            match self.read_i2c_info(channel) {
+            check_discovery_deadline(deadline)?;
+            let info = self.read_i2c_info(channel);
+            check_discovery_deadline(deadline)?;
+            match info {
                 Ok(info) => i2c.push(Ok(info)),
                 Err(Error::InvalidReport(error)) => i2c.push(Err(error)),
                 Err(error) => return Err(error),
             }
         }
         for channel in 0..identity.spi_count {
-            match self.read_spi_info(channel) {
+            check_discovery_deadline(deadline)?;
+            let info = self.read_spi_info(channel);
+            check_discovery_deadline(deadline)?;
+            match info {
                 Ok(info) => spi.push(Ok(info)),
                 Err(Error::InvalidReport(error)) => spi.push(Err(error)),
                 Err(error) => return Err(error),
             }
         }
-        let system_status = self.read_system_status()?;
+        check_discovery_deadline(deadline)?;
+        let status = self.read_system_status();
+        check_discovery_deadline(deadline)?;
         Ok(AdapterInformation {
             identity,
             i2c,
             spi,
-            system_status,
+            system_status: status?,
         })
     }
 }

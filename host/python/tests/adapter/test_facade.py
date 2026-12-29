@@ -19,7 +19,7 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.session import channels
+from openhidbus.session import channels, connection
 from openhidbus.spi import open_spi_channel, read_spi_info
 from tests.backends.fakes import install_fake_hid
 
@@ -309,6 +309,55 @@ def test_discovery_restarts_a_bounded_number_of_times_on_session_change(
             open_adapter()
     assert len(module.opened) == mismatches + int(succeeds)
     assert module.handle.output == []
+
+
+def test_discovery_rejects_late_final_ready_without_admitting_output(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.get_feature_report
+    now = 0.0
+    reads = []
+    monkeypatch.setattr(connection, "monotonic", lambda: now)
+
+    def read(report_id, length):
+        nonlocal now
+        reads.append(report_id)
+        if report_id == 0x02:
+            now = connection._DISCOVERY_TIMEOUT_S
+        return original(report_id, length)
+
+    monkeypatch.setattr(module.handle, "get_feature_report", read)
+    with pytest.raises(TransportError, match="discovery deadline expired"):
+        open_adapter(unverified_bus_io=True)
+    assert reads == [0x01, 0x20, 0x22, 0x40, 0x02]
+    assert module.handle.closed
+    assert not module.handle.output
+
+
+def test_rediscovery_does_not_renew_elapsed_budget(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.get_feature_report
+    now = 0.0
+    reads = []
+    monkeypatch.setattr(connection, "monotonic", lambda: now)
+
+    def read(report_id, length):
+        nonlocal now
+        reads.append(report_id)
+        report = bytearray(original(report_id, length))
+        if report_id == 0x20:
+            now = connection._DISCOVERY_TIMEOUT_S - 1
+            report[4:6] = (43).to_bytes(2, "little")
+        elif report_id == 0x01 and len(module.opened) == 2:
+            now += 1
+        return report
+
+    monkeypatch.setattr(module.handle, "get_feature_report", read)
+    with pytest.raises(TransportError, match="discovery deadline expired"):
+        open_adapter(unverified_bus_io=True)
+    assert reads == [0x01, 0x20, 0x01]
+    assert len(module.opened) == 2
+    assert module.handle.closed
+    assert not module.handle.output
 
 
 def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):

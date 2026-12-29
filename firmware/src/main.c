@@ -5,7 +5,7 @@
 #include "task.h"
 #include "pico/stdlib.h"
 
-#include "app/usb/usb_task.h"
+#include "app/usb/usb_owner.h"
 #include "platform/board.h"
 
 void vApplicationStackOverflowHook(TaskHandle_t task, char *task_name)
@@ -17,7 +17,7 @@ void vApplicationStackOverflowHook(TaskHandle_t task, char *task_name)
 int main(void)
 {
     ohbp_board_init();
-    ohbp_usb_task_start();
+    ohbp_usb_owner_start();
     vTaskStartScheduler();
     panic("FreeRTOS scheduler returned");
 }

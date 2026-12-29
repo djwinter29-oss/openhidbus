@@ -5,11 +5,13 @@
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
+from openhidbus.codecs import SystemStatus
 from openhidbus.errors import SessionMismatchError, _cleanup_preserving_error
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
 from openhidbus.session.connection import (
     HidSession,
+    _new_discovery_deadline,
     discover_selectors,
     open_session,
 )
@@ -60,6 +62,10 @@ class HidAdapter:
     def spi_info(self, channel: int) -> SpiInfo:
         return self._information.spi_info(channel)
 
+    def read_system_status(self) -> SystemStatus:
+        """Read the adapter's current System Reset status without writing."""
+        return self._information.read_system_status()
+
     def refresh(self) -> AdapterStatus:
         """Read every advertised channel INFO into a facade view."""
         return self._information.refresh()
@@ -98,11 +104,13 @@ def open_adapter(
     unavailable until adapter-wide SPI safety can be assessed. The total-wait
     allowance is added to each channel's advertised operation time.
     """
+    deadline = _new_discovery_deadline()
     for attempt in range(3):
         session = open_session(
             selector, reset_usb_on_start=reset_usb_on_start,
             unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
+            _discovery_deadline=deadline,
         )
         try:
             return HidAdapter(session)

@@ -26,6 +26,7 @@ internal sealed class SpiChannelCore
     private readonly SemaphoreSlim _gate = new(1, 1);
     private uint? _confirmedCeiling;
     private uint? _confirmedClock;
+    private long _confirmedClockRevision;
     private bool _clockSetThisSession;
     private bool _resetSettingsBroken;
     private Action? _pendingInfoCheck;
@@ -172,6 +173,8 @@ internal sealed class SpiChannelCore
     private async Task<SpiOperationResult> ExecuteAsync(SpiOperationRequest request, byte[] write, int readLength)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
+        ControlResult? configuration = null;
+        ControlResult? clock = null;
         try
         {
             _session.EnsureOpen();
@@ -188,8 +191,6 @@ internal sealed class SpiChannelCore
             _ = ControlRequest.SpiClock(1, ceiling, info);
             _ = CreateExchange(1, request, write, readLength, Configured(info, requested));
 
-            ControlResult? configuration = null;
-            ControlResult? clock = null;
             if (!SettingsMatch(info, requested))
             {
                 var (configured, verified) = await SetConfigurationCoreAsync(info, requested)
@@ -200,8 +201,8 @@ internal sealed class SpiChannelCore
                 info = verified ?? throw new InvalidOperationException("SPI configuration INFO was not verified");
             }
 
-            if (!_trustedHistory || _confirmedCeiling != ceiling
-                || _confirmedClock != info.ClockHz || info.State == 3)
+            if (info.State == 3 || (request.ClockCeilingHz.HasValue
+                && (_confirmedCeiling != ceiling || _confirmedClock != info.ClockHz)))
             {
                 var (prepared, verified) = await SetClockCoreAsync(info, ceiling)
                     .ConfigureAwait(false);
@@ -229,9 +230,11 @@ internal sealed class SpiChannelCore
                 _confirmedCeiling = _confirmedClock = null;
             return new SpiOperationResult(configuration, clock, exchanged.Result, exchanged.InfoError);
         }
-        catch
+        catch (Exception error)
         {
             _confirmedCeiling = _confirmedClock = null;
+            if ((configuration is not null || clock is not null) && ChannelPreparationException.IsOperationFailure(error))
+                throw new ChannelPreparationException(configuration, clock, error);
             throw;
         }
         finally { _gate.Release(); }
@@ -270,6 +273,7 @@ internal sealed class SpiChannelCore
         SetClockCoreAsync(SpiInfo before, uint ceilingHz)
     {
         SpiInfo? verified = null;
+        long clockRevision = 0;
         bool clockWasSet = _clockSetThisSession;
         var result = await _session.ExchangeAsync(_reportId, sequence =>
         {
@@ -278,13 +282,14 @@ internal sealed class SpiChannelCore
                 response => command.ParseResponse(response));
         }, TotalWait(before), value =>
         {
-            verified = VerifyClockInfo(before, value, clockWasSet);
+            verified = VerifyClockInfo(before, value, clockWasSet, out clockRevision);
         }, () => _ = ReadInfo()).ConfigureAwait(false);
         if (result.Result.Status != 0 || result.InfoError is not null)
         {
             if (result.InfoError is not null)
             {
-                _pendingInfoCheck = () => _ = VerifyClockInfo(before, result.Result, clockWasSet);
+                _pendingInfoCheck = () =>
+                    _ = VerifyClockInfo(before, result.Result, clockWasSet, out _confirmedClockRevision);
                 _ceilingAfterInfoCheck = result.Result.Status == 0 ? ceilingHz : null;
                 _clockAfterInfoCheck = result.Result.Status == 0 ? result.Result.ClockHz : null;
                 _setClockAfterInfoCheck = result.Result.Status == 0;
@@ -295,6 +300,7 @@ internal sealed class SpiChannelCore
         {
             _confirmedCeiling = ceilingHz;
             _confirmedClock = result.Result.ClockHz;
+            _confirmedClockRevision = clockRevision;
             _clockSetThisSession = true;
         }
         return (result, verified);
@@ -360,9 +366,10 @@ internal sealed class SpiChannelCore
         return snapshot;
     }
 
-    private SpiInfo VerifyClockInfo(SpiInfo before, ControlResult result, bool clockWasSet)
+    private SpiInfo VerifyClockInfo(SpiInfo before, ControlResult result, bool clockWasSet,
+        out long clockRevision)
     {
-        SpiInfo snapshot = ReadInfo();
+        SpiInfo snapshot = ReadInfo(out clockRevision);
         if (snapshot.State == 3 && (clockWasSet || result.Status == 0))
             throw SessionChanged("SPI clock state unexpectedly changed");
         if (result.Status != 0 && snapshot.State == 1) return snapshot;
@@ -386,22 +393,17 @@ internal sealed class SpiChannelCore
             throw new IOException("SPI INFO does not confirm channel readiness and settings");
     }
 
-    private SpiInfo ReadInfo()
+    private SpiInfo ReadInfo() => ReadInfo(out _);
+
+    private SpiInfo ReadInfo(out long clockRevision)
     {
-        try { return _information.ReadSpiInfo(_channel); }
-        catch (SessionChangedException error)
-        {
-            _session.Invalidate(error);
-            throw;
-        }
+        SpiInfo info = _information.ReadSpiInfo(_channel, out clockRevision);
+        if (_confirmedClockRevision != clockRevision)
+            _confirmedCeiling = _confirmedClock = null;
+        return info;
     }
 
-    private SessionChangedException SessionChanged(string message)
-    {
-        var error = new SessionChangedException(message);
-        _session.Invalidate(error);
-        return error;
-    }
+    private SessionChangedException SessionChanged(string message) => _information.InvalidateSession(message);
 
     private TimeSpan TotalWait(SpiInfo info) =>
         TimeSpan.FromMilliseconds(info.OperationMs)

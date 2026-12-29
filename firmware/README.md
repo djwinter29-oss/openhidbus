@@ -71,39 +71,55 @@ board schematic and peripheral wiring before connecting hardware.
 - The USB report descriptor and TinyUSB callbacks use 64-byte OHBP reports
   (one report-ID byte plus 63 report-data bytes).
 
-The firmware uses a statically allocated FreeRTOS USB-owner task and synchronous
-Pico SDK bus calls. At startup it holds the USB controller in reset for 100 ms
-before initializing TinyUSB, allowing the host to detect a disconnect after an
-SWD or other restart. This is not a recovery action during normal operation.
-The task services TinyUSB, admits reports, runs one pending
-request per channel, and schedules response reports. I²C/SPI setup and board
-pin assignments are separated into platform and configuration modules; the
-I²C probe helper is under drivers. Each channel has its own fixed-size request
-and response storage, managed by the USB-owner task. Inspired by
+The firmware runs a statically allocated FreeRTOS USB-owner task and one task
+per channel. At startup it holds the USB controller in reset for 100 ms before
+initializing TinyUSB, allowing the host to detect a disconnect after an SWD or
+other restart. This is not a recovery action during normal operation. The USB
+owner services TinyUSB, admits reports into per-channel buffers and schedules
+response reports fairly. Each channel task takes an immutable copy of an
+admitted request, executes it with Pico SDK bus calls and commits the response
+together with its state and counters, so a slow bus operation on one channel
+does not stall USB servicing or the other channel. Sessions and disconnects
+fence stale responses; System Reset closes the channels, waits a bounded time
+for executing work, detaches and reboots. The
+[implementation status](implementation-status.md) lists the remaining gaps.
+
+Inspired by
 [PicoUart's per-channel buffers](https://github.com/djwinter29-oss/PicoUart/blob/0652662ddc603772ddc0bba445bb2eee172507ce/docs/design/uart/ring-buffer-design.md),
 the buffers isolate channel state and retain response frames until submission.
 OHBP uses complete messages rather than PicoUart's overwrite or backpressure
-streaming policy; this does not add channel tasks or DMA. The firmware has not
-been validated against peripherals, USB hosts, timing limits, disconnects, or
-the shared conformance suite. In particular, do not treat successful compilation
-or enumeration as evidence of electrical safety or full protocol conformance.
+streaming policy, and does not use DMA. The firmware has not been validated
+against peripherals, USB hosts, timing limits, disconnects, or the shared
+conformance suite. In particular, do not treat successful compilation or
+enumeration as evidence of electrical safety or full protocol conformance.
 
-An inhibited channel rejects a channel reset with `CONTROLLER_INHIBITED`:
-the current board backend cannot establish that recovery is safe after a
-fault. Do not treat reopening the host interface or a reset request as proof
-that a stuck bus or peripheral has recovered.
+An inhibited channel rejects a channel reset with `CONTROLLER_INHIBITED`
+unless it recorded that cleanup was safe; SDK failures and timeouts record an
+unsafe outcome. Do not treat reopening the host interface or a reset request
+as proof that a stuck bus or peripheral has recovered.
 
 ## Firmware layout
 
-- `src/main.c` initializes the board services and starts the FreeRTOS scheduler.
-- `src/app/usb/` owns the OpenHIDBus USB task, per-channel message buffers,
-  reports and descriptors.
-- `src/config/board.h` contains the shared Pico and Pico 2 GPIO assignments.
-- `src/platform/board.c` initializes the board's I²C and SPI peripherals.
-- `src/drivers/i2c/` contains the experimental GPIO probe and transfer helpers.
-- `src/drivers/spi/` maps SPI transfer completion to protocol progress.
-- `src/integration/freertos/FreeRTOSConfig.h` configures the selected
-  FreeRTOS port and static task memory.
+The source tree keeps the PicoForge top-level folders and groups files by the
+logical responsibilities in the
+[device architecture](../docs/design/device-architecture.md). Dependencies
+point downward: `app/` uses `protocol/`, `config/` and `platform/`; only
+`platform/` and `integration/` call the Pico SDK or TinyUSB.
+
+| Path | Responsibility |
+| --- | --- |
+| `src/main.c` | Initializes the board, starts the USB owner and runs the scheduler. |
+| `src/app/usb/` | USB owner and adapter session: Identity, System Reset, Output admission, fair Input dispatch and lifecycle. `usb_backend.h` is the USB abstraction it uses. |
+| `src/app/channel/` | Channel runtime (`channel_tasks.c`) with one task per channel, plus the I²C and SPI execution and INFO logic. |
+| `src/protocol/` | SDK-independent protocol rules: wire constants, framing buffers, request validation and session IDs. |
+| `src/config/` | `capabilities.h` (the single capability description) and `board_pins.h` (shared Pico and Pico 2 wiring). |
+| `src/platform/` | Pico SDK boundary: board start-up, I²C and SPI bus access, time, session storage, randomness and restart. |
+| `src/drivers/` | Pure bus algorithms: the GPIO I²C probe, I²C transfer-result mapping, SPI clock selection and SPI progress. |
+| `src/integration/tinyusb/` | TinyUSB backend, descriptors, Output report-ID decoding and `tusb_config.h`. |
+| `src/integration/freertos/` | `FreeRTOSConfig.h` for the selected FreeRTOS port and static task memory. |
+
+Host-native Ceedling tests under `tests/` mirror the `src/` folders they
+cover: `tests/protocol/`, `tests/drivers/` and `tests/integration/tinyusb/`.
 
 The FreeRTOS kernel is pinned to the same revision used by
 [PicoForge](https://github.com/djwinter29-oss/PicoForge). The protocol work
@@ -152,12 +168,10 @@ tools/validation/test-firmware.sh
 ```
 
 The test wrapper puts Ceedling output under `build/ceedling/`. To run only the
-Python USB HID report descriptor check:
-
-From the repository root, run the standalone Python check with:
+Python USB HID report descriptor check from the repository root:
 
 ```sh
-python3 firmware/tests/test_usb_descriptor.py
+python3 firmware/tests/integration/tinyusb/test_usb_descriptor.py
 ```
 
 For each known ACK and NACK address, verify on the analyzer that exactly one

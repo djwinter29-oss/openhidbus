@@ -192,14 +192,23 @@ reused and are not board identity.
 
 A management-only open reads Identity, reset status and channel INFO, but
 does not validate the full report layout or USB endpoints and cannot issue
-channel Output. For bus-enabled discovery, check mapped Linux interface and
+channel Output. `read_system_status()` returns a fresh validated snapshot
+without requesting reset. A valid `Rebooting` observation invalidates channel
+use on that session. For bus-enabled discovery, check mapped Linux interface and
 endpoint properties where available, read the HID descriptor and Identity, compare the declared reports,
 read channel INFO and check reset status last. These checks implement the
 [protocol discovery requirements](../../docs/reference/openhidbus-protocol.md#discovery)
 before Output. Invalid channel INFO excludes that channel; a valid session
-mismatch restarts discovery, with at most three attempts in total. Report-layout
-or required backend-evidence failure prevents Output. Do not substitute
-control-endpoint Input for interrupt Input.
+mismatch restarts discovery, with at most three attempts under one ten-second
+monotonic budget. The synchronous path checks the budget at native call
+boundaries and rejects late discovery rather than publishing an expired
+session. It does not interrupt a blocked call or guarantee that open returns
+by the deadline. Report-layout or required backend-evidence failure prevents
+Output. Do not substitute
+control-endpoint Input for interrupt Input. A fresh public INFO snapshot that
+changes a known ready channel to state 3 is treated as a possible session
+change even if the numeric session ID matches: stop Output on the entire
+interface and require rediscovery.
 
 One session owns a single Input dispatch path and one state record per
 advertised channel. A per-channel gate covers preparation, ordered INFO checks
@@ -208,6 +217,10 @@ one waits. Current callers cooperatively read under a shared read lock rather
 than using a dedicated reader thread. Input dispatch does not run INFO reads or
 user callbacks. Output is serialized as needed to establish fragment ordering
 without holding a global state lock while awaiting a response.
+Malformed Input attributable to a tracked channel fails that channel only.
+Input with no identifiable advertised data report ID fails the interface.
+Unsolicited Input for an advertised but untracked channel leaves that
+channel unavailable in the current session because delivery is unresolved.
 
 For each request, register the sequence and expected correlation before
 Output. Release the sequence reservation only when no Output was started;
@@ -217,17 +230,27 @@ hold a matching response provisional until the END submission has a terminal
 result; then reconcile delivery evidence under the selected history policy.
 Keep unresolved writes and pending control INFO checks from being mistaken for
 a safe channel. The current dispatcher starts one suspend-inclusive total-wait
-limit immediately before the first Output submission. It does not implement a
+limit immediately before the first Output submission and checks it before
+handing off each remaining fragment. It does not implement a
 separate suspend-excluding response deadline; the protocol permits using the
 total limit alone when suspend cannot be detected. Distinguish that limit from
 native I/O timeouts and adapter preparation time. Follow the
 [sending rules](../../docs/reference/openhidbus-host.md#sending-requests),
 including suspend handling. Report an unbounded native call as a limitation.
 
+When a successful clock or SPI configuration response commits, start a
+separate five-second INFO verification window. A late read cannot satisfy the
+check; the command result stays known and a later caller can verify the
+original expectations with a fresh read. The native Feature call is still
+synchronous: the window limits which result can be accepted, not how long
+the native call can block the caller.
+
 Closing a handle stops admission through that handle and waits for admitted
 calls to resolve normally or fail; other handles continue. Session close stops
-new work, invalidates its handles and gives each unresolved caller an unknown
-completion outcome. A committed result remains known if a later INFO check or
+new work and invalidates its handles. For each unresolved caller, expiry
+wins if its deadline has elapsed when the session failure is processed;
+otherwise report session failure. Both leave completion unknown. A committed
+result remains known if a later INFO check or
 cleanup fails. An interrupted caller does not release an outstanding request
 for replacement while its session is still tracking it. Test response,
 deadline, interruption and close races so each caller receives one outcome.
@@ -240,16 +263,20 @@ and context manager close still wait without an active-I/O timeout.
 
 ## I²C and SPI preparation
 
-Each I²C operation captures its exact intended rate. When the handle has no
-explicit rate, capture the current validated clock under the shared channel
-gate. Validate capability and limits, set the rate when required, verify INFO
+Each I²C operation captures its exact intended rate under the channel gate:
+use the per-operation rate first, then the handle default, then the current
+validated clock. Validate capability and limits, set the rate when required, verify INFO
 and issue one bus transaction. Track successful current-session clock
 preparation independently of the numeric clock: state 3 still needs a clock
 command and INFO confirmation even when the requested rate is unchanged. An
-explicit handle rate remains bound to its operations; a handle without one
-follows later clock changes confirmed under the chosen history policy.
+explicit handle rate remains the default after a per-operation override; a
+handle without one follows later clock changes confirmed under the chosen
+history policy.
 Explicit probes and count-prefixed reads remain capability-gated; empty
-transfers are not probes. Failed preparation prevents the dependent transfer
+transfers are not probes. Native `I2cAddress` values select seven-bit or
+ten-bit mode explicitly; integer shorthand always selects seven-bit mode.
+Check ten-bit support and reject ten-bit read-direction probes before clock
+preparation. Failed preparation prevents the dependent transfer
 and retains its outcome. The implemented standalone `set_clock` sends a
 command and returns its accepted rate and verified INFO; it does not reserve
 the rate for later work.

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Ji Dong
 
-using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace OpenHidBus.Host;
@@ -32,7 +31,11 @@ internal sealed record TrackedChannelResult<T>(T Result, Exception? InfoError);
 /// </summary>
 internal sealed class TrackedChannelSession : IDisposable
 {
+    private static readonly TimeSpan WaitSlice = TimeSpan.FromMilliseconds(250);
+
     private readonly IChannelStreamBackend _backend;
+    private readonly ISessionClock _clock;
+    private long _validatedEpoch;
     private readonly ChannelInputRouter _router;
     private readonly TimeSpan _pollInterval;
     private readonly SemaphoreSlim _admission = new(1, 1);
@@ -53,11 +56,14 @@ internal sealed class TrackedChannelSession : IDisposable
 
     internal TrackedChannelSession(IChannelStreamBackend backend,
         IEnumerable<(byte ReportId, int MaxMessageSize)> channels,
-        IReadOnlyDictionary<byte, ushort> lastSequences)
+        IReadOnlyDictionary<byte, ushort> lastSequences, IEnumerable<byte>? unavailableReports = null,
+        ISessionClock? clock = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
         _backend = backend;
-        _router = new ChannelInputRouter(channels, lastSequences);
+        _clock = clock ?? SystemSessionClock.Instance;
+        _validatedEpoch = _clock.SuspendEpoch;
+        _router = new ChannelInputRouter(channels, lastSequences, unavailableReports);
         try
         {
             _pollInterval = backend.MaximumEndpointPollInterval;
@@ -96,8 +102,6 @@ internal sealed class TrackedChannelSession : IDisposable
             return created;
         }
     }
-
-    internal void Invalidate(Exception error) => Fail(error);
 
     internal void ConfirmInfo(byte reportId, Action verify) => _router.ConfirmInfo(reportId, verify);
 
@@ -139,9 +143,11 @@ internal sealed class TrackedChannelSession : IDisposable
     }
 
     /// <summary>
-    /// Use the total-wait limit alone. Stopwatch includes USB suspend while the
-    /// computer is awake; whether it includes system sleep is platform-dependent.
-    /// INFO callbacks are not bounded by the channel wait limit.
+    /// Use the total-wait limit alone, measured with a suspend-inclusive clock
+    /// where the platform provides one. After an observed resume, Output not
+    /// yet handed off is held until fresh Identity, INFO and status confirm the
+    /// session; budgets keep running. INFO callbacks use the bounded
+    /// management path, not the channel wait limit.
     /// </summary>
     internal async Task<TrackedChannelResult<T>> ExchangeAsync<T>(byte reportId,
         Func<ushort, EncodedChannelRequest<T>> createRequest, TimeSpan totalWait,
@@ -160,10 +166,14 @@ internal sealed class TrackedChannelSession : IDisposable
             if (_failure.Task.IsCompleted) throw await _failure.Task.ConfigureAwait(false);
             if (_quarantined)
                 throw new InvalidOperationException("Earlier channel traffic is unresolved; session reuse is blocked");
+            RevalidateIfResumed();
             var request = _router.Prepare(reportId, createRequest, recoveryReset);
-            var started = Stopwatch.StartNew();
+            TimeSpan started = _clock.Now;
+            TimeSpan Left() => Remaining(totalWait, started);
+            void GuardDeadline() => _ = Left();
             Exception? cause = null;
             Task<OutputDelivery>? unresolvedWrite = null;
+            bool submissionStarted = false;
             bool unresolvedEnd = false;
             try
             {
@@ -171,8 +181,17 @@ internal sealed class TrackedChannelSession : IDisposable
                 {
                     Task<OutputDelivery>? submission = null;
                     int frameIndex = index;
-                    void Begin() => submission = _backend.SubmitOutput(request.Frames[frameIndex])
-                        ?? throw new InvalidOperationException("Backend returned no submission task");
+                    RevalidateIfResumed();
+                    long epoch = Volatile.Read(ref _validatedEpoch);
+                    void Begin()
+                    {
+                        GuardDeadline();
+                        if (_clock.SuspendEpoch != epoch)
+                            throw new InvalidOperationException("Resume observed before Output handoff; revalidation is required");
+                        submissionStarted = true;
+                        submission = _backend.SubmitOutput(request.Frames[frameIndex])
+                            ?? throw new InvalidOperationException("Backend returned no submission task");
+                    }
                     lock (_lifetimeGate)
                     {
                         ObjectDisposedException.ThrowIf(_closed, this);
@@ -186,8 +205,9 @@ internal sealed class TrackedChannelSession : IDisposable
                     unresolvedWrite = write;
                     unresolvedEnd = index == request.Frames.Count - 1;
                     ObserveFault(write);
-                    await AwaitOrFailure(write, Remaining(totalWait, started)).ConfigureAwait(false);
+                    await AwaitOrFailure(write, Left).ConfigureAwait(false);
                     OutputDelivery delivery = await write.ConfigureAwait(false);
+                    submissionStarted = false;
                     if (index == request.Frames.Count - 1)
                         request.Response.CompleteEndSubmission(delivery.CouldHaveCompletedBeforeResponse);
                     else
@@ -197,7 +217,7 @@ internal sealed class TrackedChannelSession : IDisposable
 
                 while (true)
                 {
-                    if (_router.TryTakeResult(reportId, request.Response, false, out T? result))
+                    if (_router.TryTakeResult(reportId, request.Response, false, out T? result, GuardDeadline))
                     {
                         Exception? infoError = null;
                         if (_router.InfoCheckRequired(reportId))
@@ -211,7 +231,7 @@ internal sealed class TrackedChannelSession : IDisposable
                     try
                     {
                         await AwaitOrFailure(_input.Reader.ReadAsync(readCancellation.Token).AsTask(),
-                            Remaining(totalWait, started)).ConfigureAwait(false);
+                            Left).ConfigureAwait(false);
                     }
                     finally { readCancellation.Cancel(); }
                 }
@@ -221,16 +241,16 @@ internal sealed class TrackedChannelSession : IDisposable
                 cause = error;
             }
 
-            if (!_failure.Task.IsCompleted && cause is not TimeoutException)
+            bool isolated = !submissionStarted && !_failure.Task.IsCompleted && _router.IsFailed(reportId);
+            if (!isolated && !_failure.Task.IsCompleted && cause is not TimeoutException)
             {
-                try { await AwaitOrFailure(Task.Delay(Remaining(totalWait, started)),
-                    Remaining(totalWait, started)).ConfigureAwait(false); }
+                try { await AwaitOrFailure(Task.Delay(Left()), Left).ConfigureAwait(false); }
                 catch (Exception error) when (error is TimeoutException or CompletionUnknownException)
                 {
                     cause = new AggregateException(cause!, error);
                 }
             }
-            _quarantined = true;
+            if (!isolated) _quarantined = true;
             bool retained = _router.TryAbandon(reportId, request.Response);
             if (retained && unresolvedWrite is not null)
                 RetainLateWrite(unresolvedWrite, request.Response, unresolvedEnd);
@@ -241,19 +261,54 @@ internal sealed class TrackedChannelSession : IDisposable
         finally { _admission.Release(); }
     }
 
-    private async Task AwaitOrFailure(Task operation, TimeSpan timeout)
+    private async Task AwaitOrFailure(Task operation, Func<TimeSpan> remaining)
     {
-        Task completed = await Task.WhenAny(operation, _failure.Task)
-            .WaitAsync(timeout).ConfigureAwait(false);
-        if (completed == _failure.Task) throw await _failure.Task.ConfigureAwait(false);
-        await operation.ConfigureAwait(false);
+        while (true)
+        {
+            TimeSpan slice = remaining();
+            if (slice > WaitSlice) slice = WaitSlice;
+            Task completed = await Task.WhenAny(operation, _failure.Task, Task.Delay(slice)).ConfigureAwait(false);
+            if (completed == _failure.Task) throw await _failure.Task.ConfigureAwait(false);
+            if (completed == operation)
+            {
+                await operation.ConfigureAwait(false);
+                return;
+            }
+        }
     }
 
-    private static TimeSpan Remaining(TimeSpan limit, Stopwatch started)
+    private TimeSpan Remaining(TimeSpan limit, TimeSpan started)
     {
-        TimeSpan remaining = limit - started.Elapsed;
+        TimeSpan remaining = limit - (_clock.Now - started);
         if (remaining <= TimeSpan.Zero) throw new TimeoutException("Channel total-wait limit expired");
         return remaining;
+    }
+
+    /// <summary>Hold Output after an observed resume until the session is revalidated.</summary>
+    private void RevalidateIfResumed()
+    {
+        while (true)
+        {
+            long epoch = _clock.SuspendEpoch;
+            if (epoch == Volatile.Read(ref _validatedEpoch)) return;
+            HostSession information;
+            lock (_lifetimeGate)
+                information = _information ?? throw new InvalidOperationException("Channel stream is not bound");
+            information.RevalidateAfterResume();
+            Volatile.Write(ref _validatedEpoch, epoch);
+        }
+    }
+
+    /// <summary>
+    /// Establish the reset barrier: reject the reset while a request is in
+    /// progress; otherwise keep admission closed and fence every channel.
+    /// </summary>
+    internal void BeginResetBarrier()
+    {
+        lock (_lifetimeGate) ObjectDisposedException.ThrowIf(_closed, this);
+        if (!_admission.Wait(0))
+            throw new InvalidOperationException("A channel request is in progress; reset is refused");
+        Fail(new CompletionUnknownException("Adapter reset requested; channel Output is fenced"));
     }
 
     private static void ObserveFault(Task task) =>
@@ -277,7 +332,7 @@ internal sealed class TrackedChannelSession : IDisposable
 
     private void Receive(ReadOnlyMemory<byte> report)
     {
-        try { _router.Dispatch(report.Span); }
+        try { _router.DispatchForSession(report.Span); }
         catch (CompletionUnknownException error) { Fail(error); }
         catch (InvalidOperationException error) { Fail(error); }
         _input.Writer.TryWrite(true);

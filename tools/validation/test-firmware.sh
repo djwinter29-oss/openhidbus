@@ -56,4 +56,4 @@ fi
     cd "$FIRMWARE_DIR"
     "$CEEDLING_EXE" test:all
 )
-exec python3 "$FIRMWARE_DIR/tests/test_usb_descriptor.py"
+exec python3 "$FIRMWARE_DIR/tests/integration/tinyusb/test_usb_descriptor.py"

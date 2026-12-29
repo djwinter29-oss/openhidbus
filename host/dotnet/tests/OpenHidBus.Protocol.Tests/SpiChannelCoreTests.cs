@@ -178,13 +178,35 @@ public class SpiChannelCoreTests
     }
 
     [Fact]
-    public async Task UnverifiedHistoryRequiresClockPreparationForEachExchange()
+    public async Task UnverifiedHistoryReusesOnlyTheConfirmedSpiCeiling()
     {
         var reader = new FeatureReader();
         using var information = HostSession.Open(reader);
         var (backend, _, channel) = Open(reader, information, trusted: false);
-        await channel.ExchangeAsync(Request(), new byte[] { 1 }, 0);
-        await channel.ExchangeAsync(Request(), new byte[] { 2 }, 0);
+        var first = await channel.ExchangeAsync(Request(), new byte[] { 1 }, 0);
+        var unchanged = await channel.ExchangeAsync(Request(), new byte[] { 2 }, 0);
+        var changed = await channel.ExchangeAsync(Request() with { ClockCeilingHz = 500_000 }, new byte[] { 3 }, 0);
+        var restored = await channel.ExchangeAsync(Request(), new byte[] { 4 }, 0);
+        Assert.NotNull(first.Clock);
+        Assert.Null(unchanged.Clock);
+        Assert.NotNull(changed.Clock);
+        Assert.NotNull(restored.Clock);
+        Assert.Equal(new byte[] { 0x41, 0x40, 0x40, 0x41, 0x40, 0x41, 0x40 }, backend.Commands);
+    }
+
+    [Fact]
+    public async Task AdapterInfoClockDriftInvalidatesTheCeilingEvenIfTheRateLaterMatches()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader);
+        var (backend, _, channel) = Open(reader, information, trusted: false);
+        var first = await channel.ExchangeAsync(Request(), new byte[] { 1 }, 0);
+        uint clock = first.Clock!.ClockHz!.Value;
+        BinaryPrimitives.WriteUInt32LittleEndian(reader.Reports[0x40].AsSpan(8), 500_000);
+        Assert.Equal(500_000u, Assert.Single(information.ReadInformation().SpiChannels).ClockHz);
+        BinaryPrimitives.WriteUInt32LittleEndian(reader.Reports[0x40].AsSpan(8), clock);
+        var second = await channel.ExchangeAsync(Request(), new byte[] { 2 }, 0);
+        Assert.NotNull(second.Clock);
         Assert.Equal(new byte[] { 0x41, 0x40, 0x41, 0x40 }, backend.Commands);
     }
 

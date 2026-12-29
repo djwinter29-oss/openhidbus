@@ -8,10 +8,10 @@ retry operations or reset. The availability and limitations below still apply.
 
 The bundled HID integration provides read-only candidate discovery and Feature
 access. The device-information CLI uses a Linux x64/arm64 hidraw reader; other
-platforms do not yet support it. Experimental I²C/SPI APIs require a
-caller-supplied backend and explicitly unverified history; the bundled backend
-cannot perform bus I/O. `System.Device` adapters are not implemented. Do not
-use the historical codec for the current OHBP protocol.
+platforms do not yet support it. Experimental I²C/SPI APIs run over the
+bundled Linux usbfs backend or a caller-supplied backend. The usbfs backend
+has not been tested with hardware. `System.Device` adapters are not
+implemented. Do not use the historical codec for the current OHBP protocol.
 
 ## Implemented
 
@@ -20,26 +20,66 @@ use the historical codec for the current OHBP protocol.
   and fragments and reassembles channel messages. It is not a complete host.
 - `OpenHidBus.Host` owns an injected report reader and exposes sequential
   aggregate and individual channel INFO snapshots. It reports invalid channel
-  INFO and invalidates the session on a different session ID. An application
-  may supply an `IHostBackend` and explicitly call `EnableUnverifiedBusIo()`
-  to obtain I²C and SPI handles. No production channel backend is included.
+  INFO and invalidates the session on a different session ID or unexpected
+  clock-not-set state after observing a ready clock. A validated reboot
+  observation stops writes on the old handle even if a later status is Ready.
+  An application
+  may supply an `IHostBackend`, or open `UsbfsSession.Open(path, interface)`,
+  and explicitly call `EnableUnverifiedBusIo()` to obtain I²C and SPI handles.
   The backend must satisfy the interface's USB validation, interrupt delivery,
   ordering, error and lifecycle contract; declaring it does not prove that it
   does. A successful-looking response may belong to earlier traffic.
-  I²C operations without a rate use the current validated channel clock. SPI
-  exchange requests with a null configuration or clock ceiling use the current
-  validated settings or clock, respectively. Explicit values prepare those
-  settings for the operation. Current SPI settings that conflict with the
-  trusted board mask or require external selection are rejected.
-- The tracked dispatcher permits one request at a time and quarantines the
-  session after uncertain traffic. Its total-wait allowance includes maximum
+  I²C operations use the current validated clock unless a different rate is
+  requested or the channel is in its initial clock-not-set state. SPI exchange
+  requests with a null configuration or ceiling use the current validated
+  settings or clock. An explicit SPI ceiling reuses a clock only if a confirmed
+  command for that ceiling still describes the current channel clock. SPI
+  settings that conflict with the board mask or require external selection are
+  rejected. If dependent bus work fails after settings were committed,
+  `ChannelPreparationException` preserves the known control results and the
+  original failure.
+- The tracked dispatcher permits one request at a time. Attributable Input
+  faults quarantine only the affected channel when its Output is settled;
+  shared faults and uncertain Output can quarantine the entire session.
+  Its total-wait allowance includes maximum
   request and response frame polling time, an unmeasured 100 ms scheduling
   allowance, and 30 seconds; system-sleep clock behavior is platform-dependent.
+  On Linux the allowance is measured with `CLOCK_BOOTTIME`, and growth of
+  its difference from `CLOCK_MONOTONIC` marks an observed system resume.
+  After a resume, Output not yet handed off waits for fresh Identity, INFO and
+  status; a session change or reboot invalidates the session. Other platforms
+  use the stopwatch and do not observe suspend.
   Channel reset is unavailable with unverified history. SPI requires a trusted
   board-wide polarity mask and an explicit declaration that there are no
   external selects; external-select coordination is not implemented.
+- `HostSession.RequestSystemReset` requires a `SystemResetAuthorization`
+  asserting that no earlier reset write can arrive and that board-wide reset is
+  safe. It refuses while a channel request is in progress or the adapter is
+  already rebooting, fences channel Output, writes once and never repeats the
+  write. The returned `SystemResetOutcome` distinguishes acceptance from
+  unknown acceptance and records whether removal of the old interface was
+  observed; the session is closed either way. On a newly opened session,
+  `EnableBusIoAfterSystemReset(outcome)` enables I/O with verified history
+  only if acceptance and removal were observed, the session was opened after
+  removal, Identity matches apart from a changed session ID, status is Ready
+  and every valid channel is in its initial clock-not-set state. The outcome
+  can be used once. This enables channel reset; identity is not authenticated.
+- Feature and management calls run on one reserved worker with an independent
+  deadline (3 seconds per call and the 10-second discovery budget). A late
+  call keeps the worker and its handle, later calls are rejected rather than
+  queued, and the reader is disposed only after the late call returns.
 - `OpenHidBus.HidSharp` provides read-only HID candidate discovery and Linux
   hidraw Feature access. The CLI provides `device list` and `device info`.
+- `UsbfsSession.Open` claims one interface of a Linux x64/arm64 usbfs device
+  node such as `/dev/bus/usb/001/004`. It never detaches a kernel driver; the
+  HID driver must be unbound first. It validates the active configuration,
+  alternate setting, speed, endpoints and report descriptor; Feature reads and
+  the System Reset write use bounded control transfers. One Input transfer
+  stays queued so the device holds further Input rather than the host dropping
+  it. Output is refused without submission if completed Input has not yet been
+  delivered. Endpoint halts, transfer errors and disconnects fail the whole
+  interface; no halt is cleared and no USB reset is issued. The open descriptor
+  is expected to prevent runtime autosuspend; this is not hardware-verified.
 
 Feature reads and opening a session do not send channel Output or reset the
 adapter. Enabling unverified I/O also sends no Output or reset, but subsequent
@@ -47,8 +87,10 @@ channel operations can have physical effects. A matching
 session ID, a path or a successful discovery does not prove that earlier
 traffic is absent or authenticate the device. The user must prevent other
 software, including WebHID clients, from accessing the interface while it is
-in use. The synchronous native calls may block; the session does not
-promise a cancellable or bounded native call.
+in use. Discovery on an opened interface restarts inconsistent snapshots
+within one 10-second budget and rejects late results. External-select
+coordination, cross-process handover, USB reset and automatic recovery are
+not implemented.
 
 From this directory, list paths as JSON strings or inspect one adapter:
 
@@ -89,9 +131,9 @@ Those tests are not evidence for the current protocol.
 
 ## Planned
 
-Implement a real channel backend with USB interface and endpoint checks;
-then implement verified history and recovery policies. Provide asynchronous
-operations with cancellation where supported.
+Validate the usbfs backend, suspend observation and System Reset recovery
+on hardware. Add external-select coordination and backends for other
+platforms. Provide asynchronous operations with cancellation where supported.
 Serialize access until the result is known or the session is invalidated;
 cancelling a wait does not roll back a submitted transfer.
 

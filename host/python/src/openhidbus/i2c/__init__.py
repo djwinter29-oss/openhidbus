@@ -14,10 +14,12 @@ from openhidbus.i2c.host_channel import (
 from openhidbus.i2c.info import I2cCapabilities, I2cInfo
 from openhidbus.i2c.message import I2cMessage
 from openhidbus.i2c.smbus import SMBus
+from openhidbus.i2c.validation import I2cAddress
 
 i2c_msg = I2cMessage
 
 __all__ = [
+    "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
     "I2cClock",

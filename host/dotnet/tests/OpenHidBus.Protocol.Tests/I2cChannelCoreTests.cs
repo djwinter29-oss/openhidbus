@@ -143,14 +143,16 @@ public class I2cChannelCoreTests
     }
 
     [Fact]
-    public async Task UnverifiedHistoryDoesNotReuseClockPreparation()
+    public async Task UnverifiedHistoryUsesValidatedReadyClockWithoutPreparingAgain()
     {
         var reader = new FeatureReader();
         using var information = HostSession.Open(reader);
         var (backend, _, channel) = Open(reader, information, trusted: false);
-        await channel.TransferAsync(0x50, new byte[] { 1 }, 0, 100_000);
-        await channel.TransferAsync(0x50, new byte[] { 2 }, 0, 100_000);
-        Assert.Equal(new byte[] { 0x21, 0x20, 0x21, 0x20 }, backend.Commands);
+        var first = await channel.TransferAsync(0x50, new byte[] { 1 }, 0, 100_000);
+        var second = await channel.TransferAsync(0x50, new byte[] { 2 }, 0, 100_000);
+        Assert.NotNull(first.ClockPreparation);
+        Assert.Null(second.ClockPreparation);
+        Assert.Equal(new byte[] { 0x21, 0x20, 0x20 }, backend.Commands);
     }
 
     [Fact]
@@ -283,7 +285,7 @@ public class I2cChannelCoreTests
         Assert.Null(reset.InfoError);
         backend.TransferStatus = 0;
         await channel.TransferAsync(0x50, new byte[] { 3 }, 0, 100_000);
-        Assert.Equal(new byte[] { 0x21, 0x20, 0x22, 0x22, 0x21, 0x20 }, backend.Commands);
+        Assert.Equal(new byte[] { 0x21, 0x20, 0x22, 0x22, 0x20 }, backend.Commands);
     }
 
     [Fact]
@@ -297,7 +299,9 @@ public class I2cChannelCoreTests
         var transfer = channel.TransferAsync(0x50, new byte[] { 1 }, 0, 100_000);
         reader.Reports[0x20][4] = 43;
         Assert.Throws<SessionChangedException>(() => information.ReadI2cInfo(0));
-        await Assert.ThrowsAsync<CompletionUnknownException>(() => transfer);
+        var error = await Assert.ThrowsAsync<ChannelPreparationException>(() => transfer);
+        Assert.Equal(100_000u, error.Clock!.ClockHz);
+        Assert.IsType<CompletionUnknownException>(error.InnerException);
         Assert.Equal(new byte[] { 0x21, 0x20 }, backend.Commands);
     }
 }

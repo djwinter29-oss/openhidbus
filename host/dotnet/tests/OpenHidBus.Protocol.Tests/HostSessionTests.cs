@@ -18,6 +18,7 @@ public class HostSessionTests
         public byte? FailRead;
         public byte? InvalidReport;
         public bool InvalidDescriptor;
+        public Action<byte, byte[]>? OnReport;
 
         public FakeReader()
         {
@@ -43,7 +44,9 @@ public class HostSessionTests
             Reads.Add(reportId);
             if (reportId == FailRead) throw new IOException("read failed");
             if (reportId == InvalidReport) throw new OhbpFormatException("invalid report");
-            return Reports[reportId].ToArray();
+            var report = Reports[reportId].ToArray();
+            OnReport?.Invoke(reportId, report);
+            return report;
         }
 
         public void ValidateDeclaredReports(OpenHidBus.Protocol.V1.DeviceIdentity identity)
@@ -56,6 +59,71 @@ public class HostSessionTests
             Disposed = true;
             if (FailDispose) throw new IOException("close failed");
         }
+    }
+
+    private sealed class DiscoveryClock : TimeProvider
+    {
+        internal TimeSpan Elapsed;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Elapsed.Ticks;
+    }
+
+    [Theory]
+    [InlineData(9_999, true)]
+    [InlineData(10_000, false)]
+    public void DiscoveryRestartsFromIdentityWithoutRenewingItsDeadline(int finalMilliseconds, bool opens)
+    {
+        var reader = new FakeReader();
+        var clock = new DiscoveryClock();
+        bool mismatch = true;
+        reader.OnReport = (id, report) =>
+        {
+            if (id == 0x20 && mismatch)
+            {
+                mismatch = false;
+                report[4] ^= 1;
+                clock.Elapsed = TimeSpan.FromSeconds(9);
+            }
+            if (id == 2) clock.Elapsed = TimeSpan.FromMilliseconds(finalMilliseconds);
+        };
+        if (opens)
+        {
+            using var session = HostSession.Open(reader, clock);
+            Assert.Equal(42, session.Identity.SessionId);
+        }
+        else
+        {
+            Assert.Throws<TimeoutException>(() => HostSession.Open(reader, clock));
+            Assert.True(reader.Disposed);
+        }
+        Assert.Equal(new byte[] { 1, 1, 0x20, 1, 1, 0x20, 0x22, 0x40, 2 }, reader.Reads);
+    }
+
+    [Fact]
+    public void BlockedFeatureCallReturnsAtItsDeadlineAndDefersReaderDisposal()
+    {
+        var reader = new FakeReader();
+        using var release = new ManualResetEventSlim(false);
+        reader.OnReport = (id, _) => { if (id == 2) release.Wait(); };
+        Assert.Throws<ManagementCallTimeoutException>(() =>
+            HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(50)));
+        Assert.False(reader.Disposed);
+        release.Set();
+        Assert.True(SpinWait.SpinUntil(() => reader.Disposed, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void LateManagementCallKeepsTheWorkerAndRejectsLaterCalls()
+    {
+        using var worker = new ManagementWorker();
+        using var release = new ManualResetEventSlim(false);
+        Assert.Throws<ManagementCallTimeoutException>(() =>
+            worker.Invoke(() => release.Wait(), TimeSpan.FromMilliseconds(20)));
+        Assert.True(worker.LateCallOutstanding);
+        Assert.Throws<InvalidOperationException>(() => worker.Invoke(() => 1, TimeSpan.FromSeconds(1)));
+        release.Set();
+        Assert.True(SpinWait.SpinUntil(() => !worker.LateCallOutstanding, TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, worker.Invoke(() => 2, TimeSpan.FromSeconds(1)));
     }
 
     [Fact]

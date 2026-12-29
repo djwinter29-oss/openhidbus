@@ -17,7 +17,10 @@ The workspace has three unpublished crates:
   `FeatureReader` and experimental I²C/SPI sessions over a separately supplied
   `ChannelBackend`. Snapshots are sequential, not atomic. Channel sessions
   serialize preparation and each transaction, retain peer progress and required
-  INFO checks, and quarantine the stream after uncertain traffic. Their history
+  INFO checks, and quarantine the stream after shared failures or uncertain
+  Output delivery. Attributable Input faults quarantine only the affected
+  channel if it has no in-flight Output. A quarantined channel
+  cannot be handed over as clean. Their history
   may be explicitly unverified: even a matching response may then be stale.
   Alternatively, a caller can supply evidence of a fresh session with no
   outstanding old traffic; the library checks for contradictory channel states
@@ -30,17 +33,21 @@ The workspace has three unpublished crates:
   write is also available when the backend supports it; it does not itself
   complete recovery.
   I²C also exposes explicit read-direction probing, count-prefixed reads and
-  standalone clock setting. A `None` operation rate uses the current validated
-  clock. SPI exposes standalone configuration and clock controls; an exchange
-  with `None` configuration or ceiling uses the current validated settings or
-  clock, respectively. Explicit values prepare those settings for the
-  operation. Current settings that conflict with the board polarity or require
-  external selection are rejected.
+  standalone clock setting. A ready channel uses its validated current rate
+  unless a different rate is requested. An expected clock-not-set state still
+  requires clock preparation. `I2cOperationResult::clock` is `None` when no clock
+  command was needed. SPI exposes standalone configuration and clock controls;
+  omitted exchange settings use the validated current values. An explicit SPI
+  ceiling reuses the clock only when a confirmed command for that ceiling still
+  matches the current channel clock. Settings that conflict with the board
+  polarity or require external selection are rejected.
 - `openhidbus-hidapi` provides Linux read-only discovery and Feature access
   using HIDAPI. Discovery inspects each enumerated HID descriptor and fails if
   it cannot inspect one, so permissions on unrelated HID devices can prevent
   discovery. It validates the opened report descriptor against Identity;
   alternate descriptor forms outside its bounded inspection limits are rejected.
+  Malformed channel INFO is reported for that channel; a Feature transport
+  error still fails the information request.
   Its separate experimental `usb` module uses `nusb` over Linux usbfs for
   Feature reports, explicit System Reset writes and interrupt-only channel I/O
   at an explicit USB path and interface. It checks the active configuration, alternate setting, speed,
@@ -62,8 +69,17 @@ queue tests but has not been tested with a physical adapter. A supplied channel
 backend must meet the `ChannelBackend` ordering, endpoint and delivery
 contracts; the library cannot verify those claims. An unverified session cannot
 import inherited pending INFO checks or channel restrictions and must not
-discard them. Backend Feature calls can block. No physical hardware, USB implementation, or
-cross-platform interoperability has been verified. A session ID or successful
+discard them. An unexpected clock-not-set response, INFO reverting to state 3
+after a ready clock, or an observed reboot fences further Output on the
+tracked interface. A management handle that has observed reboot cannot enable
+channel I/O or issue a reset afterward, even if a later read reports Ready.
+Committed peer results remain available. Discovery on an opened interface
+restarts inconsistent session snapshots within one 10-second budget, and
+rejects results returned after that budget. A blocking Feature call can
+still delay discovery and INFO checks; Rust does not enforce independent
+management or diagnostic deadlines or implement USB resume revalidation.
+No physical hardware, native USB behavior, or cross-platform interoperability
+has been verified. A session ID or successful
 open does not exclude old traffic. Linux channel waits use the total-wait-only
 policy and `CLOCK_BOOTTIME`, which includes system sleep; other targets use
 `std::time::Instant` and may not count system sleep. The total-wait allowance

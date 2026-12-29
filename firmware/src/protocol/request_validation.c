@@ -3,8 +3,8 @@
 
 #include "request_validation.h"
 
-#include "channel_buffer.h"
-#include "config/board.h"
+#include "config/capabilities.h"
+#include "protocol/ohbp_wire.h"
 
 bool ohbp_should_start_reboot(bool rebooting, const uint8_t *report, uint16_t length)
 {
@@ -13,34 +13,6 @@ bool ohbp_should_start_reboot(bool rebooting, const uint8_t *report, uint16_t le
         if (report[i] != 0) return false;
     }
     return true;
-}
-
-#define OHBP_STATUS_OK 0x00u
-#define OHBP_STATUS_MALFORMED 0x01u
-#define OHBP_STATUS_UNKNOWN_COMMAND 0x03u
-#define OHBP_STATUS_UNSUPPORTED 0x04u
-#define OHBP_STATUS_INVALID 0x05u
-#define OHBP_STATUS_LIMIT 0x06u
-#define OHBP_STATUS_CONTROLLER_INHIBITED 0x0au
-#define OHBP_STATUS_CLOCK_NOT_SET 0x0bu
-
-#define OHBP_I2C_MAX_CLOCK_HZ 1000000u
-#define OHBP_I2C_MIN_CLOCK_HZ 25000u
-#define OHBP_I2C_MAX_WRITE 54u
-#define OHBP_I2C_MAX_READ 54u
-#define OHBP_SPI_MAX_WRITE (OHBP_MAX_MESSAGE - 11u)
-#define OHBP_SPI_MAX_READ (OHBP_MAX_MESSAGE - 10u)
-#define OHBP_SPI_MAX_EXCHANGE 246u
-
-static uint16_t read_u16(const uint8_t *p)
-{
-    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static uint32_t read_u32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 uint8_t ohbp_i2c_clock_rate_is_exact(uint32_t requested_hz,
@@ -105,11 +77,11 @@ uint8_t ohbp_validate_i2c_request(const uint8_t *request, uint16_t length,
     uint8_t status = OHBP_STATUS_OK;
     if (command == 0x21u || command == 0x22u) {
         if (length != (command == 0x21u ? 14u : 10u) ||
-            read_u16(&request[4]) != 0 || read_u16(&request[6]) != 0) {
+            ohbp_read_u16(&request[4]) != 0 || ohbp_read_u16(&request[6]) != 0) {
             return OHBP_STATUS_MALFORMED;
         }
         if (command == 0x21u) {
-            uint32_t hz = read_u32(&request[10]);
+            uint32_t hz = ohbp_read_u32(&request[10]);
             if (hz == 0 || hz > OHBP_I2C_MAX_CLOCK_HZ) {
                 return OHBP_STATUS_INVALID;
             }
@@ -121,15 +93,15 @@ uint8_t ohbp_validate_i2c_request(const uint8_t *request, uint16_t length,
             }
         }
     } else {
-        uint16_t write_count = read_u16(&request[4]);
-        uint16_t read_count = read_u16(&request[6]);
+        uint16_t write_count = ohbp_read_u16(&request[4]);
+        uint16_t read_count = ohbp_read_u16(&request[6]);
         uint16_t expected_length =
             10u + (write_count == 0xffffu ? 0u : write_count);
         if (length != expected_length) {
             return OHBP_STATUS_MALFORMED;
         }
 
-        uint16_t target = read_u16(&request[8]);
+        uint16_t target = ohbp_read_u16(&request[8]);
         if ((target & 0x7c00u) != 0) {
             return OHBP_STATUS_MALFORMED;
         }
@@ -182,9 +154,9 @@ uint8_t ohbp_validate_spi_request(const uint8_t *request, uint16_t length,
         return OHBP_STATUS_UNKNOWN_COMMAND;
     }
 
-    uint16_t write_count = read_u16(&request[4]);
-    uint16_t read_count = read_u16(&request[6]);
-    uint16_t target = read_u16(&request[8]);
+    uint16_t write_count = ohbp_read_u16(&request[4]);
+    uint16_t read_count = ohbp_read_u16(&request[6]);
+    uint16_t target = ohbp_read_u16(&request[8]);
 
     if (command == 0x41u || command == 0x42u) {
         if (length != (command == 0x41u ? 14u : 10u) ||
@@ -192,8 +164,8 @@ uint8_t ohbp_validate_spi_request(const uint8_t *request, uint16_t length,
             return OHBP_STATUS_MALFORMED;
         }
         if (command == 0x41u) {
-            uint32_t requested_hz = read_u32(&request[10]);
-            if (requested_hz == 0 || requested_hz < 20000u) {
+            uint32_t requested_hz = ohbp_read_u32(&request[10]);
+            if (requested_hz == 0 || requested_hz < OHBP_SPI_MIN_CLOCK_HZ) {
                 return OHBP_STATUS_INVALID;
             }
         }
@@ -207,7 +179,7 @@ uint8_t ohbp_validate_spi_request(const uint8_t *request, uint16_t length,
             return OHBP_STATUS_INVALID;
         }
         if (request[10] != 0 || request[11] != 0 ||
-            read_u16(&request[12]) != 0 || request[14] != 0) {
+            ohbp_read_u16(&request[12]) != 0 || request[14] != 0) {
             return OHBP_STATUS_UNSUPPORTED;
         }
     } else {

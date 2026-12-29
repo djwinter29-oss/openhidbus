@@ -171,7 +171,10 @@ channel handles. The user must prevent other application instances or software,
 including WebHID clients, from accessing the same interface while it is in use.
 The library cannot control those clients; competing access can disrupt traffic
 or leave outcomes uncertain. The Linux transport does not coordinate other
-processes or reserve exclusive use of the adapter.
+processes or reserve exclusive use of the adapter. `adapter.read_system_status()`
+reads and validates the System Reset Feature report without writing. An
+observed `SystemStatus.REBOOTING` blocks Output on the existing session and
+requires rediscovery; reading `READY` does not undo that restriction.
 
 ## I²C library
 
@@ -190,6 +193,11 @@ operation is split or retried.
 
 The native channel similarly uses `probe_write` and `probe_read`; an empty
 `transfer` is rejected rather than interpreted as a probe.
+Use `I2cAddress.seven_bit(0x50)` or `I2cAddress.ten_bit(0x50)` from
+`openhidbus` to select the address mode explicitly. These values address
+different targets. Plain integers always mean seven-bit addresses. Ten-bit
+operations require advertised support, and read-direction probes are always
+seven-bit. The SMBus facade and CLI remain seven-bit only.
 `probe_read` and `read_quick` can leave a target holding SDA low and block the
 whole bus even if INFO reports ready. An ACK does not identify a device, and a
 bus error or timeout does not prove that none is present. If later operations
@@ -204,7 +212,13 @@ returns the accepted rate and verified INFO in `I2cClockResult`. An INFO
 failure raises an error carrying `control_result`; it does not replay the
 command. Setting the clock does not reserve it. An I²C handle opened with an
 explicit rate uses that rate for each operation; without one, it uses the
-current validated channel clock under the channel gate.
+current validated channel clock under the channel gate. Native transfer,
+counted read, and probe calls accept a per-operation `rate_hz` that overrides
+the handle default for that call only. `transfer_result()` returns successful
+write progress and read bytes; `transfer()` returns just the bytes.
+`read_counted()` uses the channel's advertised capacity and returns Count
+along with the read bytes. Peer errors still raise `DeviceError` with
+reliable progress.
 
 ```python
 from openhidbus import SMBus
@@ -245,7 +259,7 @@ The following entry points exist for API shape but raise
 * `enable_pec` and reading or setting `pec`.
 
 The `i2c_msg` name aliases this project's `I2cMessage`; it does not provide
-the upstream type's full interface. This project does not provide the
+the upstream type's full interface. The facade does not provide the
 `smbus2` import name, ten-bit addresses, or host-notify semantics. `force=True`
 is unsupported. Fixed block lengths are limited to
 1–32 bytes and to the channel's advertised limits.

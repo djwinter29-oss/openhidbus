@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Ji Dong
 
-#ifndef OPENHIDBUS_HID_OUTPUT_H
-#define OPENHIDBUS_HID_OUTPUT_H
+#ifndef OHBP_HID_OUTPUT_H
+#define OHBP_HID_OUTPUT_H
 
 #include <stdbool.h>
 #include <stdint.h>

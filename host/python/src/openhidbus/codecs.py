@@ -5,6 +5,7 @@
 
 import struct
 from dataclasses import dataclass
+from enum import IntEnum
 
 from openhidbus.errors import OpenHidBusError, TransportError
 
@@ -135,14 +136,25 @@ class DeviceIdentity:
         return tuple((0x40 + 2 * i, 0x41 + 2 * i) for i in range(self.spi_count))
 
 
+class SystemStatus(IntEnum):
+    """Validated read status from the System Reset Feature report."""
+
+    READY = 0
+    REBOOTING = 1
+
+    @classmethod
+    def from_report(cls, report: bytes) -> "SystemStatus":
+        if (
+            len(report) != 64 or report[0] != 0x02
+            or report[1] not in (0, 1) or any(report[2:])
+        ):
+            raise TransportError("invalid System Reset Feature report")
+        return cls(report[1])
+
+
 def _validate_reset_ready(report: bytes) -> None:
-    """Validate the read-only System Reset Feature report."""
-    if len(report) != 64 or report[0] != 0x02:
-        raise TransportError("invalid System Reset Feature report")
-    if report[1] == 1 and not any(report[2:]):
+    if SystemStatus.from_report(report) is SystemStatus.REBOOTING:
         raise OpenHidBusError("adapter is rebooting; wait for it to return before using it")
-    if report[1] != 0 or any(report[2:]):
-        raise TransportError("invalid System Reset Feature report")
 
 
 def _data_id(report_id: int) -> None:

@@ -330,17 +330,13 @@ pub struct UsbBackend {
 
 impl FeatureReader for UsbBackend {
     fn read_feature(&mut self, report_id: u8) -> io::Result<Vec<u8>> {
-        let data = control(
+        control(
             &self.interface,
             ControlType::Class,
             1,
             0x0300 | u16::from(report_id),
             64,
-        )?;
-        if data.len() != 64 || data[0] != report_id {
-            return Err(invalid("invalid USB Feature report length or ID"));
-        }
-        Ok(data)
+        )
     }
 
     fn validate_reports(&mut self, identity: &DeviceIdentity) -> io::Result<()> {

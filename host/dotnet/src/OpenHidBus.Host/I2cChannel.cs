@@ -8,6 +8,24 @@ namespace OpenHidBus.Host;
 /// <summary>A peer control result and the outcome of its required INFO check.</summary>
 public sealed record ChannelControlResult(ControlResult Result, Exception? InfoError);
 
+/// <summary>Bus work failed after the peer committed one or more preparation commands.</summary>
+public sealed class ChannelPreparationException : IOException
+{
+    internal ChannelPreparationException(ControlResult? configuration, ControlResult? clock, Exception cause)
+        : base("Channel operation failed after settings were committed", cause)
+    {
+        Configuration = configuration;
+        Clock = clock;
+    }
+
+    public ControlResult? Configuration { get; }
+    public ControlResult? Clock { get; }
+
+    internal static bool IsOperationFailure(Exception error) =>
+        error is IOException or InvalidOperationException or ArgumentException
+            or Protocol.OhbpFormatException;
+}
+
 /// <summary>An I²C handle sharing rate preparation and state with its session.</summary>
 /// <remarks>Unverified history can make even a successful-looking result stale.</remarks>
 public sealed class I2cChannel : IDisposable

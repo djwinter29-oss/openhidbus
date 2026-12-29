@@ -151,12 +151,13 @@ fn read_counted(
     let mut report = vec![0; 64];
     report[0] = report_id;
     let length = get_feature(&mut report)?;
-    if length != 64 || report[0] != report_id {
+    if length > report.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "invalid Feature report length or ID",
+            "HIDAPI Feature length exceeds the receive buffer",
         ));
     }
+    report.truncate(length);
     Ok(report)
 }
 
@@ -186,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn feature_read_preserves_errors_and_requires_exact_length_and_id() {
+    fn feature_read_preserves_errors_and_counts_unvalidated_bytes() {
         let result = read_counted(0x20, |report| {
             assert_eq!(report[0], 0x20);
             report[1] = 7;
@@ -194,14 +195,16 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result[1], 7);
-        assert!(read_counted(1, |_| Ok(63)).is_err());
-        assert!(
+        assert_eq!(read_counted(1, |_| Ok(63)).unwrap().len(), 63);
+        assert_eq!(
             read_counted(1, |report| {
                 report[0] = 2;
                 Ok(64)
             })
-            .is_err()
+            .unwrap()[0],
+            2
         );
+        assert!(read_counted(1, |_| Ok(65)).is_err());
         assert_eq!(
             read_counted(1, |_| Err(io::Error::other("read failed")))
                 .unwrap_err()

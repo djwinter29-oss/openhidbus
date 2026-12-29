@@ -527,7 +527,9 @@ class HidSpiChannel:
         if result != 0:
             raise TransportError("SPI configuration command was not confirmed")
         previous = configuration.info
-        info = read_spi_info(self._adapter, previous.channel)
+        info = self._transport.checked_info_read(
+            lambda: read_spi_info(self._adapter, previous.channel)
+        )
         expected_word_delay = (
             configuration.word_delay_us if info.config_features & 0x10 else 0xFF
         )
@@ -548,7 +550,9 @@ class HidSpiChannel:
         self._info = info
 
     def _check_clock_info(self, clock_hz: int) -> None:
-        info = read_spi_info(self._adapter, self._info.channel)
+        info = self._transport.checked_info_read(
+            lambda: read_spi_info(self._adapter, self._info.channel)
+        )
         if (
             info.session_id != self._info.session_id
             or info.state != 0

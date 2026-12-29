@@ -8,6 +8,7 @@ from threading import Event, Thread
 
 import pytest
 
+from openhidbus import SystemStatus
 from openhidbus.adapter import open_adapter
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
@@ -27,6 +28,30 @@ def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):
         assert adapter.identity.session_id == 42
         assert adapter.i2c_info(0).session_id == 42
         assert adapter.spi_info(0).session_id == 42
+
+
+def test_system_status_is_fresh_and_read_only_and_reboot_blocks_output(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
+        assert adapter.read_system_status() is SystemStatus.READY
+
+        report = bytearray(module.handle.features[0x02])
+        report[1] = 1
+        report[2] = 1
+        module.handle.features[0x02] = bytes(report)
+        with pytest.raises(TransportError, match="invalid System Reset"):
+            adapter.read_system_status()
+
+        report[2] = 0
+        module.handle.features[0x02] = bytes(report)
+        assert adapter.read_system_status() is SystemStatus.REBOOTING
+        report[1] = 0
+        module.handle.features[0x02] = bytes(report)
+        assert adapter.read_system_status() is SystemStatus.READY
+        with pytest.raises(SessionMismatchError, match="rediscovery"):
+            i2c.transfer(0x50, b"\x10", 0)
+        assert not module.handle.output
 
 
 def test_session_mismatch_fails_when_bus_info_is_decoded(monkeypatch):
@@ -214,6 +239,33 @@ def test_public_info_session_mismatch_invalidates_channel_use(monkeypatch):
             adapter.feature_report(0x20)
         with pytest.raises(SessionMismatchError):
             channel.transfer(0x50, b"\x10", 0)
+        assert module.handle.output == []
+
+
+@pytest.mark.parametrize("report_id", [0x20, 0x40])
+def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, report_id):
+    module = install_fake_hid(monkeypatch)
+    info = bytearray(module.handle.features[report_id])
+    info[1] = 0
+    module.handle.features[report_id] = bytes(info)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        if report_id == 0x40:
+            peer_i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
+
+            def operation():
+                return peer_i2c.transfer(0x50, b"\x10", 0)
+        else:
+            peer_spi = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
+
+            def operation():
+                return peer_spi.exchange(0, 0, False, False, None, b"\x10", 0)
+        info[1] = 3
+        module.handle.features[report_id] = bytes(info)
+
+        with pytest.raises(SessionMismatchError, match="clock state changed"):
+            adapter.feature_report(report_id)
+        with pytest.raises(SessionMismatchError, match="rediscovery"):
+            operation()
         assert module.handle.output == []
 
 

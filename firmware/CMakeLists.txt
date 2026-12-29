@@ -47,16 +47,24 @@ include("${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2040/FreeRTOS_Kernel_
 
 add_executable(${OHBP_TARGET}
     src/main.c
-    src/app/usb/channel_buffer.c
-    src/app/usb/hid_output.c
-    src/app/usb/request_validation.c
-    src/app/usb/usb_descriptors.c
-    src/app/usb/usb_task.c
+    src/app/channel/channel_tasks.c
+    src/app/channel/i2c_channel.c
+    src/app/channel/spi_channel.c
+    src/app/usb/usb_owner.c
     src/drivers/i2c/i2c_probe.c
     src/drivers/i2c/i2c_transfer.c
     src/drivers/spi/spi_clock.c
     src/drivers/spi/spi_transfer.c
+    src/integration/tinyusb/hid_output.c
+    src/integration/tinyusb/tinyusb_backend.c
+    src/integration/tinyusb/usb_descriptors.c
     src/platform/board.c
+    src/platform/i2c_bus.c
+    src/platform/spi_bus.c
+    src/platform/system.c
+    src/protocol/channel_buffer.c
+    src/protocol/request_validation.c
+    src/protocol/session_id.c
 )
 
 target_compile_definitions(${OHBP_TARGET} PRIVATE
@@ -68,6 +76,7 @@ target_compile_definitions(${OHBP_TARGET} PRIVATE
 target_include_directories(${OHBP_TARGET} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/src
     ${CMAKE_CURRENT_LIST_DIR}/src/integration/freertos
+    ${CMAKE_CURRENT_LIST_DIR}/src/integration/tinyusb
 )
 
 target_link_libraries(${OHBP_TARGET}
@@ -75,11 +84,11 @@ target_link_libraries(${OHBP_TARGET}
     hardware_i2c
     hardware_spi
     hardware_watchdog
+    pico_rand
     pico_unique_id
     tinyusb_device
     FreeRTOS-Kernel-Static
 )
-
 
 pico_enable_stdio_usb(${OHBP_TARGET} 0)
 pico_enable_stdio_uart(${OHBP_TARGET} 0)

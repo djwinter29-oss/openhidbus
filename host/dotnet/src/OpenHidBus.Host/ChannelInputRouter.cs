@@ -32,14 +32,16 @@ internal sealed class ChannelInputRouter
 
     private readonly object _gate = new();
     private readonly Dictionary<byte, Route> _routes = [];
+    private readonly HashSet<byte> _unavailableReports;
     private readonly SortedSet<long> _observations = [];
     private long _events;
 
     internal ChannelInputRouter(IEnumerable<(byte ReportId, int MaxMessageSize)> channels,
-        IReadOnlyDictionary<byte, ushort> lastSequences)
+        IReadOnlyDictionary<byte, ushort> lastSequences, IEnumerable<byte>? unavailableReports = null)
     {
         ArgumentNullException.ThrowIfNull(channels);
         ArgumentNullException.ThrowIfNull(lastSequences);
+        _unavailableReports = unavailableReports?.ToHashSet() ?? [];
         foreach (var (reportId, maximum) in channels)
         {
             _ = new ResponseReassembler(reportId, maximum);
@@ -170,7 +172,10 @@ internal sealed class ChannelInputRouter
 
     internal void Dispatch(ReadOnlySpan<byte> report) => DispatchObserved(report, ObserveInput());
 
-    internal void DispatchObserved(ReadOnlySpan<byte> report, long observed)
+    internal void DispatchForSession(ReadOnlySpan<byte> report) =>
+        DispatchObserved(report, ObserveInput(), throwChannelFailure: false);
+
+    internal void DispatchObserved(ReadOnlySpan<byte> report, long observed, bool throwChannelFailure = true)
     {
         lock (_gate)
         {
@@ -179,6 +184,7 @@ internal sealed class ChannelInputRouter
             if (_observations.Min != observed)
                 throw new InvalidOperationException("Input must be dispatched in observation order");
             _observations.Remove(observed);
+            if (!report.IsEmpty && _unavailableReports.Contains(report[0])) return;
             if (report.IsEmpty || !_routes.TryGetValue(report[0], out var route))
             {
                 var error = new CompletionUnknownException("Input channel cannot be identified; completion is unknown");
@@ -195,15 +201,21 @@ internal sealed class ChannelInputRouter
             {
                 var error = new CompletionUnknownException("Unsolicited Input; completion is unknown");
                 Fail(route, error);
-                throw error;
+                if (throwChannelFailure) throw error;
+                return;
             }
             try { route.Pending.FeedObserved(report, observed); }
             catch (CompletionUnknownException error)
             {
                 Fail(route, error);
-                throw;
+                if (throwChannelFailure) throw;
             }
         }
+    }
+
+    internal bool IsFailed(byte reportId)
+    {
+        lock (_gate) { return Find(reportId).Failed; }
     }
 
     /// <summary>Block reuse while retaining a timed-out request for late reconciliation.</summary>
@@ -250,10 +262,11 @@ internal sealed class ChannelInputRouter
     }
 
     internal bool TryTakeResult<T>(byte reportId, PendingChannelResponse<T> pending,
-        bool additionalInfoCheck, out T? result)
+        bool additionalInfoCheck, out T? result, Action? checkDeadline = null)
     {
         lock (_gate)
         {
+            checkDeadline?.Invoke();
             var route = Find(reportId);
             if (route.Failed) throw new CompletionUnknownException("Channel has a transport failure");
             if (!ReferenceEquals(route.Pending, pending))
@@ -308,8 +321,13 @@ internal sealed class ChannelInputRouter
         }
     }
 
-    private Route Find(byte reportId) => _routes.TryGetValue(reportId, out var route)
-        ? route : throw new ArgumentOutOfRangeException(nameof(reportId));
+    private Route Find(byte reportId)
+    {
+        if (_routes.TryGetValue(reportId, out var route)) return route;
+        if (_unavailableReports.Contains(reportId))
+            throw new InvalidOperationException("Channel INFO is unavailable");
+        throw new ArgumentOutOfRangeException(nameof(reportId));
+    }
 
     private static void Fail(Route route, CompletionUnknownException error)
     {

@@ -26,7 +26,7 @@ from openhidbus.backends.hidapi import (
     select_candidate,
     validate_usb_interface,
 )
-from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
+from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
@@ -45,6 +45,16 @@ _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; explicitly allow unverified_bus_io=True "
     "and complete adapter discovery before channel access"
 )
+_DISCOVERY_TIMEOUT_S = 10.0
+
+
+def _new_discovery_deadline() -> float:
+    return monotonic() + _DISCOVERY_TIMEOUT_S
+
+
+def _check_discovery_deadline(deadline: float | None) -> None:
+    if deadline is not None and monotonic() >= deadline:
+        raise TransportError("HID adapter discovery deadline expired")
 
 
 def _close_device(device: HidDevice) -> None:
@@ -66,6 +76,7 @@ class HidSession:
         bus_io: bool = False,
         unverified_bus_io: bool = False,
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+        discovery_deadline: float | None = None,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
@@ -85,6 +96,7 @@ class HidSession:
         self._bus_io = bus_io
         self._unverified_bus_io = unverified_bus_io
         self._total_wait_allowance_ms = total_wait_allowance_ms
+        self._discovery_deadline = discovery_deadline
         self._channels: HidChannels | None = None
         self._eligible_report_ids: frozenset[int] = frozenset()
 
@@ -115,7 +127,12 @@ class HidSession:
         ):
             raise ValueError("invalid Feature report ID")
         with self.info_operation(report_id):
-            return self._read_feature(report_id)
+            report = self._read_feature(report_id)
+            if report_id == 0x02 and SystemStatus.from_report(report) is SystemStatus.REBOOTING:
+                self.fail_identity(
+                    SessionMismatchError("adapter is rebooting; rediscovery is required")
+                )
+            return report
 
     @contextmanager
     def info_operation(self, report_id: int) -> Iterator[None]:
@@ -153,6 +170,7 @@ class HidSession:
             raise ValueError("eligible channel is not advertised by Device Identity")
         if not unresolved_resets <= eligible_report_ids:
             raise ValueError("unresolved reset belongs to an ineligible channel")
+        _check_discovery_deadline(self._discovery_deadline)
         self._eligible_report_ids = eligible_report_ids
         if self._bus_io:
             self._channels = HidChannels(
@@ -162,6 +180,7 @@ class HidSession:
             )
             for report_id in unresolved_resets:
                 self._channels.invalidate_observed_channel(report_id, unresolved_reset=True)
+        self._discovery_deadline = None
 
     def fail_identity(self, error: SessionMismatchError) -> None:
         """Invalidate channel use after an INFO session mismatch."""
@@ -188,8 +207,16 @@ class HidSession:
             return bytes(self._device.read(size, timeout_ms))
 
     def _read_feature(self, report_id: int) -> bytes:
+        _check_discovery_deadline(self._discovery_deadline)
+        channels = self._channels
+        if channels is not None:
+            channels.check_info_deadline(report_id + 1)
         with self._native_operation(TransportError):
-            return read_feature_report(self._device, report_id)
+            report = read_feature_report(self._device, report_id)
+        if channels is not None:
+            channels.check_info_deadline(report_id + 1)
+        _check_discovery_deadline(self._discovery_deadline)
+        return report
 
     @contextmanager
     def _native_operation(self, closed_error: type[Exception]) -> Iterator[None]:
@@ -301,6 +328,7 @@ def open_session(
     reset_usb_on_start: bool = False,
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    _discovery_deadline: float | None = None,
 ) -> HidSession:
     """Open read-only or explicitly allow unverified bus I/O."""
     validate_total_wait_allowance(total_wait_allowance_ms)
@@ -314,29 +342,36 @@ def open_session(
         require_reset_safety()
     if unverified_bus_io:
         HidSession._boottime()
+    deadline = _new_discovery_deadline() if _discovery_deadline is None else _discovery_deadline
+    _check_discovery_deadline(deadline)
     hid_module = _load_hid()
+    _check_discovery_deadline(deadline)
     candidate = select_candidate(enumerate_candidates(hid_module), selector)
-    if unverified_bus_io:
-        return _open_candidate(
-            hid_module, candidate, bus_io=True, unverified_bus_io=True,
-            total_wait_allowance_ms=total_wait_allowance_ms,
-        )
-    return _open_candidate(hid_module, candidate, total_wait_allowance_ms=total_wait_allowance_ms)
+    return _open_candidate(
+        hid_module, candidate, deadline,
+        bus_io=unverified_bus_io, unverified_bus_io=unverified_bus_io,
+        total_wait_allowance_ms=total_wait_allowance_ms,
+        retain_discovery_deadline=_discovery_deadline is not None,
+    )
 
 
 def _open_candidate(
     hid_module: HidModule,
     candidate: Candidate,
+    deadline: float,
     *,
     bus_io: bool = False,
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    retain_discovery_deadline: bool = False,
 ) -> HidSession:
+    _check_discovery_deadline(deadline)
     try:
         device = hid_module.device()
     except OSError as exc:
         raise TransportError("failed to create HID device") from exc
     try:
+        _check_discovery_deadline(deadline)
         try:
             device.open_path(candidate.path)
         except OSError as exc:
@@ -346,14 +381,17 @@ def _open_candidate(
                     "; verify access to the selected /dev/hidraw* node"
                 )
             raise TransportError(message) from exc
+        _check_discovery_deadline(deadline)
         if bus_io and sys.platform not in ("win32", "darwin"):
             validate_usb_interface(candidate.path)
+            _check_discovery_deadline(deadline)
         declarations = (
             read_report_declarations(read_report_descriptor(device)) if bus_io else None
         )
-        identity = _discover(device, check_ready=not bus_io)
+        identity = _discover(device, deadline, check_ready=not bus_io)
         if declarations is not None:
             validate_report_declarations(declarations, identity)
+        _check_discovery_deadline(deadline)
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)
         raise
@@ -365,14 +403,18 @@ def _open_candidate(
             bus_io=bus_io,
             unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
+            discovery_deadline=deadline if retain_discovery_deadline else None,
         )
     except BaseException as exc:
         _cleanup_preserving_error(lambda: _close_device(device), exc)
         raise
 
 
-def _discover(device: HidDevice, *, check_ready: bool = True) -> DeviceIdentity:
+def _discover(device: HidDevice, deadline: float, *, check_ready: bool = True) -> DeviceIdentity:
+    _check_discovery_deadline(deadline)
     identity = DeviceIdentity.from_report(read_feature_report(device, 0x01))
+    _check_discovery_deadline(deadline)
     if check_ready:
         _validate_reset_ready(read_feature_report(device, 0x02))
+        _check_discovery_deadline(deadline)
     return identity

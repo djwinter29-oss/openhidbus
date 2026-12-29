@@ -1228,16 +1228,50 @@ def test_spi_failure_retains_both_confirmed_preparations():
     assert caught.value.confirmed_clock_result.info.settings == 0
 
 
+def test_post_command_info_budget_starts_at_response_commit(monkeypatch):
+    class DelayedVerificationAdapter(ReportAdapter):
+        now = 0.0
+
+        def _boottime(self):
+            return self.now
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = DelayedVerificationAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    confirm_info = channel._transport.confirm_info
+
+    def confirm_after_deadline(verify):
+        adapter.now = 6.0
+        confirm_info(verify)
+
+    monkeypatch.setattr(channel._transport, "confirm_info", confirm_after_deadline)
+    with pytest.raises(TransportError, match="verification deadline expired") as caught:
+        channel.set_clock(100_000)
+
+    assert caught.value.control_result == (0, 100_000)
+    assert adapter.feature_reads == [0x20]  # Failure diagnostic, not verification.
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    assert adapter.commands == [0x21, 0x20]
+
+
 @pytest.mark.parametrize(("command", "control_result"), [
     (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
 ])
-def test_failed_info_check_preserves_successful_control_result(command, control_result):
+@pytest.mark.parametrize("late", [False, True])
+def test_failed_info_check_preserves_successful_control_result(command, control_result, late):
     class FailedInfoAdapter(ReportAdapter):
         fail_info = True
+        now = 0.0
+
+        def _boottime(self):
+            return self.now
 
         def feature_report(self, report_id):
             if self.fail_info and self.commands and self.commands[-1] == command:
-                raise OSError("INFO unavailable")
+                if late:
+                    self.now += 6.0
+                else:
+                    raise OSError("INFO unavailable")
             return super().feature_report(report_id)
 
     if command == 0x21:
@@ -1257,7 +1291,9 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
                 0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
             )
 
-    with pytest.raises(OSError, match="INFO unavailable") as caught:
+    info_error = TransportError if late else OSError
+    pattern = "verification deadline expired" if late else "INFO unavailable"
+    with pytest.raises(info_error, match=pattern) as caught:
         invoke()
     assert caught.value.control_result == control_result
     assert 0x20 not in adapter.commands and 0x40 not in adapter.commands
@@ -2090,7 +2126,8 @@ def test_pending_info_must_be_verified_before_reuse():
     ) == b""
 
 
-def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
+@pytest.mark.parametrize("invalid_input", [None, b"\xff", b"\x21"])
+def test_input_failure_scope_and_later_calls(invalid_input):
     class FailedReadAdapter(ReportAdapter):
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)
@@ -2107,6 +2144,10 @@ def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
             if self.fail_read:
                 assert self.both_written.wait(timeout=2)
                 self.fail_read = False
+                if invalid_input is not None:
+                    if invalid_input == b"\x21":
+                        self.responses.remove(next(r for r in self.responses if r[0] == 0x21))
+                    return invalid_input
                 raise OSError("HID read failed")
             return super()._read_report(size, timeout_ms)
 
@@ -2134,8 +2175,10 @@ def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
     for thread in threads:
         thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
-    assert len(errors) == 2
-    assert all(error.affected_report_ids == (0x21, 0x23) for error in errors)
+    expected_ids = (0x21,) if invalid_input == b"\x21" else (0x21, 0x23)
+    assert len(errors) == len(expected_ids)
+    assert all(error.affected_report_ids == expected_ids for error in errors)
+    assert sorted(adapter.feature_reads) == [report_id - 1 for report_id in expected_ids]
     assert adapter.commands == [0x20, 0x20]
     adapter.responses.clear()
     for channel in channels:
@@ -2163,6 +2206,19 @@ def test_new_channel_after_interface_failure_checks_status_before_first_use():
     channel1 = HidI2cChannel(adapter, info1, rate_hz=100_000)
     assert channel1.transfer(0x50, b"\x20", 0) == b""
     assert adapter.feature_reads == [0x20, 0x22, 0x22]
+
+
+def test_unsolicited_input_for_unopened_advertised_channel_only_blocks_that_channel():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    adapter._channels._dispatch_input(b"\x41")
+
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    spi = adapter.channel(0x41, 64, 100)
+    with pytest.raises(TransportError, match="delivery is unresolved"):
+        spi.recover(lambda: None, spi.generation())
 
 
 def test_total_wait_timeout_is_completion_unknown_without_retry():
@@ -2397,6 +2453,29 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         channel.recover(lambda: None, channel.generation())
 
 
+def test_total_wait_expiry_between_fragments_fences_unsent_end():
+    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+
+    class SlowFirstWrite(ReportAdapter):
+        def _boottime(self):
+            return 40.0 if self.commands else 0.0
+
+        def _write_report(self, report):
+            self.commands.append(report)
+            return len(report)
+
+    adapter = SlowFirstWrite()
+    channel = adapter.channel(0x21, 75, 100)
+    caps = I2cCapabilities(65, 65, 75)
+    with pytest.raises(CompletionUnknownError) as caught:
+        channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
+
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert len(adapter.commands) == 1
+    with pytest.raises(TransportError, match="delivery"):
+        channel.recover(lambda: None, channel.generation())
+
+
 @pytest.mark.parametrize("short_write", [False, True])
 def test_response_during_end_write_is_provisional_until_write_finishes(short_write):
     class ProvisionalAdapter(ReportAdapter):
@@ -2481,8 +2560,11 @@ def test_closing_one_handle_waits_for_its_operation_without_closing_another():
     assert second.transfer(0x50, b"\x10", 0) == b""
 
 
-def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
+@pytest.mark.parametrize("expired", [False, True])
+def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse(expired):
     class ClosingAdapter(ReportAdapter):
+        now = 0.0
+
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)
             self.reading = Event()
@@ -2492,6 +2574,9 @@ def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
             self.reading.set()
             assert self.release.wait(timeout=2)
             return []
+
+        def _boottime(self):
+            return self.now
 
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
     adapter = ClosingAdapter(info)
@@ -2507,12 +2592,15 @@ def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
     thread = Thread(target=transfer)
     thread.start()
     assert adapter.reading.wait(timeout=2)
+    if expired:
+        adapter.now = (info.operation_ms + 31_000) / 1000
     adapter._channels.close()
     adapter.release.set()
     thread.join(timeout=2)
     assert not thread.is_alive()
     assert len(failures) == 1
     assert isinstance(failures[0], CompletionUnknownError)
+    assert isinstance(failures[0].__cause__, TimeoutError if expired else TransportError)
     with pytest.raises(TransportError, match="closed"):
         channel.transfer(0x50, b"\x10", 0)
 

@@ -4,6 +4,7 @@
 #include "tusb.h"
 
 #include "pico/unique_id.h"
+#include "config/capabilities.h"
 #include <string.h>
 
 #define USB_VID 0x2E8A
@@ -16,6 +17,9 @@
 #define STRID_PRODUCT 2
 #define STRID_SERIAL 3
 #define STRID_HID 4
+
+_Static_assert(OHBP_I2C_CHANNEL_COUNT == 1u && OHBP_SPI_CHANNEL_COUNT == 1u,
+               "The HID report descriptor declares one I2C and one SPI channel");
 
 static const uint8_t hid_report_descriptor[] = {
     0x06, 0x4f, 0xff, 0x0a, 0x42, 0x48, 0xa1, 0x01,

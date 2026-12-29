@@ -32,6 +32,24 @@ public interface IHostBackend : IFeatureReportReader
     Task<OutputDelivery> SubmitChannelOutput(ReadOnlyMemory<byte> report);
 }
 
+/// <summary>Feature-report write access for an explicitly authorized System Reset.</summary>
+public interface ISystemResetBackend : IFeatureReportReader
+{
+    /// <summary>
+    /// Send one 64-byte System Reset Feature report. Return only after the
+    /// control transfer's status stage completed; throw if that is not known.
+    /// The call must be bounded by the backend.
+    /// </summary>
+    void WriteSystemReset(byte[] report);
+
+    /// <summary>
+    /// Wait up to <paramref name="timeout"/> for the interface to be removed.
+    /// Return true only when the old USB device is gone and no Output
+    /// submitted through this backend can still reach the adapter.
+    /// </summary>
+    bool WaitForDisconnect(TimeSpan timeout);
+}
+
 /// <summary>Terminal Output evidence from a backend.</summary>
 /// <param name="CouldHaveCompletedBeforeResponse">
 /// Whether the current or a stale END could have completed the request before

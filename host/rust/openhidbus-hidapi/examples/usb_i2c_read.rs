@@ -42,7 +42,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let outcome = session
         .i2c(channel)?
         .read(address, false, length, rate_hz)?;
-    println!("clock status: 0x{:02x}", outcome.clock.status);
+    if let Some(clock) = outcome.clock {
+        println!("clock status: 0x{:02x}", clock.status);
+    }
     let failed = if let Some(transfer) = outcome.transfer {
         println!(
             "transfer status: 0x{:02x}, write progress: {:?}",
@@ -51,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("read bytes: {:02x?}", transfer.read_data);
         transfer.status != 0
     } else {
-        outcome.clock.status != 0
+        outcome.clock.is_some_and(|clock| clock.status != 0)
     };
     if let Some(error) = outcome.info_error {
         return Err(error.into());

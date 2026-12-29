@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Ji Dong
 
 use openhidbus_host::{
-    BackendEvent, ChannelBackend, FeatureReader, FreshSessionEvidence, HandoverEvidence,
+    BackendEvent, ChannelBackend, Error, FeatureReader, FreshSessionEvidence, HandoverEvidence,
     HostSession, OutputDelivery, SpiBoardSafety, StartOutcome, StreamError,
     SystemResetAuthorization, SystemResetOutcome, SystemResetWriter, TrackedSession,
 };
@@ -46,6 +46,8 @@ enum Mode {
 struct State {
     reports: BTreeMap<u8, Vec<u8>>,
     events: VecDeque<BackendEvent>,
+    before_output: VecDeque<Vec<u8>>,
+    response_override: Option<Vec<u8>>,
     output: Vec<Vec<u8>>,
     message: Vec<u8>,
     mode: Mode,
@@ -145,6 +147,9 @@ impl ChannelBackend for Fake {
 
     fn start_output(&mut self, report: &[u8; 64]) -> io::Result<StartOutcome> {
         let mut state = self.0.borrow_mut();
+        if let Some(report) = state.before_output.pop_front() {
+            return Ok(StartOutcome::Input(report));
+        }
         if state.not_ready != 0 {
             state.not_ready -= 1;
             return Ok(StartOutcome::NotReady);
@@ -274,8 +279,12 @@ impl ChannelBackend for Fake {
             state.events.push_back(BackendEvent::OutputComplete {
                 could_precede_input: true,
             });
-            for frame in frames {
-                state.events.push_back(BackendEvent::Input(frame.to_vec()));
+            if let Some(report) = state.response_override.take() {
+                state.events.push_back(BackendEvent::Input(report));
+            } else {
+                for frame in frames {
+                    state.events.push_back(BackendEvent::Input(frame.to_vec()));
+                }
             }
         }
         Ok(StartOutcome::Started)
@@ -308,7 +317,7 @@ fn clock_is_checked_before_one_combined_transfer() {
         .unwrap()
         .transfer(0x50, false, &[0xaa, 0xbb], I2cRead::Bytes(3), 100_000)
         .unwrap();
-    assert_eq!(result.clock.status, 0);
+    assert_eq!(result.clock.unwrap().status, 0);
     let result = result.transfer.unwrap();
     assert_eq!(result.write_count, Some(2));
     assert_eq!(result.read_data, [0, 1, 2]);
@@ -327,18 +336,153 @@ fn omitted_i2c_rate_follows_the_current_clock() {
     let initial = channel.read_info().unwrap().clock_hz;
     channel.write(0x50, false, &[1], None).unwrap();
     channel.set_clock(200_000).unwrap();
-    channel.write(0x50, false, &[2], None).unwrap();
+    assert!(
+        channel
+            .write(0x50, false, &[2], None)
+            .unwrap()
+            .clock
+            .is_none()
+    );
     let state = fake.0.borrow();
     assert_eq!(&state.output[0][14..18], &initial.to_le_bytes());
-    assert_eq!(&state.output[3][14..18], &200_000u32.to_le_bytes());
+    assert_eq!(&state.output[2][14..18], &200_000u32.to_le_bytes());
     assert_eq!(
         state
             .output
             .iter()
             .map(|frame| frame[6])
             .collect::<Vec<_>>(),
-        [0x21, 0x20, 0x21, 0x21, 0x20]
+        [0x21, 0x20, 0x21, 0x20]
     );
+}
+
+#[test]
+fn unexpected_state_three_from_information_fences_unverified_interface() {
+    let fake = Fake::new();
+    let mut session = fake.session();
+    session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], None)
+        .unwrap();
+    fake.0.borrow_mut().reports.get_mut(&0x20).unwrap()[1] = 3;
+    assert!(matches!(session.information(), Err(Error::SessionChanged)));
+    assert!(matches!(
+        session.i2c(1).unwrap().write(0x50, false, &[2], None),
+        Err(StreamError::Session(Error::SessionChanged))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), 2);
+}
+
+#[test]
+fn clock_not_set_preserves_peer_result_and_fences_interface() {
+    let fake = Fake::new();
+    let mut session = fake.session();
+    fake.0.borrow_mut().reports.get_mut(&0x20).unwrap()[1] = 0;
+    fake.0.borrow_mut().transfer_status = 0x0b;
+    let result = session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], None)
+        .unwrap();
+    assert!(result.clock.is_none());
+    assert_eq!(result.transfer.unwrap().status, 0x0b);
+    assert!(matches!(
+        session.i2c(1).unwrap().write(0x50, false, &[2], None),
+        Err(StreamError::Session(Error::SessionChanged))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), 1);
+}
+
+#[test]
+fn malformed_input_after_confirmed_delivery_quarantines_only_its_channel() {
+    let fake = Fake::new();
+    let mut session = fake.session();
+    {
+        let mut state = fake.0.borrow_mut();
+        state.reports.get_mut(&0x20).unwrap()[1] = 0;
+        state.reports.get_mut(&0x22).unwrap()[1] = 0;
+        state.response_override = Some(vec![0x21]);
+    }
+    assert!(matches!(
+        session.i2c(0).unwrap().write(0x50, false, &[1], None),
+        Err(StreamError::CompletionUnknown {
+            delivery: OutputDelivery::EndDelivered,
+            ..
+        })
+    ));
+    fake.0.borrow_mut().before_output.push_back(vec![0x21]);
+    let result = session
+        .i2c(1)
+        .unwrap()
+        .write(0x50, false, &[2], None)
+        .unwrap();
+    assert_eq!(result.transfer.unwrap().status, 0);
+    assert!(matches!(
+        session.i2c(0).unwrap().write(0x50, false, &[3], None),
+        Err(StreamError::Blocked(_))
+    ));
+    let state = fake.0.borrow();
+    assert_eq!(
+        state
+            .output
+            .iter()
+            .map(|frame| frame[0])
+            .collect::<Vec<_>>(),
+        [0x21, 0x23]
+    );
+}
+
+#[test]
+fn unsolicited_input_blocks_an_unopened_advertised_channel_without_stopping_others() {
+    let fake = Fake::new();
+    let mut session = fake.session();
+    fake.0.borrow_mut().before_output.push_back(vec![0x23]);
+    fake.0.borrow_mut().reports.get_mut(&0x20).unwrap()[1] = 0;
+    let result = session
+        .i2c(0)
+        .unwrap()
+        .write(0x50, false, &[1], None)
+        .unwrap();
+    assert_eq!(result.transfer.unwrap().status, 0);
+    assert!(matches!(
+        session.i2c(1).unwrap().write(0x50, false, &[2], None),
+        Err(StreamError::Blocked(_))
+    ));
+    assert_eq!(fake.0.borrow().output.len(), 1);
+}
+
+#[test]
+fn observed_reboot_fences_interface_even_if_status_returns_to_ready() {
+    let fake = Fake::new();
+    let mut session = fake.session();
+    fake.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 1;
+    assert_eq!(
+        session.information().unwrap().system_status,
+        openhidbus_protocol::SystemStatus::Rebooting
+    );
+    fake.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 0;
+    assert!(matches!(
+        session.i2c(0).unwrap().write(0x50, false, &[1], None),
+        Err(StreamError::Session(Error::SessionChanged))
+    ));
+    assert!(fake.0.borrow().output.is_empty());
+}
+
+#[test]
+fn reboot_seen_during_management_open_cannot_be_promoted_to_channel_io() {
+    let fake = Fake::new();
+    fake.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 1;
+    let mut management = HostSession::open(fake.clone()).unwrap();
+    fake.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 0;
+    assert_eq!(
+        management.read_system_status().unwrap(),
+        openhidbus_protocol::SystemStatus::Ready
+    );
+    assert!(matches!(
+        TrackedSession::unverified(management, [0; 32]),
+        Err(StreamError::Session(Error::SessionChanged))
+    ));
 }
 
 #[test]
@@ -404,9 +548,9 @@ fn read_probe_and_counted_read_use_one_request_each() {
     let counted = channel.read_counted(0x50, false, &[0x10], 100_000).unwrap();
     assert_eq!(counted.transfer.unwrap().read_data, [2, 0xa0, 0xa1]);
     let state = fake.0.borrow();
-    assert_eq!(state.output.len(), 4);
+    assert_eq!(state.output.len(), 3);
     assert_eq!(&state.output[1][8..10], &[0xff, 0xff]);
-    assert_eq!(&state.output[3][10..12], &[0xff, 0xff]);
+    assert_eq!(&state.output[2][10..12], &[0xff, 0xff]);
 }
 
 #[test]
@@ -515,7 +659,7 @@ fn clean_handover_preserves_sequences_and_requires_independent_evidence() {
         .unwrap();
     let state = fake.0.borrow();
     assert_eq!(&state.output[2][4..6], &3u16.to_le_bytes());
-    assert_eq!(&state.output[3][4..6], &4u16.to_le_bytes());
+    assert_eq!(state.output.len(), 3);
 }
 
 #[test]
@@ -889,7 +1033,7 @@ fn failed_post_clock_info_retains_result_and_blocks_until_rechecked() {
     let result = channel
         .transfer(0x50, false, &[1], I2cRead::Bytes(0), 100_000)
         .unwrap();
-    assert_eq!(result.clock.status, 0);
+    assert_eq!(result.clock.unwrap().status, 0);
     assert!(result.transfer.is_none());
     assert!(result.info_error.is_some());
     assert!(matches!(
@@ -1185,6 +1329,7 @@ fn standalone_spi_controls_check_safety_and_do_not_reserve_settings() {
         .write(different, 1_000_000, spi_options(), &[1])
         .unwrap();
     assert_eq!(result.configuration.unwrap().status, 0);
+    assert!(result.clock.is_none());
     let commands = fake
         .0
         .borrow()
@@ -1192,7 +1337,50 @@ fn standalone_spi_controls_check_safety_and_do_not_reserve_settings() {
         .iter()
         .map(|frame| frame[6])
         .collect::<Vec<_>>();
-    assert_eq!(commands, [0x43, 0x41, 0x43, 0x41, 0x40]);
+    assert_eq!(commands, [0x43, 0x41, 0x43, 0x40]);
+}
+
+#[test]
+fn spi_clock_reuse_requires_the_same_ceiling_and_confirmed_current_rate() {
+    let fake = Fake::new();
+    fake.0.borrow_mut().reports.get_mut(&0x40).unwrap()[30] = 0;
+    let mut session = fake.fresh_session();
+    for (ceiling, sets_clock) in [
+        (1_000_000, true),
+        (1_000_000, false),
+        (2_000_000, true),
+        (1_000_000, true),
+    ] {
+        let result = session
+            .spi(0, board())
+            .unwrap()
+            .write(None, ceiling, spi_options(), &[1])
+            .unwrap();
+        assert_eq!(result.clock.is_some(), sets_clock);
+        assert_eq!(result.transfer.unwrap().status, 0);
+    }
+
+    let mut spi = session.spi(0, board()).unwrap();
+    fake.0.borrow_mut().reports.get_mut(&0x40).unwrap()[8..12]
+        .copy_from_slice(&500_000u32.to_le_bytes());
+    assert_eq!(spi.read_info().unwrap().clock_hz, 500_000);
+    fake.0.borrow_mut().reports.get_mut(&0x40).unwrap()[8..12]
+        .copy_from_slice(&1_000_000u32.to_le_bytes());
+    assert!(
+        spi.write(None, 1_000_000, spi_options(), &[1])
+            .unwrap()
+            .clock
+            .is_some()
+    );
+    assert_eq!(
+        fake.0
+            .borrow()
+            .output
+            .iter()
+            .map(|frame| frame[6])
+            .collect::<Vec<_>>(),
+        [0x41, 0x40, 0x40, 0x41, 0x40, 0x41, 0x40, 0x41, 0x40]
+    );
 }
 
 #[test]
@@ -1291,7 +1479,7 @@ fn omitted_spi_settings_follow_the_current_configuration_and_clock() {
     options.half_duplex = true;
     let result = spi.exchange(None, None, options, &[2], 1).unwrap();
     assert!(result.configuration.is_none());
-    assert_eq!(result.clock.unwrap().clock_hz, Some(500_000));
+    assert!(result.clock.is_none());
     let info = spi.read_info().unwrap();
     assert_eq!(info.settings, 2);
     assert_eq!(info.word_delay_us, 6);
@@ -1303,7 +1491,7 @@ fn omitted_spi_settings_follow_the_current_configuration_and_clock() {
             .iter()
             .map(|frame| frame[6])
             .collect::<Vec<_>>(),
-        [0x41, 0x40, 0x43, 0x41, 0x41, 0x40]
+        [0x41, 0x40, 0x43, 0x41, 0x40]
     );
 }
 

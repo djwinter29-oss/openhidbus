@@ -17,9 +17,10 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.i2c.channel import I2cChannel, I2cClockResult
+from openhidbus.i2c.channel import I2cClockResult
 from openhidbus.i2c.commands import I2cClock, I2cTransfer, I2cTransferResult
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.i2c.validation import I2cAddress
 from openhidbus.session.channels import (
     HidChannel,
     _control_execution_failed,
@@ -53,7 +54,7 @@ def read_i2c_info(adapter: I2cHidAdapter, channel: int) -> I2cInfo:
 
 def open_i2c_channel(
     adapter: I2cHidAdapter, channel: int, *, rate_hz: int | None = None
-) -> I2cChannel:
+) -> "HidI2cChannel":
     """Create an I²C channel from a validated INFO snapshot."""
     if rate_hz is not None:
         _validate_rate(rate_hz)
@@ -105,7 +106,6 @@ class HidI2cChannel:
         if (
             state.info.session_id != info.session_id
             or state.info.capabilities != info.capabilities
-            or state.info.ten_bit != info.ten_bit
             or state.info.stretch_ms != info.stretch_ms
         ):
             error = SessionMismatchError("I2C identity or capabilities changed; rediscovery is required")
@@ -146,17 +146,36 @@ class HidI2cChannel:
             self._prepare_clock(rate_hz, force=True)
             return I2cClockResult(0, rate_hz, self._info)
 
-    def transfer(self, address: int, write: bytes, read_length: int) -> bytes:
+    def transfer(
+        self, address: int | I2cAddress, write: bytes, read_length: int,
+        *, rate_hz: int | None = None,
+    ) -> bytes:
+        return self.transfer_result(address, write, read_length, rate_hz=rate_hz).read_data
+
+    def transfer_result(
+        self, address: int | I2cAddress, write: bytes, read_length: int,
+        *, rate_hz: int | None = None,
+    ) -> I2cTransferResult:
+        """Perform one native transaction and retain its successful progress."""
         if write == b"" and read_length == 0:
             raise ValueError("empty transfer is not a probe")
         return self._transfer(
-            lambda seq: I2cTransfer(
-                seq, address, write, read_length, self.capabilities
-            )
-        ).read_data
+            lambda seq: I2cTransfer(seq, address, write, read_length, self.capabilities),
+            rate_hz=rate_hz,
+        )
+
+    def read_counted(
+        self, address: int | I2cAddress, write: bytes = b"",
+        *, rate_hz: int | None = None,
+    ) -> I2cTransferResult:
+        """Perform one count-prefixed read using the advertised capacity."""
+        return self.transfer_counted(
+            address, write, min(256, self.capabilities.max_read), rate_hz=rate_hz,
+        )
 
     def transfer_counted(
-        self, address: int, write: bytes, max_read_count: int
+        self, address: int | I2cAddress, write: bytes, max_read_count: int,
+        *, rate_hz: int | None = None,
     ) -> I2cTransferResult:
         return self._transfer(
             lambda seq: I2cTransfer(
@@ -166,30 +185,40 @@ class HidI2cChannel:
                 max_read_count,
                 self.capabilities,
                 count_prefixed=True,
-            )
+            ),
+            rate_hz=rate_hz,
         )
 
-    def probe_write(self, address: int) -> I2cTransferResult:
+    def probe_write(
+        self, address: int | I2cAddress, *, rate_hz: int | None = None,
+    ) -> I2cTransferResult:
         return self._transfer(
-            lambda seq: I2cTransfer(seq, address, b"", 0, self.capabilities)
+            lambda seq: I2cTransfer(seq, address, b"", 0, self.capabilities),
+            rate_hz=rate_hz,
         )
 
-    def probe_read(self, address: int) -> I2cTransferResult:
+    def probe_read(
+        self, address: int | I2cAddress, *, rate_hz: int | None = None,
+    ) -> I2cTransferResult:
         return self._transfer(
-            lambda seq: I2cTransfer(
-                seq, address, b"", 0, self.capabilities, read_probe=True
-            )
+            lambda seq: I2cTransfer(seq, address, b"", 0, self.capabilities, read_probe=True),
+            rate_hz=rate_hz,
         )
 
     def _transfer(
-        self, make_request: Callable[[int], I2cTransfer]
+        self, make_request: Callable[[int], I2cTransfer], *, rate_hz: int | None,
     ) -> I2cTransferResult:
         with self._operation():
+            if rate_hz is not None:
+                _validate_rate(rate_hz)
             make_request(1)
             self._recover()
-            rate_hz = self._info.clock_hz if self._rate_hz is None else self._rate_hz
+            requested_rate = rate_hz if rate_hz is not None else self._rate_hz
             try:
-                clock_result = self._prepare_clock(rate_hz, use_current=self._rate_hz is None)
+                clock_result = self._prepare_clock(
+                    self._info.clock_hz if requested_rate is None else requested_rate,
+                    use_current=requested_rate is None,
+                )
             except BaseException as exc:
                 setattr(exc, "bus_operation_not_submitted", True)
                 raise
@@ -251,7 +280,6 @@ class HidI2cChannel:
         info = read_i2c_info(self._adapter, self._info.channel)
         if (
             info.capabilities != self.capabilities
-            or info.ten_bit != self._info.ten_bit
             or info.stretch_ms != self._info.stretch_ms
             or info.operation_ms != self._info.operation_ms
         ):
@@ -337,13 +365,14 @@ class HidI2cChannel:
     def _confirm_clock(self, result: object, expected_rate: int) -> None:
         if result != (0, expected_rate):
             raise TransportError("I2C clock command was not confirmed")
-        info = read_i2c_info(self._adapter, self._info.channel)
+        info = self._transport.checked_info_read(
+            lambda: read_i2c_info(self._adapter, self._info.channel)
+        )
         if (
             info.session_id != self._info.session_id
             or info.state != 0
             or info.clock_hz != expected_rate
             or info.capabilities != self.capabilities
-            or info.ten_bit != self._info.ten_bit
             or info.stretch_ms != self._info.stretch_ms
             or info.operation_ms != self._info.operation_ms
         ):

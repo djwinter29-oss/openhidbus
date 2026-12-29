@@ -21,6 +21,7 @@ class I2cCapabilities:
     probe: bool = False
     count_prefixed_read: bool = False
     read_direction_probe: bool = False
+    ten_bit: bool = False
 
     def __post_init__(self) -> None:
         limits = (self.max_write, self.max_read, self.max_message_size)
@@ -36,6 +37,7 @@ class I2cCapabilities:
                 self.probe,
                 self.count_prefixed_read,
                 self.read_direction_probe,
+                self.ten_bit,
             )
         ):
             raise ValueError("I2C capability flags must be booleans")
@@ -52,7 +54,6 @@ class I2cInfo:
     """One validated, coherent I²C channel INFO snapshot."""
 
     channel: int
-    ten_bit: bool
     state: int
     capabilities: I2cCapabilities
     clock_hz: int
@@ -60,6 +61,10 @@ class I2cInfo:
     operation_ms: int
     counters: tuple[int, ...]
     session_id: int
+
+    @property
+    def ten_bit(self) -> bool:
+        return self.capabilities.ten_bit
 
     @classmethod
     def from_report(cls, identity: DeviceIdentity, channel: int, report: bytes) -> "I2cInfo":
@@ -89,6 +94,7 @@ class I2cInfo:
             probe=bool(features & 0x04),
             count_prefixed_read=bool(features & 0x08),
             read_direction_probe=bool(features & 0x10),
+            ten_bit=bool(features & 0x01),
         )
         if (
             not session_id
@@ -98,7 +104,7 @@ class I2cInfo:
             or limits.count_prefixed_read and max_read < 2
         ):
             raise ValueError("invalid I2C INFO timing or session")
-        ten_bit = bool(features & 1)
+        ten_bit = limits.ten_bit
         single_address_bytes = 2 if ten_bit else 1
         read_address_bytes = 3 if ten_bit else 1
         write_cost = 9 * (max_write + single_address_bytes) + 2
@@ -135,6 +141,6 @@ class I2cInfo:
                 "I2C INFO session does not match Device Identity"
             )
         return cls(
-            channel, ten_bit, state, limits, clock_hz, stretch_ms,
+            channel, state, limits, clock_hz, stretch_ms,
             operation_ms, counters, session_id,
         )

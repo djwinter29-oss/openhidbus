@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from threading import RLock
 
 from openhidbus.backends.hidapi import InvalidFeatureReportError
-from openhidbus.codecs import DeviceIdentity
+from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import SessionMismatchError
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.connection import HidSession
@@ -93,6 +93,10 @@ class AdapterInformation:
 
         return self.status
 
+    def read_system_status(self) -> SystemStatus:
+        """Read fresh reboot status without issuing a reset or channel command."""
+        return SystemStatus.from_report(self._session.feature_report(0x02))
+
     def feature_report(self, report_id: int) -> bytes:
         with self._session.info_operation(report_id):
             try:
@@ -114,12 +118,13 @@ class AdapterInformation:
                         previous = self._i2c_baselines.get(channel)
                         if previous is not None and (
                             info.capabilities != previous.capabilities
-                            or info.ten_bit != previous.ten_bit
                             or info.stretch_ms != previous.stretch_ms
                             or info.operation_ms != previous.operation_ms
                         ):
                             raise SessionMismatchError("I2C capabilities changed in the session")
                         cached = self._i2c_infos.get(channel)
+                        if cached is not None and cached.state == 0 and info.state == 3:
+                            raise SessionMismatchError("I2C clock state changed; rediscovery is required")
                         changed = cached is not None and (
                             info.state != cached.state or info.clock_hz != cached.clock_hz
                         )
@@ -154,6 +159,8 @@ class AdapterInformation:
                         ):
                             raise SessionMismatchError("SPI capabilities changed in the session")
                         cached_spi = self._spi_infos.get(channel)
+                        if cached_spi is not None and cached_spi.state == 0 and spi_info.state == 3:
+                            raise SessionMismatchError("SPI clock state changed; rediscovery is required")
                         changed = cached_spi is not None and (
                             spi_info.state != cached_spi.state
                             or spi_info.clock_hz != cached_spi.clock_hz
