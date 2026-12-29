@@ -5,11 +5,16 @@
 #include "hardware/i2c.h"
 #include "hardware/spi.h"
 #include "hardware/watchdog.h"
+#include "FreeRTOS.h"
 #include "pico/stdlib.h"
 #include "pico/unique_id.h"
+#include "task.h"
 #include "tusb.h"
-#include "hid_output.h"
-#include "i2c_probe.h"
+#include "app/usb/hid_output.h"
+#include "app/usb/usb_task.h"
+#include "config/board.h"
+#include "drivers/i2c/i2c_probe.h"
+#include "platform/board.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -24,15 +29,13 @@
 #define OHBP_MAX_MESSAGE 256u
 #define OHBP_OPERATION_MS 100u
 #define OHBP_SPI_OPERATION_MS 250u
-#define OHBP_I2C_SDA_PIN 4u
-#define OHBP_I2C_SCL_PIN 5u
-#define OHBP_SPI_RX_PIN 16u
-#define OHBP_SPI_SCK_PIN 18u
-#define OHBP_SPI_TX_PIN 19u
-#define OHBP_SPI_CS0_PIN 17u
-#define OHBP_SPI_CS1_PIN 21u
-#define OHBP_SPI_CS_COUNT 2u
 #define OHBP_SPI_MAX_EXCHANGE 246u
+#define OHBP_USB_TASK_STACK_SIZE 1024u
+
+static StaticTask_t usb_task_control_block;
+static StackType_t usb_task_stack[OHBP_USB_TASK_STACK_SIZE];
+
+static void usb_owner_task(void *argument);
 
 typedef struct {
     uint8_t state;
@@ -169,8 +172,8 @@ static void build_identity(uint8_t report[64])
     memcpy(&report[0], "OHB1", 4);
     report[4] = 1;
     write_u16(&report[5], i2c_channel.session_id);
-    memcpy(&report[7], "Pico 2", 6);
-    memcpy(&report[15], "RP2350", 6);
+    memcpy(&report[7], OHBP_BOARD_NAME, sizeof(OHBP_BOARD_NAME) - 1u);
+    memcpy(&report[15], OHBP_MCU_NAME, sizeof(OHBP_MCU_NAME) - 1u);
     report[26] = 1;
     report[27] = 1;
 }
@@ -356,7 +359,7 @@ static void execute_i2c_request(const uint8_t *request, uint16_t length)
             return;
         }
         i2c_channel.controls++;
-        i2c_channel.clock_hz = i2c_set_baudrate(i2c0, hz);
+        i2c_channel.clock_hz = ohbp_board_i2c_set_baudrate(hz);
         i2c_channel.state = 0;
         i2c_clock_set = true;
         uint8_t payload[4];
@@ -373,11 +376,7 @@ static void execute_i2c_request(const uint8_t *request, uint16_t length)
         }
         i2c_channel.controls++;
         i2c_channel.state = 2;
-        i2c_init(i2c0, i2c_channel.clock_hz);
-        gpio_set_function(OHBP_I2C_SDA_PIN, GPIO_FUNC_I2C);
-        gpio_set_function(OHBP_I2C_SCL_PIN, GPIO_FUNC_I2C);
-        gpio_pull_up(OHBP_I2C_SDA_PIN);
-        gpio_pull_up(OHBP_I2C_SCL_PIN);
+        ohbp_board_i2c_init(i2c_channel.clock_hz);
         i2c_channel.state = i2c_clock_set ? 0 : 3;
         prepare_response(request, 0, 0, 0, target, NULL, 0);
         return;
@@ -490,23 +489,6 @@ static void queue_spi_status(const uint8_t *request, uint8_t status)
     prepare_spi_response(request, status, 0, 0, read_u16(&request[8]), NULL, 0);
 }
 
-static void init_spi_pins(void)
-{
-    spi_init(spi0, spi_channel.clock_hz);
-    gpio_set_function(OHBP_SPI_RX_PIN, GPIO_FUNC_SPI);
-    gpio_set_function(OHBP_SPI_SCK_PIN, GPIO_FUNC_SPI);
-    gpio_set_function(OHBP_SPI_TX_PIN, GPIO_FUNC_SPI);
-    gpio_init(OHBP_SPI_CS0_PIN);
-    gpio_init(OHBP_SPI_CS1_PIN);
-    gpio_pull_up(OHBP_SPI_CS0_PIN);
-    gpio_pull_up(OHBP_SPI_CS1_PIN);
-    gpio_put(OHBP_SPI_CS0_PIN, 1);
-    gpio_put(OHBP_SPI_CS1_PIN, 1);
-    gpio_set_dir(OHBP_SPI_CS0_PIN, GPIO_OUT);
-    gpio_set_dir(OHBP_SPI_CS1_PIN, GPIO_OUT);
-    spi_set_format(spi0, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
-}
-
 static void execute_spi_request(const uint8_t *request, uint16_t length)
 {
     uint8_t command = request[2];
@@ -544,7 +526,7 @@ static void execute_spi_request(const uint8_t *request, uint16_t length)
         }
         if (requested_hz > 1000000u) requested_hz = 1000000u;
         spi_channel.controls++;
-        spi_channel.clock_hz = spi_set_baudrate(spi0, requested_hz);
+        spi_channel.clock_hz = ohbp_board_spi_set_baudrate(requested_hz);
         spi_channel.state = 0;
         spi_clock_set = true;
         uint8_t payload[4];
@@ -560,7 +542,7 @@ static void execute_spi_request(const uint8_t *request, uint16_t length)
         }
         spi_channel.controls++;
         spi_channel.state = 2;
-        init_spi_pins();
+        ohbp_board_spi_init(spi_channel.clock_hz);
         spi_channel.state = spi_clock_set ? 0 : 3;
         prepare_spi_response(request, 0, 0, 0, target, NULL, 0);
         return;
@@ -982,23 +964,27 @@ void tud_resume_cb(void)
 {
 }
 
-int main(void)
+static void usb_owner_task(void *argument)
+{
+    (void)argument;
+    tusb_init();
+    TickType_t last_wake = xTaskGetTickCount();
+    for (;;) {
+        tud_task();
+        dispatch_pending_requests();
+        send_ready_response();
+        vTaskDelayUntil(&last_wake, pdMS_TO_TICKS(1u));
+    }
+}
+
+void ohbp_usb_task_start(void)
 {
     i2c_channel.session_id = next_session_id++;
     if (next_session_id == 0) next_session_id = 1;
     clear_channel_session();
-    i2c_init(i2c0, i2c_channel.clock_hz);
-    gpio_set_function(OHBP_I2C_SDA_PIN, GPIO_FUNC_I2C);
-    gpio_set_function(OHBP_I2C_SCL_PIN, GPIO_FUNC_I2C);
-    gpio_pull_up(OHBP_I2C_SDA_PIN);
-    gpio_pull_up(OHBP_I2C_SCL_PIN);
-    init_spi_pins();
-    tusb_init();
-
-    while (true) {
-        tud_task();
-        dispatch_pending_requests();
-        send_ready_response();
-        tight_loop_contents();
-    }
+    TaskHandle_t task = xTaskCreateStatic(
+        usb_owner_task, "ohbp_usb", OHBP_USB_TASK_STACK_SIZE, NULL,
+        tskIDLE_PRIORITY + 1u, usb_task_stack, &usb_task_control_block);
+    if (task == NULL) panic("Failed to create OpenHIDBus USB task");
+    vTaskCoreAffinitySet(task, 1u);
 }

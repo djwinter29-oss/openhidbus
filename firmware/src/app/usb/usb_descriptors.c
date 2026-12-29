@@ -63,9 +63,9 @@ static const uint8_t desc_configuration[] = {
 static char const *const string_desc_arr[] = {
     (const char[]) {0x09, 0x04},
     "djwinter29-oss",
-    "OpenHIDBus RP2350",
+    OHBP_USB_PRODUCT_NAME,
     NULL,
-    "OpenHIDBus RP2350",
+    OHBP_USB_PRODUCT_NAME,
 };
 
 static uint16_t desc_str[33];

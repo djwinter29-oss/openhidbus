@@ -1,0 +1,173 @@
+# RP2040 / RP2350 Pico reference firmware
+
+This is an early, hardware-unvalidated OHBP firmware baseline for Raspberry Pi
+Pico (`PICO_BOARD=pico`, RP2040) and non-wireless Pico 2
+(`PICO_BOARD=pico2`, RP2350). Both targets expose one I²C channel and one SPI
+channel over a single USB HID interface. It is not a released or fully
+conformant implementation of the current OHBP protocol.
+
+## Board wiring
+
+The firmware uses the same GPIO assignments on both supported boards:
+
+| Signal | GPIO |
+| --- | ---: |
+| I²C SDA | GP4 |
+| I²C SCL | GP5 |
+| SPI0 MISO | GP16 |
+| SPI0 CS 0 | GP17 |
+| SPI0 SCK | GP18 |
+| SPI0 MOSI | GP19 |
+| SPI0 CS 1 | GP21 |
+
+Both chip selects are GPIO-driven, fixed active-low, and are driven inactive
+when the firmware starts and after each exchange. Connect target grounds and
+3.3 V logic only. I²C requires suitable external pull-ups; the weak MCU pull-ups
+are enabled but are not a substitute for board-level pull-ups. Check the target
+board schematic and peripheral wiring before connecting hardware.
+
+## Implemented baseline
+
+- Device Identity advertises one I²C and one SPI channel.
+- I²C uses `i2c0` on GP4/GP5; it supports seven-bit write, read and combined
+  write-read transfers, with a 25 kHz–1 MHz selectable clock.
+- The default build does not advertise address-only probes. An experimental
+  GPIO-driven write-direction probe can be enabled for validation; read-direction
+  probes remain unsupported. The Pico SDK I²C controller API cannot send a
+  zero-byte transfer.
+- SPI uses `spi0` on GP16/GP18/GP19 and two chip selects on GP17/GP21. It
+  supports modes 0–3, MSB-first transfers, full and half duplex, and
+  20 kHz–1 MHz selectable clocks.
+- SPI selects are fixed active-low. `SET_CONFIG` accepts only the fixed
+  configuration; configurable polarity, delays and three-wire mode are not
+  advertised.
+- Both channels advertise a 256-byte maximum message and a 100 ms I²C / 250 ms
+  SPI processing limit.
+- The USB report descriptor and TinyUSB callbacks use 64-byte OHBP reports
+  (one report-ID byte plus 63 report-data bytes).
+
+The firmware uses a statically allocated FreeRTOS USB-owner task and synchronous
+Pico SDK bus calls. The task services TinyUSB, admits reports, runs one pending
+request per channel, and schedules response reports. I²C/SPI setup and board
+pin assignments are separated into platform and configuration modules; the
+I²C probe helper is under drivers. The firmware has not been validated against
+peripherals, USB hosts, timing limits, disconnects, or the shared conformance
+suite. In particular, do not treat successful compilation or enumeration as
+evidence of electrical safety or full protocol conformance.
+
+## Firmware layout
+
+- `src/main.c` initializes the board services and starts the FreeRTOS scheduler.
+- `src/app/usb/` owns the OpenHIDBus USB task, reports and descriptors.
+- `src/config/board.h` contains the shared Pico and Pico 2 GPIO assignments.
+- `src/platform/board.c` initializes the board's I²C and SPI peripherals.
+- `src/drivers/i2c/` contains the experimental GPIO probe driver.
+- `src/integration/freertos/FreeRTOSConfig.h` configures the selected
+  FreeRTOS port and static task memory.
+
+The FreeRTOS kernel is pinned to the same revision used by
+[PicoForge](https://github.com/djwinter29-oss/PicoForge). The protocol work
+remains in the OpenHIDBus application; PicoForge's board-management and storage
+services are not included. The build selects the RP2040 or RP2350 FreeRTOS
+port from the Pico SDK target.
+
+## Build
+
+From the repository root, with the Pico SDK installed and the FreeRTOS submodule
+initialized:
+
+```sh
+git submodule update --init --recursive firmware/third_party/FreeRTOS-Kernel
+PICO_SDK_PATH=/path/to/pico-sdk tools/firmware/build.sh --board pico
+PICO_SDK_PATH=/path/to/pico-sdk tools/firmware/build.sh --board pico2
+```
+
+The PicoForge-style wrapper puts all generated files under the repository's
+`build/` directory: `build/firmware-pico/` and `build/firmware-pico2/`.
+These configurations produce `openhidbus_rp2040.uf2` and
+`openhidbus_rp2350.uf2` respectively. Pass `--build-dir` to select another
+directory, or configure directly:
+
+```sh
+PICO_SDK_PATH=/path/to/pico-sdk cmake -S firmware \
+  -B build/firmware-pico -DPICO_BOARD=pico
+cmake --build build/firmware-pico
+```
+
+Keep separate build directories for the two boards.
+
+For experimental `i2cdetect` validation, add
+`-DOHBP_EXPERIMENTAL_GPIO_PROBE=ON` to the configure command. This advertises
+write-direction probes, but the waveform, timing, clock stretching, fault
+handling and safe cleanup have not been verified on hardware. Use only a
+known-safe test bus and a logic analyzer; do not treat it as production-ready.
+
+## Unit tests
+
+The firmware's host-native C unit tests use Ceedling 1.1.10 and Unity. Install
+Ruby 3+ and Ceedling, then run them from the firmware directory:
+
+```sh
+gem install ceedling --version 1.1.10 --user-install --no-document
+export PATH="$(gem env user_gemhome)/bin:$PATH"
+cd firmware
+ceedling test:all
+```
+
+The standalone Python check verifies the USB HID report descriptor against the
+protocol:
+
+From the repository root, run the standalone Python check with:
+
+```sh
+python3 firmware/tests/test_usb_descriptor.py
+```
+
+For each known ACK and NACK address, verify on the analyzer that exactly one
+START, eight address/direction bits, one ACK/NACK bit and one STOP occur, with
+no data byte. Also verify the actual SCL rate, clock stretching and line release
+on timeout. Do not scan devices that may react to address probes.
+
+## Flash over USB
+
+The BOOTSEL drive name and UF2 path depend on the target:
+
+1. Hold **BOOTSEL** while connecting the target board's USB data port to the
+   computer. This is the target board's USB port, not the Debug Probe's USB
+   cable.
+2. For a Pico 2, release BOOTSEL when the `RP2350` drive appears and copy
+   `build/firmware-pico2/openhidbus_rp2350.uf2` to it. For a Pico,
+   release BOOTSEL when the `RPI-RP2` drive appears and copy
+   `build/firmware-pico/openhidbus_rp2040.uf2` to it.
+3. Wait for the drive to disconnect and the board to reboot.
+4. Inspect the running HID device and descriptor:
+
+   ```sh
+   lsusb -d 2e8a:0000 -v
+   ```
+
+The descriptor has one HID interface, with Feature reports `0x01`, `0x02`,
+`0x20` and `0x40`, plus Input/Output reports `0x21` and `0x41`. Each report is
+64 bytes including its report ID. The I²C INFO and SPI INFO reports use HID
+usages `0x05` and `0x06`, respectively. If the running descriptor differs,
+rebuild and flash the firmware rather than bypassing host validation.
+
+## Flash over SWD
+
+Use the Debug Probe with an OpenOCD build that includes the matching target
+configuration:
+
+```sh
+# Pico 2 (RP2350)
+openocd -f interface/cmsis-dap.cfg -f target/raspberrypi/rp2350.cfg \
+  -c 'adapter speed 1000' \
+  -c 'program build/firmware-pico2/openhidbus_rp2350.elf verify reset exit'
+
+# Pico (RP2040)
+openocd -f interface/cmsis-dap.cfg -f target/rp2040.cfg \
+  -c 'adapter speed 1000' \
+  -c 'program build/firmware-pico/openhidbus_rp2040.elf verify reset exit'
+```
+
+USB Device Identity and product strings identify the selected MCU. The RF stack
+is not initialized and no wireless interface is advertised.

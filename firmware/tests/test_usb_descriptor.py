@@ -8,7 +8,7 @@ from pathlib import Path
 
 class UsbDescriptorTest(unittest.TestCase):
     def test_report_descriptor_matches_protocol(self):
-        source = (Path(__file__).parent / "../src/usb_descriptors.c").read_text(
+        source = (Path(__file__).parent / "../src/app/usb/usb_descriptors.c").read_text(
             encoding="utf-8"
         )
         match = re.search(

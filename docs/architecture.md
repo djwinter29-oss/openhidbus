@@ -140,6 +140,6 @@ trust boundary; opening a device can grant physical bus access.
 The [Rust](../host/rust/README.md), [Python](../host/python/README.md)
 and [.NET](../host/dotnet/README.md) projects share [fixtures and plans](../tests/conformance/README.md),
 not a mandatory runtime. The historical corpus targets an older protocol;
-selected current-contract vectors provide codec-level evidence only. The [reference board](../firmware/rp2040/README.md)
+selected current-contract vectors provide codec-level evidence only. The [reference board](../firmware/README.md)
 is one possible binding. A second independent implementation is a better
 check of ambiguity than round-tripping one codec against itself.

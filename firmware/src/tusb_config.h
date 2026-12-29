@@ -8,7 +8,7 @@
 #include "tusb_option.h"
 
 #ifndef CFG_TUSB_MCU
-/* RP2350 uses the RP2040-compatible USB device controller in this SDK. */
+/* RP2040 and RP2350 use the RP2040-compatible TinyUSB device controller. */
 #define CFG_TUSB_MCU OPT_MCU_RP2040
 #endif
 
