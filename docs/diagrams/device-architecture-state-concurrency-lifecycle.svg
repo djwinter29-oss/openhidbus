@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1010"
+     viewBox="0 0 1200 1010" role="img" aria-labelledby="title description">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Copyright (c) 2026 Ji Dong -->
+  <title id="title">Target device state, concurrency and lifecycle</title>
+  <desc id="description">
+    Target design overview, not an implementation claim. Each channel has
+    clock-not-set, ready, resetting or inhibited INFO state; busy and transport
+    restrictions are separate. A clock command can make a channel ready, and
+    a safe reset can start from states zero, one or three. Unsafe hardware
+    inhibits every dependent channel. The USB owner hands requests to separate
+    channel tasks; shared hardware serializes incompatible operations.
+    Session end starts two coordinated paths: publish a new session snapshot
+    without waiting for cleanup when a new session exists, and stop and fence
+    old work before reusing its resources. Suspend preserves unstarted work
+    and its remaining budget or the adapter detaches; executing bus work
+    completes or stops safely. An accepted reboot survives session changes.
+  </desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#466f94"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #17344e; }
+    .title { font-size: 30px; font-weight: 700; }
+    .subtitle { font-size: 17px; fill: #526b82; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .body { font-size: 16px; fill: #3e5b74; }
+    .small { font-size: 15px; fill: #4c6880; }
+    .phase { font-size: 15px; font-weight: 700; letter-spacing: 1px; fill: #24659f; }
+    .center { text-anchor: middle; }
+    .flow { fill: none; stroke: #466f94; stroke-width: 2.5; marker-end: url(#arrow); }
+  </style>
+
+  <rect width="1200" height="1010" rx="20" fill="#f7f9fc"/>
+  <text x="44" y="52" class="title">State, concurrency and lifecycle</text>
+  <text x="44" y="80" class="subtitle">Target design - the current Pico firmware does not yet implement all of these boundaries.</text>
+
+  <rect x="44" y="105" width="1112" height="207" rx="14" fill="#f0f6ff"/>
+  <text x="65" y="135" class="phase">01  PER-CHANNEL INFO STATE</text>
+  <rect x="65" y="151" width="240" height="72" rx="10" fill="#fff" stroke="#bfd3ec"/>
+  <text x="185" y="178" class="heading center">3  Clock not set</text>
+  <text x="185" y="201" class="small center">Normal startup if safe</text>
+  <rect x="340" y="151" width="240" height="72" rx="10" fill="#e4f6ee" stroke="#bce2d2"/>
+  <text x="460" y="178" class="heading center">0  Ready</text>
+  <text x="460" y="201" class="small center">Clock committed</text>
+  <rect x="615" y="151" width="240" height="72" rx="10" fill="#fff" stroke="#bfd3ec"/>
+  <text x="735" y="178" class="heading center">2  Resetting</text>
+  <text x="735" y="201" class="small center">Recovery executing</text>
+  <rect x="890" y="151" width="240" height="72" rx="10" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="1010" y="178" class="heading center">1  Inhibited</text>
+  <text x="1010" y="201" class="small center">Unsafe or not ready</text>
+  <text x="65" y="251" class="body">Clock OK: 3 to 0. A safe reset can start from 0, 1 or 3; its outcome is 0, 3 or 1.</text>
+  <text x="65" y="276" class="body">Unsafe hardware puts dependent channels in 1. Busy and transport restrictions are separate.</text>
+
+  <rect x="44" y="328" width="1112" height="250" rx="14" fill="#f0faf7"/>
+  <text x="65" y="358" class="phase">02  CONCURRENCY AND PUBLICATION</text>
+  <path class="flow" d="M305 443H375V401H430"/>
+  <path class="flow" d="M305 443H375V485H430"/>
+  <path class="flow" d="M690 401H755V443H865"/>
+  <path class="flow" d="M690 485H755V443H865"/>
+  <rect x="65" y="404" width="240" height="78" rx="10" fill="#fff" stroke="#b5dacd"/>
+  <text x="185" y="434" class="heading center">USB owner</text>
+  <text x="185" y="457" class="small center">Admission and INFO</text>
+  <rect x="430" y="372" width="260" height="58" rx="10" fill="#fff" stroke="#b5dacd"/>
+  <text x="560" y="407" class="heading center">Channel task A</text>
+  <rect x="430" y="456" width="260" height="58" rx="10" fill="#fff" stroke="#b5dacd"/>
+  <text x="560" y="491" class="heading center">Channel task B</text>
+  <rect x="865" y="404" width="265" height="78" rx="10" fill="#fff" stroke="#b5dacd"/>
+  <text x="997" y="434" class="heading center">Shared hardware</text>
+  <text x="997" y="457" class="small center">Serialize when needed</text>
+  <text x="65" y="545" class="body">Independent channels may run concurrently. Publish coherent INFO; never overwrite a later unsafe event.</text>
+
+  <rect x="44" y="594" width="1112" height="375" rx="14" fill="#f0f6ff"/>
+  <text x="65" y="624" class="phase">03  SESSION AND POWER LIFECYCLE</text>
+  <text x="65" y="648" class="small">When a new session exists, publish its initialized snapshot without waiting for old cleanup.</text>
+  <path class="flow" d="M285 753H325V703H390"/>
+  <path class="flow" d="M285 753H325V815H390"/>
+  <path class="flow" d="M690 703H750V753H820"/>
+  <path class="flow" d="M690 815H750V753H820"/>
+  <rect x="65" y="713" width="220" height="80" rx="10" fill="#fff" stroke="#bfd3ec"/>
+  <text x="175" y="744" class="heading center">Session ends</text>
+  <text x="175" y="767" class="small center">Reset, disconnect or change</text>
+  <rect x="390" y="665" width="300" height="76" rx="10" fill="#fff" stroke="#bfd3ec"/>
+  <text x="540" y="695" class="heading center">Publish new snapshot</text>
+  <text x="540" y="718" class="small center">New ID, counters and defaults</text>
+  <rect x="390" y="777" width="300" height="76" rx="10" fill="#fff" stroke="#bfd3ec"/>
+  <text x="540" y="807" class="heading center">Stop and fence old work</text>
+  <text x="540" y="830" class="small center">Tasks, hardware and callbacks</text>
+  <rect x="820" y="713" width="310" height="80" rx="10" fill="#fff7e8" stroke="#e8cc94"/>
+  <text x="975" y="744" class="heading center">Reuse resources safely</text>
+  <text x="975" y="767" class="small center">Fence old work before reuse</text>
+  <text x="65" y="894" class="body">Suspend: preserve unstarted work and its budget or detach; executing bus work completes or stops safely.</text>
+  <text x="65" y="923" class="body">An accepted System Reset suppresses channel traffic and survives intervening session changes.</text>
+  <text x="65" y="948" class="small">A session change is not rollback and does not prove host-buffered traffic is absent.</text>
+</svg>

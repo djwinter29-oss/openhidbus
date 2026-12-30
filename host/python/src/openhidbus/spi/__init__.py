@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """SPI channel abstractions and spidev-style API."""
 
 from openhidbus.spi.channel import (
@@ -5,6 +8,10 @@ from openhidbus.spi.channel import (
     SpiClockResult,
     SpiConfigResult,
     SpiExchangeResult,
+    SpiExternalSelectCoordinator,
+    SpiSelectEvent,
+    SpiSelectOutcome,
+    SpiSelectSelection,
     SpiSettings,
 )
 from openhidbus.spi.commands import (
@@ -34,6 +41,10 @@ __all__ = [
     "SpiHidAdapter",
     "SpiExchange",
     "SpiExchangeResult",
+    "SpiExternalSelectCoordinator",
+    "SpiSelectOutcome",
+    "SpiSelectEvent",
+    "SpiSelectSelection",
     "SpiInfo",
     "SpiSettings",
     "SpiTransferResult",

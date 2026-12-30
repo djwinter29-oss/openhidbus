@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+import errno
 import io
 from dataclasses import replace
 from types import SimpleNamespace
@@ -18,8 +22,14 @@ from tests.session.fakes import ReportAdapter, _identity
 
 def command(tool, *args):
     return [
-        tool, "--device", "adapter", "--history", "unverified",
-        "--i2c-rate-hz", "100000", "-y", "0", *args
+        tool,
+        "--device",
+        "adapter",
+        "--i2c-rate-hz",
+        "100000",
+        "-y",
+        "0",
+        *args,
     ]
 
 
@@ -36,15 +46,16 @@ def test_i2cdetect_reports_spi_descriptor_mismatch_without_bus_output(monkeypatc
     assert module.handle.output == []
 
 
-@pytest.mark.parametrize(("tool", "arguments"), [
-    ("i2cget", ["-y", "0", "0x50"]),
-    ("i2cset", ["-y", "0", "0x50", "0x10"]),
-    ("i2ctransfer", ["-y", "0", "r1@0x50"]),
-    ("i2cdetect", ["-y", "0"]),
-])
-def test_i2c_uses_reported_clock_without_rate_or_history(
-    monkeypatch, capsys, tool, arguments
-):
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("i2cget", ["-y", "0", "0x50"]),
+        ("i2cset", ["-y", "0", "0x50", "0x10"]),
+        ("i2ctransfer", ["-y", "0", "r1@0x50"]),
+        ("i2cdetect", ["-y", "0"]),
+    ],
+)
+def test_i2c_uses_reported_clock_without_rate_or_history(monkeypatch, capsys, tool, arguments):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     opened, rates = [], []
@@ -55,7 +66,8 @@ def test_i2c_uses_reported_clock_without_rate_or_history(
         cli, "read_i2c_info", lambda selected, index: SimpleNamespace(clock_hz=400_000)
     )
     monkeypatch.setattr(
-        cli, "open_i2c_channel",
+        cli,
+        "open_i2c_channel",
         lambda selected, index, *, rate_hz: rates.append(rate_hz) or selected.i2c_channel(index),
     )
     assert cli.main([tool, *arguments]) == 0
@@ -83,6 +95,60 @@ def test_i2c_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
     assert adapter.closed == 1
 
 
+class _ClosedAfterHeader(io.StringIO):
+    """Standard output whose reader leaves after the scan header."""
+
+    def write(self, text):
+        if "\n" in self.getvalue():
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().write(text)
+
+
+def test_i2cdetect_stops_quietly_when_output_reader_leaves(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        raise DeviceError(0x10, 0)
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    output = _ClosedAfterHeader()
+    monkeypatch.setattr("sys.stdout", output)
+
+    assert cli.main(command("i2cdetect")) == 1
+    assert output.getvalue().count("\n") == 1
+    # No probe follows the failed write.
+    assert probes == []
+    assert capsys.readouterr().err == ""
+    assert adapter.closed == 1
+
+
+def test_i2cdetect_reports_output_write_failure_once(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        raise DeviceError(0x10, 0)
+
+    class Full(io.StringIO):
+        def write(self, text):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    monkeypatch.setattr("sys.stdout", Full())
+
+    assert cli.main(command("i2cdetect")) == 1
+    assert capsys.readouterr().err == (
+        "ohbp: cannot write output: [Errno 28] No space left on device\n"
+    )
+    assert probes == []
+    assert adapter.closed == 1
+
+
 @pytest.mark.parametrize("state", [0, 3])
 def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
     class Adapter(ReportAdapter):
@@ -100,17 +166,26 @@ def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
     monkeypatch.setattr(cli, "open_i2c_channel", open_i2c_channel)
 
-    assert cli.main([
-        "i2cdetect", "-y", "0", "--start-address", "0x08", "--end-address", "0x08",
-    ]) == 0
+    assert (
+        cli.main(
+            [
+                "i2cdetect",
+                "-y",
+                "0",
+                "--start-address",
+                "0x08",
+                "--end-address",
+                "0x08",
+            ]
+        )
+        == 0
+    )
     assert adapter.commands == ([0x21, 0x20] if state == 3 else [0x20])
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
     assert capsys.readouterr().err == ""
 
 
-def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
-    monkeypatch, capsys
-):
+def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(monkeypatch, capsys):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     probes = []
@@ -123,12 +198,11 @@ def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(
     monkeypatch.setattr(SMBus, "write_quick", write_quick)
     opened = []
     monkeypatch.setattr(
-        cli, "open_adapter",
+        cli,
+        "open_adapter",
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
-    args = command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
-    )
+    args = command("i2cdetect", "--start-address", "0x08", "--end-address", "0x0b")
 
     assert cli.main(args) == 0
     output = capsys.readouterr().out
@@ -144,9 +218,7 @@ def test_i2cdetect_uses_explicit_channel_write_probes(monkeypatch, capsys):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x09"
-    )) == 0
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x09")) == 0
     assert channel.calls == [("write_probe", 0x08), ("write_probe", 0x09)]
     assert capsys.readouterr().out.splitlines()[1].rstrip().endswith("08 09")
 
@@ -163,10 +235,20 @@ def test_i2cdetect_read_mode_uses_read_probes(monkeypatch, capsys):
 
     monkeypatch.setattr(SMBus, "read_quick", read_quick)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--probe-mode", "read", "--start-address", "0x08",
-        "--end-address", "0x0a",
-    )) == 0
+    assert (
+        cli.main(
+            command(
+                "i2cdetect",
+                "--probe-mode",
+                "read",
+                "--start-address",
+                "0x08",
+                "--end-address",
+                "0x0a",
+            )
+        )
+        == 0
+    )
     output = capsys.readouterr().out
     assert probes == [0x08, 0x09, 0x0A]
     assert output.splitlines()[1].rstrip().endswith("-- 09 --")
@@ -176,12 +258,10 @@ def test_i2cdetect_column_headings_align_with_addresses(monkeypatch, capsys):
     adapter = FakeAdapter(i2c=FakeI2cChannel())
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     monkeypatch.setattr(SMBus, "write_quick", lambda bus, address, force=None: None)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x10", "--end-address", "0x1f"
-    )) == 0
+    assert cli.main(command("i2cdetect", "--start-address", "0x10", "--end-address", "0x1f")) == 0
     header, _, row = capsys.readouterr().out.splitlines()[:3]
     for address in range(0x10, 0x20):
-        assert header.index(f"{address & 0x0f:x}") == row.index(f" {address:02x}") + 2
+        assert header.index(f"{address & 0x0F:x}") == row.index(f" {address:02x}") + 2
 
 
 def test_i2cdetect_flushes_each_result_before_the_next_probe(monkeypatch):
@@ -208,9 +288,7 @@ def test_i2cdetect_flushes_each_result_before_the_next_probe(monkeypatch):
     monkeypatch.setattr(cli.sys, "stdout", output)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     monkeypatch.setattr(SMBus, "write_quick", write_quick)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
-    )) == 1
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x0b")) == 1
     assert snapshots[0].startswith("     0  1  2")
     assert snapshots[0].rstrip().endswith("00:")
     assert snapshots[1].rstrip().endswith("08")
@@ -229,24 +307,30 @@ def test_i2cdetect_streams_across_row_boundary(monkeypatch):
     monkeypatch.setattr(cli.sys, "stdout", output)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     monkeypatch.setattr(SMBus, "write_quick", write_quick)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x0f", "--end-address", "0x10"
-    )) == 0
+    assert cli.main(command("i2cdetect", "--start-address", "0x0f", "--end-address", "0x10")) == 0
     assert snapshots[0].rstrip().endswith("00:")
     assert snapshots[1].endswith("0f\n10:")
     assert output.getvalue().splitlines()[2].rstrip().endswith("10")
 
 
-def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(
-    monkeypatch, capsys
-):
+def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(monkeypatch, capsys):
     channel = FakeI2cChannel(read_direction_probe=False)
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--probe-mode", "read", "--start-address", "0x08",
-        "--end-address", "0x08",
-    )) == 1
+    assert (
+        cli.main(
+            command(
+                "i2cdetect",
+                "--probe-mode",
+                "read",
+                "--start-address",
+                "0x08",
+                "--end-address",
+                "0x08",
+            )
+        )
+        == 1
+    )
     error = capsys.readouterr().err
     assert "does not advertise read-direction address probes" in error
     assert "ohbp device info" in error
@@ -254,18 +338,26 @@ def test_i2cdetect_requires_advertised_read_probe_without_bus_activity(
     assert channel.closed == 1
 
 
-def test_i2cdetect_prompts_before_read_probe_and_warns_about_stuck_bus(
-    monkeypatch, capsys
-):
+def test_i2cdetect_prompts_before_read_probe_and_warns_about_stuck_bus(monkeypatch, capsys):
     monkeypatch.setattr(cli.sys, "stdin", io.StringIO("\n"))
-    monkeypatch.setattr(
-        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    assert (
+        cli.main(
+            [
+                "i2cdetect",
+                "--i2c-rate-hz",
+                "100000",
+                "--probe-mode",
+                "read",
+                "--start-address",
+                "0x08",
+                "--end-address",
+                "0x08",
+                "0",
+            ]
+        )
+        == 1
     )
-    assert cli.main([
-        "i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "--reset-usb-on-start", "--probe-mode", "read",
-        "--start-address", "0x08", "--end-address", "0x08", "0",
-    ]) == 1
     error = capsys.readouterr().err
     assert "holding SDA low" in error
     assert "Aborted" in error
@@ -275,9 +367,7 @@ def test_i2cdetect_requires_advertised_write_probe(monkeypatch, capsys):
     channel = FakeI2cChannel(probe=False)
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x08"
-    )) == 1
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x08")) == 1
     error = capsys.readouterr().err
     assert "does not advertise write-direction address probes" in error
     assert "ohbp device info" in error
@@ -298,9 +388,7 @@ def test_i2cdetect_stops_on_non_nack_and_reports_partial_results(monkeypatch, ca
 
     monkeypatch.setattr(SMBus, "write_quick", write_quick)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0b"
-    )) == 1
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x0b")) == 1
     captured = capsys.readouterr()
     assert probes == [0x08, 0x09, 0x0A]
     assert "scan incomplete" in captured.err
@@ -323,9 +411,7 @@ def test_i2cdetect_interruption_preserves_accepted_results_without_retry(monkeyp
 
     monkeypatch.setattr(SMBus, "write_quick", interrupt_second)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0a"
-    )) == 130
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x0a")) == 130
     captured = capsys.readouterr()
     assert "08 ?? ??" in captured.out
     assert "scan incomplete" in captured.err
@@ -349,9 +435,7 @@ def test_i2cdetect_keeps_committed_interrupted_probe(monkeypatch, capsys, status
 
     monkeypatch.setattr(SMBus, "write_quick", interrupt_second)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x08", "--end-address", "0x0a"
-    )) == 130
+    assert cli.main(command("i2cdetect", "--start-address", "0x08", "--end-address", "0x0a")) == 130
     captured = capsys.readouterr()
     assert expected in captured.out
     assert "scan incomplete" in captured.err
@@ -375,11 +459,14 @@ def test_interrupted_i2cget_reports_known_partial_result(monkeypatch, capsys):
     assert "status 0x14" in captured.err
 
 
-@pytest.mark.parametrize(("result", "expected"), [
-    ((0x09, None), "RESOURCE_BUSY"),
-    ((0, 100_000), "100000"),
-    (0x09, "RESOURCE_BUSY"),
-])
+@pytest.mark.parametrize(
+    ("result", "expected"),
+    [
+        ((0x09, None), "RESOURCE_BUSY"),
+        ((0, 100_000), "100000"),
+        (0x09, "RESOURCE_BUSY"),
+    ],
+)
 def test_interrupted_control_reports_retained_result(monkeypatch, capsys, result, expected):
     adapter = FakeAdapter(i2c=FakeI2cChannel())
 
@@ -415,7 +502,7 @@ def test_interrupted_internal_result_gives_recovery_guidance(monkeypatch, capsys
     error = capsys.readouterr().err
     assert "status 0x15" in error
     assert "stop using the channel" in error
-    assert "reset is unavailable" in error
+    assert "ohbp device reset" in error
 
 
 @pytest.mark.parametrize("interrupted", [False, True])
@@ -438,47 +525,50 @@ def test_cli_reports_confirmed_control_when_info_check_fails(monkeypatch, capsys
     assert "submitted work may have executed" not in error
 
 
-@pytest.mark.parametrize(("option", "value"), [
-    ("--start-address", "0x07"),
-    ("--end-address", "0x78"),
-])
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("--start-address", "0x07"),
+        ("--end-address", "0x78"),
+    ],
+)
 def test_i2cdetect_rejects_reserved_addresses_before_open(monkeypatch, option, value):
-    monkeypatch.setattr(
-        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
-    )
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
     assert cli.main(command("i2cdetect", option, value)) == 1
 
 
 def test_i2cdetect_rejects_reversed_range_before_open(monkeypatch):
-    monkeypatch.setattr(
-        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
-    )
-    assert cli.main(command(
-        "i2cdetect", "--start-address", "0x20", "--end-address", "0x10"
-    )) == 1
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    assert cli.main(command("i2cdetect", "--start-address", "0x20", "--end-address", "0x10")) == 1
 
 
-@pytest.mark.parametrize(("tool", "arguments", "call", "output"), [
-    ("i2cget", ["0x50"], (0x50, b"", 1), "0x00\n"),
-    ("i2cget", ["0x50", "0x10"], (0x50, b"\x10", 1), "0x00\n"),
-    ("i2cget", ["0x50", "0x10", "w"], (0x50, b"\x10", 2), "0x0100\n"),
-    ("i2cget", ["0x50", "0x10", "i", "3"], (0x50, b"\x10", 3), "0x00 0x01 0x02\n"),
-    ("i2cset", ["0x50", "0x10"], (0x50, b"\x10", 0), ""),
-    ("i2cset", ["0x50", "0x10", "0xab"], (0x50, b"\x10\xab", 0), ""),
-    ("i2cset", ["0x50", "0x10", "0xabcd", "w"], (0x50, b"\x10\xcd\xab", 0), ""),
-    ("i2cset", ["0x50", "0x10", "1", "2", "i"], (0x50, b"\x10\x01\x02", 0), ""),
-    ("i2ctransfer", ["r2@0x50"], (0x50, b"", 2), "0x00 0x01\n"),
-    ("i2ctransfer", ["w2@0x50", "0x10", "0xab"], (0x50, b"\x10\xab", 0), ""),
-    ("i2ctransfer", ["w1@0x50", "0x10", "r2"], (0x50, b"\x10", 2), "0x00 0x01\n"),
-    ("i2ctransfer", ["w2@0x50", "0x10", "0xab", "r2"], (0x50, b"\x10\xab", 2), "0x00 0x01\n"),
-    ("i2ctransfer", ["w1@0x50", "0x10", "r2@0x50"], (0x50, b"\x10", 2), "0x00 0x01\n"),
-])
-def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, arguments, call, output):
+@pytest.mark.parametrize(
+    ("tool", "arguments", "call", "output"),
+    [
+        ("i2cget", ["0x50"], (0x50, b"", 1), "0x00\n"),
+        ("i2cget", ["0x50", "0x10"], (0x50, b"\x10", 1), "0x00\n"),
+        ("i2cget", ["0x50", "0x10", "w"], (0x50, b"\x10", 2), "0x0100\n"),
+        ("i2cget", ["0x50", "0x10", "i", "3"], (0x50, b"\x10", 3), "0x00 0x01 0x02\n"),
+        ("i2cset", ["0x50", "0x10"], (0x50, b"\x10", 0), ""),
+        ("i2cset", ["0x50", "0x10", "0xab"], (0x50, b"\x10\xab", 0), ""),
+        ("i2cset", ["0x50", "0x10", "0xabcd", "w"], (0x50, b"\x10\xcd\xab", 0), ""),
+        ("i2cset", ["0x50", "0x10", "1", "2", "i"], (0x50, b"\x10\x01\x02", 0), ""),
+        ("i2ctransfer", ["r2@0x50"], (0x50, b"", 2), "0x00 0x01\n"),
+        ("i2ctransfer", ["w2@0x50", "0x10", "0xab"], (0x50, b"\x10\xab", 0), ""),
+        ("i2ctransfer", ["w1@0x50", "0x10", "r2"], (0x50, b"\x10", 2), "0x00 0x01\n"),
+        ("i2ctransfer", ["w2@0x50", "0x10", "0xab", "r2"], (0x50, b"\x10\xab", 2), "0x00 0x01\n"),
+        ("i2ctransfer", ["w1@0x50", "0x10", "r2@0x50"], (0x50, b"\x10", 2), "0x00 0x01\n"),
+    ],
+)
+def test_i2c_tools_syntax_executes_one_transaction(
+    monkeypatch, capsys, tool, arguments, call, output
+):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter",
+        cli,
+        "open_adapter",
         lambda selector, **kwargs: seen.append((selector, kwargs)) or adapter,
     )
     assert cli.main(command(tool, *arguments)) == 0
@@ -499,8 +589,12 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
         cli, "open_adapter", lambda selector, **kwargs: seen.append(selector) or adapter
     )
     args = [
-        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "-y", "0", "0x50",
+        "i2cget",
+        "--i2c-rate-hz",
+        "100000",
+        "-y",
+        "0",
+        "0x50",
     ]
     assert cli.main(args) == 0
     assert capsys.readouterr().out == "0x00\n"
@@ -508,29 +602,53 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
     assert channel.calls == [(0x50, b"", 1)]
 
 
-@pytest.mark.parametrize(("tool", "arguments"), [
-    ("i2cget", ["0x50", "0x10", "c"]),
-    ("i2cget", ["0x50", "0x10", "s"]),
-    ("i2cget", ["0x50", "0x10", "bp"]),
-    ("i2cget", ["0x50", "0x10", "i", "33"]),
-    ("i2cset", ["0x50", "0x10", "0x100"]),
-    ("i2cset", ["0x50", "0x10", "1", "2"]),
-    ("i2cset", ["0x50", "0x10", "1", "s"]),
-    ("i2ctransfer", ["r2"]),
-    ("i2ctransfer", ["w2@0x50", "0x10"]),
-    ("i2ctransfer", ["w2@0x50", "0x10", "0+"]),
-    ("i2ctransfer", ["r0@0x50"]),
-    ("i2ctransfer", ["r1013@0x50"]),
-    ("i2ctransfer", ["r1@0x50", "w1", "0x10"]),
-    ("i2ctransfer", ["w1@0x50", "0x10", "r1@0x51"]),
-    ("i2ctransfer", ["w1@0x50", "0x10", "r1", "r1"]),
-])
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("i2cget", ["0x50", "0x10", "c"]),
+        ("i2cget", ["0x50", "0x10", "s"]),
+        ("i2cget", ["0x50", "0x10", "bp"]),
+        ("i2cget", ["0x50", "0x10", "i", "33"]),
+        ("i2cset", ["0x50", "0x10", "0x100"]),
+        ("i2cset", ["0x50", "0x10", "1", "2"]),
+        ("i2cset", ["0x50", "0x10", "1", "s"]),
+        ("i2ctransfer", ["r2"]),
+        ("i2ctransfer", ["w2@0x50", "0x10"]),
+        ("i2ctransfer", ["w2@0x50", "0x10", "0+"]),
+        ("i2ctransfer", ["r0@0x50"]),
+        ("i2ctransfer", ["r1@0x50", "w1", "0x10"]),
+        ("i2ctransfer", ["w1@0x50", "0x10", "r1@0x51"]),
+        ("i2ctransfer", ["w1@0x50", "0x10", "r1", "r1"]),
+    ],
+)
 def test_invalid_or_unrepresentable_requests_never_open(monkeypatch, capsys, tool, arguments):
     monkeypatch.setattr(
         cli, "open_adapter", lambda selector, **kwargs: pytest.fail("invalid request opened HID")
     )
     assert cli.main(command(tool, *arguments)) == 1
     assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("arguments", "detail"),
+    [
+        (["r33@0x50"], "I2C read is 33 bytes, above the channel's max_read of 32 bytes"),
+        (["r70000@0x50"], "I2C read is 70000 bytes, above the channel's max_read of 32 bytes"),
+        (
+            ["w33@0x50", *["0x00"] * 33],
+            "I2C write is 33 bytes, above the channel's max_write of 32",
+        ),
+    ],
+)
+def test_i2ctransfer_beyond_channel_limits_reports_detail_and_sends_nothing(
+    monkeypatch, capsys, arguments, detail
+):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command("i2ctransfer", *arguments)) == 1
+    assert detail in capsys.readouterr().err
+    assert not channel.calls and channel.closed == 1
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", ""])
@@ -556,7 +674,6 @@ def test_confirmation_accepted(monkeypatch, capsys):
     warning = capsys.readouterr().err
     assert "WARNING" in warning
     assert "may alter the selected device" in warning
-    assert "USB reset interrupts every adapter interface" not in warning
     assert channel.calls == [(0x50, b"\x10", 1)]
 
 
@@ -601,7 +718,10 @@ def test_i2c_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
 
     assert cli.main(command("i2cget", "0x50")) == 1
-    assert "earlier I2C clock response accepted 400000 Hz and INFO confirmed it" in capsys.readouterr().err
+    assert (
+        "earlier I2C clock response accepted 400000 Hz and INFO confirmed it"
+        in capsys.readouterr().err
+    )
 
 
 def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):
@@ -646,11 +766,9 @@ def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, 
     channel = FakeI2cChannel()
     failure = CompletionUnknownError("timeout")
     identity = DeviceIdentity.from_report(identity_report())
-    failure.channel_info = replace(
-        I2cInfo.from_report(identity, 0, i2c_info_report()), state=1
-    )
+    failure.channel_info = replace(I2cInfo.from_report(identity, 0, i2c_info_report()), state=1)
     status_error = OSError("status read failed")
-    setattr(status_error, "_ohbp_status_check_failure", True)
+    status_error._ohbp_status_check_failure = True
     failure.cleanup_errors = (status_error,)
     channel.response = failure
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
@@ -658,19 +776,22 @@ def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, 
     output = capsys.readouterr().err
     assert "completion unknown" in output
     assert "channel state: inhibited" in output
-    assert "reset is unavailable" in output
+    assert "ohbp device reset" in output
     assert "outstanding traffic" in output
     assert "status check failed (OSError)" in output
     assert len(channel.calls) == 1
 
 
-@pytest.mark.parametrize(("tool", "option", "arguments"), [
-    ("i2cget", "-f", ["0x50"]),
-    ("i2cget", "-a", ["0x50"]),
-    ("i2cset", "-r", ["0x50", "0x10", "0x20"]),
-    ("i2cset", "-m", ["0x50", "0x10", "0x20"]),
-    ("i2ctransfer", "-b", ["r1@0x50"]),
-])
+@pytest.mark.parametrize(
+    ("tool", "option", "arguments"),
+    [
+        ("i2cget", "-f", ["0x50"]),
+        ("i2cget", "-a", ["0x50"]),
+        ("i2cset", "-r", ["0x50", "0x10", "0x20"]),
+        ("i2cset", "-m", ["0x50", "0x10", "0x20"]),
+        ("i2ctransfer", "-b", ["r1@0x50"]),
+    ],
+)
 def test_unsupported_options_are_rejected(monkeypatch, tool, option, arguments):
     monkeypatch.setattr(
         cli, "open_adapter", lambda selector, **kwargs: pytest.fail("unsupported option opened HID")
@@ -680,12 +801,3 @@ def test_unsupported_options_are_rejected(monkeypatch, tool, option, arguments):
     with pytest.raises(SystemExit) as exc:
         cli.main(args)
     assert exc.value.code == 2
-
-
-def test_i2ctransfer_advertised_limit_is_enforced(monkeypatch, capsys):
-    channel = FakeI2cChannel()
-    adapter = FakeAdapter(i2c=channel)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command("i2ctransfer", "r33@0x50")) == 1
-    assert "limit" in capsys.readouterr().err
-    assert not channel.calls and channel.closed == 1

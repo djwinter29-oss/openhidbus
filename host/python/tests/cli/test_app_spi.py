@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+import io
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -15,10 +19,23 @@ from tests.spi.fakes import FakeSpiChannel
 
 def command(*extra):
     return [
-        "spidev_test", "-D", "adapter", "--history", "unverified", "--channel", "0", "--cs", "0",
-        "--spi-cs-polarity-mask", "0", "--no-external-selects", "0",
-        "-s", "500000",
-        "-p", r"\x9f\x00", *extra,
+        "spidev_test",
+        "-y",
+        "-D",
+        "adapter",
+        "--channel",
+        "0",
+        "--cs",
+        "0",
+        "--spi-cs-polarity-mask",
+        "0",
+        "--no-external-selects",
+        "0",
+        "-s",
+        "500000",
+        "-p",
+        r"\x9f\x00",
+        *extra,
     ]
 
 
@@ -30,7 +47,7 @@ def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
     )
     args = command()
     index = args.index("-s")
-    del args[index:index + 2]
+    del args[index : index + 2]
     assert cli.main(args) == 0
     assert channel.calls[0][4] is None
     error = capsys.readouterr().err
@@ -106,10 +123,25 @@ def test_spi_uses_reported_clock_before_exchange(monkeypatch, capsys, state):
     adapter = Adapter(spi_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
     monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
-    assert cli.main([
-        "spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "2",
-        "--no-external-selects", "0", "-p", "x",
-    ]) == 0
+    assert (
+        cli.main(
+            [
+                "spidev_test",
+                "-y",
+                "--channel",
+                "0",
+                "--cs",
+                "0",
+                "--spi-cs-polarity-mask",
+                "2",
+                "--no-external-selects",
+                "0",
+                "-p",
+                "x",
+            ]
+        )
+        == 0
+    )
     assert adapter.commands == ([0x41, 0x40] if state == 3 else [0x40])
     assert adapter.spi_infos[0].clock_hz == info.clock_hz
     assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
@@ -128,7 +160,7 @@ def test_spi_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
     monkeypatch.setattr(cli, "read_spi_info", invalid_info)
     args = command()
     index = args.index("-s")
-    del args[index:index + 2]
+    del args[index : index + 2]
     assert cli.main(args) == 1
     assert "invalid SPI INFO" in capsys.readouterr().err
     assert not channel.calls
@@ -142,20 +174,24 @@ def test_repeated_spi_speed_is_rejected_before_open(monkeypatch):
     assert exc.value.code == 2
 
 
-@pytest.mark.parametrize(("flags", "mode"), [
-    ([], 0),
-    (["-H"], 1),
-    (["-O"], 2),
-    (["-H", "-O"], 3),
-    (["--mode", "2"], 2),
-])
+@pytest.mark.parametrize(
+    ("flags", "mode"),
+    [
+        ([], 0),
+        (["-H"], 1),
+        (["-O"], 2),
+        (["-H", "-O"], 3),
+        (["--mode", "2"], 2),
+    ],
+)
 def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags, mode):
     channel = FakeSpiChannel()
     channel.capabilities = replace(channel.capabilities, modes=0b1111)
     adapter = FakeAdapter(spi=channel)
     seen = []
     monkeypatch.setattr(
-        cli, "open_adapter",
+        cli,
+        "open_adapter",
         lambda selector, **kwargs: seen.append((selector, kwargs)) or adapter,
     )
     assert cli.main(command(*flags)) == 0
@@ -172,11 +208,33 @@ def test_spidev_test_long_options_verbose_and_payload(monkeypatch, capsys):
     adapter = FakeAdapter(spi=channel)
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     args = [
-        "spidev_test", "--device", "adapter", "--history", "unverified",
-        "--spi-cs-polarity-mask", "2", "--no-external-selects", "0",
-        "--channel", "0", "--cs", "1", "--speed", "500000",
-        "-p", r"A\x00\xff", "--cpha", "--cpol", "--lsb", "--cs-high",
-        "--bpw", "8", "--delay", "0", "--word-delay", "0", "--verbose",
+        "spidev_test",
+        "-y",
+        "--device",
+        "adapter",
+        "--spi-cs-polarity-mask",
+        "2",
+        "--no-external-selects",
+        "0",
+        "--channel",
+        "0",
+        "--cs",
+        "1",
+        "--speed",
+        "500000",
+        "-p",
+        r"A\x00\xff",
+        "--cpha",
+        "--cpol",
+        "--lsb",
+        "--cs-high",
+        "--bpw",
+        "8",
+        "--delay",
+        "0",
+        "--word-delay",
+        "0",
+        "--verbose",
     ]
     assert cli.main(args) == 0
     result = capsys.readouterr()
@@ -245,24 +303,31 @@ def test_spi_interrupted_internal_result_reports_recovery_guidance(monkeypatch, 
     error = capsys.readouterr().err
     assert "status 0x15" in error
     assert "stop using the channel" in error
-    assert "reset is unavailable" in error
+    assert "ohbp device reset" in error
 
 
 @pytest.mark.parametrize("option", ["--spi-cs-polarity-mask", "--no-external-selects"])
 def test_spi_requires_board_safety_before_open(monkeypatch, capsys, option):
-    monkeypatch.setattr(
-        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID")
-    )
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
     args = command()
     index = args.index(option)
-    del args[index:index + 2]
+    del args[index : index + 2]
     assert cli.main(args) == 1
-    assert option in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert option in error
+    if option == "--spi-cs-polarity-mask":
+        assert "ohbp device info" in error
 
 
-@pytest.mark.parametrize(("flag", "value"), [
-    ("-b", "16"), ("-d", "1"), ("-w", "1"), ("--mode", "4"),
-])
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("-b", "16"),
+        ("-d", "1"),
+        ("-w", "1"),
+        ("--mode", "4"),
+    ],
+)
 def test_invalid_settings_rejected_before_opening_adapter(monkeypatch, capsys, flag, value):
     monkeypatch.setattr(
         cli, "open_adapter", lambda selector, **kwargs: pytest.fail("invalid operation opened HID")
@@ -305,7 +370,7 @@ def test_unsupported_options_are_rejected(monkeypatch, option):
 def test_selection_and_payload_are_explicit(option):
     args = command()
     index = args.index(option)
-    del args[index:index + 2]
+    del args[index : index + 2]
     with pytest.raises(SystemExit) as exc:
         cli.main(args)
     assert exc.value.code == 2
@@ -356,14 +421,19 @@ def test_oversized_payload_is_not_split(monkeypatch, capsys):
     args = command()
     args[args.index("-p") + 1] = "123456789"
     assert cli.main(args) == 1
-    assert "limits" in capsys.readouterr().err
+    assert "SPI write is 9 bytes, above the channel's max_write of 8 bytes" in (
+        capsys.readouterr().err
+    )
     assert not channel.calls and channel.closed == 1
 
 
-@pytest.mark.parametrize("response", [
-    CompletionUnknownError("timeout"),
-    DeviceError(0x14, 1, b"\xff"),
-])
+@pytest.mark.parametrize(
+    "response",
+    [
+        CompletionUnknownError("timeout"),
+        DeviceError(0x14, 1, b"\xff"),
+    ],
+)
 def test_failures_are_reported_without_retry(monkeypatch, capsys, response):
     channel = FakeSpiChannel()
     channel.response = response
@@ -371,7 +441,9 @@ def test_failures_are_reported_without_retry(monkeypatch, capsys, response):
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
     assert cli.main(command()) == 1
     result = capsys.readouterr()
-    assert ("completion unknown" if isinstance(response, CompletionUnknownError) else "device error") in result.err
+    assert (
+        "completion unknown" if isinstance(response, CompletionUnknownError) else "device error"
+    ) in result.err
     assert result.out == ("" if isinstance(response, CompletionUnknownError) else "0xff\n")
     assert len(channel.calls) == 1 and channel.closed == 1
 
@@ -394,4 +466,29 @@ def test_spi_internal_status_reports_unknown_outcome(monkeypatch, capsys):
     error = capsys.readouterr().err
     assert "device error" in error and "0x15" in error and "outcome unknown" in error
     assert "write count 1" in error and "read count 1" in error
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("answer", ["n\n", ""])
+def test_spi_confirmation_declined_before_open(monkeypatch, capsys, answer):
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO(answer))
+    monkeypatch.setattr(
+        cli, "open_adapter", lambda *args, **kwargs: pytest.fail("declined exchange opened HID")
+    )
+    args = command()
+    args.remove("-y")
+    assert cli.main(args) == 1
+    error = capsys.readouterr().err
+    assert "may alter the selected device" in error
+    assert "Aborted" in error
+
+
+def test_spi_confirmation_accepted(monkeypatch, capsys):
+    channel = FakeSpiChannel()
+    monkeypatch.setattr(cli.sys, "stdin", io.StringIO("y\n"))
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
+    args = command()
+    args.remove("-y")
+    assert cli.main(args) == 0
+    assert "WARNING" in capsys.readouterr().err
     assert len(channel.calls) == 1

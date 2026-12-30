@@ -1,5 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+import errno
+import io
+import sys
+
 import pytest
 
+import openhidbus
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
 from tests.backends.fakes import install_fake_hid
@@ -9,34 +17,78 @@ from tests.spi.fakes import FakeSpiChannel
 
 
 @pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
-def test_bus_help_explains_explicit_reset(command, capsys):
+def test_bus_help_has_no_history_or_usb_reset_option(command, capsys):
     with pytest.raises(SystemExit) as exc:
         main([command, "--help"])
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "USB reset is unavailable" in help_text
-    assert "session history is unverified" in help_text
-    assert "Old requests may execute" in help_text
-    assert "responses may be stale" in help_text
-    assert "--reset-usb-on-start" in help_text
+    assert "--history" not in help_text
+    assert "--reset-usb-on-start" not in help_text
 
 
-@pytest.mark.parametrize("arguments", [
-    ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
-    ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
-    ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
-    ["i2cdetect", "--i2c-rate-hz", "100000", "-y", "0", "--start-address", "0x08", "--end-address", "0x08"],
-    ["spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
-     "--no-external-selects", "0", "-s", "100000", "-p", "x"],
-])
+def test_removed_history_option_is_rejected_before_open(monkeypatch, capsys):
+    from openhidbus.cli import app
+
+    monkeypatch.setattr(app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    with pytest.raises(SystemExit) as exc:
+        main(["i2cget", "--history", "unverified", "-y", "0", "0x50"])
+
+    assert exc.value.code == 2
+    assert "usage: ohbp i2cget" in capsys.readouterr().err
+
+
+def test_version_option_prints_package_version(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+
+    assert exc.value.code == 0
+    assert capsys.readouterr().out == f"ohbp {openhidbus.__version__}\n"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
+        ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
+        ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
+        [
+            "i2cdetect",
+            "--i2c-rate-hz",
+            "100000",
+            "-y",
+            "0",
+            "--start-address",
+            "0x08",
+            "--end-address",
+            "0x08",
+        ],
+        [
+            "spidev_test",
+            "-y",
+            "--channel",
+            "0",
+            "--cs",
+            "0",
+            "--spi-cs-polarity-mask",
+            "0",
+            "--no-external-selects",
+            "0",
+            "-s",
+            "100000",
+            "-p",
+            "x",
+        ],
+    ],
+)
 def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     from openhidbus.cli import app
 
     adapter = FakeAdapter(i2c=FakeI2cChannel(), spi=FakeSpiChannel())
     opened = []
     monkeypatch.setattr(
-        app, "open_adapter",
+        app,
+        "open_adapter",
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
     assert main(arguments) == 0
@@ -47,11 +99,14 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     assert adapter.closed == 1
 
 
-@pytest.mark.parametrize(("status", "name"), [
-    (0x07, "BUS_BUSY"),
-    (0x08, "DUPLICATE"),
-    (0x13, "BUS_TIMEOUT"),
-])
+@pytest.mark.parametrize(
+    ("status", "name"),
+    [
+        (0x07, "BUS_BUSY"),
+        (0x08, "DUPLICATE"),
+        (0x13, "BUS_TIMEOUT"),
+    ],
+)
 def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, status, name):
     from openhidbus.cli import app
 
@@ -59,10 +114,19 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     channel.response = DeviceError(status, 0)
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
-    assert main([
-        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "-y", "0", "0x50",
-    ]) == 1
+    assert (
+        main(
+            [
+                "i2cget",
+                "--i2c-rate-hz",
+                "100000",
+                "-y",
+                "0",
+                "0x50",
+            ]
+        )
+        == 1
+    )
     error = capsys.readouterr().err
     assert "ohbp: device error:" in error
     assert f"status 0x{status:02x}" in error
@@ -70,13 +134,18 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     assert len(channel.calls) == 1
 
 
-@pytest.mark.parametrize(("status", "guidance"), [
-    (0x07, "inspect the bus"),
-    (0x09, "shared hardware"),
-    (0x0A, "reset is unavailable"),
-    (0x13, "inspect the bus"),
-    (0x15, "reset is unavailable"),
-])
+@pytest.mark.parametrize(
+    ("status", "guidance"),
+    [
+        (0x07, "inspect the bus"),
+        (0x09, "shared hardware"),
+        (0x0A, "ohbp device reset"),
+        (0x13, "inspect the bus"),
+        (0x15, "ohbp device reset"),
+        (0x10, "no device acknowledged the address"),
+        (0x11, "rejected a data byte"),
+    ],
+)
 def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, guidance):
     from openhidbus.cli import app
 
@@ -87,7 +156,7 @@ def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, gu
     assert main(["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 1
     error = capsys.readouterr().err
     assert guidance in error
-    if status in (0x07, 0x09):
+    if status in (0x07, 0x09, 0x10, 0x11):
         assert "reset" not in error
     assert len(channel.calls) == 1
 
@@ -97,6 +166,7 @@ def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
     assert main(["device", "info"]) == 0
     result = capsys.readouterr()
     assert "protocol: 1" in result.out
+    assert "  state: clock not set;" in result.out
     assert "I2C 0" in result.out
     assert "SPI 0" in result.out
     assert "cs_count:" in result.out
@@ -159,17 +229,27 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""
-    assert "failed to enumerate HID interfaces" in result.err
+    assert "failed to enumerate HID interfaces: enumeration failed" in result.err
+    assert "no bus operation was attempted" in result.err
+    assert "prior operation" not in result.err
     assert module.opened == []
 
 
+def test_device_info_reports_malformed_identity_as_firmware_problem(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    report = bytearray(module.handle.features[0x01])
+    report[1] = 0
+    module.handle.features[0x01] = bytes(report)
+    assert main(["device", "info"]) == 1
+    error = capsys.readouterr().err
+    assert "transport error: invalid Device Identity signature" in error
+    assert "check or update its firmware" in error
+    assert "then retry" not in error
+
+
 def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
-    from openhidbus.session import connection as session
-
-    def missing_hid(name):
-        raise ImportError("hid is not installed")
-
-    monkeypatch.setattr(session, "import_module", missing_hid)
+    monkeypatch.setitem(sys.modules, "hid", None)
+    monkeypatch.setitem(sys.modules, "hidraw", None)
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""
@@ -197,4 +277,138 @@ def test_device_info_reports_invalid_channel_and_closes(monkeypatch, capsys):
 def test_device_info_reports_missing_adapter(monkeypatch, capsys):
     install_fake_hid(monkeypatch, ())
     assert main(["device", "info"]) == 1
-    assert "no OHBP HID interfaces" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "no OHBP HID interfaces" in error
+    assert "`ohbp device list` shows the available selectors" in error
+
+
+@pytest.mark.parametrize("selector", ["", "hid\0a"])
+def test_device_selector_must_be_a_nonempty_path(monkeypatch, capsys, selector):
+    module = install_fake_hid(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["device", "info", "--device", selector])
+    assert exc.value.code == 2
+    assert "expected a nonempty HID path" in capsys.readouterr().err
+    assert module.opened == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "error"),
+    [
+        ("linux", BrokenPipeError(errno.EPIPE, "Broken pipe")),
+        ("win32", OSError(errno.EINVAL, "Invalid argument")),
+    ],
+)
+def test_device_list_exits_quietly_when_output_reader_leaves(monkeypatch, capsys, platform, error):
+    class Closed(io.StringIO):
+        def flush(self):
+            raise error
+
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(sys, "platform", platform)
+    output = Closed()
+    monkeypatch.setattr(sys, "stdout", output)
+    assert main(["device", "list"]) == 1
+    assert capsys.readouterr().err == ""
+    assert sys.stdout is output
+
+
+def test_output_einval_outside_windows_is_reported(monkeypatch, capsys):
+    class Invalid(io.StringIO):
+        def flush(self):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdout", Invalid())
+    assert main(["device", "list"]) == 1
+    assert "ohbp: cannot write output: [Errno 22] Invalid argument" in capsys.readouterr().err
+
+
+def test_device_info_reports_unknown_selector_with_next_step(monkeypatch, capsys):
+    install_fake_hid(monkeypatch)
+    assert main(["device", "info", "--device", "/dev/absent"]) == 1
+    error = capsys.readouterr().err
+    assert "selected OHBP HID interface was not found" in error
+    assert "`ohbp device list` shows the available selectors" in error
+
+
+_RESET_WRITE = bytes((0x02, 0x01)) + bytes(62)
+
+
+def test_device_reset_aborts_without_writing(monkeypatch, capsys):
+    import io
+
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr("sys.stdin", io.StringIO("n\n"))
+
+    assert main(["device", "reset"]) == 1
+    assert "board-wide reset is safe" in capsys.readouterr().err
+    assert module.opened == []
+
+
+def test_device_reset_writes_once_and_confirms_return(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+
+    assert main(["device", "reset", "-y"]) == 0
+    result = capsys.readouterr()
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert module.handle.output == []
+    assert "System Reset complete" in result.out
+    assert "session_id: 43" in result.out
+    assert module.handle.closed
+
+
+def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    writes = []
+
+    def lost(data):
+        writes.append(bytes(data))
+        raise OSError("write lost")
+
+    monkeypatch.setattr(module.handle, "send_feature_report", lost)
+
+    assert main(["device", "reset", "-y"]) == 1
+    error = capsys.readouterr().err
+    assert writes == [_RESET_WRITE]
+    assert "may still reboot" in error
+    assert "Do not repeat the reset" in error
+
+
+def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    original = module.handle.send_feature_report
+
+    def accepted_then_gone(data):
+        written = original(data)
+        module.devices = ()
+        return written
+
+    monkeypatch.setattr(module.handle, "send_feature_report", accepted_then_gone)
+
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    error = capsys.readouterr().err
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert "accepted but the restart was not confirmed" in error
+
+
+@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "61", "x"])
+def test_device_reset_rejects_invalid_timeout(timeout, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["device", "reset", "--timeout", timeout])
+    assert exc.value.code == 2
+
+
+def test_device_reset_rejects_return_with_prior_session_id(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+
+    def reboot_keeping_session(data):
+        module.handle.feature_output.append(bytes(data))
+        return len(data)
+
+    monkeypatch.setattr(module.handle, "send_feature_report", reboot_keeping_session)
+
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    assert "reported the prior session ID" in capsys.readouterr().err
+    assert len(module.handle.feature_output) == 1

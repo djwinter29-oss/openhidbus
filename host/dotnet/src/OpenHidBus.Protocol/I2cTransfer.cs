@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Protocol;
 
 /// <summary>I²C data report <c>0x21 + 2i</c> codec for I2C_TRANSFER.</summary>

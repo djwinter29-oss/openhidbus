@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Interface between I²C operations and the transport layer."""
 
 from dataclasses import dataclass
@@ -5,6 +8,11 @@ from typing import Protocol
 
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.info import I2cCapabilities, I2cInfo
+from openhidbus.i2c.validation import I2cAddress
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 
 
 @dataclass(frozen=True)
@@ -36,15 +44,17 @@ class I2cChannel(Protocol):
         """Set and verify a clock without reserving it for later calls."""
         ...
 
-    def transfer(self, address: int, write: bytes, read_length: int) -> bytes: ...
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
+
+    def transfer(self, address: int | I2cAddress, write: bytes, read_length: int) -> bytes: ...
 
     def transfer_counted(
-        self, address: int, write: bytes, max_read_count: int
+        self, address: int | I2cAddress, write: bytes, max_read_count: int
     ) -> I2cTransferResult: ...
 
-    def probe_write(self, address: int) -> I2cTransferResult: ...
+    def probe_write(self, address: int | I2cAddress) -> I2cTransferResult: ...
 
-    def probe_read(self, address: int) -> I2cTransferResult: ...
+    def probe_read(self, address: int | I2cAddress) -> I2cTransferResult: ...
 
     def invalidate(self) -> None:
         """Invalidate outstanding work on the channel."""

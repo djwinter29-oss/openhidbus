@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Strict, explicitly selected CLI board settings."""
 
 import argparse
@@ -7,6 +10,11 @@ from pathlib import Path
 from typing import NoReturn
 
 from openhidbus.adapter import HidAdapter
+
+_MAX_CONFIGURATION_BYTES = 64 * 1024
+# The schema nests three levels; the parser's own recursion limit is
+# platform-dependent, so deeper input is rejected before parsing.
+_MAX_CONFIGURATION_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -18,7 +26,6 @@ class _SpiSettings:
 @dataclass(frozen=True)
 class _Settings:
     device: str | None
-    history: str | None
     i2c: dict[int, int]
     spi: dict[int, _SpiSettings]
 
@@ -46,11 +53,7 @@ def _object(value: object, allowed: set[str], name: str) -> dict[str, object]:
 
 
 def _integer(value: object, minimum: int, maximum: int, name: str) -> int:
-    if (
-        not isinstance(value, int)
-        or isinstance(value, bool)
-        or not minimum <= value <= maximum
-    ):
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
         raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
     return value
 
@@ -67,22 +70,43 @@ def _channel_objects(value: object, name: str) -> dict[int, object]:
     return {_channel(key): entry for key, entry in value.items()}
 
 
+def _check_depth(text: str) -> None:
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_CONFIGURATION_DEPTH:
+                raise ValueError("configuration is nested too deeply")
+        elif char in "]}":
+            depth -= 1
+
+
 def _read_settings(path: str) -> _Settings:
-    with Path(path).open(encoding="utf-8") as source:
-        data: object = json.load(
-            source, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
-        )
-    root = _object(data, {"version", "device", "history", "i2c", "spi"}, "configuration")
+    with Path(path).open("rb") as source:
+        content = source.read(_MAX_CONFIGURATION_BYTES + 1)
+    if len(content) > _MAX_CONFIGURATION_BYTES:
+        raise ValueError("configuration file is larger than 64 KiB")
+    text = content.decode("utf-8")
+    _check_depth(text)
+    data: object = json.loads(
+        text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+    )
+    root = _object(data, {"version", "device", "i2c", "spi"}, "configuration")
     if type(root.get("version")) is not int or root["version"] != 1:
         raise ValueError("configuration version must be 1")
     device = root.get("device")
     if device is not None and (not isinstance(device, str) or not device or "\0" in device):
         raise ValueError("configuration device must be a nonempty path")
-    history = root.get("history")
-    if history is not None and history != "unverified":
-        raise ValueError("configuration history must be unverified")
-    if not isinstance(history, (str, type(None))):
-        raise ValueError("configuration history must be unverified")
 
     i2c: dict[int, int] = {}
     for channel, value in _channel_objects(root.get("i2c", {}), "i2c").items():
@@ -98,14 +122,15 @@ def _read_settings(path: str) -> _Settings:
             raise ValueError("SPI channel has no settings")
         mask = (
             _integer(entry["polarity_mask"], 0, 255, "SPI polarity mask")
-            if "polarity_mask" in entry else None
+            if "polarity_mask" in entry
+            else None
         )
         if "external_selects" in entry and entry["external_selects"] != "none":
             raise ValueError("SPI external_selects must be none")
         spi[channel] = _SpiSettings(mask, entry.get("external_selects") == "none")
     if (i2c or spi) and device is None:
         raise ValueError("board settings require a configuration device path")
-    return _Settings(device, history, i2c, spi)
+    return _Settings(device, i2c, spi)
 
 
 def _apply_settings(args: argparse.Namespace) -> _Settings | None:
@@ -114,8 +139,6 @@ def _apply_settings(args: argparse.Namespace) -> _Settings | None:
         return None
     if args.device is not None and settings.device is not None and args.device != settings.device:
         raise ValueError("command and configuration device paths conflict")
-    if args.history is None:
-        args.history = settings.history
 
     used_board_settings = False
     if args.family != "spidev_test":
@@ -150,7 +173,10 @@ def _validate_settings_adapter(
     if settings is None:
         return
     if settings.device is not None and settings.device != adapter.selector:
-        raise ValueError("configuration device does not match the selected adapter")
+        raise ValueError(
+            "configuration device does not match the selected adapter; "
+            "update the saved path if the adapter re-enumerated"
+        )
     if any(channel >= adapter.identity.i2c_count for channel in settings.i2c):
         raise ValueError("configuration references an unadvertised I2C channel")
     if any(channel >= adapter.identity.spi_count for channel in settings.spi):

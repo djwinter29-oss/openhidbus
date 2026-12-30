@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Packet-level model of OHBP report framing. Not evidence about a USB stack."""
 
 import unittest

@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+name: Host validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    # One job per platform runs the Python, .NET and Rust checks in sequence,
+    # which keeps the number of parallel runners small.
+    name: >-
+      ${{ matrix.full && 'Python + .NET + Rust' || 'Python' }}
+      (${{ matrix.os }}, Python ${{ matrix.python-version }}${{ matrix.hidapi && ', minimum hidapi' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 60 }}
+    # macOS runners are scarce: one macOS job at a time across all workflows, and
+    # later macOS jobs queue instead of replacing each other. Other jobs get a
+    # unique group, so they never wait.
+    concurrency:
+      group: >-
+        ${{ matrix.os == 'macos-latest' && 'macos-host-validation'
+        || format('host-validation-{0}-{1}', github.run_id, strategy.job-index) }}
+      cancel-in-progress: false
+      queue: max
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every host on every OS with the newest supported Python.
+          # Runner-independent static checks run once, on Ubuntu.
+          - os: ubuntu-latest
+            python-version: "3.14"
+            full: true
+            static-checks: true
+          - os: windows-latest
+            python-version: "3.14"
+            full: true
+          - os: macos-latest
+            python-version: "3.14"
+            full: true
+          # Python only: the oldest supported Python with the oldest supported hidapi.
+          - os: ubuntu-latest
+            python-version: "3.10"
+            hidapi: "hidapi==0.15.*"
+    defaults:
+      run:
+        shell: bash
+        working-directory: host/python
+    env:
+      HIDAPI_REQUIREMENT: ${{ matrix.hidapi }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # hatch-vcs derives the package version from release tags.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install the development environment
+        run: |
+          python -m pip install -e ".[hid,test,quality]" ${HIDAPI_REQUIREMENT:+"$HIDAPI_REQUIREMENT"}
+          python -m pip show hidapi | grep '^Version:'
+      - name: Lint, format and type check
+        if: matrix.static-checks
+        run: |
+          python -m ruff check src tests
+          python -m ruff format --check src tests
+          for platform in linux win32 darwin; do
+            for version in 3.10 3.14; do
+              python -m mypy --platform "$platform" --python-version "$version"
+            done
+          done
+      - name: Run unit tests with coverage
+        run: python -m pytest --cov=openhidbus --cov-report=term-missing --cov-fail-under=92
+      - name: Build the wheel and sdist
+        run: python -m build --outdir "$RUNNER_TEMP/dist"
+      - name: Install the sdist and the wheel into fresh virtual environments
+        run: |
+          python ../../tools/validation/install-python-dist.py sdist "$RUNNER_TEMP/dist" \
+            "$RUNNER_TEMP/venv-sdist" ${HIDAPI_REQUIREMENT:+--requirement "$HIDAPI_REQUIREMENT"}
+          # Later steps run the ohbp and python commands from the wheel environment.
+          python ../../tools/validation/install-python-dist.py wheel "$RUNNER_TEMP/dist" \
+            "$RUNNER_TEMP/venv-wheel" --github-path ${HIDAPI_REQUIREMENT:+--requirement "$HIDAPI_REQUIREMENT"}
+      - name: Check the installed CLI version and help
+        run: |
+          command -v ohbp
+          ohbp --version | grep -E '^ohbp [0-9]'
+          ohbp --help
+          for command in device i2cget i2cset i2ctransfer i2cdetect spidev_test; do
+            ohbp "$command" --help
+          done
+      # Each command fails validation before any adapter is opened.
+      - name: Check that the installed CLI rejects invalid arguments
+        run: |
+          expect() {
+            local expected=$1 message=$2 output status
+            shift 2
+            echo "+ ohbp $*"
+            status=0
+            output=$(ohbp "$@" 2>&1) || status=$?
+            echo "$output"
+            if [ "$status" -ne "$expected" ] || ! grep -qF -- "$message" <<<"$output"; then
+              echo "::error::expected exit status $expected and '$message', got exit status $status"
+              exit 1
+            fi
+          }
+          expect 2 "invalid choice" bogus
+          expect 2 "the following arguments are required" i2cget
+          expect 2 "channel must be between 0 and 15" i2cget -y 16 0x50
+          expect 2 "I2C rate must be between 1 Hz and 1 MHz" i2cdetect -y --i2c-rate-hz 2000000 0
+          expect 1 "address must be between 8 and 119" i2cget -y 0 0x80
+          expect 1 "not enough write data for descriptor" i2ctransfer -y 0 w1@0x50
+          expect 1 "only 8-bit SPI words are supported" spidev_test --channel 0 --cs 0 -p ab -b 16 -y
+      - name: Run the installed library and CLI with fake adapters
+        run: python tests/installed_smoke.py "$RUNNER_TEMP/venv-wheel"
+      # Read-only: these commands enumerate and read adapter information only.
+      - name: Discover adapters through the native HID backend
+        run: |
+          ohbp device list
+          status=0
+          output=$(ohbp device info 2>&1) || status=$?
+          echo "$output"
+          # Hosted runners have no adapter; any other failure is an error.
+          if [ "$status" -ne 0 ] && ! { [ "$status" -eq 1 ] && grep -qE \
+              "no OHBP HID interfaces were found|multiple OHBP adapters found" <<<"$output"; }; then
+            echo "::error::ohbp device info failed with exit status $status"
+            exit 1
+          fi
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.full
+        with:
+          dotnet-version: "10.0.x"
+          cache: false
+      - name: Build and test the .NET solution
+        if: matrix.full
+        working-directory: host/dotnet
+        run: |
+          dotnet build OpenHidBus.slnx
+          dotnet test OpenHidBus.slnx --no-build
+      - name: Install the Rust toolchain
+        if: matrix.full
+        working-directory: host/rust
+        run: |
+          # Linux builds against the system hidraw library; Windows and macOS
+          # compile the HIDAPI sources bundled with the hidapi crate.
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libhidapi-dev pkg-config
+          fi
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Check Rust formatting and the no_std protocol crate
+        if: matrix.static-checks
+        working-directory: host/rust
+        run: |
+          rustup target add thumbv7em-none-eabihf
+          cargo fmt --all -- --check
+          cargo check -p openhidbus-protocol --target thumbv7em-none-eabihf --locked
+      - name: Run the Rust tests and clippy
+        if: matrix.full
+        working-directory: host/rust
+        run: |
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings

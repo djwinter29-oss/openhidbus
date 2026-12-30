@@ -1,10 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Reusable fixed-byte OHBP v1 report vectors for host tests."""
 
 import json
 from pathlib import Path
 
 _VECTORS = json.loads(
-    Path(__file__).parent.joinpath("vectors", "ohbp-v1-identity-info.json")
+    Path(__file__)
+    .parent.joinpath("vectors", "ohbp-v1-identity-info.json")
     .read_text(encoding="utf-8")
 )
 

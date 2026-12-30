@@ -1,7 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Report-level fake endpoint shared by channel and session tests."""
 
 from collections import deque
 from dataclasses import replace
+from time import monotonic, sleep
 
 from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
 from openhidbus.session.channels import HidChannels
@@ -15,6 +19,7 @@ class ReportAdapter:
         self.responses = deque()
         self.commands = []
         self.feature_reads = []
+        self.reset_status = 0
         self.identity = _identity()
         self._channels = HidChannels(self)
 
@@ -59,8 +64,11 @@ class ReportAdapter:
         self.commands.append(request.cmd)
 
         payload = b""
+        status = 0
         write_count = read_count = 0
-        if request.cmd == 0x21:
+        if request.cmd in (0x22, 0x42) and self.reset_status:
+            status = self.reset_status
+        elif request.cmd == 0x21:
             rate = int.from_bytes(message[10:14], "little")
             self.i2c_infos[0] = replace(self.i2c_infos[0], state=0, clock_hz=rate)
             payload = rate.to_bytes(4, "little")
@@ -83,10 +91,18 @@ class ReportAdapter:
             write_count = request.write_count
             read_count = request.read_count
             payload = bytes(read_count)
+        elif request.cmd == 0x22:
+            self.i2c_infos[(report_id - 0x21) // 2] = replace(
+                self.i2c_infos[(report_id - 0x21) // 2], state=0
+            )
         elif request.cmd == 0x40:
             write_count = request.write_count
             read_count = request.read_count
             payload = bytes((0xA5,)) * read_count
+        elif request.cmd == 0x42:
+            self.spi_infos[(report_id - 0x41) // 2] = replace(
+                self.spi_infos[(report_id - 0x41) // 2], state=0
+            )
         else:
             raise AssertionError(f"unexpected command 0x{request.cmd:02x}")
 
@@ -94,7 +110,7 @@ class ReportAdapter:
             StreamHeader(
                 request.seq,
                 request.cmd,
-                0,
+                status,
                 write_count,
                 read_count,
                 request.target,
@@ -116,8 +132,24 @@ class ReportAdapter:
         assert timeout_ms > 0
         return self.responses.popleft()
 
+    def _write_report_with_deadline(self, report, deadline):
+        return self._write_report(report)
+
+    def _read_report_with_deadline(self, size, timeout_ms, deadline):
+        return self._read_report(size, timeout_ms)
+
+    def diagnostic_feature_report(self, report_id):
+        return self.feature_report(report_id)
+
     def _boottime(self):
         return 0.0
+
+    def wait_for_pending_handoff(self, timeout=2.0):
+        """Block a read until another thread's END handoff waits for it."""
+        deadline = monotonic() + timeout
+        while not self._channels._handoff_pending:
+            assert monotonic() < deadline, "no END handoff waited for the read"
+            sleep(0.001)
 
 
 def _identity():

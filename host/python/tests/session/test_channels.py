@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Concurrent live-channel behavior with a report-level fake HID endpoint."""
 
 from asyncio import CancelledError as AsyncCancelledError
@@ -7,6 +10,7 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
+from openhidbus.backends.hidapi_process import HidProcessBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -16,7 +20,7 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus
-from openhidbus.i2c.commands import I2cClock
+from openhidbus.i2c.commands import I2cClock, I2cTransfer
 from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.session.connection import HidSession
@@ -40,6 +44,7 @@ def test_native_channel_read_info_retains_observed_inhibition(bus):
         adapter = ReportAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
         infos = adapter.i2c_infos
+
         def invoke():
             return channel.set_clock(100_000)
     else:
@@ -47,6 +52,7 @@ def test_native_channel_read_info_retains_observed_inhibition(bus):
         adapter = ReportAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
         infos = adapter.spi_infos
+
         def invoke():
             return channel.set_clock(1_000_000)
 
@@ -98,7 +104,7 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
 
         def _write_report(self, report):
             self.checks_at_write.append(
-                (StreamHeader.decode(report[4:4 + report[3]]).cmd, len(self.feature_reads))
+                (StreamHeader.decode(report[4 : 4 + report[3]]).cmd, len(self.feature_reads))
             )
             return super()._write_report(report)
 
@@ -106,16 +112,19 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
         info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
         adapter = FailedInfoAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
         def invoke():
             return channel.set_clock(100_000)
 
         def finish():
             return channel.transfer(0x50, b"\x10", 0)
+
         clock_command = 0x21
     else:
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = FailedInfoAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             return channel.set_clock(1_000_000)
 
@@ -123,6 +132,7 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
             return channel.exchange(
                 0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
             )
+
         clock_command = 0x41
 
     with pytest.raises(OSError, match="INFO unavailable"):
@@ -157,66 +167,6 @@ def test_native_channel_read_info_fails_session_on_identity_change(bus):
     assert adapter.commands == []
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("status", [0x0A, 0x15])
@@ -228,7 +178,7 @@ def test_inhibited_or_internal_status_blocks_reuse_even_if_info_reports_ready(
 
         def _write_report(self, report):
             written = super()._write_report(report)
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd in (0x20, 0x40):
                 self.responses.clear()
                 response = StreamHeader(
@@ -327,10 +277,13 @@ def test_deadline_clock_failure_before_output_reports_unsubmitted_request():
     assert adapter.commands == [0x20]
 
 
-@pytest.mark.parametrize(("failure", "attempts"), [
-    (UnsupportedOperationError, 65534),
-    (KeyboardInterrupt, 1),
-])
+@pytest.mark.parametrize(
+    ("failure", "attempts"),
+    [
+        (UnsupportedOperationError, 65534),
+        (KeyboardInterrupt, 1),
+    ],
+)
 def test_unsubmitted_requests_do_not_reuse_last_answered_sequence(failure, attempts):
     class ClockFailureAdapter(ReportAdapter):
         def __init__(self, i2c_info):
@@ -344,7 +297,7 @@ def test_unsubmitted_requests_do_not_reuse_last_answered_sequence(failure, attem
             return 0.0
 
         def _write_report(self, report):
-            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
+            self.sequences.append(StreamHeader.decode(report[4 : 4 + report[3]]).seq)
             return super()._write_report(report)
 
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
@@ -388,9 +341,9 @@ def test_pre_output_clock_failure_does_not_fail_another_pending_channel():
 
     def spi_work():
         try:
-            results.append(spi.exchange(
-                lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000)
-            ))
+            results.append(
+                spi.exchange(lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000))
+            )
         except Exception as exc:
             failures.append(exc)
 
@@ -558,9 +511,7 @@ def test_uncertain_write_does_not_stop_independent_channel():
     worker.start()
     try:
         assert adapter.paused.wait(timeout=2)
-        result = spi.exchange(
-            lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000)
-        )
+        result = spi.exchange(lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000))
         assert result == (0, 1_000_000)
         assert not adapter._channels._session_failed
     finally:
@@ -601,7 +552,7 @@ def test_user_can_issue_another_i2c_operation_after_transport_failure():
             self.sequences = []
 
         def _write_report(self, report):
-            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
+            self.sequences.append(StreamHeader.decode(report[4 : 4 + report[3]]).seq)
             written = super()._write_report(report)
             if self.commands == [0x20]:
                 malformed = bytearray(self.responses[0])
@@ -664,7 +615,7 @@ def test_device_error_reports_status_and_does_not_retry():
         def _write_report(self, report):
             written = super()._write_report(report)
             if self.commands == [0x20]:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 message = StreamHeader(
                     request.seq, request.cmd, 0x10, 0, 0, request.target
                 ).encode()
@@ -705,13 +656,19 @@ def test_failed_status_read_preserves_error_and_next_call_checks_again():
                 raise OSError("status unavailable")
             return super().feature_report(report_id)
 
+        def diagnostic_feature_report(self, _report_id):
+            raise HidProcessBusyError(
+                "diagnostic INFO was not attempted because the HIDAPI process owner is busy"
+            )
+
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = StatusFailureAdapter(i2c_info=info)
     channel, _ = _prepared_i2c_channel(adapter)
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError) as caught:
             bus.write_byte(0x50, 0x10)
-        assert isinstance(caught.value.cleanup_errors[0], OSError)
+        assert isinstance(caught.value.cleanup_errors[0], HidProcessBusyError)
+        assert "not attempted" in str(caught.value.cleanup_errors[0])
         assert adapter.commands == [0x20]
         with pytest.raises(CompletionUnknownError):
             bus.write_byte(0x50, 0x20)
@@ -861,7 +818,7 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         def _write_report(self, report):
             written = super()._write_report(report)
             if self.commands[-1] == command:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 response = StreamHeader(request.seq, command, 0x15, 0, 0, 0).encode()
                 self.responses.clear()
                 self.responses.extend(fragment_message(report[0], response, 64))
@@ -871,12 +828,14 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
         adapter = FailedPreparationAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
         def invoke():
             return channel.transfer(0x50, b"\x10", 0)
     else:
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = FailedPreparationAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             return channel.exchange(
                 0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
@@ -902,7 +861,7 @@ def test_execution_failure_allows_later_call_only_after_retained_info(
         interrupt_pending = interrupted
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
@@ -956,7 +915,7 @@ def test_execution_failure_allows_later_call_only_after_retained_info(
 def test_execution_failure_inhibited_info_blocks_later_call(command):
     class InhibitedAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             self.commands.append(request.cmd)
             response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
             self.responses.extend(fragment_message(report[0], response, 64))
@@ -975,10 +934,12 @@ def test_execution_failure_inhibited_info_blocks_later_call(command):
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = InhibitedAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             if command == 0x41:
                 return channel.set_clock(1_000_000)
             return channel.set_config(SpiSettings(0))
+
     with pytest.raises(DeviceError):
         invoke()
     with pytest.raises((UnsupportedOperationError, TransportError)):
@@ -990,7 +951,7 @@ def test_execution_failure_inhibited_info_blocks_later_call(command):
 def test_execution_failure_does_not_repeat_control_for_later_current_settings(command):
     class FailedControlAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, 0x14, 0, 0, 0).encode()
@@ -1026,7 +987,7 @@ def test_execution_failure_does_not_repeat_control_for_later_current_settings(co
 def test_spi_control_failure_requires_previous_configuration(command):
     class FailedControlAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
@@ -1063,7 +1024,7 @@ def test_control_failure_requires_fresh_info_even_through_another_handle(bus):
             return super().feature_report(report_id)
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if not self.commands:
                 self.commands.append(request.cmd)
                 self.fail_info = True
@@ -1110,7 +1071,7 @@ def test_control_failure_requires_fresh_info_even_through_another_handle(bus):
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
 @pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize("failure", ["device", "interrupted", "wrapped"])
-def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
+def test_facade_retains_only_actually_confirmed_clock_on_later_failure(  # noqa: C901 - parametrized failure matrix
     bus, prepared, failure, monkeypatch
 ):
     class FailedTransferAdapter(ReportAdapter):
@@ -1118,7 +1079,7 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
         fail_info = False
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd in (0x20, 0x40):
                 self.commands.append(request.cmd)
                 self.fail_info = True
@@ -1154,7 +1115,9 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
     else:
         info = SpiInfo.from_report(_identity(), 0, spi_info_report())
         info = replace(
-            info, state=3 if prepared else 0, settings=0,
+            info,
+            state=3 if prepared else 0,
+            settings=0,
             capabilities=replace(info.capabilities, cs_high=0),
         )
         adapter = FailedTransferAdapter(spi_info=info)
@@ -1203,7 +1166,7 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
 def test_spi_failure_retains_both_confirmed_preparations():
     class FailedTransferAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == 0x40:
                 self.commands.append(request.cmd)
                 response = StreamHeader(
@@ -1225,16 +1188,55 @@ def test_spi_failure_retains_both_confirmed_preparations():
     assert caught.value.confirmed_clock_result.info.settings == 0
 
 
-@pytest.mark.parametrize(("command", "control_result"), [
-    (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
-])
-def test_failed_info_check_preserves_successful_control_result(command, control_result):
+def test_post_command_info_budget_starts_at_response_commit(monkeypatch):
+    class DelayedVerificationAdapter(ReportAdapter):
+        now = 0.0
+
+        def _boottime(self):
+            return self.now
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = DelayedVerificationAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    confirm_info = channel._transport.confirm_info
+
+    def confirm_after_deadline(verify):
+        adapter.now = 6.0
+        confirm_info(verify)
+
+    monkeypatch.setattr(channel._transport, "confirm_info", confirm_after_deadline)
+    with pytest.raises(TransportError, match="verification deadline expired") as caught:
+        channel.set_clock(100_000)
+
+    assert caught.value.control_result == (0, 100_000)
+    assert adapter.feature_reads == [0x20]  # Failure diagnostic, not verification.
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    assert adapter.commands == [0x21, 0x20]
+
+
+@pytest.mark.parametrize(
+    ("command", "control_result"),
+    [
+        (0x21, (0, 100_000)),
+        (0x41, (0, 1_000_000)),
+        (0x43, 0),
+    ],
+)
+@pytest.mark.parametrize("late", [False, True])
+def test_failed_info_check_preserves_successful_control_result(command, control_result, late):
     class FailedInfoAdapter(ReportAdapter):
         fail_info = True
+        now = 0.0
+
+        def _boottime(self):
+            return self.now
 
         def feature_report(self, report_id):
             if self.fail_info and self.commands and self.commands[-1] == command:
-                raise OSError("INFO unavailable")
+                if late:
+                    self.now += 6.0
+                else:
+                    raise OSError("INFO unavailable")
             return super().feature_report(report_id)
 
     if command == 0x21:
@@ -1250,11 +1252,11 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
         spi = HidSpiChannel(adapter, spi_info, 0, no_external_selects=True)
 
         def invoke():
-            return spi.exchange(
-                0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
-            )
+            return spi.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
 
-    with pytest.raises(OSError, match="INFO unavailable") as caught:
+    info_error = TransportError if late else OSError
+    pattern = "verification deadline expired" if late else "INFO unavailable"
+    with pytest.raises(info_error, match=pattern) as caught:
         invoke()
     assert caught.value.control_result == control_result
     assert 0x20 not in adapter.commands and 0x40 not in adapter.commands
@@ -1263,9 +1265,14 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
     assert adapter.commands.count(command) == 1
 
 
-@pytest.mark.parametrize(("command", "control_result"), [
-    (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
-])
+@pytest.mark.parametrize(
+    ("command", "control_result"),
+    [
+        (0x21, (0, 100_000)),
+        (0x41, (0, 1_000_000)),
+        (0x43, 0),
+    ],
+)
 def test_facade_retains_control_result_when_info_check_fails(command, control_result):
     class FailedInfoAdapter(ReportAdapter):
         def feature_report(self, report_id):
@@ -1313,7 +1320,7 @@ def test_interrupted_rejected_control_preserves_outcome(command, status):
         interrupted = False
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and not self.interrupted:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
@@ -1476,7 +1483,7 @@ def test_interruption_after_native_read_retains_input_for_reconciliation():
     assert adapter.commands == [0x20]
 
 
-def test_held_input_cannot_be_attributed_to_later_channel_handoff():
+def test_held_input_cannot_be_attributed_to_later_channel_handoff():  # noqa: C901 - threaded fake device
     class CrossChannelAdapter(ReportAdapter):
         i2c_clock_calls = 0
         used_stale = False
@@ -1530,17 +1537,20 @@ def test_held_input_cannot_be_attributed_to_later_channel_handoff():
     try:
         assert adapter.paused.wait(timeout=2)
         second.start()
-        second.join(timeout=2)
-        assert not second.is_alive()
+        # The SPI END handoff waits until the held Input has been dispatched.
+        second.join(timeout=0.1)
+        assert second.is_alive()
+        assert adapter.commands == [0x20]
     finally:
         adapter.release.set()
         first.join(timeout=2)
         if second.ident is not None:
             second.join(timeout=2)
     assert not first.is_alive()
+    assert not second.is_alive()
     assert len(spi_errors) == 1
     assert len(interrupted) == 1 and hasattr(interrupted[0], "request_result")
-    assert adapter.commands == [0x20, 0x41]
+    assert adapter.commands == [0x20]
 
 
 def test_interrupted_request_retains_channel_gate_until_response():
@@ -1646,7 +1656,7 @@ def test_session_close_during_interruption_reports_unknown_completion():
 
 
 @pytest.mark.parametrize("operation", ["read", "read_iterator", "write", "feature"])
-def test_session_close_waits_for_active_native_io(operation):
+def test_session_close_waits_for_active_native_io(operation):  # noqa: C901 - threaded fake device
     class BlockingDevice:
         def __init__(self):
             self.started = Event()
@@ -1661,9 +1671,11 @@ def test_session_close_waits_for_active_native_io(operation):
 
         def read(self, size, timeout_ms):
             if operation == "read_iterator":
+
                 def values():
                     self._block()
                     yield from bytes(size)
+
                 return values()
             self._block()
             return bytes(size)
@@ -1739,6 +1751,78 @@ def test_session_close_failure_is_not_retried_or_hidden():
     assert device.close_calls == 1
 
 
+def test_session_close_with_zero_timeout_closes_idle_handle():
+    class IdleDevice:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    device = IdleDevice()
+    session = HidSession(device, _identity(), b"fake")
+
+    session.close(native_wait_timeout=0)
+
+    assert device.closed
+
+
+def test_diagnostic_feature_read_has_independent_native_capacity():
+    class BlockingFeatureDevice:
+        def __init__(self):
+            self.blocked = Event()
+            self.release = Event()
+
+        def get_feature_report(self, report_id, _size):
+            if report_id == 0x01:
+                self.blocked.set()
+                assert self.release.wait(timeout=2)
+                return identity_report()
+            return i2c_info_report()
+
+        def close(self):
+            return None
+
+    device = BlockingFeatureDevice()
+    session = HidSession(device, _identity(), b"fake")
+    blocked = Thread(target=lambda: session.feature_report(0x01))
+    blocked.start()
+    try:
+        assert device.blocked.wait(timeout=2)
+        assert session.diagnostic_feature_report(0x20)[0] == 0x20
+    finally:
+        device.release.set()
+        blocked.join(timeout=2)
+        session.close()
+    assert not blocked.is_alive()
+
+
+def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
+    from openhidbus.session import connection
+
+    class BlockingWriteDevice:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+
+        def write(self, report):
+            self.started.set()
+            self.release.wait(timeout=2)
+            return len(report)
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(connection, "_NATIVE_WRITE_TIMEOUT_S", 0.05)
+    device = BlockingWriteDevice()
+    session = HidSession(device, _identity(), b"fake")
+    with pytest.raises(TimeoutError, match="exceeded"):
+        session._write_report(b"\x21" + bytes(63))
+    assert device.started.is_set()
+    device.release.set()
+    session.close(native_wait_timeout=0.2)
+
+
 @pytest.mark.parametrize("timeout", [-1, True, float("inf"), float("nan"), 10**400, "1"])
 def test_session_close_rejects_invalid_native_wait_timeout(timeout):
     session = HidSession(object(), _identity(), b"fake")
@@ -1771,7 +1855,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
     try:
         assert device.started.wait(timeout=2)
         with pytest.raises(TimeoutError, match="completion may be unknown"):
-            session.close(native_wait_timeout=0)
+            session.close(native_wait_timeout=0.1)
         assert session.closed and not device.closed
         with pytest.raises(OSError, match="closed"):
             session._write_report(b"\x21" + bytes(63))
@@ -1781,7 +1865,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
     assert not worker.is_alive()
     assert results == [64]
     assert not device.closed
-    session.close(native_wait_timeout=0)
+    session.close(native_wait_timeout=0.1)
     assert device.closed
 
 
@@ -1833,7 +1917,7 @@ def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
     assert not worker.is_alive()
     assert len(failures) == 1 and isinstance(failures[0], CompletionUnknownError)
     assert len(device.writes) == 1
-    session.close(native_wait_timeout=0)
+    session.close(native_wait_timeout=0.1)
     assert device.closed
 
 
@@ -2057,9 +2141,10 @@ def test_interrupted_spi_info_check_can_be_completed_on_next_call(monkeypatch, c
         channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands.count(command) == 1
     monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
-    assert channel.exchange(
-        0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0)
-    ).data == b"\xa5"
+    assert (
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0)).data
+        == b"\xa5"
+    )
     assert adapter.commands.count(command) == 1
 
 
@@ -2077,17 +2162,20 @@ def test_pending_info_must_be_verified_before_reuse():
 
     with pytest.raises(TransportError):
         transport.confirm_info(verify)
+
     def read_status():
         adapter.feature_report(0x20)
 
     transport.recover(read_status, transport.generation())
     assert len(checks) == 2
-    assert HidI2cChannel(adapter, adapter.i2c_infos[0], rate_hz=100_000).transfer(
-        0x50, b"\x10", 0
-    ) == b""
+    assert (
+        HidI2cChannel(adapter, adapter.i2c_infos[0], rate_hz=100_000).transfer(0x50, b"\x10", 0)
+        == b""
+    )
 
 
-def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
+@pytest.mark.parametrize("invalid_input", [None, b"\xff", b"\x21"])
+def test_input_failure_scope_and_later_calls(invalid_input):  # noqa: C901 - failure matrix
     class FailedReadAdapter(ReportAdapter):
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)
@@ -2102,8 +2190,14 @@ def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
 
         def _read_report(self, size, timeout_ms):
             if self.fail_read:
-                assert self.both_written.wait(timeout=2)
+                if not self.both_written.is_set():
+                    self.wait_for_pending_handoff()
+                    return b""
                 self.fail_read = False
+                if invalid_input is not None:
+                    if invalid_input == b"\x21":
+                        self.responses.remove(next(r for r in self.responses if r[0] == 0x21))
+                    return invalid_input
                 raise OSError("HID read failed")
             return super()._read_report(size, timeout_ms)
 
@@ -2131,8 +2225,10 @@ def test_interface_failure_notifies_both_waiters_and_allows_later_calls():
     for thread in threads:
         thread.join(timeout=3)
     assert all(not thread.is_alive() for thread in threads)
-    assert len(errors) == 2
-    assert all(error.affected_report_ids == (0x21, 0x23) for error in errors)
+    expected_ids = (0x21,) if invalid_input == b"\x21" else (0x21, 0x23)
+    assert len(errors) == len(expected_ids)
+    assert all(error.affected_report_ids == expected_ids for error in errors)
+    assert sorted(adapter.feature_reads) == [report_id - 1 for report_id in expected_ids]
     assert adapter.commands == [0x20, 0x20]
     adapter.responses.clear()
     for channel in channels:
@@ -2160,6 +2256,19 @@ def test_new_channel_after_interface_failure_checks_status_before_first_use():
     channel1 = HidI2cChannel(adapter, info1, rate_hz=100_000)
     assert channel1.transfer(0x50, b"\x20", 0) == b""
     assert adapter.feature_reads == [0x20, 0x22, 0x22]
+
+
+def test_unsolicited_input_for_unopened_advertised_channel_only_blocks_that_channel():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel, _ = _prepared_i2c_channel(adapter)
+
+    adapter._channels._dispatch_input(b"\x41")
+
+    assert channel.transfer(0x50, b"\x10", 0) == b""
+    spi = adapter.channel(0x41, 64, 100)
+    with pytest.raises(TransportError, match="delivery is unresolved"):
+        spi.recover(lambda: None, spi.generation())
 
 
 def test_total_wait_timeout_is_completion_unknown_without_retry():
@@ -2262,10 +2371,13 @@ def test_waiter_times_out_when_shared_reader_remains_blocked():
         worker.join(timeout=2)
 
 
-@pytest.mark.parametrize("ticks", [
-    (0.0, 0.0, 0.0, 40.0),
-    (0.0, 0.0, 0.0, 0.0, 40.0),
-])
+@pytest.mark.parametrize(
+    "ticks",
+    [
+        (0.0, 0.0, 0.0, 40.0),
+        (0.0, 0.0, 0.0, 0.0, 40.0),
+    ],
+)
 def test_response_not_committed_after_total_wait(ticks):
     class LateReadAdapter(ReportAdapter):
         def __init__(self, info):
@@ -2308,7 +2420,9 @@ def test_shared_reader_uses_each_waiters_own_total_wait_limit():
             if not self.first_read.is_set():
                 self.now = 10.0
                 self.first_read.set()
-                assert self.both_written.wait(timeout=2)
+                self.wait_for_pending_handoff()
+                return b""
+            assert self.both_written.wait(timeout=2)
             return super()._read_report(size, timeout_ms)
 
     identity = _identity()
@@ -2375,7 +2489,7 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         def _write_report(self, report):
             self.commands.append(report)
             if len(self.commands) == 1:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 message = StreamHeader(
                     request.seq, request.cmd, 0, request.write_count, 0, request.target
                 ).encode()
@@ -2394,15 +2508,69 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         channel.recover(lambda: None, channel.generation())
 
 
+def test_hid_session_submits_every_report_of_a_multi_report_request():
+    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+
+    class RecordingDevice:
+        def __init__(self):
+            self.reports = []
+
+        def get_feature_report(self, report_id, _size):
+            return bytes((report_id, 0)) + bytes(62)
+
+        def write(self, report):
+            self.reports.append(bytes(report))
+            if len(self.reports) == 2:
+                raise OSError("stop after the last report")
+            return len(report)
+
+        def close(self):
+            return None
+
+    device = RecordingDevice()
+    session = HidSession(device, _identity(), b"fake", bus_io=True)
+    session._complete_discovery(frozenset({0x21}), frozenset())
+    channel = session.channel(0x21, 75, 100)
+    capabilities = I2cCapabilities(65, 65, 75)
+
+    with pytest.raises(CompletionUnknownError):
+        channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, capabilities))
+    session.close()
+
+    assert [report[:3] for report in device.reports] == [b"\x21\x01\x00", b"\x21\x02\x01"]
+
+
+def test_total_wait_expiry_between_fragments_fences_unsent_end():
+    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+
+    class SlowFirstWrite(ReportAdapter):
+        def _boottime(self):
+            return 40.0 if self.commands else 0.0
+
+        def _write_report(self, report):
+            self.commands.append(report)
+            return len(report)
+
+    adapter = SlowFirstWrite()
+    channel = adapter.channel(0x21, 75, 100)
+    caps = I2cCapabilities(65, 65, 75)
+    with pytest.raises(CompletionUnknownError) as caught:
+        channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
+
+    assert isinstance(caught.value.__cause__, TimeoutError)
+    assert len(adapter.commands) == 1
+    with pytest.raises(TransportError, match="delivery"):
+        channel.recover(lambda: None, channel.generation())
+
+
 @pytest.mark.parametrize("short_write", [False, True])
 def test_response_during_end_write_is_provisional_until_write_finishes(short_write):
     class ProvisionalAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
-            message = (
-                StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode()
-                + (100_000).to_bytes(4, "little")
-            )
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            message = StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode() + (
+                100_000
+            ).to_bytes(4, "little")
             self._channels._dispatch_input(fragment_message(0x21, message, 64)[0])
             assert not self._channels._waiters[0x21].event.is_set()
             return len(report) - int(short_write)
@@ -2426,11 +2594,10 @@ def test_provisional_response_is_not_committed_after_write_exceeds_total_wait():
             return self.now
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
-            message = (
-                StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode()
-                + (100_000).to_bytes(4, "little")
-            )
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            message = StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode() + (
+                100_000
+            ).to_bytes(4, "little")
             self._channels._dispatch_input(fragment_message(0x21, message, 64)[0])
             self.now = 40.0
             return len(report)
@@ -2478,8 +2645,11 @@ def test_closing_one_handle_waits_for_its_operation_without_closing_another():
     assert second.transfer(0x50, b"\x10", 0) == b""
 
 
-def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
+@pytest.mark.parametrize("expired", [False, True])
+def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse(expired):
     class ClosingAdapter(ReportAdapter):
+        now = 0.0
+
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)
             self.reading = Event()
@@ -2489,6 +2659,9 @@ def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
             self.reading.set()
             assert self.release.wait(timeout=2)
             return []
+
+        def _boottime(self):
+            return self.now
 
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
     adapter = ClosingAdapter(info)
@@ -2504,12 +2677,15 @@ def test_session_close_reports_unknown_for_pending_request_and_blocks_reuse():
     thread = Thread(target=transfer)
     thread.start()
     assert adapter.reading.wait(timeout=2)
+    if expired:
+        adapter.now = (info.operation_ms + 31_000) / 1000
     adapter._channels.close()
     adapter.release.set()
     thread.join(timeout=2)
     assert not thread.is_alive()
     assert len(failures) == 1
     assert isinstance(failures[0], CompletionUnknownError)
+    assert isinstance(failures[0].__cause__, TimeoutError if expired else TransportError)
     with pytest.raises(TransportError, match="closed"):
         channel.transfer(0x50, b"\x10", 0)
 
@@ -2574,7 +2750,7 @@ def test_different_channels_can_have_concurrent_requests():
 
         def _write_report(self, report):
             written = super()._write_report(report)
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == 0x20:
                 self.transfer_write_count += 1
                 if self.transfer_write_count == 2:
@@ -2582,7 +2758,12 @@ def test_different_channels_can_have_concurrent_requests():
             return written
 
         def _read_report(self, size, timeout_ms):
-            self.first_read_started.set()
+            if not self.first_read_started.is_set():
+                self.first_read_started.set()
+                # The second request's END waits for this read to finish.
+                self.wait_for_pending_handoff()
+                assert self.transfer_write_count == 1
+                return b""
             if not self.both_transfers_written.wait(timeout=2):
                 raise TimeoutError("second channel request was not submitted")
             return super()._read_report(size, timeout_ms)
@@ -2607,9 +2788,7 @@ def test_different_channels_can_have_concurrent_requests():
 
     def transfer(channel_id):
         try:
-            results[channel_id] = channels[channel_id].transfer(
-                0x50, b"\x10", 0
-            )
+            results[channel_id] = channels[channel_id].transfer(0x50, b"\x10", 0)
         except Exception as exc:
             failures.append(exc)
 
@@ -2658,6 +2837,8 @@ def test_response_from_read_overlapping_end_handoff_is_not_attributed():
     info1 = replace(I2cInfo.from_report(identity, 1, bytes(report1)), state=0)
     adapter = OverlappingReadAdapter(info0)
     adapter.i2c_infos[1] = info1
+    # Model an expired handoff wait, which falls back to the overlap check.
+    adapter._channels._await_read_idle_locked = lambda deadline: None
     first = HidI2cChannel(adapter, info0, rate_hz=100_000)
     second = HidI2cChannel(adapter, info1, rate_hz=100_000)
     first._state.clock_confirmed = True
@@ -2683,3 +2864,65 @@ def test_response_from_read_overlapping_end_handoff_is_not_attributed():
     with pytest.raises(TransportError, match="delivery is unresolved"):
         second.transfer(0x50, b"\x20", 0)
     assert adapter.commands == [0x20, 0x20]
+
+
+def _ready_i2c_exchange():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    channel.transfer(0x50, b"\x10", 0)
+    adapter.commands.clear()
+
+    def exchange():
+        return adapter._channels.exchange(
+            0x21,
+            info.operation_ms,
+            lambda seq: I2cTransfer(seq, 0x50, b"\x10", 0, info.capabilities),
+        )
+
+    return adapter, exchange
+
+
+@pytest.mark.parametrize(
+    ("prepare", "message"),
+    [
+        (lambda channels: channels.close(), "closed"),
+        (lambda channels: setattr(channels, "_reset_barrier", True), "reset barrier"),
+        (lambda channels: channels._fail_session(TransportError("lost")), "status must be checked"),
+        (lambda channels: channels._unresolved_delivery.add(0x21), "delivery is unresolved"),
+        (
+            lambda channels: channels._unresolved_channel_recovery.add(0x21),
+            "recovery is unresolved",
+        ),
+    ],
+)
+def test_exchange_admission_refuses_before_output(prepare, message):
+    adapter, exchange = _ready_i2c_exchange()
+    prepare(adapter._channels)
+
+    with pytest.raises(TransportError, match=message):
+        exchange()
+
+    assert adapter.commands == []
+
+
+def test_unexpected_failure_after_output_reports_completion_unknown():
+    adapter, exchange = _ready_i2c_exchange()
+    boottime = adapter._boottime
+
+    def failing_boottime():
+        if adapter.commands:
+            raise RuntimeError("clock failed")
+        return boottime()
+
+    adapter._boottime = failing_boottime
+
+    with pytest.raises(CompletionUnknownError, match="completion is unknown") as caught:
+        exchange()
+
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert adapter.commands == [0x20]
+    adapter._boottime = boottime
+    with pytest.raises(TransportError):
+        exchange()
+    assert adapter.commands == [0x20]

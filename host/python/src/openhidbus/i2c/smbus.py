@@ -1,24 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """SMBus-style operations over a prepared I²C channel."""
 
-from concurrent.futures import CancelledError
+import sys
+from collections.abc import Callable, Sequence
 from enum import IntFlag
-from typing import NoReturn, Sequence
+from typing import TYPE_CHECKING, NoReturn
 
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
-    SessionMismatchError,
     SMBusBlockLengthError,
     UnsupportedOperationError,
+    _check_limit,
     _cleanup_preserving_error,
-    _invalidate_interrupted_channel,
-    _invalidate_preserving_error,
-    _unknown_channel_error,
+    _run_channel_operation,
 )
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
-from openhidbus.i2c.validation import _address, _byte, _force, _length
+from openhidbus.i2c.validation import _address, _byte, _length
+
+if TYPE_CHECKING:
+    from openhidbus.adapter.facade import HidAdapter
+
+
+def _bus_number(bus: int | str) -> int:
+    if isinstance(bus, str) and bus.startswith("/dev/i2c-") and bus[9:].isdecimal():
+        bus = int(bus[9:])
+    if not isinstance(bus, int) or isinstance(bus, bool) or bus < 0:
+        raise ValueError("I2C bus must be a channel number or /dev/i2c-N")
+    return bus
 
 
 class _Functionality(IntFlag):
@@ -38,63 +51,111 @@ class _Functionality(IntFlag):
 
 
 class SMBus:
-    """SMBus-style interface over an explicitly supplied I²C channel.
+    """SMBus-style interface over an I²C channel of an OpenHIDBus adapter.
 
-    This is not a drop-in replacement for the upstream smbus2 package.
-    The instance owns the supplied channel and closes it on exit. An unbound
-    instance can be created, but logical route selection is not implemented.
+    ``SMBus(bus)`` or :meth:`open` opens I²C channel ``bus`` of the only
+    adapter on the system; pass ``adapter=`` (a selector or an open
+    :class:`~openhidbus.adapter.HidAdapter`) when several are present. An
+    explicitly supplied channel can also be wrapped. The instance owns the
+    channel, and any adapter it opened, and closes them on exit.
     """
 
+    # Defaults keep close() and finalization safe if __init__ fails early.
+    _closed = True
+    _channel: "I2cChannel | None" = None
+    _adapter: "HidAdapter | None" = None
+    #: Always ``None``: the adapter has no OS file descriptor for ioctl calls.
+    fd: None = None
+
     def __init__(
-        self, channel: I2cChannel | int | str | None = None, force: bool = False,
-        *, bus: int | str | None = None,
+        self,
+        channel: I2cChannel | int | str | None = None,
+        force: bool = False,
+        *,
+        bus: int | str | None = None,
+        adapter: "HidAdapter | str | None" = None,
     ):
-        _force(force)
         if bus is not None and channel is not None:
             raise ValueError("specify either channel or bus")
+        # The adapter has no kernel driver binding to override, so force is
+        # accepted and ignored, as with smbus2 on an address without a driver.
+        self.force = force
         self._channel: I2cChannel | None = None
+        self._adapter: HidAdapter | None = None
+        self._adapter_choice = adapter
         self._closed = False
         selector = bus if bus is not None else channel
         if isinstance(selector, (int, str)):
             self.open(selector)
-        else:
+        elif selector is not None:
+            if not callable(getattr(selector, "transfer", None)):
+                raise TypeError(f"unexpected I2C bus type {type(selector).__name__}")
             self._channel = selector
+
+    def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
+        # At interpreter shutdown no close worker can start; the HID owner
+        # process exits when this process does.
+        if not _finalizing():
+            self._close(finalizing=True)
 
     def __enter__(self) -> "SMBus":
         if self._closed:
             raise ValueError("bus is closed")
         return self
 
-    def __exit__(
-        self, exc_type: object, exc: BaseException | None, traceback: object
-    ) -> None:
+    def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
+        self._close(finalizing=False)
+
+    def _close(self, *, finalizing: bool) -> None:
         if not self._closed:
             self._closed = True
-            if self._channel is not None:
-                self._channel.close()
+            channel, adapter = self._channel, self._adapter
+            self._channel = self._adapter = None
+            try:
+                if channel is not None:
+                    channel.close()
+            finally:
+                if adapter is not None:
+                    self._release(adapter, finalizing=finalizing)
 
     def open(self, bus: int | str) -> None:
-        """Open a logical route; route configuration is not implemented."""
-        raise UnsupportedOperationError("I2C logical route selection is not implemented")
+        """Open I²C channel ``bus`` (or ``/dev/i2c-N``) of the selected adapter."""
+        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
+        from openhidbus.i2c.host_channel import open_i2c_channel
+
+        number = _bus_number(bus)
+        if self._channel is not None:
+            raise ValueError("bus is already open")
+        adapter, owned = _facade_adapter(self._adapter_choice)
+        try:
+            channel = open_i2c_channel(adapter, number)
+        except BaseException as exc:
+            if owned:
+                _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
+            raise
+        self._channel = channel
+        self._adapter = adapter if owned else None
+        self._release = _release_facade_adapter
+        self._closed = False
 
     def _require_channel(self) -> I2cChannel:
         if self._closed:
             raise ValueError("bus is closed")
         if self._channel is None:
-            raise UnsupportedOperationError("I2C logical route selection is not implemented")
+            raise ValueError("bus is not open")
         return self._channel
 
     @property
-    def pec(self) -> bool:
-        """PEC state is not available until PEC is implemented."""
-        raise UnsupportedOperationError("SMBus PEC is not supported")
+    def pec(self) -> int:
+        """Return 0: PEC is never enabled."""
+        return 0
 
     @pec.setter
     def pec(self, value: bool) -> None:
-        raise UnsupportedOperationError("SMBus PEC is not supported")
+        self.enable_pec(value)
 
     @property
     def funcs(self) -> int:
@@ -102,7 +163,7 @@ class SMBus:
         channel = self._require_channel()
         caps = channel.capabilities
         flags = _Functionality.READ_BYTE | _Functionality.WRITE_BYTE
-        if caps.probe and callable(getattr(channel, "probe_write", None)):
+        if caps.probe:
             flags |= _Functionality.QUICK
         if caps.max_write >= 2:
             flags |= _Functionality.WRITE_BYTE_DATA
@@ -120,77 +181,40 @@ class SMBus:
                     flags |= _Functionality.PROCESS_CALL
             if caps.max_read >= 32:
                 flags |= _Functionality.READ_I2C_BLOCK
-            if (
-                caps.count_prefixed_read
-                and caps.max_read >= 33
-                and callable(getattr(channel, "transfer_counted", None))
-            ):
+            if caps.count_prefixed_read and caps.max_read >= 33:
                 flags |= _Functionality.READ_BLOCK_DATA
                 if caps.max_write >= 34:
                     flags |= _Functionality.BLOCK_PROCESS_CALL
         return int(flags)
 
     def enable_pec(self, enable: bool = True) -> None:
-        """PEC configuration is not implemented."""
+        """Raise because the adapter does not advertise PEC, like smbus2."""
         raise UnsupportedOperationError("SMBus PEC is not supported")
 
     def _transfer(self, address: int, write: bytes, read_length: int) -> bytes:
         channel = self._require_channel()
         _address(address)
         limits = channel.capabilities
-        if len(write) > limits.max_write or read_length > limits.max_read:
-            raise ValueError("transfer exceeds channel limits")
+        _check_limit("I2C write", len(write), "max_write", limits.max_write)
+        _check_limit("I2C read", read_length, "max_read", limits.max_read)
         if not write and not read_length:
             raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
             raise UnsupportedOperationError("combined write-read is not supported")
-        try:
-            result = channel.transfer(address, write, read_length)
-        except (CompletionUnknownError, SessionMismatchError) as exc:
-            _invalidate_preserving_error(channel.invalidate, exc)
-            raise
-        except (DeviceError, UnsupportedOperationError):
-            raise
-        except CancelledError as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
-        except Exception as exc:
-            error = _unknown_channel_error(exc)
-            _invalidate_preserving_error(channel.invalidate, error)
-            raise error from exc
-        except BaseException as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
+        result = _run_channel_operation(
+            lambda: channel.transfer(address, write, read_length), channel.invalidate
+        )
         if not isinstance(result, bytes) or len(result) != read_length:
             self._invalidate_after_invalid_response(
                 channel, "invalid transfer response; completion is unknown"
             )
         return result
 
-    def _special_transfer(self, method_name: str, *args: object) -> I2cTransferResult:
+    def _special_transfer(
+        self, operation: Callable[[I2cChannel], I2cTransferResult]
+    ) -> I2cTransferResult:
         channel = self._require_channel()
-        method = getattr(channel, method_name, None)
-        if method is None:
-            raise UnsupportedOperationError(
-                f"I2C channel does not implement {method_name}"
-            )
-        try:
-            result = method(*args)
-        except (CompletionUnknownError, SessionMismatchError) as exc:
-            _invalidate_preserving_error(channel.invalidate, exc)
-            raise
-        except (DeviceError, UnsupportedOperationError):
-            raise
-        except CancelledError as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
-        except Exception as exc:
-            error = _unknown_channel_error(exc)
-            _invalidate_preserving_error(channel.invalidate, error)
-            raise error from exc
-        except BaseException as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
+        result = _run_channel_operation(lambda: operation(channel), channel.invalidate)
         if (
             not isinstance(result, I2cTransferResult)
             or not isinstance(result.status, int)
@@ -204,20 +228,17 @@ class SMBus:
             self._invalidate_after_invalid_response(channel, "invalid I2C transfer result")
         return result
 
-    def _invalidate_after_invalid_response(
-        self, channel: I2cChannel, message: str
-    ) -> NoReturn:
+    def _invalidate_after_invalid_response(self, channel: I2cChannel, message: str) -> NoReturn:
         error = CompletionUnknownError(message)
         _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
         raise error
 
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
-        _force(force)
         channel = self._require_channel()
         _address(i2c_addr)
         if not channel.capabilities.probe:
             raise UnsupportedOperationError("address probe is not supported")
-        result = self._special_transfer("probe_write", i2c_addr)
+        result = self._special_transfer(lambda channel: channel.probe_write(i2c_addr))
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
@@ -227,12 +248,11 @@ class SMBus:
 
     def read_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         """Perform the explicitly requested OHBP read-direction address probe."""
-        _force(force)
         channel = self._require_channel()
         _address(i2c_addr)
         if not channel.capabilities.read_direction_probe:
             raise UnsupportedOperationError("read-direction probe is not supported")
-        result = self._special_transfer("probe_read", i2c_addr)
+        result = self._special_transfer(lambda channel: channel.probe_read(i2c_addr))
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
@@ -240,19 +260,17 @@ class SMBus:
                 channel, "invalid read-direction probe response"
             )
 
-    def process_call(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> int:
+    def process_call(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> int:
         """Write a word and read a word in one combined transaction."""
-        _force(force)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
             raise ValueError("value must be a 16-bit word")
         write = bytes([_byte(register)]) + value.to_bytes(2, "little")
         return int.from_bytes(self._transfer(i2c_addr, write, 2), "little")
 
-    def read_block_data(
-        self, i2c_addr: int, register: int, force: bool | None = None
-    ) -> list[int]:
+    def read_block_data(self, i2c_addr: int, register: int, force: bool | None = None) -> list[int]:
         """Read a variable-length SMBus block using the OHBP Count form."""
-        _force(force)
         return self._read_counted_block(i2c_addr, bytes([_byte(register)]))
 
     def _read_counted_block(self, address: int, write: bytes) -> list[int]:
@@ -262,16 +280,12 @@ class SMBus:
         if not capabilities.count_prefixed_read:
             raise UnsupportedOperationError("count-prefixed reads are not supported")
         if not capabilities.write_read:
-            raise UnsupportedOperationError(
-                "combined write-read is not supported for block reads"
-            )
-        if len(write) > capabilities.max_write:
-            raise ValueError("block write exceeds channel limits")
+            raise UnsupportedOperationError("combined write-read is not supported for block reads")
+        _check_limit("I2C block write", len(write), "max_write", capabilities.max_write)
         result = self._special_transfer(
-            "transfer_counted",
-            address,
-            write,
-            min(256, capabilities.max_read),
+            lambda channel: channel.transfer_counted(
+                address, write, min(256, capabilities.max_read)
+            )
         )
         if len(result.read_data) > min(256, capabilities.max_read):
             self._invalidate_after_invalid_response(
@@ -284,67 +298,67 @@ class SMBus:
             or len(result.read_data) < 2
             or result.read_data[0] != len(result.read_data) - 1
         ):
-            self._invalidate_after_invalid_response(
-                channel, "invalid count-prefixed read response"
-            )
+            self._invalidate_after_invalid_response(channel, "invalid count-prefixed read response")
         count = result.read_data[0]
         data = result.read_data[1:]
         if count > 32:
             raise SMBusBlockLengthError(count, data)
         return list(data)
 
-    def write_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
+    def write_block_data(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> None:
         """Write a command, byte count and data in one transaction."""
-        _force(force)
         length = _length(len(data), 32)
         write = bytes([_byte(register), length, *(_byte(value) for value in data)])
         self._transfer(i2c_addr, write, 0)
 
-    def block_process_call(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> list[int]:
+    def block_process_call(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> list[int]:
         """Write and read counted blocks in one combined transaction."""
-        _force(force)
         length = _length(len(data), 32)
         write = bytes([_byte(register), length, *(_byte(value) for value in data)])
         return self._read_counted_block(i2c_addr, write)
 
     def read_byte(self, i2c_addr: int, force: bool | None = None) -> int:
-        _force(force)
         return self._transfer(i2c_addr, b"", 1)[0]
 
     def write_byte(self, i2c_addr: int, value: int, force: bool | None = None) -> None:
-        _force(force)
         self._transfer(i2c_addr, bytes([_byte(value)]), 0)
 
     def read_byte_data(self, i2c_addr: int, register: int, force: bool | None = None) -> int:
-        _force(force)
         return self._transfer(i2c_addr, bytes([_byte(register)]), 1)[0]
 
-    def write_byte_data(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> None:
-        _force(force)
+    def write_byte_data(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> None:
         self._transfer(i2c_addr, bytes([_byte(register), _byte(value)]), 0)
 
     def read_word_data(self, i2c_addr: int, register: int, force: bool | None = None) -> int:
-        _force(force)
         return int.from_bytes(self._transfer(i2c_addr, bytes([_byte(register)]), 2), "little")
 
-    def write_word_data(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> None:
-        _force(force)
+    def write_word_data(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> None:
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
             raise ValueError("value must be a 16-bit word")
         self._transfer(i2c_addr, bytes([_byte(register)]) + value.to_bytes(2, "little"), 0)
 
-    def read_i2c_block_data(self, i2c_addr: int, register: int, length: int, force: bool | None = None) -> list[int]:
-        _force(force)
+    def read_i2c_block_data(
+        self, i2c_addr: int, register: int, length: int, force: bool | None = None
+    ) -> list[int]:
         return list(self._transfer(i2c_addr, bytes([_byte(register)]), _length(length, 32)))
 
-    def write_i2c_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
-        _force(force)
+    def write_i2c_block_data(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> None:
         _length(len(data), 32)
         self._transfer(i2c_addr, bytes([_byte(register), *(_byte(v) for v in data)]), 0)
 
     def read(self, address: int, length: int) -> bytes:
         """Perform one raw read, without probing or splitting the transfer."""
-        return self._transfer(address, b"", _length(length, self._require_channel().capabilities.max_read))
+        return self._transfer(address, b"", _length(length))
 
     def write(self, address: int, data: bytes) -> None:
         """Perform one raw write."""
@@ -356,7 +370,7 @@ class SMBus:
         """Perform one atomic write followed by repeated START and read."""
         if not isinstance(data, bytes) or not data:
             raise ValueError("write data must be nonempty bytes")
-        return self._transfer(address, data, _length(length, self._require_channel().capabilities.max_read))
+        return self._transfer(address, data, _length(length))
 
     def i2c_rdwr(self, *messages: I2cMessage) -> None:
         """Submit one read, one write, or one combined write/read transaction."""
@@ -365,9 +379,9 @@ class SMBus:
         if len(messages) == 1:
             message = messages[0]
             if message._reading:
-                message._data = self._transfer(message._address, b"", len(message._data))
+                message._data = self._transfer(message._address, b"", message._length)
             else:
-                self._transfer(message._address, message._data, 0)
+                self._transfer(message._address, bytes(message), 0)
         elif (
             len(messages) == 2
             and not messages[0]._reading
@@ -375,6 +389,8 @@ class SMBus:
             and messages[0]._address == messages[1]._address
         ):
             write, read = messages
-            read._data = self._transfer(write._address, write._data, len(read._data))
+            read._data = self._transfer(write._address, bytes(write), read._length)
         else:
-            raise UnsupportedOperationError("message sequence cannot be represented as one transaction")
+            raise UnsupportedOperationError(
+                "message sequence cannot be represented as one transaction"
+            )

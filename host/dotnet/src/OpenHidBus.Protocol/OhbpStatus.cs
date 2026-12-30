@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Protocol;
 
 /// <summary>Result status carried in a response's <c>cmd</c> byte.</summary>

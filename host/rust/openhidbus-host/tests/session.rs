@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use openhidbus_host::{
     Error, FeatureReader, HostSession, SystemResetAuthorization, SystemResetOutcome,
     SystemResetWriter,
@@ -27,6 +30,7 @@ struct State {
     validations: usize,
     reset_reports: Vec<[u8; 64]>,
     fail_reset: bool,
+    inconsistent_i2c_once: bool,
 }
 
 #[derive(Clone, Default)]
@@ -56,11 +60,15 @@ impl FeatureReader for Reader {
     fn read_feature(&mut self, id: u8) -> io::Result<Vec<u8>> {
         let mut state = self.0.borrow_mut();
         state.reads.push(id);
-        state
+        let mut report = state
             .reports
             .get(&id)
             .cloned()
-            .ok_or_else(|| io::Error::other("missing report"))
+            .ok_or_else(|| io::Error::other("missing report"))?;
+        if id == 0x20 && std::mem::take(&mut state.inconsistent_i2c_once) {
+            report[4] ^= 1;
+        }
+        Ok(report)
     }
     fn validate_reports(&mut self, _: &DeviceIdentity) -> io::Result<()> {
         self.0.borrow_mut().validations += 1;
@@ -92,13 +100,29 @@ fn open_and_information_use_sequential_read_only_snapshots() {
 }
 
 #[test]
+fn mismatched_info_restarts_discovery_from_identity_before_open_returns() {
+    let reader = Reader::new();
+    reader.0.borrow_mut().inconsistent_i2c_once = true;
+    let session = HostSession::open(reader.clone()).unwrap();
+    assert_eq!(session.identity().session_id, 42);
+    assert_eq!(
+        reader.0.borrow().reads,
+        [1, 1, 0x20, 1, 1, 0x20, 0x22, 0x40, 2]
+    );
+}
+
+#[test]
 fn invalid_channel_is_excluded_but_other_channels_remain_visible() {
     let reader = Reader::new();
-    reader.0.borrow_mut().reports.get_mut(&0x20).unwrap()[63] = 1;
+    {
+        let mut state = reader.0.borrow_mut();
+        state.reports.get_mut(&0x20).unwrap().truncate(63);
+        state.reports.get_mut(&0x22).unwrap()[0] = 0x20;
+    }
     let mut session = HostSession::open(reader).unwrap();
     let info = session.read_information().unwrap();
     assert!(info.i2c[0].is_err());
-    assert!(info.i2c[1].is_ok());
+    assert!(info.i2c[1].is_err());
     assert!(info.spi[0].is_ok());
 }
 
@@ -159,6 +183,24 @@ fn changing_channel_counts_with_the_same_session_invalidates_the_session() {
         session.read_system_status(),
         Err(Error::SessionChanged)
     ));
+}
+
+#[test]
+fn management_reboot_observation_prevents_another_reset_even_after_ready() {
+    let reader = Reader::new();
+    let mut session = HostSession::open(reader.clone()).unwrap();
+    reader.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 1;
+    assert_eq!(
+        session.read_system_status().unwrap(),
+        openhidbus_protocol::SystemStatus::Rebooting
+    );
+    reader.0.borrow_mut().reports.get_mut(&2).unwrap()[1] = 0;
+    let failure = session.request_system_reset(SystemResetAuthorization {
+        no_prior_reset_can_arrive: true,
+        board_wide_reset_safe: true,
+    });
+    assert!(matches!(failure.unwrap_err().error, Error::SessionChanged));
+    assert!(reader.0.borrow().reset_reports.is_empty());
 }
 
 #[test]

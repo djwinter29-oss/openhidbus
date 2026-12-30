@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+name: PR Check
+
+on:
+  pull_request:
+    branches: [main]
+  # Run on any other branch from the Actions tab.
+  workflow_dispatch:
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  firmware-validation:
+    name: Firmware validation
+    uses: ./.github/workflows/firmware-validation.yml
+
+  host-validation:
+    name: Host validation
+    uses: ./.github/workflows/host-validation.yml

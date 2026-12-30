@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Protocol.V1;
 
 /// <summary>A v1 I²C transfer and the context needed to validate its response.</summary>

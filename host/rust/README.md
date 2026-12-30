@@ -1,12 +1,12 @@
-# Rust host (pre-alpha)
+# Rust host
 
-The [shared host operating policy](../../docs/host/architecture.md#normal-operation-and-recovery-guidance)
+The [shared host operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings unless a change is requested and treats
 ordinary setting differences as normal. Applications should present actual
 faults and safety-qualified recovery options; hosts do not automatically
 retry operations or reset. The availability and limitations below still apply.
 
-The workspace has three unpublished crates:
+The workspace has four unpublished crates:
 
 - `openhidbus-protocol` is a `no_std`, allocation-free OHBP codec. It
   validates Device Identity, System Reset status and I²C/SPI INFO, frames and
@@ -17,7 +17,10 @@ The workspace has three unpublished crates:
   `FeatureReader` and experimental I²C/SPI sessions over a separately supplied
   `ChannelBackend`. Snapshots are sequential, not atomic. Channel sessions
   serialize preparation and each transaction, retain peer progress and required
-  INFO checks, and quarantine the stream after uncertain traffic. Their history
+  INFO checks, and quarantine the stream after shared failures or uncertain
+  Output delivery. Attributable Input faults quarantine only the affected
+  channel if it has no in-flight Output. A quarantined channel
+  cannot be handed over as clean. Their history
   may be explicitly unverified: even a matching response may then be stale.
   Alternatively, a caller can supply evidence of a fresh session with no
   outstanding old traffic; the library checks for contradictory channel states
@@ -30,33 +33,69 @@ The workspace has three unpublished crates:
   write is also available when the backend supports it; it does not itself
   complete recovery.
   I²C also exposes explicit read-direction probing, count-prefixed reads and
-  standalone clock setting. A `None` operation rate uses the current validated
-  clock. SPI exposes standalone configuration and clock controls; an exchange
-  with `None` configuration or ceiling uses the current validated settings or
-  clock, respectively. Explicit values prepare those settings for the
-  operation. Current settings that conflict with the board polarity or require
-  external selection are rejected.
-- `openhidbus-hidapi` provides Linux read-only discovery and Feature access
-  using HIDAPI. Discovery inspects each enumerated HID descriptor and fails if
+  standalone clock setting. A ready channel uses its validated current rate
+  unless a different rate is requested. An expected clock-not-set state still
+  requires clock preparation. `I2cOperationResult::clock` is `None` when no clock
+  command was needed. SPI exposes standalone configuration and clock controls;
+  omitted exchange settings use the validated current values. An explicit SPI
+  ceiling reuses the clock only when a confirmed command for that ceiling still
+  matches the current channel clock. Settings that conflict with the board
+  polarity or require external selection are rejected.
+- `openhidbus-hidapi` is a thin HIDAPI wrapper for Linux. It carries OHBP
+  reports only through the platform HID API: Feature reads and writes,
+  Output writes and Input reads. It does not access USB devices directly, read
+  OS device trees, detach kernel drivers, clear halts or issue USB resets.
+  Discovery inspects each enumerated HID descriptor and fails if
   it cannot inspect one, so permissions on unrelated HID devices can prevent
   discovery. It validates the opened report descriptor against Identity;
   alternate descriptor forms outside its bounded inspection limits are rejected.
-  Its separate experimental `usb` module uses `nusb` over Linux usbfs for
-  Feature reports, explicit System Reset writes and interrupt-only channel I/O
-  at an explicit USB path and interface. It checks the active configuration, alternate setting, speed,
-  endpoints, report descriptor and Identity. It does not use HIDAPI writes:
-  those may fall back to control transfers.
+  Malformed channel INFO is reported for that channel; a Feature transport
+  error still fails the information request. `open` returns a management
+  session; both it and the experimental channel backend from `open_channel`
+  can send an explicitly authorized System Reset Feature report.
+  `open_channel` opens the selected path three times: one handle for Feature
+  reports, one read by a single worker that queues Input in the order HIDAPI
+  returns it, and one used by a worker for one blocking 64-byte Output write
+  at a time. Dropping the backend waits for an in-progress write to return.
+  HIDAPI hides USB interface and endpoint properties, so they are not checked;
+  wait allowances use the protocol's 1 ms upper bound on the polling interval.
+  The HID API also does not establish that successive writes arrive in order
+  and at most once, so the session rejects requests that need more than one
+  Output frame before sending anything. Multi-frame responses are accepted.
+  Input dropped by the OS before the reader observes it cannot be detected;
+  a lost response is reported as completion unknown.
+- `openhidbus-cli` builds the `ohbp` command-line front end on
+  `openhidbus-hidapi`. It runs on Linux only; on other platforms it reports
+  that it requires Linux and exits with status 1.
+
+A read-direction probe can leave a target holding SDA low and block the entire
+bus even if INFO reports ready. An ACK does not identify a device, and a bus
+error or timeout does not prove that none is present. If later operations keep
+returning `BUS_BUSY`, stop probing and follow a board-specific recovery
+procedure; an adapter or USB reset is not guaranteed to free the bus. See the
+[host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
 
 There is **no external SPI coordinator, automatic reboot recovery, Rust CLI
 bus commands or `embedded-hal` adapter**. The Linux Rust CLI currently supports
 only read-only `device list` and `device info`. HIDAPI discovery remains read-only; it does not validate USB
-interface or endpoint descriptors. The usbfs path has fake-backed ordering and
-queue tests but has not been tested with a physical adapter. A supplied channel
-backend must meet the `ChannelBackend` ordering, endpoint and delivery
-contracts; the library cannot verify those claims. An unverified session cannot
+interface or endpoint descriptors. The HIDAPI channel backend has fake-backed
+ordering, handoff and failure tests but has not been tested with a physical
+adapter. A supplied channel backend must meet the `ChannelBackend` ordering
+and delivery contracts; the library cannot verify those claims. A backend
+that does not establish ordered, at-most-once Output delivery is limited to
+single-frame requests. An unverified session cannot
 import inherited pending INFO checks or channel restrictions and must not
-discard them. Backend Feature calls can block. No physical hardware, USB implementation, or
-cross-platform interoperability has been verified. A session ID or successful
+discard them. An unexpected clock-not-set response, INFO reverting to state 3
+after a ready clock, or an observed reboot fences further Output on the
+tracked interface. A management handle that has observed reboot cannot enable
+channel I/O or issue a reset afterward, even if a later read reports Ready.
+Committed peer results remain available. Discovery on an opened interface
+restarts inconsistent session snapshots within one 10-second budget, and
+rejects results returned after that budget. A blocking Feature call can
+still delay discovery and INFO checks; Rust does not enforce independent
+management or diagnostic deadlines or implement USB resume revalidation.
+No physical hardware, native USB behavior, or cross-platform interoperability
+has been verified. A session ID or successful
 open does not exclude old traffic. Linux channel waits use the total-wait-only
 policy and `CLOCK_BOOTTIME`, which includes system sleep; other targets use
 `std::time::Instant` and may not count system sleep. The total-wait allowance
@@ -94,6 +133,11 @@ acceptance, not reboot completion; a failed write leaves acceptance unknown and
 is never automatically retried. Preserve earlier outcomes and restrictions,
 confirm reboot completion and the returning board's identity, and exclude old
 traffic before resuming I/O. A session ID or path does not authenticate a board.
+The adapter re-enumerates after the reboot. The library does not perform
+recovery: the caller rediscovers the adapter, follows a changed OS path only
+when exactly one candidate is present, and confirms matching identity fields,
+a new session ID and Ready before resuming. Device Identity has no serial
+number, so this confirms a compatible adapter, not the same physical unit.
 
 The user must prevent other software, including WebHID clients, from accessing
 the interface while it is in use. OS permissions or exclusive opens may help;
@@ -117,22 +161,21 @@ are not complete protocol conformance or hardware evidence.
 For a read-only example, from this directory:
 
 ```sh
-cargo run -p openhidbus-hidapi --bin ohbp -- device list
-cargo run -p openhidbus-hidapi --bin ohbp -- device info --device /dev/hidrawN
+cargo run -p openhidbus-cli -- device list
+cargo run -p openhidbus-cli -- device info --device /dev/hidrawN
 ```
 
 Omit `--device` only when discovery finds exactly one candidate. Pass the
 literal device path; discovery does not authenticate a board or reset an adapter.
 Paths that cannot be represented as UTF-8 are reported as errors.
 
-For an explicit, opt-in I²C read on Linux, first ensure the interface is
-available to usbfs. The library never detaches a kernel driver automatically.
-Use the literal `/dev/bus/usb/BBB/DDD` path, interface number, channel,
-seven-bit address, read length, nominal rate and last sequence:
+For an explicit, opt-in I²C read on Linux, use the literal HID path reported
+by discovery, channel, seven-bit address, read length, nominal rate and last
+sequence:
 
 ```sh
-cargo run -p openhidbus-hidapi --example usb_i2c_read -- \
-  /dev/bus/usb/BBB/DDD INTERFACE CHANNEL ADDRESS LENGTH RATE_HZ PREVIOUS_SEQ \
+cargo run -p openhidbus-hidapi --example hid_i2c_read -- \
+  /dev/hidrawN CHANNEL ADDRESS LENGTH RATE_HZ PREVIOUS_SEQ \
   --accept-unverified-history
 ```
 
@@ -143,11 +186,12 @@ retries the operation.
 
 ## Remaining work
 
-Validate the usbfs backend and its ordering, loss, lifecycle and suspend behavior
-against the [host reference](../../docs/reference/openhidbus-host.md) and real
-hardware. Complete tracked channel concurrency, history, recovery, and the
+Validate the HIDAPI channel backend and its ordering, loss, lifecycle and
+suspend behavior against the [host reference](../../docs/reference/openhidbus-host.md)
+and real hardware; fragmented Output stays rejected until ordering evidence
+exists. Complete tracked channel concurrency, history, recovery, and the
 remaining native I²C/SPI operations. Preserve
 transaction boundaries, partial progress and unknown completion; never retry
 or reset implicitly. Optional `embedded-hal` support is subject to the
-[architecture's limitations](../../docs/host/architecture.md#spi-api).
+[profile's limitations](../api-profiles.md#spi-api).
 Python remains the reference CLI; the Rust frontend is an incomplete subset.

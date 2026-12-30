@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Consume independently authored OHBP v1 I²C and SPI transfer vectors."""
 
 import json
@@ -10,9 +13,10 @@ from openhidbus.i2c import I2cCapabilities, I2cTransfer
 from openhidbus.spi import SpiCapabilities, SpiExchange
 
 _VECTORS = json.loads(
-    Path(__file__).with_name("vectors").joinpath("ohbp-v1-transfer.json").read_text(
-        encoding="utf-8"
-    )
+    Path(__file__)
+    .with_name("vectors")
+    .joinpath("ohbp-v1-transfer.json")
+    .read_text(encoding="utf-8")
 )
 
 
@@ -66,17 +70,13 @@ def test_spi_v1_golden_vectors(vector):
 @pytest.mark.parametrize(
     "vector",
     _VECTORS["invalid_responses"],
-    ids=lambda vector: f'{vector["bus"]}-{vector["name"]}',
+    ids=lambda vector: f"{vector['bus']}-{vector['name']}",
 )
 def test_v1_invalid_responses_are_rejected(vector):
     family = _VECTORS[vector["bus"]]
-    request_vector = next(
-        item for item in family if item["name"] == vector["based_on"]
-    )
+    request_vector = next(item for item in family if item["name"] == vector["based_on"])
     codec = (
-        _i2c_transfer(request_vector)
-        if vector["bus"] == "i2c"
-        else _spi_exchange(request_vector)
+        _i2c_transfer(request_vector) if vector["bus"] == "i2c" else _spi_exchange(request_vector)
     )
 
     with pytest.raises(TransportError):
@@ -102,9 +102,9 @@ def test_spi_exchange_rejects_unrepresentable_requests_before_encoding():
     vector = next(item for item in _VECTORS["spi"] if item["name"] == "full-duplex")
     vector = dict(vector)
     with pytest.raises(UnsupportedOperationError):
-        _spi_exchange({**vector, "mode": 0, "capabilities": {
-            **vector["capabilities"], "modes": 0b1000
-        }})
+        _spi_exchange(
+            {**vector, "mode": 0, "capabilities": {**vector["capabilities"], "modes": 0b1000}}
+        )
     with pytest.raises(ValueError):
         _spi_exchange({**vector, "read_length": 9})
     with pytest.raises(ValueError):

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use openhidbus_protocol::{
     ChannelFamily, ControlRequest, DeviceIdentity, Frames, I2cInfo, I2cRead, I2cTransfer,
     Reassembler, SpiConfiguration, SpiExchange, SpiInfo, SpiOptions, SystemStatus,
@@ -65,6 +68,14 @@ fn fragmentation_uses_full_frames_and_reassembles_at_boundaries() {
     for len in [10, 60, 61, 120, 121, 1022] {
         let message: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let frames: Vec<_> = Frames::new(0x21, &message, 1022).unwrap().collect();
+        if len == 60 {
+            assert_eq!(frames.len(), 1);
+            assert_eq!(&frames[0][..4], &[0x21, 3, 0, 60]);
+        } else if len == 61 {
+            assert_eq!(frames.len(), 2);
+            assert_eq!(&frames[0][..4], &[0x21, 1, 0, 60]);
+            assert_eq!(&frames[1][..4], &[0x21, 2, 1, 1]);
+        }
         let mut storage = [0; 1022];
         let mut reassembler = Reassembler::new(0x21, 1022, &mut storage).unwrap();
         for (index, frame) in frames.iter().enumerate() {
@@ -78,6 +89,16 @@ fn fragmentation_uses_full_frames_and_reassembles_at_boundaries() {
         }
         assert!(reassembler.feed(&frames[0]).is_err());
     }
+}
+
+#[test]
+fn receiver_ignores_nonzero_frame_padding() {
+    let message = [7; 11];
+    let mut frame = Frames::new(0x21, &message, 64).unwrap().next().unwrap();
+    frame[63] = 0x7f;
+    let mut storage = [0; 64];
+    let mut receiver = Reassembler::new(0x21, 64, &mut storage).unwrap();
+    assert_eq!(receiver.feed(&frame).unwrap().unwrap(), &message);
 }
 
 #[test]

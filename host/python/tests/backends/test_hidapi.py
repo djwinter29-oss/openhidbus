@@ -1,25 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Selection behavior through the public adapter entry point."""
 
-import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.errors import TransportError, UnsupportedOperationError
-from openhidbus.session import open_session
+from openhidbus.errors import NotFoundError, TransportError, UnsupportedOperationError
+from openhidbus.session import discovery, open_session
 from tests.backends.fakes import install_fake_hid
-
-
-def test_linux_reset_rejects_other_platforms_before_resolving_device(monkeypatch):
-    from openhidbus.backends import linux_reset
-
-    def unexpected_node(_):
-        pytest.fail("USB device must not be resolved on a non-Linux platform")
-
-    monkeypatch.setattr(linux_reset, "_usb_device_node", unexpected_node)
-    monkeypatch.setattr(linux_reset.sys, "platform", "win32")
-    with pytest.raises(UnsupportedOperationError, match="requires Linux"):
-        linux_reset._reset_usb_device(b"1-2:1.0")
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
@@ -28,7 +19,7 @@ def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
         open_session()
     with open_session("hid-a") as adapter:
         assert adapter.selector == "hid-a"
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(NotFoundError, match="not found"):
         open_session("path:6869642d61")
     assert len(module.opened) == 1
 
@@ -38,72 +29,95 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": b"other", "usage_page": 1, "usage": 2}
     ]
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+    with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
         open_session()
     assert not module.opened
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
-def test_linux_zero_usage_is_checked_against_interface_descriptor(monkeypatch, tmp_path):
-    from openhidbus.backends import hidapi as backend
-
-    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
-    module.enumerate = lambda vendor_id=0, product_id=0: [
-        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
-    ]
-    interface = tmp_path / "1-1:1.0" / "0003:2E8A:0000.0001"
-    interface.mkdir(parents=True)
-    descriptor = interface / "report_descriptor"
-    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 01 c0"))
-    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
-    monkeypatch.setattr(backend.sys, "platform", "linux")
-
-    with open_session() as adapter:
-        assert adapter.selector == "1-1:1.0"
-
-    descriptor.write_bytes(bytes.fromhex("06 4f ff 0a 42 48 a1 00 c0"))
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
-        open_session()
-
-
-@pytest.mark.parametrize(
-    "descriptor",
-    [
-        "06 4f ff 0a 42 48 a1 01",
-        "06 4f ff 0a 42 48 a1 01 c0 a1 01 c0",
-        "06 4f ff 0a 42",
-        "06 4f ff 0a 42 48 a1 01 c0 c0",
-    ],
-)
-@pytest.mark.skipif(os.name == "nt", reason="Linux sysfs paths contain colons")
-def test_linux_zero_usage_rejects_malformed_or_ambiguous_descriptor(
-    monkeypatch, tmp_path, descriptor
-):
-    from openhidbus.backends import hidapi as backend
-
-    module = install_fake_hid(monkeypatch, (b"1-1:1.0",))
-    module.enumerate = lambda vendor_id=0, product_id=0: [
-        {"path": b"1-1:1.0", "usage_page": 0, "usage": 0}
-    ]
-    interface = tmp_path / "1-1:1.0" / "hid"
-    interface.mkdir(parents=True)
-    (interface / "report_descriptor").write_bytes(bytes.fromhex(descriptor))
-    monkeypatch.setattr(backend, "_LINUX_USB_SYSFS", tmp_path)
-    monkeypatch.setattr(backend.sys, "platform", "linux")
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
-        open_session()
-    assert not module.opened
-
-
-@pytest.mark.parametrize("path", [b"../1-1:1.0", b"/dev/hidraw0", b"1-1:1.0/extra"])
-def test_linux_zero_usage_rejects_non_interface_paths(monkeypatch, path):
+@pytest.mark.parametrize("path", [b"1-1:1.0", b"/dev/hidraw0"])
+def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
     module = install_fake_hid(monkeypatch, (path,))
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": path, "usage_page": 0, "usage": 0}
     ]
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+    with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
         open_session()
     assert not module.opened
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("linux", "hidraw"), ("win32", "hid")])
+def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
+    from types import ModuleType, SimpleNamespace
+
+    from openhidbus.session import discovery
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform=platform))
+    assert discovery._load_hid().__name__ == expected
+
+
+def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
+    from types import ModuleType, SimpleNamespace
+
+    from openhidbus.errors import UnsupportedOperationError
+    from openhidbus.session import discovery
+
+    monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
+    monkeypatch.setitem(sys.modules, "hidraw", None)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+        discovery._load_hid()
+
+
+def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
+    from importlib.machinery import ModuleSpec
+    from types import SimpleNamespace
+
+    from openhidbus.session import discovery
+
+    def no_import(name):
+        raise AssertionError(f"{name} was imported in the host process")
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+
+    def spec(name):
+        located = ModuleSpec(name, None, origin=f"/site/{name}.so")
+        located.has_location = True
+        return located
+
+    monkeypatch.setattr(discovery, "find_spec", spec)
+    monkeypatch.setattr(discovery, "import_module", no_import)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
+    binding = discovery._load_hid()
+    # libusb's "hid" module finds no adapters on Linux, so only "hidraw" is used.
+    assert isinstance(binding, discovery._OwnerBinding)
+    assert binding.name == "hidraw"
+    assert discovery._requires_process_hidapi(binding)
+    assert "hid" not in sys.modules and "hidraw" not in sys.modules
+
+
+def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
+    from types import ModuleType
+
+    module = ModuleType("hid")
+    module.__file__ = "/site/hid.so"
+    monkeypatch.setitem(sys.modules, "hid", module)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="win32"))
+    binding = discovery._load_hid()
+    assert isinstance(binding, discovery._OwnerBinding)
+    assert binding.name == "hid"
+
+
+def test_load_hid_reports_missing_binding(monkeypatch):
+    from openhidbus.session import discovery
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(discovery, "find_spec", lambda name: None)
+    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+        discovery._load_hid()
 
 
 @pytest.mark.parametrize("stage", ["enumerate", "device", "open"])
@@ -125,8 +139,17 @@ def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
         assert module.handle.closed
 
 
-def test_failed_open_preserves_close_failure(monkeypatch):
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("linux", r"open.*hidraw"),
+        ("win32", r"failed to open HID interface: open failed$"),
+        ("darwin", r"failed to open HID interface: open failed$"),
+    ],
+)
+def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
     module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform=platform))
     failure = OSError("open failed")
     cleanup = OSError("close failed")
 
@@ -138,10 +161,48 @@ def test_failed_open_preserves_close_failure(monkeypatch):
 
     monkeypatch.setattr(module.handle, "open_path", fail_open)
     monkeypatch.setattr(module.handle, "close", fail_close)
-    message = r"open.*hidraw" if sys.platform == "linux" else "failed to open HID interface"
     with pytest.raises(TransportError, match=message) as caught:
         open_session()
     assert caught.value.__cause__ is failure
-    close_error, = caught.value.cleanup_errors
+    (close_error,) = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
     assert close_error.__cause__ is cleanup
+
+
+def test_candidate_selection_rejects_unusable_paths_and_entries():
+    from openhidbus.backends.hidapi import (
+        Candidate,
+        enumerate_candidates,
+        select_candidate,
+    )
+
+    class Module:
+        def enumerate(self, vendor_id=0, product_id=0):
+            return [
+                {"path": "", "usage_page": 0xFF4F, "usage": 0x4842},
+                {"path": None, "usage_page": 0xFF4F, "usage": 0x4842},
+                {"path": "/dev/hidraw9", "usage_page": 0x0001, "usage": 0x0006},
+                {"path": "/dev/hidraw3", "usage_page": 0xFF4F, "usage": 0x4842},
+            ]
+
+    assert enumerate_candidates(Module()) == [Candidate(b"/dev/hidraw3")]
+    with pytest.raises(NotFoundError, match="not found"):
+        select_candidate([Candidate(b"/dev/hidraw3")], "/dev/hidraw4")
+
+
+def test_backend_failures_map_to_transport_errors():
+    from openhidbus.backends.hidapi import enumerate_candidates, read_report_descriptor
+
+    class Failing:
+        def enumerate(self, vendor_id=0, product_id=0):
+            raise OSError("enumeration failed")
+
+        def get_report_descriptor(self):
+            raise OSError("descriptor failed")
+
+    with pytest.raises(TransportError, match="enumerate"):
+        enumerate_candidates(Failing())
+    with pytest.raises(TransportError, match="failed to read the HID report descriptor"):
+        read_report_descriptor(Failing())
+    with pytest.raises(TransportError, match="cannot read the report descriptor"):
+        read_report_descriptor(object())

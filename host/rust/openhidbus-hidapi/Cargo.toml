@@ -10,6 +10,3 @@ openhidbus-host = { path = "../openhidbus-host" }
 openhidbus-protocol = { path = "../openhidbus-protocol" }
 hidapi = { version = "2.6.5", default-features = false, features = ["linux-shared-hidraw"] }
 hidparser = "2.0.0"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-nusb = "0.2.11"

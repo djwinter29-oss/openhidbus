@@ -1,0 +1,409 @@
+# OpenHIDBus Python host development
+
+This guide gets you from a fresh checkout to a tested change. The
+[README](README.md) is the user guide; the [reference](#reference) at the end
+of this guide covers the native API and internal behavior in detail.
+
+## Get started
+
+Python 3.10 or later is required. From this directory:
+
+```sh
+python3 -m pip install -e '.[hid,test,quality]'
+python3 -m pytest --cov=openhidbus --cov-fail-under=92
+python3 -m ruff check src tests
+python3 -m ruff format --check src tests
+python3 -m mypy
+python3 -m build
+```
+
+These are the checks CI runs. Pytest treats warnings as errors, mypy is
+strict for `src`, and Ruff limits McCabe complexity to 12. `build`, `ruff` and
+`mypy` are development tools, not runtime dependencies; the `hid` extra
+installs the `hidapi` binding.
+
+Run the CLI from the source tree with:
+
+```sh
+PYTHONPATH=src python3 -m openhidbus.cli device list
+```
+
+Before changing behavior, read the governing documents:
+
+* [Protocol](../../docs/reference/openhidbus-protocol.md): the wire contract.
+* [Host reference](../../docs/reference/openhidbus-host.md): generic host
+  rules for framing, deadlines and recovery.
+* [Shared host architecture](../../docs/design/host-architecture.md): host
+  responsibilities and the recovery policy shared by all host libraries.
+
+## Code layout
+
+```text
+src/openhidbus/
+  __init__.py     public API exports and __version__
+  codecs.py       shared report, stream and Device Identity codecs
+  errors.py       exception types and channel-operation error handling
+  cli/            the ohbp command (arguments, commands, reporting, config file)
+  adapter/        open_adapter(), the shared facade session registry, status
+  i2c/            I²C channel API, SMBus facade, codecs, host channel
+  spi/            SPI channel API, SpiDev facade, codecs, host channel
+  session/        discovery, connection, request tracking, deadlines, reset
+  backends/       HIDAPI transport, descriptor checks, HID process owner
+tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
+```
+
+Each bus package has the same shape:
+
+| File | Contents |
+| --- | --- |
+| `channel.py` | The `I2cChannel` or `SpiChannel` interface and capabilities |
+| `info.py` | INFO decoding and capability models |
+| `commands.py` | Pure request and response codecs |
+| `validation.py` | Argument checks |
+| `host_channel.py` | The native channel: preparation, I/O and failure policy |
+| `smbus.py`, `message.py` / `spidev.py` | The `smbus2`- or `spidev`-style facade |
+
+Test files are named after the source module they cover; a module may have
+several focused test files. Shared codec, vector, distribution, import and
+version tests, `fixtures.py` and `installed_smoke.py` stay at the test root.
+Current-contract vectors are in `tests/vectors/`.
+
+## How it works
+
+```text
+CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► session ──► backend ──► HID process owner
+          (adapter/facade.py)        (host_channel.py)     (session/)  (backends/hidapi.py)
+```
+
+* **Layering.** Dependencies point to the right only. The CLI uses the public
+  library and never imports `session` or `backends`. Session and backend
+  modules never import the bus packages, facades or CLI. Codecs use no HID,
+  clocks, threads or policy, so they work without `hidapi`.
+* **Opening.** Discovery selects the one interface with the OHBP Usage Page
+  and Usage, validates the report descriptor against Device Identity, reads
+  channel INFO and reads reset status last. `open_adapter()` is read-only
+  unless `unverified_bus_io=True`.
+* **Requests.** Each channel allows one outstanding request and serializes its
+  clock, configuration and bus operations. Different channels can have
+  requests in flight at once; one HID reader routes Input reports to the
+  matching channel and sequence. Report IDs come from the validated identity.
+* **Native calls.** The host never imports or calls the `hidapi` binding; it
+  only locates it. Importing it would initialize HIDAPI in the host, which can
+  crash the host at exit on macOS. One child process owns the HID handle; a
+  second child tries to open a separate diagnostic handle. A child imports
+  the binding (`hidraw` on Linux, otherwise `hid`) and exits with status 3 if
+  it cannot load; the host reports that as a missing `hidapi` binding with
+  the child's reason. They exchange length-prefixed JSON frames of at most
+  1 MiB (`backends/hidapi_frame.py`). Each child runs in its own process group,
+  so Ctrl-C reaches only the host. Output, Input, management and diagnostic
+  calls each have a reserved worker; a busy worker rejects new work instead of
+  queueing it.
+* **Facade sessions.** `SMBus` and `SpiDev` objects that open the same adapter
+  share one session through a reference-counted registry in
+  `adapter/facade.py`, with one open lock per selector. Facades opened without
+  `adapter=` enumerate each time, so a newly attached second adapter is
+  reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
+  for the session to close; at interpreter shutdown it skips the close, and
+  the owner process exits when its pipe closes.
+
+## Rules for changes
+
+* Never split, retry or replay an operation that may have executed, and never
+  reset implicitly.
+* Preserve each I²C transaction and each SPI chip-select interval exactly.
+* Check advertised capabilities and limits before sending; raise
+  `UnsupportedOperationError` instead of emulating a different operation.
+* Treat a lost, late or malformed response as unknown completion: invalidate
+  the channel and keep any reliable partial progress.
+* Do not log bus payloads or target addresses.
+* Keep the `SMBus` and `SpiDev` facades consistent with the `smbus2` and
+  `spidev` APIs, and document any difference in the README and
+  [API profiles](../api-profiles.md).
+* Add focused tests for new behavior and update the README for user-visible
+  changes.
+
+## Testing
+
+### Distribution checks
+
+The default pytest run builds both distributions in temporary targets and
+runs the installed library and CLI with fake channels. To check a built
+distribution as a user would install it:
+
+```sh
+python3 -m build --outdir /tmp/ohbp-dist
+python3 ../../tools/validation/install-python-dist.py wheel /tmp/ohbp-dist /tmp/ohbp-venv
+/tmp/ohbp-venv/bin/python tests/installed_smoke.py /tmp/ohbp-venv
+```
+
+`install-python-dist.py` creates a fresh virtual environment, installs the
+wheel or sdist with the `hid` extra, runs `pip check` and confirms that the
+installed version matches the built one and came from git. The smoke check
+verifies the package location, typing marker, codecs and fake-backed CLI
+calls. None of these checks exercises HID or hardware.
+
+The version comes from the `vX.Y.Z` release tag through hatch-vcs; untagged
+builds get a development version. `openhidbus.__version__` reads the installed
+metadata and falls back to `0.0.0.dev0` when the package is not installed.
+
+### Continuous integration
+
+The Python checks run in **PR Check** (pull requests to `main` and manual
+runs for other branches) and again in **Release**. The
+[GitHub Actions guide](../../docs/tests/github-actions.md) describes the
+workflows. One matrix job in
+[`host-validation.yml`](../../.github/workflows/host-validation.yml) runs the
+Python steps for every entry. It tests Python 3.14 on Ubuntu, Windows and
+macOS, where the same job also runs the .NET and Rust checks. One Ubuntu job,
+for Python only, tests the oldest supported Python, 3.10, and pins
+`hidapi==0.15.*`, the oldest supported binding, in every environment it
+creates. Python 3.11 to 3.13 are not run in
+CI. Every Python job:
+
+1. runs the tests with the coverage minimum, including
+   `tests/integration/test_hidapi_runtime.py`, which loads the real binding,
+   starts the process owner and enumerates devices;
+2. builds the wheel and sdist and installs each into a fresh environment with
+   the latest `hidapi` from PyPI (or the pinned one);
+3. runs `ohbp --version`, the help of every command and invalid commands that
+   must fail before opening an adapter;
+4. runs the installed smoke check;
+5. runs `ohbp device list` and `ohbp device info` through the real backend;
+   without an adapter, `device info` must report that none was found.
+
+The Ubuntu / Python 3.14 job also runs Ruff and mypy with `--platform`
+`linux`, `win32` and `darwin` and `--python-version` `3.10` and `3.14`.
+Hosted runners have no adapter, so CI is regression evidence, not hardware
+evidence.
+
+### Hardware tests
+
+Hardware tests are opt-in and need one exclusively selected adapter. The
+read-only check opens the adapter, validates its descriptor and reads its
+information:
+
+```sh
+OPENHIDBUS_HID_PATH=/dev/hidrawN python3 -m pytest tests/integration/test_hidapi_native.py
+```
+
+Setting `OPENHIDBUS_CONFIRM_CLOCK_CHANGE=1`, `OPENHIDBUS_I2C_CHANNEL=0` and
+`OPENHIDBUS_I2C_RATE_HZ=100000` also runs a case that changes that channel's
+clock and checks one full Output, Input and INFO cycle without a bus
+transaction. Record hardware runs in
+[docs/tests/records](../../docs/tests/records/README.md).
+
+### Evidence gaps
+
+- CI loads the real HIDAPI binding on Linux, Windows and macOS, but without
+  an adapter. No adapter has been tested on Windows or macOS, and no hardware
+  test covers multi-report Output, report loss, suspend or reconnect.
+- No physical System Reset has been confirmed with the current firmware.
+- No physical I²C or SPI transaction, timing, competing-client or
+  external-select fixture has established conformance.
+- Unit tests use fakes. The [transfer vectors](tests/vectors) check exact I²C
+  and SPI request and response bytes, including malformed correlation,
+  status, length and progress cases, but only at codec level. The
+  repository's historical shared corpus targets an earlier design and is not
+  evidence for the current protocol.
+
+## Reference
+
+This section is for users of the native API and for maintainers. Everything
+here builds on the README's [Safety](README.md#safety) rules.
+
+### Native I²C channel
+
+Open a channel with `open_i2c_channel(adapter, channel, rate_hz=...)` on an
+adapter opened with `unverified_bus_io=True`.
+
+* `transfer()` returns the read bytes; `transfer_result()` also returns write
+  progress. An empty transfer is rejected; use `probe_write()` or
+  `probe_read()` for address probes.
+* `read_counted()` performs a count-prefixed read using the advertised
+  capacity and returns Count with the data.
+* Transfer, counted-read and probe calls accept a per-call `rate_hz`. A handle
+  opened with `rate_hz` uses that rate for every call; otherwise it uses the
+  channel's current validated clock.
+* `I2cAddress.seven_bit(0x50)` and `I2cAddress.ten_bit(0x50)` select the
+  address mode; plain integers are seven-bit. Ten-bit operations need
+  advertised support; read-direction probes and the facade are seven-bit only.
+* `probe_read()` can leave a target holding SDA low and block the bus, even if
+  INFO reports ready. An ACK does not identify a device, and an error does not
+  prove that none is present. If `BUS_BUSY` persists, stop probing and use a
+  board-specific recovery; an adapter or USB reset may not free the bus. See
+  the [host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
+
+### Native SPI channel
+
+* `exchange()` is full duplex by default. `half_duplex=True` writes, then
+  reads, within one select interval; `fill` sets the byte sent while reading.
+* `SpiSettings` can request three-wire mode and supported delays for one
+  exchange. Its polarity mask must match the board declaration given when the
+  channel was opened, and a three-wire exchange with both directions must be
+  half duplex. The caller must know the board's wiring is suitable.
+* Without `SpiSettings`, the current configuration is kept. If its polarity
+  conflicts with the board declaration or external selection is enabled, the
+  exchange fails instead of changing it.
+* External selects need a caller-supplied `SpiExternalSelectCoordinator`. It
+  receives first-edge preparation, the attributed outcome and abort, reset,
+  session-change and close events, and must not block the Input path or
+  re-enter the session. The CLI and `SpiDev` open channels without external
+  selects.
+* `board_polarity_mask` is the declared wiring; `capabilities.cs_high`
+  reflects the latest validated INFO.
+* `openhidbus.spi.verify_spidev_settings` checks a current INFO snapshot
+  against a trusted polarity mask and the automatic-select, four-wire,
+  zero-delay profile without accessing the device.
+
+### Clock, configuration and INFO
+
+* Both channels provide `read_info()`, `set_clock()` and (SPI) `set_config()`.
+  Each command is sent once, then verified with INFO, and returns the accepted
+  value and that INFO snapshot (`I2cClockResult`, `SpiClockResult`,
+  `SpiConfigResult`). None of them reserves the setting for later.
+* A bus operation prepares the clock or SPI configuration automatically only
+  when INFO shows it is needed.
+* Reading INFO does not synchronize the stream or clear pending recovery. A
+  ready channel may still be busy with an earlier request and drop a new one;
+  a late response that matches a new request can be mistaken for it.
+* After a clock or configuration command returns `BUS_TIMEOUT` or
+  `BUS_ERROR`, the next operation first checks INFO against the previous
+  state, clock and SPI settings, and the channel stays blocked if they cannot
+  be confirmed.
+* An uncertain clock or configuration outcome blocks the channel for the rest
+  of the session instead of replaying the command. So does an Input report
+  whose order relative to another channel's END handoff cannot be determined.
+* `adapter.read_system_status()` reads reset status without writing. Once
+  `REBOOTING` is observed, the session blocks Output and requires
+  rediscovery, even if `READY` is read later. INFO from another session raises
+  `SessionMismatchError`. A change to a channel's fixed capabilities or limits
+  requires rediscovery; other unexpected INFO changes make the next operation
+  prepare again.
+
+### Error details
+
+The README lists the error types and errno values. `DeviceError` also has the
+peer `status`, the confirmed write count (`0xffff` when unknown) and reliable
+partial read data; `COUNT_ERROR` includes the received Count. `INTERNAL`
+(`0x15`) is a valid response meaning the outcome is unknown and no safe state
+was established; it blocks the channel until an authorized reset.
+
+Exceptions can carry these attributes:
+
+| Attribute | Meaning |
+| --- | --- |
+| `channel_info` | INFO read after the error. If that read fails, the original error is kept. |
+| `cleanup_errors` | Failures during INFO reading, cleanup or invalidation. If invalidation failed, other users of the channel may not have been stopped. |
+| `control_result` | A clock or configuration response whose INFO check did not complete. The command is never replayed. |
+| `confirmed_clock_result` | An automatically prepared clock that was accepted and verified before a later failure. |
+| `spi_configuration_result` | An SPI configuration that was accepted and verified before a later failure. |
+| `bus_operation_not_submitted` | `True` when the dependent bus operation was not submitted. This says nothing about the preparation command or earlier traffic; `False` does not prove submission. |
+| `request_result` | A response committed before an interruption was handled. Any required INFO check still applies. |
+| `completion_error` | A failure while resolving an interrupted request. |
+| `request_not_submitted` | `True` when an interruption or clock failure happened before the request was sent. |
+| `write_error` | The Output failure being resolved when an interruption arrived. |
+
+None of these results reserves a setting or proves that stale traffic is
+absent. Once a channel call starts, an unexpected exception becomes
+`CompletionUnknownError` with the original as its cause, and the channel is
+invalidated. An interruption is re-raised as is, but completion may be
+unknown. A later call on the same handle checks fresh INFO first. Errors are
+logged by type only, without payloads.
+
+### Deadlines and close
+
+* A response observed at or after the channel's total-wait limit is reported as
+  completion unknown. `open_adapter(total_wait_allowance_ms=...)` sets the
+  budget added to the advertised `operation_ms`: 31,000 ms by default, 1,001
+  to 4,294,967,295 ms accepted. It covers USB delivery and suspended time, and
+  does not guarantee that a response arrives within it.
+* Bus access needs a suspend-inclusive monotonic clock (Linux
+  `CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC_RAW`, Windows
+  `QueryPerformanceCounter`) and is refused without one. If the clock fails
+  before Output, `request_not_submitted` is set and a later operation may
+  proceed once it works.
+* If a caller is interrupted after Output starts, the call keeps waiting until
+  the response resolves or the limit expires. An unresolved write stays
+  blocked, an unattributed response is never presented as a result, and a
+  native call that may still finish keeps its worker quarantined.
+* After an uncertain Output failure, no further fragments are sent. The
+  session keeps reading until the limit, keeps the failure and any
+  unattributed response, and blocks the channel.
+* A second native call of the same kind while one is waiting is rejected. If
+  no separate diagnostic handle is available, a diagnostic that finds the main
+  handle busy fails as not attempted, with the reason kept in the error.
+* `close()` rejects new I/O and waits for started native calls, so it can wait
+  indefinitely, including from a context manager.
+  `adapter.close(native_wait_timeout=seconds)` bounds that wait and the wait
+  for a concurrent close; a zero wait gets one 10 ms cleanup turn. On timeout,
+  `TimeoutError` is raised, I/O is not cancelled, and the handle stays open
+  until a later `close()`. Do not reopen the interface while old I/O is still
+  active. Ending the owner process does not cancel USB I/O or prove that
+  earlier Output did not execute.
+
+### HIDAPI backend
+
+* HIDAPI 0.15 is the minimum because it adds `get_report_descriptor`; there
+  is no upper bound. The backend uses only enumeration, open,
+  report-descriptor, Feature and interrupt report calls. It never reads sysfs
+  or resets USB.
+* Adapters are selected by OHBP Usage Page and Usage, never by VID/PID or
+  enumeration order. On Linux the `hidraw` module is used and the kernel HID
+  driver stays attached. The libusb-based `hid` module is never used there,
+  because it reports no usage fields and so finds no adapters.
+* The report-descriptor profile is checked against Device Identity before any
+  channel Output; on Windows, HIDAPI rebuilds the descriptor from OS-parsed
+  capabilities. A mismatch names the first wrong report; the firmware's HID
+  descriptor must be fixed. During opening, a malformed descriptor, Device
+  Identity or System Reset report is a `TransportError` marked as an invalid
+  adapter report, and the CLI points to the firmware rather than a retry.
+  USB interface, speed and endpoint properties are
+  not visible through HIDAPI and are not checked.
+* A request longer than one report is sent as several Output reports on one
+  handle, each completing before the next. Nothing follows a failed or
+  uncertain write.
+* INFO reads in `AdapterStatus` are not atomic.
+* OS permissions or exclusive opens may help, but the library cannot keep
+  other HID clients away; see the
+  [USB session rules](../../docs/reference/openhidbus-protocol.md#usb-sessions).
+
+### Recovery and reset
+
+The library never resets implicitly, and the host never issues a USB reset.
+
+* **Channel reset.** `ChannelResetAuthorization` requires caller-supplied
+  evidence that the history is synchronized and the reset is safe for the
+  board, plus the clock history needed to verify the result.
+* **System Reset.** `HidAdapter.request_system_reset` requires board-wide
+  safety and prior-reset exclusion evidence, stops channel Output and writes
+  report `0x02` once; a completed write confirms acceptance only.
+  `wait_for_system_reset()` closes the old session and waits within a given
+  bound, following a changed path only when exactly one candidate is present
+  and retrying discovery failures. It succeeds only when the returning adapter
+  is `Ready` with matching identity fields and a new session ID. Identity has
+  no serial number, so keep other identical adapters detached.
+* An inhibited or resetting channel, or a valid `INTERNAL` or
+  `CONTROLLER_INHIBITED` response, blocks bus work until a synchronized,
+  authorized reset passes its INFO check. Reopening with unverified history
+  does not prove that earlier traffic is gone.
+
+### Custom channel implementations
+
+`I2cChannel` and `SpiChannel` are interfaces, not USB implementations or
+conformance guarantees. The facades and test fakes use them; the CLI loads no
+caller-supplied code. An implementation must follow the
+[host reference](../../docs/reference/openhidbus-host.md) and:
+
+| Area | Requirement |
+| --- | --- |
+| Selection and session | Validate the single OHBP interface, Device Identity, descriptor and coherent INFO before I/O; reject ambiguous selection; serialize operations through one adapter session. Preventing other clients is the user's job. |
+| Reports | Derive report IDs from the identity counts, normalize backend report-ID conventions, validate 64-byte reports and keep request, sequence and failure state per channel. Allow one outstanding request per channel and correlate channel, sequence, command and target. |
+| Preparation and deadlines | Enforce readiness, validate clock responses and confirm required INFO. Document when stale traffic cannot be excluded; INFO and authorization do not prove synchronization. Apply finite deadlines. |
+| I²C | Keep each transfer as one transaction, including write-read boundaries. Check limits and capabilities first. Advertise `transfer_counted()` and `probe_read()` only when their sentinel forms are implemented. Return validated `I2cTransferResult` values. |
+| SPI | Treat speed as a ceiling, confirm the committed clock, validate it and its INFO before bus activity, and keep one select interval per exchange. Keep mode, bit order, polarity and duplex exact; read-only exchanges send zero fill. Return `SpiExchangeResult`. |
+| Failure and recovery | Keep peer status and reliable progress. Treat transport failure or a lost or invalid response as unknown completion, invalidate the channel so every user sees it, and never retry or reset implicitly. Raise `UnsupportedOperationError` only before submission and `DeviceError` only for a valid peer response. |
+
+`DeviceIdentity.from_report`, `I2cInfo.from_report`, `SpiInfo.from_report`,
+`I2cTransfer`, `SpiExchange` and `openhidbus.codecs` handle protocol bytes. They
+do not establish descriptor validity, a clean session, clock state or safe
+delivery. A reassembly or correlation failure must invalidate the channel.

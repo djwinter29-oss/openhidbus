@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Verify built distributions outside the source import path."""
 
 import os
@@ -11,11 +14,12 @@ def test_installed_wheel_and_sdist(tmp_path):
     root = Path(__file__).resolve().parents[1]
     source = tmp_path / "source"
     source.mkdir()
-    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
         shutil.copy2(root / name, source / name)
     for name in ("src", "tests"):
         shutil.copytree(
-            root / name, source / name,
+            root / name,
+            source / name,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"),
         )
     dist = tmp_path / "dist"
@@ -31,8 +35,15 @@ def test_installed_wheel_and_sdist(tmp_path):
         target = tmp_path / kind
         subprocess.run(
             [
-                sys.executable, "-m", "pip", "install", "--no-index",
-                "--no-deps", "--no-build-isolation", "--target", str(target),
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--no-deps",
+                "--no-build-isolation",
+                "--target",
+                str(target),
                 str(distributions[0]),
             ],
             check=True,

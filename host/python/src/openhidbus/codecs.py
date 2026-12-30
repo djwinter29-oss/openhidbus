@@ -1,7 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Pure identity, HID framing, and channel-stream codecs."""
 
 import struct
 from dataclasses import dataclass
+from enum import IntEnum
 
 from openhidbus.errors import OpenHidBusError, TransportError
 
@@ -59,7 +63,10 @@ class StreamHeader:
 
 
 def _control_response(
-    message: bytes, seq: int, command: int, success_length: int,
+    message: bytes,
+    seq: int,
+    command: int,
+    success_length: int,
     statuses: frozenset[int],
 ) -> tuple[int, bytes]:
     """Validate a channel control response and return status and payload."""
@@ -132,20 +139,29 @@ class DeviceIdentity:
         return tuple((0x40 + 2 * i, 0x41 + 2 * i) for i in range(self.spi_count))
 
 
+class SystemStatus(IntEnum):
+    """Validated read status from the System Reset Feature report."""
+
+    READY = 0
+    REBOOTING = 1
+
+    @classmethod
+    def from_report(cls, report: bytes) -> "SystemStatus":
+        if len(report) != 64 or report[0] != 0x02 or report[1] not in (0, 1) or any(report[2:]):
+            raise TransportError("invalid System Reset Feature report")
+        return cls(report[1])
+
+
 def _validate_reset_ready(report: bytes) -> None:
-    """Validate the read-only System Reset Feature report."""
-    if len(report) != 64 or report[0] != 0x02:
-        raise TransportError("invalid System Reset Feature report")
-    if report[1] == 1 and not any(report[2:]):
+    if SystemStatus.from_report(report) is SystemStatus.REBOOTING:
         raise OpenHidBusError("adapter is rebooting; wait for it to return before using it")
-    if report[1] != 0 or any(report[2:]):
-        raise TransportError("invalid System Reset Feature report")
 
 
 def _data_id(report_id: int) -> None:
-    if not isinstance(report_id, int) or isinstance(report_id, bool) or not (
-        (0x21 <= report_id <= 0x3F or 0x41 <= report_id <= 0x5F)
-        and report_id % 2 == 1
+    if (
+        not isinstance(report_id, int)
+        or isinstance(report_id, bool)
+        or not ((0x21 <= report_id <= 0x3F or 0x41 <= report_id <= 0x5F) and report_id % 2 == 1)
     ):
         raise ValueError("invalid channel data report ID")
 
@@ -161,11 +177,7 @@ def _maximum(max_message_size: int) -> None:
 
 def normalize_report(data: bytes, report_id: int) -> bytes:
     """Normalize a backend's 63-byte payload or 64-byte canonical report."""
-    if (
-        not isinstance(report_id, int)
-        or isinstance(report_id, bool)
-        or not 1 <= report_id <= 255
-    ):
+    if not isinstance(report_id, int) or isinstance(report_id, bool) or not 1 <= report_id <= 255:
         raise ValueError("invalid report ID")
     if len(data) == 63:
         return bytes([report_id]) + data
@@ -174,9 +186,7 @@ def normalize_report(data: bytes, report_id: int) -> bytes:
     raise TransportError("invalid report length or ID")
 
 
-def fragment_message(
-    report_id: int, message: bytes, max_message_size: int
-) -> tuple[bytes, ...]:
+def fragment_message(report_id: int, message: bytes, max_message_size: int) -> tuple[bytes, ...]:
     """Encode a complete message into zero-padded 64-byte channel reports."""
     _data_id(report_id)
     _maximum(max_message_size)
@@ -184,14 +194,10 @@ def fragment_message(
         raise ValueError("invalid message length")
     frames = []
     for index, offset in enumerate(range(0, len(message), 60)):
-        fragment = message[offset:offset + 60]
-        flags = (1 if offset == 0 else 0) | (
-            2 if offset + len(fragment) == len(message) else 0
-        )
+        fragment = message[offset : offset + 60]
+        flags = (1 if offset == 0 else 0) | (2 if offset + len(fragment) == len(message) else 0)
         frames.append(
-            (
-                bytes([report_id, flags, index, len(fragment)]) + fragment
-            ).ljust(64, b"\x00")
+            (bytes([report_id, flags, index, len(fragment)]) + fragment).ljust(64, b"\x00")
         )
     return tuple(frames)
 
@@ -228,16 +234,14 @@ class ResponseReassembler:
             raise TransportError("invalid data report length or ID")
         flags, index, length = report[1:4]
         start, end = bool(flags & 1), bool(flags & 2)
-        if flags & 0xFC or not 1 <= length <= 60 or (
-            not end and length != 60
-        ):
+        if flags & 0xFC or not 1 <= length <= 60 or (not end and length != 60):
             raise TransportError("invalid frame flags or length")
         if index != self._next_index or start != (index == 0):
             raise TransportError("invalid frame sequence")
         total = len(self._data) + length
         if total > self._maximum or (total == self._maximum and not end):
             raise TransportError("response exceeds message limit")
-        self._data.extend(report[4:4 + length])
+        self._data.extend(report[4 : 4 + length])
         self._next_index += 1
         if end:
             if len(self._data) < 10:

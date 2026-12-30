@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using OpenHidBus.Protocol.V1;
 
 namespace OpenHidBus.Host;
@@ -17,10 +20,8 @@ internal sealed class I2cChannelCore
     private readonly bool _trustedHistory;
     private readonly TimeSpan _deliveryAllowance;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private uint? _confirmedClock;
     private bool _clockSetThisSession;
     private Action? _pendingInfoCheck;
-    private uint? _clockAfterInfoCheck;
     private bool _setClockAfterInfoCheck;
 
     internal I2cChannelCore(TrackedChannelSession session, HostSession information, int channel,
@@ -71,11 +72,6 @@ internal sealed class I2cChannelCore
             EnsureClockEligible(info);
             return (await SetClockCoreAsync(info, rateHz).ConfigureAwait(false)).Result;
         }
-        catch
-        {
-            _confirmedClock = null;
-            throw;
-        }
         finally { _gate.Release(); }
     }
 
@@ -88,9 +84,7 @@ internal sealed class I2cChannelCore
             Action verify = _pendingInfoCheck
                 ?? throw new InvalidOperationException("No I2C INFO check is pending");
             _session.ConfirmInfo(_reportId, verify);
-            _confirmedClock = _clockAfterInfoCheck;
             if (_setClockAfterInfoCheck) _clockSetThisSession = true;
-            _clockAfterInfoCheck = null;
             _setClockAfterInfoCheck = false;
             _pendingInfoCheck = null;
         }
@@ -118,19 +112,12 @@ internal sealed class I2cChannelCore
                     response => command.ParseResponse(response));
             }, TotalWait(before), value => VerifyResetInfo(before, value, clockWasSet),
                 () => _ = ReadInfo(), recoveryReset: true).ConfigureAwait(false);
-            _confirmedClock = null;
             if (result.InfoError is not null)
             {
                 _pendingInfoCheck = () => VerifyResetInfo(before, result.Result, clockWasSet);
-                _clockAfterInfoCheck = null;
                 _setClockAfterInfoCheck = false;
             }
             return result;
-        }
-        catch
-        {
-            _confirmedClock = null;
-            throw;
         }
         finally { _gate.Release(); }
     }
@@ -140,6 +127,7 @@ internal sealed class I2cChannelCore
     {
         if (rateHz.HasValue) ValidateRate(rateHz.Value);
         await _gate.WaitAsync().ConfigureAwait(false);
+        ControlResult? preparation = null;
         try
         {
             _session.EnsureOpen();
@@ -151,8 +139,7 @@ internal sealed class I2cChannelCore
 
             int capacity = form == Form.Counted ? Math.Min(256, (int)info.MaxRead) : readLength;
             _ = CreateTransfer(1, address, write, capacity, info, tenBit, form);
-            ControlResult? preparation = null;
-            if (!_trustedHistory || _confirmedClock != rate || info.State == 3 || info.ClockHz != rate)
+            if (info.State == 3 || info.ClockHz != rate)
             {
                 var (clock, verified) = await SetClockCoreAsync(info, rate).ConfigureAwait(false);
                 preparation = clock.Result;
@@ -171,20 +158,16 @@ internal sealed class I2cChannelCore
             {
                 VerifyTransferInfo(rate, result.Status);
             }, () => _ = ReadInfo()).ConfigureAwait(false);
-            if (transfer.InfoError is not null || transfer.Result.Status is 0x0b or 0x13 or 0x14 or 0x15)
-                _confirmedClock = null;
             if (transfer.InfoError is not null)
             {
                 _pendingInfoCheck = () => VerifyTransferInfo(rate, transfer.Result.Status);
-                _clockAfterInfoCheck = null;
                 _setClockAfterInfoCheck = false;
             }
             return new I2cOperationResult(preparation, transfer.Result, transfer.InfoError);
         }
-        catch
+        catch (Exception error) when (preparation is not null && ChannelPreparationException.IsOperationFailure(error))
         {
-            _confirmedClock = null;
-            throw;
+            throw new ChannelPreparationException(null, preparation, error);
         }
         finally { _gate.Release(); }
     }
@@ -205,17 +188,14 @@ internal sealed class I2cChannelCore
         }, () => _ = ReadInfo()).ConfigureAwait(false);
         if (clock.Result.Status != 0 || clock.InfoError is not null)
         {
-            _confirmedClock = null;
             if (clock.InfoError is not null)
             {
                 _pendingInfoCheck = () => _ = VerifyClockInfo(before, clock.Result, clockWasSet);
-                _clockAfterInfoCheck = clock.Result.Status == 0 ? rateHz : null;
                 _setClockAfterInfoCheck = clock.Result.Status == 0;
             }
         }
         else
         {
-            _confirmedClock = rateHz;
             _clockSetThisSession = true;
         }
         return (clock, verified);
@@ -280,22 +260,9 @@ internal sealed class I2cChannelCore
             throw new IOException("I2C INFO does not confirm channel readiness");
     }
 
-    private I2cInfo ReadInfo()
-    {
-        try { return _information.ReadI2cInfo(_channel); }
-        catch (SessionChangedException error)
-        {
-            _session.Invalidate(error);
-            throw;
-        }
-    }
+    private I2cInfo ReadInfo() => _information.ReadI2cInfo(_channel);
 
-    private SessionChangedException SessionChanged(string message)
-    {
-        var error = new SessionChangedException(message);
-        _session.Invalidate(error);
-        return error;
-    }
+    private SessionChangedException SessionChanged(string message) => _information.InvalidateSession(message);
 
     private TimeSpan TotalWait(I2cInfo info) =>
         TimeSpan.FromMilliseconds(info.OperationMs)

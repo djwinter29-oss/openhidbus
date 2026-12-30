@@ -1,9 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Hardware-independent OpenHIDBus Python host foundations."""
 
-from openhidbus.codecs import DeviceIdentity
+from importlib.metadata import PackageNotFoundError, version
+
+from openhidbus.adapter.facade import (
+    AdapterStatus,
+    HidAdapter,
+    discover_adapters,
+    open_adapter,
+)
+from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     OpenHidBusError,
     SessionMismatchError,
     SMBusBlockLengthError,
@@ -11,6 +23,7 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import (
+    I2cAddress,
     I2cCapabilities,
     I2cChannel,
     I2cClock,
@@ -20,6 +33,12 @@ from openhidbus.i2c import (
     I2cTransferResult,
     SMBus,
     i2c_msg,
+)
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    SystemResetAuthorization,
+    SystemResetOutcome,
 )
 from openhidbus.spi import (
     SpiCapabilities,
@@ -31,15 +50,31 @@ from openhidbus.spi import (
     SpiDev,
     SpiExchange,
     SpiExchangeResult,
+    SpiExternalSelectCoordinator,
     SpiInfo,
+    SpiSelectEvent,
+    SpiSelectOutcome,
+    SpiSelectSelection,
     SpiSettings,
     SpiTransferResult,
 )
 
+try:
+    __version__ = version("openhidbus")
+except PackageNotFoundError:
+    __version__ = "0.0.0.dev0"
+
 __all__ = [
+    "__version__",
+    "AdapterStatus",
     "CompletionUnknownError",
+    "ChannelResetAuthorization",
+    "ChannelResetResult",
     "DeviceError",
+    "NotFoundError",
     "DeviceIdentity",
+    "HidAdapter",
+    "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
     "I2cClock",
@@ -60,10 +95,19 @@ __all__ = [
     "SpiDev",
     "SpiExchange",
     "SpiExchangeResult",
+    "SpiExternalSelectCoordinator",
     "SpiInfo",
     "SpiSettings",
+    "SpiSelectOutcome",
+    "SpiSelectEvent",
+    "SpiSelectSelection",
     "SpiTransferResult",
+    "SystemStatus",
+    "SystemResetAuthorization",
+    "SystemResetOutcome",
     "TransportError",
     "UnsupportedOperationError",
+    "discover_adapters",
     "i2c_msg",
+    "open_adapter",
 ]

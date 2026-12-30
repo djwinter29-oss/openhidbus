@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+name: Firmware validation
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  PICO_SDK_VERSION: "2.3.0"
+  CEEDLING_VERSION: "1.1.10"
+
+jobs:
+  unit-tests:
+    name: Ceedling unit tests and USB descriptor check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Ceedling
+        run: gem install ceedling --version "$CEEDLING_VERSION" --user-install --no-document
+      - name: Run the firmware tests
+        run: tools/validation/test-firmware.sh
+
+  build:
+    name: Build ${{ matrix.board }} (${{ matrix.chip }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: pico
+            chip: rp2040
+          - board: pico2
+            chip: rp2350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install the Arm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib ninja-build
+      - name: Fetch the Pico SDK
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_VERSION" \
+            https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+      - name: Build the firmware
+        run: |
+          tools/firmware/build.sh --board "${{ matrix.board }}" \
+            --build-dir "build/firmware-${{ matrix.board }}" \
+            --pico-sdk-path "$RUNNER_TEMP/pico-sdk"
+          ls -l "build/firmware-${{ matrix.board }}/openhidbus_${{ matrix.chip }}.uf2"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-${{ matrix.chip }}
+          path: build/firmware-${{ matrix.board }}/openhidbus_${{ matrix.chip }}.uf2
+          if-no-files-found: error
+          retention-days: 7

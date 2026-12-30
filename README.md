@@ -38,32 +38,34 @@ Hosts use validated current channel settings unless the caller requests a
 change. Ordinary differences from earlier settings are not bus faults.
 Report bus failures and appropriate operator actions; suggest a reset only
 when it is safe and supported, never automatically reset or replay work.
-See the [shared host policy](docs/host/architecture.md#normal-operation-and-recovery-guidance)
+See the [shared host policy](docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 for protocol preparation, uncertainty and recovery boundaries.
 
 ## Python host project
 
-The [Python project](host/python/README.md) in `host/python/` is a pre-alpha,
+The [Python project](host/python/README.md) in `host/python/` is a
 PyPI-style package with two interfaces:
 
-* An SMBus-style I²C library and a spidev-style SPI library, using explicit
-  channel objects.
+* An SMBus-style I²C library and a spidev-style SPI library that open bus
+  numbers on the connected adapter or wrap explicit channel objects.
 * The `ohbp` command-line frontend, including i2c-tools-style I²C commands
   and spidev_test-style SPI transfers.
 
 It includes hardware-independent protocol codecs, pytest tests, and an
 optional HIDAPI backend for adapter discovery and direct sessions. Library
 sessions open read-only by default; CLI bus commands enable direct I/O without
-resetting the adapter or proving prior traffic is absent. USB reset is
-currently unavailable through the Python adapter. Users must prevent other
+resetting the adapter or proving prior traffic is absent. The Python host is a
+HID wrapper and does not reset USB itself; `ohbp device reset` requests the
+firmware System Reset, which re-enumerates the adapter. Users must prevent other
 software, including WebHID clients, from accessing the same adapter while it is
 in use; the library cannot guarantee this. Users must also accept the documented
 stale-traffic risks when a clean boundary is not established.
 There is no released package or claimed
 hardware conformance. Some API entry points raise an unsupported-operation
 error; the package is not a drop-in replacement for `smbus2` or `spidev`. See the
-[Python README](host/python/README.md) for the project layout, development
-commands, examples and current limitations.
+[Python README](host/python/README.md) for installation, examples and
+compatibility, and the [development guide](host/python/DEVELOPMENT.md) for the
+project layout and development commands.
 
 ## How it would work
 
@@ -98,14 +100,15 @@ or programming language defines OHBP.
 | [Protocol reference](docs/reference/openhidbus-protocol.md) | Normative OHBP wire specification |
 | [Host reference](docs/reference/openhidbus-host.md), [device reference](docs/reference/openhidbus-device.md) | Informative implementation guidance for the current contract |
 | [Conformance plan](docs/reference/openhidbus-conformance.md) | Current test scenarios and how to record results; not an executed conformance suite |
-| [Device implementation guide](docs/device/implementation-guide.md) | Informative adapter implementation techniques |
-| [Shared host architecture](docs/host/architecture.md) | Common host-library design, language APIs and CLI design (informative) |
-| [docs/](docs/architecture.md) | Architecture: layer boundaries, design choices and trade-offs |
+| [Device architecture](docs/design/device-architecture.md) | Vendor-neutral device design, implementation boundaries and Pico firmware mapping |
+| [Shared host architecture](docs/design/host-architecture.md) | Common host-library design, language APIs and CLI design (informative) |
+| [Architecture overview](docs/design/architecture.md) | Layer boundaries, design choices and trade-offs |
 | [schemas/](schemas/README.md) | Machine-readable fixture conventions |
 | [tests/conformance/](tests/conformance/README.md) | Historical vectors and verification limits; not evidence for the current contract |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
-| [firmware/rp2040/](firmware/rp2040/README.md) | RP2040/RP2350 reference design |
-| [firmware/rp2350/](firmware/rp2350/README.md) | First-draft RP2350 Pico 2 OHBP HID firmware |
+| [firmware/](firmware/README.md) | RP2040/RP2350 reference firmware and build instructions |
+| [tools/](tools/) | Firmware build and load scripts, and firmware and Python host validation scripts |
+| [GitHub Actions guide](docs/tests/github-actions.md) | PR Check and Release workflows, what each job checks and how to run them |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |
 
 ## Participate
@@ -115,5 +118,7 @@ Start with the [protocol reference](docs/reference/openhidbus-protocol.md) and t
 reviews and counterexamples are particularly useful.
 See [contributing](CONTRIBUTING.md), the [code of conduct](CODE_OF_CONDUCT.md)
 and [security reporting](SECURITY.md).
+
+Copyright 2026 Ji Dong.
 
 Licensed under [Apache-2.0](LICENSE).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 use crate::{Error, FeatureReader, HostSession};
 use openhidbus_protocol::{
     ChannelFamily, ControlRequest, ControlResult, Frames, I2cInfo, I2cRead, I2cTransfer,
@@ -15,13 +18,13 @@ fn total_time() -> Duration {
 }
 
 #[cfg(target_os = "linux")]
-struct TotalDeadline(Duration);
+pub(super) struct TotalDeadline(Duration);
 
 #[cfg(not(target_os = "linux"))]
-struct TotalDeadline(std::time::Instant);
+pub(super) struct TotalDeadline(std::time::Instant);
 
 impl TotalDeadline {
-    fn new(allowance: Duration) -> Self {
+    pub(super) fn new(allowance: Duration) -> Self {
         #[cfg(target_os = "linux")]
         {
             Self(total_time() + allowance)
@@ -32,7 +35,7 @@ impl TotalDeadline {
         }
     }
 
-    fn remaining(&self) -> Option<Duration> {
+    pub(super) fn remaining(&self) -> Option<Duration> {
         #[cfg(target_os = "linux")]
         {
             self.0
@@ -82,26 +85,37 @@ pub enum BackendEvent {
     },
 }
 
-/// Interrupt transport with an atomic Input-versus-Output handoff.
+/// Upper bound on the adapter's interrupt polling interval required by the
+/// protocol. HID APIs hide endpoint descriptors, so wait allowances use this
+/// bound rather than a value read from the opened interface.
+const REPORT_INTERVAL: Duration = Duration::from_millis(1);
+
+/// Report transport with an atomic Input-versus-Output handoff.
 ///
-/// The backend validates the opened interface and endpoints before starting,
-/// continuously reads Input, reports proven loss and disconnect, and preserves
-/// observed event order. `start_output` must not block and must atomically
-/// return an already observed Input or `NotReady` without submitting the
-/// supplied report, or initiate exactly one submission and return `Started`.
-/// Later Input and the terminal result are returned through `next_event`. Only one Output is
-/// outstanding. Successful completion guarantees in-order, exactly-once
-/// delivery with no later arrival; errors make no delivery claim. On timeout
-/// the backend continues tracking unresolved submissions until terminal or
-/// closed. Each `next_event` call returns within the requested duration.
+/// The backend continuously reads Input, reports known loss and disconnect,
+/// and preserves observed event order. `start_output` must not block and must
+/// atomically return an already observed Input or `NotReady` without
+/// submitting the supplied report, or initiate exactly one submission and
+/// return `Started`. Later Input and the terminal result are returned through
+/// `next_event`. Only one Output is outstanding. Successful completion
+/// guarantees exactly-once delivery with no later arrival; errors make no
+/// delivery claim. On timeout the backend continues tracking unresolved
+/// submissions until terminal or closed. Each `next_event` call returns within
+/// the requested duration.
 ///
 /// Feature reads must be safe while the stream is active. These are backend
 /// obligations; implementing this trait does not establish hardware evidence.
 pub trait ChannelBackend: FeatureReader {
-    /// Start the continuous Input stream and return the validated larger endpoint polling interval.
-    fn start_channel_input(&mut self) -> io::Result<Duration>;
+    /// Start the continuous Input stream.
+    fn start_channel_input(&mut self) -> io::Result<()>;
     fn start_output(&mut self, report: &[u8; 64]) -> io::Result<StartOutcome>;
     fn next_event(&mut self, timeout: Duration) -> io::Result<Option<BackendEvent>>;
+    /// Whether successive Output reports are established to arrive in
+    /// submission order and at most once. Without that evidence the session
+    /// rejects fragmented requests before any Output.
+    fn ordered_fragment_delivery(&self) -> bool {
+        false
+    }
     /// Check for pending Output, observed Input or a known stream failure.
     /// A successful check alone does not exclude old host-buffered traffic.
     fn check_handover(&mut self) -> io::Result<()> {
@@ -243,10 +257,11 @@ impl From<openhidbus_protocol::Error> for StreamError {
 pub struct TrackedSession<B: ChannelBackend> {
     session: HostSession<B>,
     previous: [u16; 32],
-    poll_interval: Duration,
     quarantined: bool,
+    input_quarantined: [bool; 32],
     pending: [Option<I2cPending>; 16],
     spi_pending: [Option<SpiPending>; 16],
+    spi_ceiling: [Option<(u32, u32)>; 16],
     spi_polarities: [Option<u8>; 16],
     spi_reset_mismatch: [bool; 16],
     requires_reset: [bool; 32],
@@ -288,6 +303,7 @@ pub struct Handover {
     previous: [u16; 32],
     pending: [Option<I2cPending>; 16],
     spi_pending: [Option<SpiPending>; 16],
+    spi_ceiling: [Option<(u32, u32)>; 16],
     spi_polarities: [Option<u8>; 16],
     spi_reset_mismatch: [bool; 16],
     requires_reset: [bool; 32],
@@ -341,6 +357,7 @@ enum SpiPending {
     Clock {
         config: SpiConfiguration,
         clock: u32,
+        ceiling: u32,
     },
     Fault {
         config: SpiConfiguration,
@@ -430,24 +447,25 @@ impl<B: ChannelBackend> TrackedSession<B> {
         mut session: HostSession<B>,
         previous: [u16; 32],
     ) -> Result<Self, StreamError> {
+        if session.reboot_observed {
+            return Err(Error::SessionChanged.into());
+        }
         if session.read_system_status()? != openhidbus_protocol::SystemStatus::Ready {
             return Err(StreamError::Blocked("adapter is rebooting"));
         }
 
-        let poll_interval = session
+        session
             .reader
             .start_channel_input()
             .map_err(|error| StreamError::Session(Error::Transport(error)))?;
-        if poll_interval.is_zero() || poll_interval > Duration::from_millis(1) {
-            return Err(StreamError::Blocked("invalid endpoint polling interval"));
-        }
         Ok(Self {
             session,
             previous,
-            poll_interval,
             quarantined: false,
+            input_quarantined: [false; 32],
             pending: [None; 16],
             spi_pending: [None; 16],
+            spi_ceiling: [None; 16],
             spi_polarities: [None; 16],
             spi_reset_mismatch: [false; 16],
             requires_reset: [false; 32],
@@ -492,7 +510,7 @@ impl<B: ChannelBackend> TrackedSession<B> {
     }
 
     fn validate_handover_information(&mut self) -> Result<HandoverSnapshots, StreamError> {
-        let information = self.session.read_information()?;
+        let information = self.information()?;
         if information.system_status != openhidbus_protocol::SystemStatus::Ready {
             return Err(StreamError::Blocked("adapter is rebooting"));
         }
@@ -505,7 +523,6 @@ impl<B: ChannelBackend> TrackedSession<B> {
             if info.state == 2 {
                 return Err(StreamError::Blocked("an I2C channel is resetting"));
             }
-            self.check_history_state(index, info.state)?;
             snapshots.i2c[index] = Some(I2cHandoverSnapshot {
                 state: info.state,
                 clock: info.clock_hz,
@@ -516,7 +533,6 @@ impl<B: ChannelBackend> TrackedSession<B> {
             if info.state == 2 {
                 return Err(StreamError::Blocked("an SPI channel is resetting"));
             }
-            self.check_history_state(16 + index, info.state)?;
             snapshots.spi[index] = Some(SpiHandoverSnapshot {
                 state: info.state,
                 clock: info.clock_hz,
@@ -530,19 +546,21 @@ impl<B: ChannelBackend> TrackedSession<B> {
     /// opaque in-process token. A subsequent owner must independently exclude
     /// old buffered traffic and confirm the same physical board and session.
     pub fn handover(mut self) -> Result<Handover, HandoverFailure<B>> {
-        let check = if !self.verified_history || self.quarantined {
-            Err(StreamError::Blocked(
-                "handover requires synchronized verified history",
-            ))
-        } else {
-            self.validate_handover_information().and_then(|snapshots| {
-                self.session
-                    .reader
-                    .check_handover()
-                    .map(|()| snapshots)
-                    .map_err(|error| StreamError::Session(Error::Transport(error)))
-            })
-        };
+        let check =
+            if !self.verified_history || self.quarantined || self.input_quarantined.contains(&true)
+            {
+                Err(StreamError::Blocked(
+                    "handover requires synchronized verified history",
+                ))
+            } else {
+                self.validate_handover_information().and_then(|snapshots| {
+                    self.session
+                        .reader
+                        .check_handover()
+                        .map(|()| snapshots)
+                        .map_err(|error| StreamError::Session(Error::Transport(error)))
+                })
+            };
         let snapshots = match check {
             Ok(snapshots) => snapshots,
             Err(error) => {
@@ -557,6 +575,7 @@ impl<B: ChannelBackend> TrackedSession<B> {
             previous: self.previous,
             pending: self.pending,
             spi_pending: self.spi_pending,
+            spi_ceiling: self.spi_ceiling,
             spi_polarities: self.spi_polarities,
             spi_reset_mismatch: self.spi_reset_mismatch,
             requires_reset: self.requires_reset,
@@ -588,6 +607,7 @@ impl<B: ChannelBackend> TrackedSession<B> {
             let mut tracked = Self::unverified(session, handover.previous)?;
             tracked.pending = handover.pending;
             tracked.spi_pending = handover.spi_pending;
+            tracked.spi_ceiling = handover.spi_ceiling;
             tracked.spi_polarities = handover.spi_polarities;
             tracked.spi_reset_mismatch = handover.spi_reset_mismatch;
             tracked.requires_reset = handover.requires_reset;
@@ -635,7 +655,22 @@ impl<B: ChannelBackend> TrackedSession<B> {
     }
 
     pub fn information(&mut self) -> Result<crate::AdapterInformation, Error> {
-        self.session.read_information()
+        let information = self.session.read_information()?;
+        if information.system_status == openhidbus_protocol::SystemStatus::Rebooting {
+            self.session.invalidated = true;
+            return Ok(information);
+        }
+        for (index, info) in information.i2c.iter().enumerate() {
+            if let Ok(info) = info {
+                self.check_history_state(index, info.state)?;
+            }
+        }
+        for (index, info) in information.spi.iter().enumerate() {
+            if let Ok(info) = info {
+                self.observe_spi_clock(index, info)?;
+            }
+        }
+        Ok(information)
     }
 
     pub fn i2c(&mut self, channel: u8) -> Result<I2cChannel<'_, B>, StreamError> {
@@ -691,17 +726,47 @@ impl<B: ChannelBackend> TrackedSession<B> {
     }
 
     fn check_history_state(&mut self, channel: usize, state: u8) -> Result<(), Error> {
-        if self.verified_history
-            && ((state == 0 && !self.clock_set[channel]) || (state == 3 && self.clock_set[channel]))
+        if (state == 3 && self.clock_set[channel])
+            || (self.verified_history && state == 0 && !self.clock_set[channel])
         {
             self.session.invalidated = true;
             return Err(Error::SessionChanged);
+        }
+        if state == 0 {
+            self.clock_set[channel] = true;
+        }
+        Ok(())
+    }
+
+    fn observe_spi_clock(&mut self, channel: usize, info: &SpiInfo) -> Result<(), Error> {
+        self.check_history_state(16 + channel, info.state)?;
+        if self.spi_ceiling[channel].is_some_and(|(_, clock)| clock != info.clock_hz)
+            || info.state != 0
+        {
+            self.spi_ceiling[channel] = None;
         }
         Ok(())
     }
 
     fn unknown(&mut self, channel: Channel, cause: impl Into<StreamFailure>) -> StreamError {
         self.quarantined = true;
+        self.diagnose_unknown(channel, cause)
+    }
+
+    fn input_unknown(&mut self, channel: Channel, cause: impl Into<StreamFailure>) -> StreamError {
+        let index = match channel {
+            Channel::I2c(index) => usize::from(index),
+            Channel::Spi(index) => 16 + usize::from(index),
+        };
+        self.input_quarantined[index] = true;
+        self.diagnose_unknown(channel, cause)
+    }
+
+    fn diagnose_unknown(
+        &mut self,
+        channel: Channel,
+        cause: impl Into<StreamFailure>,
+    ) -> StreamError {
         let info_error = match channel {
             Channel::I2c(index) => self.session.read_i2c_info(index).map(|_| ()),
             Channel::Spi(index) => self.session.read_spi_info(index).map(|_| ()),
@@ -715,6 +780,36 @@ impl<B: ChannelBackend> TrackedSession<B> {
         }
     }
 
+    /// Identify unsolicited Input by the report IDs declared for this interface.
+    fn quarantine_unsolicited_input(&mut self, report: &[u8]) -> bool {
+        let Some(&id) = report.first() else {
+            return false;
+        };
+        let identity = &self.session.identity;
+        for (offset, base) in [
+            (0, identity.i2c_info_id(0).ok()),
+            (16, identity.spi_info_id(0).ok()),
+        ] {
+            let Some(number) = base.and_then(|base| id.checked_sub(base + 1)) else {
+                continue;
+            };
+            if number % 2 != 0 {
+                continue;
+            }
+            let channel = number / 2;
+            let advertised = if offset == 0 {
+                channel < identity.i2c_count
+            } else {
+                channel < identity.spi_count
+            };
+            if advertised {
+                self.input_quarantined[offset + usize::from(channel)] = true;
+                return true;
+            }
+        }
+        false
+    }
+
     fn exchange(
         &mut self,
         channel: Channel,
@@ -723,19 +818,37 @@ impl<B: ChannelBackend> TrackedSession<B> {
         request: &[u8],
         validate: impl Fn(&[u8]) -> Result<(), openhidbus_protocol::Error>,
     ) -> Result<Vec<u8>, StreamError> {
+        self.session
+            .check_session(self.session.identity.session_id)?;
         if self.quarantined {
             return Err(StreamError::Blocked("channel stream is quarantined"));
         }
-        let report_id = match channel {
-            Channel::I2c(index) => self.session.identity.i2c_info_id(index)? + 1,
-            Channel::Spi(index) => self.session.identity.spi_info_id(index)? + 1,
+        let (report_id, channel_index) = match channel {
+            Channel::I2c(index) => (
+                self.session.identity.i2c_info_id(index)? + 1,
+                usize::from(index),
+            ),
+            Channel::Spi(index) => (
+                self.session.identity.spi_info_id(index)? + 1,
+                16 + usize::from(index),
+            ),
         };
+        if self.input_quarantined[channel_index] {
+            return Err(StreamError::Blocked(
+                "channel quarantined after unexpected Input",
+            ));
+        }
         let maximum = usize::from(max_message_size);
         let frames: Vec<_> = Frames::new(report_id, request, maximum)?.collect();
+        if frames.len() > 1 && !self.session.reader.ordered_fragment_delivery() {
+            return Err(StreamError::Blocked(
+                "backend does not establish ordered delivery for fragmented Output",
+            ));
+        }
         let max_frames = maximum.div_ceil(60) as u32;
         let channel_count =
             u32::from(self.session.identity.i2c_count) + u32::from(self.session.identity.spi_count);
-        let allowance = self.poll_interval * (max_frames * (channel_count + 1))
+        let allowance = REPORT_INTERVAL * (max_frames * (channel_count + 1))
             + Duration::from_millis(u64::from(operation_ms) + 100)
             + Duration::from_secs(30);
         let deadline = TotalDeadline::new(allowance);
@@ -744,11 +857,11 @@ impl<B: ChannelBackend> TrackedSession<B> {
         let mut response: Option<Vec<u8>> = None;
         self.delivery = OutputDelivery::NotSubmitted;
         for (index, frame) in frames.iter().enumerate() {
-            if deadline.remaining().is_none() {
-                return Err(self.unknown(channel, StreamFailure::Timeout));
-            }
             let end = index + 1 == frames.len();
             loop {
+                if deadline.remaining().is_none() {
+                    return Err(self.unknown(channel, StreamFailure::Timeout));
+                }
                 match self.session.reader.start_output(frame) {
                     Ok(StartOutcome::Started) => {
                         self.delivery = if end {
@@ -758,13 +871,17 @@ impl<B: ChannelBackend> TrackedSession<B> {
                         };
                         break;
                     }
-                    Ok(StartOutcome::Input(_)) => {
-                        return Err(self.unknown(channel, "Input observed before Output handoff"));
+                    Ok(StartOutcome::Input(report)) => {
+                        if report.first() == Some(&report_id) {
+                            return Err(
+                                self.input_unknown(channel, "Input observed before Output handoff")
+                            );
+                        }
+                        if !self.quarantine_unsolicited_input(&report) {
+                            return Err(self.unknown(channel, "Input report cannot be attributed"));
+                        }
                     }
                     Ok(StartOutcome::NotReady) => {
-                        if deadline.remaining().is_none() {
-                            return Err(self.unknown(channel, StreamFailure::Timeout));
-                        }
                         std::thread::sleep(Duration::from_micros(100));
                     }
                     Err(error) => {
@@ -814,6 +931,12 @@ impl<B: ChannelBackend> TrackedSession<B> {
                         break;
                     }
                     BackendEvent::Input(report) => {
+                        if report.first() != Some(&report_id) {
+                            if self.quarantine_unsolicited_input(&report) {
+                                continue;
+                            }
+                            return Err(self.unknown(channel, "Input report cannot be attributed"));
+                        }
                         if !end || response.is_some() {
                             return Err(self.unknown(
                                 channel,
@@ -856,20 +979,31 @@ impl<B: ChannelBackend> TrackedSession<B> {
                 return Err(self.unknown(channel, StreamFailure::Timeout));
             }
             match event {
-                Ok(Some(BackendEvent::Input(report))) => match reassembler.feed(&report) {
-                    Ok(Some(bytes)) => {
-                        if let Err(error) = validate(bytes) {
+                Ok(Some(BackendEvent::Input(report))) => {
+                    if report.first() != Some(&report_id) {
+                        if self.quarantine_unsolicited_input(&report) {
+                            continue;
+                        }
+                        return Err(self.unknown(channel, "Input report cannot be attributed"));
+                    }
+                    match reassembler.feed(&report) {
+                        Ok(Some(bytes)) => {
+                            if let Err(error) = validate(bytes) {
+                                return Err(self.input_unknown(
+                                    channel,
+                                    StreamFailure::InvalidResponse(error),
+                                ));
+                            }
+                            return Ok(bytes.to_vec());
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
                             return Err(
-                                self.unknown(channel, StreamFailure::InvalidResponse(error))
+                                self.input_unknown(channel, StreamFailure::InvalidInput(error))
                             );
                         }
-                        return Ok(bytes.to_vec());
                     }
-                    Ok(None) => {}
-                    Err(error) => {
-                        return Err(self.unknown(channel, StreamFailure::InvalidInput(error)));
-                    }
-                },
+                }
                 Ok(Some(BackendEvent::OutputComplete { .. })) => {
                     return Err(self.unknown(channel, "unexpected Output completion"));
                 }
@@ -882,10 +1016,10 @@ impl<B: ChannelBackend> TrackedSession<B> {
     }
 }
 
-/// The clock result is retained if its required INFO check fails.
+/// A clock response is present only if a clock command was sent.
 #[derive(Debug)]
 pub struct I2cOperationResult {
-    pub clock: ControlResult,
+    pub clock: Option<ControlResult>,
     pub transfer: Option<BusTransferResult>,
     pub info_error: Option<Error>,
 }
@@ -920,7 +1054,10 @@ pub struct I2cChannel<'a, B: ChannelBackend> {
 impl<B: ChannelBackend> I2cChannel<'_, B> {
     /// Read a snapshot; this does not satisfy a pending post-command check.
     pub fn read_info(&mut self) -> Result<openhidbus_protocol::I2cInfo, Error> {
-        self.session.session.read_i2c_info(self.channel)
+        let info = self.session.session.read_i2c_info(self.channel)?;
+        self.session
+            .check_history_state(usize::from(self.channel), info.state)?;
+        Ok(info)
     }
 
     /// Perform one transaction. Nonempty write and read are one combined transfer.
@@ -1028,14 +1165,17 @@ fn spi_configuration(info: &SpiInfo) -> SpiConfiguration {
 impl<B: ChannelBackend> SpiChannel<'_, B> {
     /// Read a snapshot; this does not satisfy a pending post-command check.
     pub fn read_info(&mut self) -> Result<SpiInfo, Error> {
-        self.session.session.read_spi_info(self.channel)
+        let info = self.session.session.read_spi_info(self.channel)?;
+        self.session
+            .observe_spi_clock(usize::from(self.channel), &info)?;
+        Ok(info)
     }
 
     fn check_info(&mut self) -> Result<SpiInfo, Error> {
         let pending = self.session.spi_pending[usize::from(self.channel)].ok_or(
             Error::InvalidReport(openhidbus_protocol::Error("no INFO check is pending")),
         )?;
-        let info = self.session.session.read_spi_info(self.channel)?;
+        let info = self.read_info()?;
         if let SpiPending::Reset {
             settings,
             clock,
@@ -1084,7 +1224,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
                 state,
                 clock,
             } => (config, clock, Some(state), state != 3),
-            SpiPending::Clock { config, clock } => (config, clock, Some(0), true),
+            SpiPending::Clock { config, clock, .. } => (config, clock, Some(0), true),
             SpiPending::Fault {
                 config,
                 clock,
@@ -1103,6 +1243,9 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
             return Err(Error::InvalidReport(openhidbus_protocol::Error(
                 "SPI INFO does not match the committed or retained settings",
             )));
+        }
+        if let SpiPending::Clock { ceiling, clock, .. } = pending {
+            self.session.spi_ceiling[usize::from(self.channel)] = Some((ceiling, clock));
         }
         self.session.spi_pending[usize::from(self.channel)] = None;
         Ok(info)
@@ -1205,9 +1348,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
                 "an SPI INFO check must be completed first",
             ));
         }
-        let info = self.session.session.read_spi_info(self.channel)?;
-        self.session
-            .check_history_state(16 + usize::from(self.channel), info.state)?;
+        let info = self.read_info()?;
         if matches!(info.state, 1 | 2) {
             return Err(StreamError::Blocked(
                 "SPI channel is inhibited or resetting",
@@ -1231,6 +1372,9 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
         control: SpiControl,
     ) -> Result<(SpiControlResult, Option<SpiInfo>), StreamError> {
         let index = 16 + usize::from(self.channel);
+        if matches!(control, SpiControl::Clock(_)) {
+            self.session.spi_ceiling[usize::from(self.channel)] = None;
+        }
         let seq = self.session.sequence(index);
         let command = match control {
             SpiControl::Configuration(configuration) => {
@@ -1276,7 +1420,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
                     state: info.state,
                     clock: info.clock_hz,
                 },
-                SpiControl::Clock(_) => SpiPending::Clock {
+                SpiControl::Clock(ceiling) => SpiPending::Clock {
                     config: spi_configuration(info),
                     clock: response
                         .clock_hz
@@ -1287,6 +1431,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
                                 "successful SPI clock response has no clock",
                             )),
                         })?,
+                    ceiling,
                 },
             }
         });
@@ -1321,7 +1466,7 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
             .map(|(result, _)| result)
     }
 
-    /// Set the clock once. A later exchange still prepares its own clock.
+    /// Set the clock once. A later exchange checks whether it can reuse this clock.
     pub fn set_clock(&mut self, ceiling_hz: u32) -> Result<SpiControlResult, StreamError> {
         let info = self.eligible_info()?;
         if info.cs_polarity_mask != self.safety.polarity_mask {
@@ -1406,7 +1551,8 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
         let configuration = configuration
             .into()
             .unwrap_or_else(|| spi_configuration(&info));
-        let ceiling_hz = ceiling_hz.into().unwrap_or(info.clock_hz);
+        let requested_ceiling = ceiling_hz.into();
+        let ceiling_hz = requested_ceiling.unwrap_or(info.clock_hz);
         self.validate_configuration(configuration)?;
         if configuration.settings & 1 != 0 {
             return Err(StreamError::Blocked(
@@ -1444,29 +1590,43 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
             })?;
         }
 
-        let preparation_error = |cause: StreamError| StreamError::AfterSpiPreparation {
-            configuration: outcome.configuration,
-            clock: None,
-            cause: Box::new(cause),
-        };
-        let (result, after) = self
-            .execute_control(&info, SpiControl::Clock(ceiling_hz))
-            .map_err(preparation_error)?;
-        outcome.clock = Some(result.response);
-        outcome.info_error = result.info_error;
-        if result.response.status != 0 || outcome.info_error.is_some() {
-            return Ok(outcome);
+        if info.state != 0
+            || requested_ceiling.is_some_and(|ceiling| {
+                self.session.spi_ceiling[usize::from(self.channel)]
+                    != Some((ceiling, info.clock_hz))
+            })
+        {
+            let (result, after) = self
+                .execute_control(&info, SpiControl::Clock(ceiling_hz))
+                .map_err(|cause| match outcome.configuration {
+                    Some(configuration) => StreamError::AfterSpiPreparation {
+                        configuration: Some(configuration),
+                        clock: None,
+                        cause: Box::new(cause),
+                    },
+                    None => cause,
+                })?;
+            outcome.clock = Some(result.response);
+            outcome.info_error = result.info_error;
+            if result.response.status != 0 || outcome.info_error.is_some() {
+                return Ok(outcome);
+            }
+            info = after.ok_or_else(|| StreamError::AfterSpiPreparation {
+                configuration: outcome.configuration,
+                clock: outcome.clock,
+                cause: Box::new(StreamError::Blocked("SPI clock INFO is unavailable")),
+            })?;
         }
-        info = after.ok_or_else(|| StreamError::AfterSpiPreparation {
-            configuration: outcome.configuration,
-            clock: outcome.clock,
-            cause: Box::new(StreamError::Blocked("SPI clock INFO is unavailable")),
-        })?;
 
-        let preparation_error = |cause: StreamError| StreamError::AfterSpiPreparation {
-            configuration: outcome.configuration,
-            clock: outcome.clock,
-            cause: Box::new(cause),
+        let preparation_error = |cause: StreamError| {
+            if outcome.configuration.is_none() && outcome.clock.is_none() {
+                return cause;
+            }
+            StreamError::AfterSpiPreparation {
+                configuration: outcome.configuration,
+                clock: outcome.clock,
+                cause: Box::new(cause),
+            }
         };
         let seq = self.session.sequence(16 + usize::from(self.channel));
         let transfer = SpiExchange::new(seq, options, write, read, &info)
@@ -1490,6 +1650,9 @@ impl<B: ChannelBackend> SpiChannel<'_, B> {
             .map_err(|error| preparation_error(error.into()))?;
         if parsed.status == 0x15 {
             self.session.requires_reset[16 + usize::from(self.channel)] = true;
+        }
+        if parsed.status == 0x0b {
+            self.session.session.invalidated = true;
         }
         outcome.transfer = Some(BusTransferResult {
             status: parsed.status,
@@ -1665,9 +1828,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
                 "an I2C INFO check must be completed first",
             ));
         }
-        let info = self.session.session.read_i2c_info(self.channel)?;
-        self.session
-            .check_history_state(usize::from(self.channel), info.state)?;
+        let info = self.read_info()?;
         if matches!(info.state, 1 | 2) {
             return Err(StreamError::Blocked(
                 "I2C channel is inhibited or resetting",
@@ -1677,7 +1838,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
     }
 
     /// Set the clock once and check INFO. This does not reserve the rate for a
-    /// subsequent transaction; transactions still prepare their own clock.
+    /// subsequent transaction; each transaction checks the current rate.
     pub fn set_clock(&mut self, rate_hz: u32) -> Result<ClockResult, StreamError> {
         let info = self.eligible_info()?;
         self.set_clock_checked(rate_hz, &info)
@@ -1753,25 +1914,30 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
         let info = self.eligible_info()?;
         let rate_hz = rate_hz.unwrap_or(info.clock_hz);
         let _ = I2cTransfer::new(1, address, ten_bit, write, read, &info)?;
-        let (clock, after) = self.set_clock_checked(rate_hz, &info)?;
-        let result = clock.response;
-        if result.status != 0 || clock.info_error.is_some() {
-            return Ok(I2cOperationResult {
-                clock: result,
-                transfer: None,
-                info_error: clock.info_error,
-            });
-        }
-        let Some(after) = after else {
-            return Err(StreamError::AfterClock {
-                clock: result,
+        let (clock, after) = if info.state == 0 && rate_hz == info.clock_hz {
+            (None, info)
+        } else {
+            let (clock, after) = self.set_clock_checked(rate_hz, &info)?;
+            if clock.response.status != 0 || clock.info_error.is_some() {
+                return Ok(I2cOperationResult {
+                    clock: Some(clock.response),
+                    transfer: None,
+                    info_error: clock.info_error,
+                });
+            }
+            let after = after.ok_or_else(|| StreamError::AfterClock {
+                clock: clock.response,
                 cause: Box::new(StreamError::Blocked("clock INFO is unavailable")),
-            });
+            })?;
+            (Some(clock.response), after)
         };
         let seq = self.session.sequence(usize::from(self.channel));
-        let after_clock = |cause: StreamError| StreamError::AfterClock {
-            clock: result,
-            cause: Box::new(cause),
+        let after_clock = |cause: StreamError| match clock {
+            Some(clock) => StreamError::AfterClock {
+                clock,
+                cause: Box::new(cause),
+            },
+            None => cause,
         };
         let transfer = I2cTransfer::new(seq, address, ten_bit, write, read, &after)
             .map_err(|error| after_clock(error.into()))?;
@@ -1794,6 +1960,9 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
             .map_err(|error| after_clock(error.into()))?;
         if parsed.status == 0x15 {
             self.session.requires_reset[usize::from(self.channel)] = true;
+        }
+        if parsed.status == 0x0b {
+            self.session.session.invalidated = true;
         }
         let result_data = BusTransferResult {
             status: parsed.status,
@@ -1819,7 +1988,7 @@ impl<B: ChannelBackend> I2cChannel<'_, B> {
             None
         };
         Ok(I2cOperationResult {
-            clock: result,
+            clock,
             transfer: Some(result_data),
             info_error,
         })

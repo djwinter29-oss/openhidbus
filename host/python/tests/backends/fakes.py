@@ -1,9 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Hardware-free HIDAPI device and module doubles."""
 
 import sys
 import time
 from types import ModuleType, SimpleNamespace
 
+from openhidbus.backends.hidapi import enumerate_candidates
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
@@ -12,6 +16,7 @@ class FakeHidDevice:
         self.path = None
         self.closed = False
         self.output = []
+        self.feature_output = []
         self.feature_reports_without_id = False
         identity = identity_report()
         i2c_info = bytearray(i2c_info_report())
@@ -59,6 +64,18 @@ class FakeHidDevice:
         self.output.append(bytes(data))
         return len(data)
 
+    def send_feature_report(self, data):
+        self.feature_output.append(bytes(data))
+        if data[0:2] == bytes((0x02, 0x01)):
+            identity = bytearray(self.features[0x01])
+            identity[6:8] = (43).to_bytes(2, "little")
+            self.features[0x01] = bytes(identity)
+            for report_id in (0x20, 0x22, 0x40):
+                report = bytearray(self.features[report_id])
+                report[4:6] = (43).to_bytes(2, "little")
+                self.features[report_id] = bytes(report)
+        return len(data)
+
     def close(self):
         self.closed = True
 
@@ -88,8 +105,12 @@ class FakeHidModule(ModuleType):
 def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     module = FakeHidModule(paths)
     monkeypatch.setitem(sys.modules, "hid", module)
+    monkeypatch.setitem(sys.modules, "hidraw", module)
+    # An owner process cannot import this in-memory module, so tests that mark
+    # it as a native binding enumerate it in-process instead.
     monkeypatch.setattr(
-        "openhidbus.session.connection.validate_usb_interface", lambda path: None
+        "openhidbus.session.discovery._enumerate_in_owner",
+        lambda name: enumerate_candidates(sys.modules[name]),
     )
     monkeypatch.setattr(
         "openhidbus.session.connection.time",

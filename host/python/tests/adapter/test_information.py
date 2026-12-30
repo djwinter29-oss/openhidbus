@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Feature report discovery behavior through an opened adapter."""
 
 from collections import deque
@@ -5,6 +8,7 @@ from threading import Event, Thread
 
 import pytest
 
+from openhidbus import SystemStatus
 from openhidbus.adapter import open_adapter
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
@@ -24,6 +28,30 @@ def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):
         assert adapter.identity.session_id == 42
         assert adapter.i2c_info(0).session_id == 42
         assert adapter.spi_info(0).session_id == 42
+
+
+def test_system_status_is_fresh_and_read_only_and_reboot_blocks_output(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
+        assert adapter.read_system_status() is SystemStatus.READY
+
+        report = bytearray(module.handle.features[0x02])
+        report[1] = 1
+        report[2] = 1
+        module.handle.features[0x02] = bytes(report)
+        with pytest.raises(TransportError, match="invalid System Reset"):
+            adapter.read_system_status()
+
+        report[2] = 0
+        module.handle.features[0x02] = bytes(report)
+        assert adapter.read_system_status() is SystemStatus.REBOOTING
+        report[1] = 0
+        module.handle.features[0x02] = bytes(report)
+        assert adapter.read_system_status() is SystemStatus.READY
+        with pytest.raises(SessionMismatchError, match="rediscovery"):
+            i2c.transfer(0x50, b"\x10", 0)
+        assert not module.handle.output
 
 
 def test_session_mismatch_fails_when_bus_info_is_decoded(monkeypatch):
@@ -49,7 +77,7 @@ def test_session_mismatch_and_close_failure_are_both_preserved(monkeypatch):
     monkeypatch.setattr(module.handle, "close", fail_close)
     with pytest.raises(SessionMismatchError, match="session") as caught:
         open_adapter()
-    close_error, = caught.value.cleanup_errors
+    (close_error,) = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
     assert close_error.__cause__ is cleanup
 
@@ -85,9 +113,8 @@ def test_malformed_info_report_fails_when_read(monkeypatch):
     module = install_fake_hid(monkeypatch)
     report = module.handle.features[0x20]
     module.handle.features[0x20] = bytes([0x21]) + report[1:]
-    with open_adapter() as adapter:
-        with pytest.raises(ValueError):
-            adapter.i2c_info(0)
+    with open_adapter() as adapter, pytest.raises(ValueError):
+        adapter.i2c_info(0)
 
 
 @pytest.mark.parametrize(
@@ -118,7 +145,7 @@ def test_information_refresh_recovers_invalid_snapshot(
         assert module.handle.output == []
 
 
-def test_refresh_cannot_replace_a_newer_channel_observation(monkeypatch):
+def test_normal_feature_calls_are_serialized_on_one_backend_handle(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter(unverified_bus_io=True) as adapter:
         original_read = module.handle.get_feature_report
@@ -147,12 +174,14 @@ def test_refresh_cannot_replace_a_newer_channel_observation(monkeypatch):
             report = bytearray(module.handle.features[0x20])
             report[8:12] = (400_000).to_bytes(4, "little")
             module.handle.features[0x20] = bytes(report)
-            adapter.feature_report(0x20)
+            with pytest.raises(TransportError, match="still blocked"):
+                adapter.feature_report(0x20)
         finally:
             newer_observed.set()
             thread.join(timeout=3)
         assert not thread.is_alive()
         assert not errors
+        adapter.feature_report(0x20)
         assert adapter.i2c_info(0).clock_hz == 400_000
 
 
@@ -214,10 +243,41 @@ def test_public_info_session_mismatch_invalidates_channel_use(monkeypatch):
         assert module.handle.output == []
 
 
-@pytest.mark.parametrize(("report_id", "offset", "mask"), [
-    (0x20, 2, 0x04),
-    (0x40, 3, 0x01),
-])
+@pytest.mark.parametrize("report_id", [0x20, 0x40])
+def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, report_id):
+    module = install_fake_hid(monkeypatch)
+    info = bytearray(module.handle.features[report_id])
+    info[1] = 0
+    module.handle.features[report_id] = bytes(info)
+    with open_adapter(unverified_bus_io=True) as adapter:
+        if report_id == 0x40:
+            peer_i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
+
+            def operation():
+                return peer_i2c.transfer(0x50, b"\x10", 0)
+        else:
+            peer_spi = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
+
+            def operation():
+                return peer_spi.exchange(0, 0, False, False, None, b"\x10", 0)
+
+        info[1] = 3
+        module.handle.features[report_id] = bytes(info)
+
+        with pytest.raises(SessionMismatchError, match="clock state changed"):
+            adapter.feature_report(report_id)
+        with pytest.raises(SessionMismatchError, match="rediscovery"):
+            operation()
+        assert module.handle.output == []
+
+
+@pytest.mark.parametrize(
+    ("report_id", "offset", "mask"),
+    [
+        (0x20, 2, 0x04),
+        (0x40, 3, 0x01),
+    ],
+)
 def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
     monkeypatch, report_id, offset, mask
 ):
@@ -235,7 +295,8 @@ def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
         module.handle.features[report_id] = bytes(changed)
         with pytest.raises(SessionMismatchError, match="capabilities changed"):
             adapter.feature_report(report_id)
-        unavailable = adapter.status.unavailable_i2c if report_id == 0x20 else adapter.status.unavailable_spi
+        status = adapter.status
+        unavailable = status.unavailable_i2c if report_id == 0x20 else status.unavailable_spi
         assert 0 in unavailable
         with pytest.raises(SessionMismatchError):
             channel.transfer(0x50, b"\x10", 0)
@@ -267,6 +328,7 @@ def test_unusable_public_info_blocks_subsequent_bus_output(monkeypatch, report_i
 
             def operation():
                 return spi.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+
         changed = bytearray(module.handle.features[report_id])
         changed[1] = state
         module.handle.features[report_id] = bytes(changed)
@@ -286,7 +348,7 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         if request.cmd == 0x21:
             payload = bytes(report[14:18])
@@ -294,15 +356,24 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
             info[1] = 0
             info[8:12] = payload
             module.handle.features[0x20] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 42))
         return len(report)
 
     monkeypatch.setattr(module.handle, "write", write)
-    monkeypatch.setattr(module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False)
+    monkeypatch.setattr(
+        module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
+    )
     with open_adapter(unverified_bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         channel.transfer(0x50, b"\x10", 0)
@@ -332,7 +403,7 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         if request.cmd == 0x21:
             payload = bytes(report[14:18])
@@ -340,15 +411,24 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
             info[1] = 0
             info[8:12] = payload
             module.handle.features[0x20] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 42))
         return len(report)
 
     monkeypatch.setattr(module.handle, "write", write)
-    monkeypatch.setattr(module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False)
+    monkeypatch.setattr(
+        module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
+    )
     with open_adapter(unverified_bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         confirm_info = channel._transport.confirm_info
@@ -378,7 +458,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         info = bytearray(module.handle.features[0x40])
         if request.cmd == 0x43:
@@ -389,15 +469,24 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
             info[1] = 0
             info[8:12] = payload
         module.handle.features[0x40] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 64))
         return len(report)
 
     monkeypatch.setattr(module.handle, "write", write)
-    monkeypatch.setattr(module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False)
+    monkeypatch.setattr(
+        module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
+    )
     with open_adapter(unverified_bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
         confirm_info = channel._transport.confirm_info
@@ -424,15 +513,13 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
 
 @pytest.mark.parametrize("restore_before_operation", [False, True])
-def test_public_spi_settings_drift_requires_repreparation(
-    monkeypatch, restore_before_operation
-):
+def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_before_operation):
     module = install_fake_hid(monkeypatch)
     responses = deque()
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         info = bytearray(module.handle.features[0x40])
         if request.cmd == 0x43:
@@ -443,15 +530,24 @@ def test_public_spi_settings_drift_requires_repreparation(
             info[1] = 0
             info[8:12] = payload
         module.handle.features[0x40] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 64))
         return len(report)
 
     monkeypatch.setattr(module.handle, "write", write)
-    monkeypatch.setattr(module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False)
+    monkeypatch.setattr(
+        module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
+    )
     with open_adapter(unverified_bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
         channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
@@ -485,6 +581,7 @@ def test_untracked_reset_keeps_channel_blocked_after_ready(
         module.handle.features[report_id] = bytes(resetting)
 
     with open_adapter(unverified_bus_io=True) as adapter:
+
         def make_channel():
             if report_id == 0x20:
                 return HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)

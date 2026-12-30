@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 import struct
 from dataclasses import replace
 
@@ -27,9 +30,16 @@ def test_i2c_info_and_capabilities():
     assert info.counters == (1, 2, 3, 4, 5, 6)
 
 
-@pytest.mark.parametrize("offset,value", [
-    (0, 0x22), (1, 0x80), (2, 0x20), (3, 0), (38, 1),
-])
+@pytest.mark.parametrize(
+    "offset,value",
+    [
+        (0, 0x22),
+        (1, 0x80),
+        (2, 0x20),
+        (3, 0),
+        (38, 1),
+    ],
+)
 def test_invalid_info_fields_are_rejected(offset, value):
     data = report()
     data[offset] = value

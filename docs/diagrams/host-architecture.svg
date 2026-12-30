@@ -4,9 +4,9 @@
   <desc id="description">An application or optional CLI calls a language API.
     Adapter information, I2C channels and SPI channels share a host session.
     Pure codecs support information, channel and session logic. The session
-    uses an existing HID library for Feature reports and interrupt channel
-    reports. The library communicates through the operating system HID and USB
-    stack with the physical OpenHIDBus adapter. Requests flow down and results
+    uses an existing HID or direct USB library for Feature reports and interrupt
+    channel reports. The backend communicates through the operating system HID
+    or USB stack with the physical OpenHIDBus adapter. Requests flow down and results
     return along the same paths. These are logical responsibilities, not
     required modules.</desc>
   <defs>
@@ -115,13 +115,13 @@
 
   <rect x="100" y="732" width="900" height="70" rx="12"
         fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
-  <text x="126" y="760" class="heading">Existing HID library</text>
-  <text x="126" y="782" class="detail">Thin wrapper only if needed</text>
+  <text x="126" y="760" class="heading">HID or direct USB backend</text>
+  <text x="126" y="782" class="detail">Existing library; thin wrapper only if needed</text>
   <text x="974" y="772" class="eyebrow" text-anchor="end">INTEGRATION</text>
 
   <rect x="100" y="833" width="900" height="57" rx="12"
         fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
-  <text x="126" y="868" class="heading">OS HID and USB stack</text>
+  <text x="126" y="868" class="heading">OS HID or USB stack</text>
   <text x="974" y="868" class="eyebrow" text-anchor="end">PLATFORM</text>
 
   <rect x="100" y="921" width="900" height="70" rx="12"

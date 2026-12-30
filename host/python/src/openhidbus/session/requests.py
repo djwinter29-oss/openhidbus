@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Request correlation and delivery state for a session."""
 
 from dataclasses import dataclass, field
@@ -20,6 +23,8 @@ class _Pending:
     header: StreamHeader
     response: ResponseReassembler
     previous_sequence: int
+    previous_failed: bool
+    previous_recovery_status: int
 
 
 @dataclass

@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1200"
+     viewBox="0 0 1200 1200" role="img" aria-labelledby="title description">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Copyright (c) 2026 Ji Dong -->
+  <title id="title">Target device request and response flow</title>
+  <desc id="description">
+    A representative I2C transfer or SPI exchange for one channel in the
+    target architecture. Time flows down. After discovery and channel
+    preparation, the host sends Output reports to the USB owner through the
+    USB abstraction. The owner assembles and accepts the request, marks the
+    channel busy and hands it to the channel task. The task validates the
+    request, reserves shared resources and executes one bus transaction or
+    exchange. I2C transaction counts update at START; SPI transaction counts
+    update at execution entry. After cleanup, the task publishes the result,
+    state, byte counts and applicable fault count with the prepared response.
+    The owner sends response frames in order, updating
+    duplicate history and clearing busy at final-frame commitment, before the
+    host can receive that frame. Commitment does not prove delivery. Rejections
+    do not start a bus transaction, and failures may involve partial or
+    unknown progress. This is a target design, not implementation evidence.
+  </desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#466f94"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #17344e; }
+    .title { font-size: 30px; font-weight: 750; }
+    .subtitle { font-size: 17px; fill: #526b82; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .body { font-size: 16px; fill: #3e5b74; }
+    .small { font-size: 15px; fill: #4c6880; }
+    .phase { font-size: 15px; font-weight: 700; letter-spacing: 1px; fill: #24659f; }
+    .label { font-size: 16px; font-weight: 600; fill: #355a79; }
+    .tag { font-size: 12px; font-weight: 700; letter-spacing: .8px; fill: #50708d; }
+    .center { text-anchor: middle; }
+    .life { stroke: #c3d2e0; stroke-width: 2; stroke-dasharray: 6 6; }
+    .flow { fill: none; stroke: #466f94; stroke-width: 2.5; marker-end: url(#arrow); }
+    .return { fill: none; stroke: #466f94; stroke-width: 2.5; stroke-dasharray: 7 5; marker-end: url(#arrow); }
+  </style>
+
+  <rect width="1200" height="1200" rx="20" fill="#f7f9fc"/>
+  <text x="44" y="52" class="title">Request and response flow</text>
+  <text x="44" y="80" class="subtitle">One channel, one I2C transfer or SPI exchange - target design</text>
+  <rect x="972" y="33" width="184" height="34" rx="17" fill="#e9f1fb"/>
+  <text x="1064" y="55" class="tag center">TIME FLOWS DOWN</text>
+
+  <rect x="44" y="103" width="1112" height="48" rx="10" fill="#eaf3ff" stroke="#bfd3ec"/>
+  <text x="64" y="132" class="body">First: discover the adapter, read identity and channel INFO, and prepare the channel as required.</text>
+
+  <rect x="50" y="170" width="215" height="62" rx="11" fill="#e6f0ff" stroke="#a9c8ec" stroke-width="1.5"/>
+  <text x="157" y="208" class="heading center">Host</text>
+  <rect x="315" y="170" width="240" height="62" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="435" y="196" class="heading center">USB owner</text>
+  <text x="435" y="218" class="small center">via USB abstraction</text>
+  <rect x="610" y="170" width="240" height="62" rx="11" fill="#fff" stroke="#b8cce1" stroke-width="1.5"/>
+  <text x="730" y="196" class="heading center">Channel task</text>
+  <text x="730" y="218" class="small center">one per channel</text>
+  <rect x="905" y="170" width="245" height="62" rx="11" fill="#dcf6ee" stroke="#83c7b6" stroke-width="1.5"/>
+  <text x="1027" y="196" class="heading center">Bus / peripheral</text>
+  <text x="1027" y="218" class="small center">I2C or SPI</text>
+
+  <rect x="44" y="250" width="1112" height="203" rx="14" fill="#f0f6ff"/>
+  <rect x="44" y="466" width="1112" height="245" rx="14" fill="#f0faf7"/>
+  <rect x="44" y="724" width="1112" height="340" rx="14" fill="#f0f6ff"/>
+  <path class="life" d="M157 232V1042 M435 232V1042 M730 232V1042 M1027 232V1042"/>
+
+  <text x="65" y="278" class="phase">01  REQUEST</text>
+  <text x="190" y="300" class="label">Output reports, in order</text>
+  <path class="flow" d="M157 312H435"/>
+
+  <rect x="345" y="328" width="350" height="70" rx="10" fill="#fff" stroke="#bfd3ec" stroke-width="1.5"/>
+  <text x="363" y="353" class="heading">Assemble complete request</text>
+  <text x="363" y="378" class="body">Accept, mark busy and record time.</text>
+  <text x="490" y="423" class="label">Hand off request</text>
+  <path class="flow" d="M435 435H730"/>
+
+  <text x="65" y="494" class="phase">02  EXECUTE</text>
+  <rect x="65" y="514" width="490" height="75" rx="10" fill="#fff" stroke="#b5dacd" stroke-width="1.5"/>
+  <text x="83" y="540" class="heading">Count transactions as they start</text>
+  <text x="83" y="565" class="body">I2C: at START. SPI: at execution entry.</text>
+  <rect x="645" y="508" width="360" height="70" rx="10" fill="#fff" stroke="#b5dacd" stroke-width="1.5"/>
+  <text x="663" y="533" class="heading">Validate and reserve</text>
+  <text x="663" y="558" class="body">Check request, limits and resources.</text>
+  <text x="772" y="608" class="label">One bus operation</text>
+  <path class="flow" d="M730 620H1027"/>
+  <text x="790" y="652" class="body">Outcome and progress</text>
+  <path class="return" d="M1027 664H730"/>
+  <text x="65" y="685" class="small">Validation, waits, execution, cleanup and response preparation share the operation budget.</text>
+
+  <text x="65" y="752" class="phase">03  RESPOND</text>
+  <rect x="645" y="765" width="375" height="70" rx="10" fill="#fff" stroke="#bfd3ec" stroke-width="1.5"/>
+  <text x="663" y="790" class="heading">Clean up and publish</text>
+  <text x="663" y="815" class="body">Publish result, state and final counts.</text>
+  <text x="490" y="854" class="label">Response ready</text>
+  <path class="return" d="M730 866H435"/>
+  <text x="188" y="896" class="body">Earlier Input frames, if any</text>
+  <path class="return" d="M435 908H157"/>
+
+  <rect x="345" y="925" width="400" height="70" rx="10" fill="#fff7e8" stroke="#e8cc94" stroke-width="1.5"/>
+  <text x="363" y="950" class="heading">Commit final IN frame</text>
+  <text x="363" y="975" class="body">Update duplicate history; clear busy.</text>
+  <text x="188" y="1020" class="body">Final frame may reach host</text>
+  <path class="return" d="M435 1032H157"/>
+
+  <rect x="44" y="1080" width="545" height="90" rx="11" fill="#fff" stroke="#d4e0e9"/>
+  <text x="64" y="1108" class="heading">Rejection and failure</text>
+  <text x="64" y="1132" class="small">A rejection starts no bus transaction. Failures can</text>
+  <text x="64" y="1152" class="small">leave partial or unknown progress; do not auto-retry.</text>
+
+  <rect x="607" y="1080" width="549" height="90" rx="11" fill="#fff" stroke="#d4e0e9"/>
+  <text x="627" y="1108" class="heading">Commit is not delivery</text>
+  <text x="627" y="1132" class="small">Busy clears before the host can receive the final frame.</text>
+  <text x="627" y="1152" class="small">Keep transport-owned data stable; delivery can fail.</text>
+</svg>

@@ -1,43 +1,91 @@
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling==1.32.4", "hatch-vcs==0.5.0"]
+build-backend = "hatchling.build"
 
 [project]
 name = "openhidbus"
-version = "0.1.0.dev0"
-description = "Python host library and HIDAPI-backed CLI for OpenHIDBus (pre-alpha)"
+dynamic = ["version"]
+description = "I²C and SPI over USB HID: Python library and CLI for OpenHIDBus adapters"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ji Dong" }]
+keywords = ["i2c", "spi", "hid", "usb", "smbus", "spidev", "hidapi", "rp2040", "rp2350"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Hardware :: Universal Serial Bus (USB) :: Human Interface Device (HID)",
+    "Typing :: Typed",
 ]
 
 [project.urls]
-Repository = "https://github.com/djwinter29-oss/openhidbus"
+Homepage = "https://github.com/djwinter29-oss/openhidbus"
+Documentation = "https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/README.md"
+Source = "https://github.com/djwinter29-oss/openhidbus/tree/main/host/python"
+Issues = "https://github.com/djwinter29-oss/openhidbus/issues"
 
 [project.optional-dependencies]
-hid = ["hidapi>=0.16"]
-test = ["pytest>=7", "build>=1.2", "setuptools>=77"]
-quality = ["mypy>=1.10", "ruff>=0.11"]
+hid = ["hidapi>=0.15"]
+test = ["pytest>=7", "pytest-cov>=6", "build>=1.2", "hatchling==1.32.4", "hatch-vcs==0.5.0"]
+quality = ["mypy>=2.4,<2.5", "ruff>=0.17,<0.18"]
 
 [project.scripts]
 ohbp = "openhidbus.cli:main"
 
-[tool.setuptools.package-data]
-openhidbus = ["py.typed"]
+[tool.hatch.version]
+source = "vcs"
+tag-pattern = '^v(?P<version>\d+\.\d+\.\d+)$'
+fallback-version = "0.0.0.dev0"
+
+[tool.hatch.version.raw-options]
+root = "../.."
+git_describe_command = "git describe --dirty --tags --long --match v[0-9]*.[0-9]*.[0-9]*"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openhidbus"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/DEVELOPMENT.md", "/LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+filterwarnings = ["error"]
 
 [tool.ruff]
 target-version = "py310"
+line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I", "TID252"]
+select = ["B", "C90", "E4", "E501", "E7", "E9", "F", "I", "SIM", "TID252", "UP"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
 
 [tool.mypy]
 python_version = "3.10"
 strict = true
+files = ["src/openhidbus", "tests"]
+# A subprocess script that imports test fakes by path and patches the CLI.
+exclude = ['^tests/installed_smoke\.py$']
+
+# Tests stay unannotated; they are still checked for imports and calls against the typed sources.
+[[tool.mypy.overrides]]
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+check_untyped_defs = false

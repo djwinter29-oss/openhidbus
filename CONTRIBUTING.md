@@ -28,7 +28,9 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
    integrations without requiring backward-compatibility checks against older
    OpenHIDBus releases. Include before/after byte examples
    for protocol changes. Record platform and fixture details for hardware
-   claims. Flag unresolved questions explicitly.
+   claims. Flag unresolved questions explicitly. PR Check must pass before
+   merging; to test a branch without a PR, run it manually (see the
+   [GitHub Actions guide](docs/tests/github-actions.md)).
 
 For protocol changes, run applicable checks against the current contract and
 document any gaps. The [historical corpus](tests/conformance/README.md) is not
@@ -47,3 +49,8 @@ between historical and current test evidence.
 Unless expressly stated otherwise, intentionally submitted contributions
 are under [Apache-2.0](LICENSE). Submit only material you have permission
 to contribute and retain applicable third-party notices.
+
+Add an `SPDX-License-Identifier: Apache-2.0` header and an accurate copyright
+notice to new project-owned source files using the language's comment syntax.
+Keep shebangs and encoding declarations in their required positions; do not
+add comments to formats that forbid them.

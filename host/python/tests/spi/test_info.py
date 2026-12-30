@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 import struct
 from dataclasses import replace
 
@@ -28,9 +31,7 @@ def test_spi_info_decodes_capabilities_settings_and_counters():
         info.capabilities.max_exchange,
     ) == (2, 2, 16)
     assert info.config_features == 0x1F
-    assert (info.settings, info.word_delay_us, info.post_transfer_delay_us) == (
-        3, 5, 10
-    )
+    assert (info.settings, info.word_delay_us, info.post_transfer_delay_us) == (3, 5, 10)
     assert info.counters == (1, 5, 2, 3, 4, 6)
 
 

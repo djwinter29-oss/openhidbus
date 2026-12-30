@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 namespace OpenHidBus.Protocol;
 
 /// <summary>SPI data report <c>0x41 + 2i</c> codec for SPI_EXCHANGE.</summary>

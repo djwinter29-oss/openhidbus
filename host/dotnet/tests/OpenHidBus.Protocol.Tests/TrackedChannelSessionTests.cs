@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using OpenHidBus.Host;
 using OpenHidBus.Protocol.V1;
 
@@ -14,7 +17,7 @@ public class TrackedChannelSessionTests
         internal int DisposeCount;
         internal bool FailStart;
         internal bool FailDispose;
-        public TimeSpan MaximumEndpointPollInterval => TimeSpan.FromMilliseconds(1);
+        public bool SupportsFragmentedOutput { get; set; } = true;
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure)
         {
@@ -73,9 +76,9 @@ public class TrackedChannelSessionTests
     }
 
     [Theory]
-    [InlineData(14, 102)]
-    [InlineData(61, 104)]
-    [InlineData(1022, 136)]
+    [InlineData(14, 120)]
+    [InlineData(61, 140)]
+    [InlineData(1022, 460)]
     public void DeliveryAllowanceAccountsForAllMaximumOutputAndInputFrames(int maximum, int milliseconds)
     {
         using var session = Session(new FakeBackend());
@@ -101,6 +104,25 @@ public class TrackedChannelSessionTests
             0x21, sequence => Request(sequence, length: 61), TimeSpan.FromSeconds(2),
             _ => { }, () => infoAttempted = true));
         Assert.True(infoAttempted);
+        Assert.Single(backend.Writes);
+    }
+
+    [Fact]
+    public async Task BackendWithoutFragmentOrderingRefusesFragmentedRequestBeforeOutput()
+    {
+        var backend = new FakeBackend { SupportsFragmentedOutput = false };
+        backend.Submit = frame =>
+        {
+            backend.Input(Assert.Single(Frames.Fragment(frame[0], Request(1).Message, 100)));
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        using var session = Session(backend);
+        await Assert.ThrowsAsync<NotSupportedException>(() => session.ExchangeAsync(
+            0x21, sequence => Request(sequence, length: 61), TimeSpan.FromSeconds(2), _ => { }, () => { }));
+        Assert.Empty(backend.Writes);
+        var result = await session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(2), _ => { }, () => { });
+        Assert.Equal((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(result.Result));
         Assert.Single(backend.Writes);
     }
 

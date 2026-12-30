@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Ji Dong
+
 using OpenHidBus.Protocol.V1;
 
 namespace OpenHidBus.Protocol.Tests;
@@ -16,6 +19,17 @@ public class V1FrameTests
         Assert.All(frames, frame => Assert.Equal(64, frame.Length));
         Assert.Equal(0x01, frames[0][1] & 1);
         Assert.Equal(0x02, frames[^1][1] & 2);
+        if (length == 60)
+        {
+            Assert.Single(frames);
+            Assert.Equal(new byte[] { 0x21, 3, 0, 60 }, frames[0][..4]);
+        }
+        if (length == 61)
+        {
+            Assert.Equal(2, frames.Count);
+            Assert.Equal(new byte[] { 0x21, 1, 0, 60 }, frames[0][..4]);
+            Assert.Equal(new byte[] { 0x21, 2, 1, 1 }, frames[1][..4]);
+        }
         var reassembler = new ResponseReassembler(0x21, 1022);
         for (int i = 0; i < frames.Count - 1; i++)
             Assert.Null(reassembler.Feed(frames[i]));

@@ -1,8 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
 """Interface between SPI operations and the transport layer."""
 
 from dataclasses import dataclass
+from enum import Enum
 from typing import Protocol
 
+from openhidbus.session.reset import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 
 
@@ -24,7 +32,9 @@ class SpiSettings:
         ):
             if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= maximum:
                 raise ValueError("invalid SPI setting")
-        if not isinstance(self.automatic_select_disabled, bool) or not isinstance(self.three_wire, bool):
+        if not isinstance(self.automatic_select_disabled, bool) or not isinstance(
+            self.three_wire, bool
+        ):
             raise ValueError("SPI setting flags must be booleans")
 
 
@@ -52,6 +62,46 @@ class SpiConfigResult:
     status: int
     accepted_settings: SpiSettings
     info: SpiInfo
+
+
+@dataclass(frozen=True)
+class SpiSelectSelection:
+    """One external-selection handoff associated with one exchange."""
+
+    chip_select: int
+    active_high: bool
+
+
+@dataclass(frozen=True)
+class SpiSelectOutcome:
+    """Observed logical outcome passed to the external-select owner."""
+
+    selection: SpiSelectSelection
+    peer_result: object | None
+    error: BaseException | None
+    not_submitted: bool
+    completion_unknown: bool
+    attribution: str
+
+
+class SpiExternalSelectCoordinator(Protocol):
+    """Board-specific external-select preparation and cleanup owner."""
+
+    def prepare_exchange(self, selection: SpiSelectSelection) -> None: ...
+
+    def finish_exchange(self, outcome: SpiSelectOutcome) -> None: ...
+
+    def notify(self, event: "SpiSelectEvent") -> None: ...
+
+
+class SpiSelectEvent(Enum):
+    """Lifecycle events that can affect external select safety."""
+
+    EXCHANGE_ABORT = "exchange_abort"
+    CHANNEL_RESET = "channel_reset"
+    SYSTEM_RESET = "system_reset"
+    SESSION_CHANGE = "session_change"
+    SESSION_CLOSE = "session_close"
 
 
 class SpiChannel(Protocol):
@@ -92,10 +142,20 @@ class SpiChannel(Protocol):
 
     def set_config(self, settings: SpiSettings) -> SpiConfigResult: ...
 
+    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
+
     def exchange(
-        self, chip_select: int, mode: int, lsb_first: bool, cs_high: bool,
-        speed_hz: int | None, write: bytes, read_length: int,
-        *, half_duplex: bool = False, fill: int = 0,
+        self,
+        chip_select: int,
+        mode: int,
+        lsb_first: bool,
+        cs_high: bool,
+        speed_hz: int | None,
+        write: bytes,
+        read_length: int,
+        *,
+        half_duplex: bool = False,
+        fill: int = 0,
         settings: SpiSettings | None = None,
     ) -> SpiExchangeResult: ...
 
