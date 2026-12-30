@@ -24,6 +24,7 @@ _EvidenceFlag = Literal[
     "bus_operation_not_submitted",
     "request_not_submitted",
     "_ohbp_status_check_failure",
+    "_ohbp_discovery_failure",
 ]
 _EvidenceValue = Literal[
     "channel_info",
@@ -71,6 +72,7 @@ def _evidence(exc: BaseException, name: _EvidenceName) -> object:
         "bus_operation_not_submitted",
         "request_not_submitted",
         "_ohbp_status_check_failure",
+        "_ohbp_discovery_failure",
     ):
         return bool(getattr(exc, name, False))
     return getattr(exc, name, None)

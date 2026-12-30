@@ -4,6 +4,7 @@
 """Opt-in current HIDAPI integration evidence for a selected adapter."""
 
 import os
+from importlib.util import find_spec
 
 import pytest
 
@@ -23,12 +24,18 @@ _CLOCK_CHANNEL = os.environ.get("OPENHIDBUS_I2C_CHANNEL")
 _CLOCK_RATE = os.environ.get("OPENHIDBUS_I2C_RATE_HZ")
 
 
+def _skip_without_binding():
+    # The owner process imports the binding; this process only locates it.
+    if find_spec("hid") is None:
+        pytest.skip("the hidapi binding is not installed")
+
+
 @pytest.mark.skipif(
     _SELECTOR is None,
     reason="set OPENHIDBUS_HID_PATH to an exclusive OHBP HID interface path",
 )
 def test_hidapi_process_discovers_exclusive_adapter():
-    pytest.importorskip("hid")
+    _skip_without_binding()
     assert _SELECTOR is not None
     device = ProcessHidDevice()
     try:
@@ -52,7 +59,7 @@ def test_hidapi_process_discovers_exclusive_adapter():
     ),
 )
 def test_hidapi_process_sets_and_verifies_i2c_clock():
-    pytest.importorskip("hid")
+    _skip_without_binding()
     assert _SELECTOR is not None
     assert _CLOCK_CHANNEL is not None and _CLOCK_RATE is not None
     channel = int(_CLOCK_CHANNEL)

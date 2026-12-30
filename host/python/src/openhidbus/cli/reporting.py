@@ -39,6 +39,13 @@ _DEVICE_STATUS_NAMES = {
 }
 
 
+_CHANNEL_STATES = {0: "ready", 1: "inhibited", 2: "resetting", 3: "clock not set"}
+
+
+def _channel_state_name(state: int) -> str:
+    return _CHANNEL_STATES.get(state, f"invalid ({state})")
+
+
 def _control_response(result: object) -> tuple[int, int | None] | None:
     if isinstance(result, int) and not isinstance(result, bool) and 0 <= result <= 0xFF:
         return result, None
@@ -99,8 +106,7 @@ def _report_evidence(exc: BaseException) -> None:
         lines.append(f"response reconciliation failed ({type(completion_error).__name__})")
     info = _evidence(exc, "channel_info")
     if isinstance(info, (I2cInfo, SpiInfo)):
-        states = {0: "ready", 1: "inhibited", 2: "resetting", 3: "clock not set"}
-        lines.append(f"channel state: {states.get(info.state, 'invalid')}")
+        lines.append(f"channel state: {_CHANNEL_STATES.get(info.state, 'invalid')}")
     elif info is not None:
         lines.append("status check returned an invalid snapshot")
     for error in _evidence(exc, "cleanup_errors"):
@@ -134,6 +140,11 @@ _STATUS_GUIDANCE = {
 
 
 def _recovery_guidance(exc: BaseException) -> str | None:
+    if _evidence(exc, "_ohbp_discovery_failure") and isinstance(exc, TransportError):
+        return (
+            "no bus operation was attempted; check that the adapter is connected "
+            "and accessible, then retry."
+        )
     info = _evidence(exc, "channel_info")
     state = info.state if isinstance(info, (I2cInfo, SpiInfo)) else None
     status = _reported_status(exc)

@@ -22,9 +22,17 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         # The oldest and newest supported Python versions; macOS runs only the newest.
         python-version: ["3.10", "3.14"]
+        hidapi: [latest]
         exclude:
           - os: macos-latest
             python-version: "3.10"
+        # One extra job checks the oldest supported hidapi binding.
+        include:
+          - os: macos-latest
+            python-version: "3.14"
+            hidapi: minimum
+    env:
+      HIDAPI_REQUIREMENT: ${{ matrix.hidapi == 'minimum' && 'hidapi==0.15.*' || '' }}
     defaults:
       run:
         working-directory: host/python
@@ -38,7 +46,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install the development environment
-        run: python -m pip install -e ".[hid,test,quality]"
+        run: python -m pip install -e ".[hid,test,quality]" ${HIDAPI_REQUIREMENT:+"$HIDAPI_REQUIREMENT"}
+      - name: Show the installed hidapi version
+        run: python -m pip show hidapi | grep '^Version:'
       # Lint, format and mypy results do not depend on the runner, so one job is enough.
       - name: Lint (ruff check)
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.14'
@@ -59,10 +69,14 @@ jobs:
       - name: Build the wheel and sdist
         run: python -m build --outdir "$RUNNER_TEMP/dist"
       - name: Install the sdist into a fresh virtual environment
-        run: python ../../tools/validation/install-python-dist.py sdist "$RUNNER_TEMP/dist" "$RUNNER_TEMP/venv-sdist"
+        run: |
+          python ../../tools/validation/install-python-dist.py sdist "$RUNNER_TEMP/dist" \
+            "$RUNNER_TEMP/venv-sdist" ${HIDAPI_REQUIREMENT:+--requirement "$HIDAPI_REQUIREMENT"}
       # Later steps run the ohbp and python commands from this environment.
       - name: Install the wheel into a fresh virtual environment
-        run: python ../../tools/validation/install-python-dist.py wheel "$RUNNER_TEMP/dist" "$RUNNER_TEMP/venv-wheel" --github-path
+        run: |
+          python ../../tools/validation/install-python-dist.py wheel "$RUNNER_TEMP/dist" \
+            "$RUNNER_TEMP/venv-wheel" --github-path ${HIDAPI_REQUIREMENT:+--requirement "$HIDAPI_REQUIREMENT"}
       - name: Show the installed CLI help
         run: |
           command -v ohbp

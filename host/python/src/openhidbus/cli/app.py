@@ -25,6 +25,7 @@ from openhidbus.cli.i2c_tools import (
 )
 from openhidbus.cli.reporting import (
     _DEVICE_STATUS_NAMES,
+    _channel_state_name,
     _control_response,
     _control_response_text,
     _report_error,
@@ -179,9 +180,9 @@ def _print_device_info(adapter: HidAdapter) -> None:
     identity = adapter.identity
     version = identity.firmware_version
     print(f"adapter: {json.dumps(adapter.selector)}")
-    print(f"board: {identity.board_name or 'unavailable'}")
-    print(f"mcu: {identity.mcu_name or 'unavailable'}")
-    print(f"firmware: {'.'.join(map(str, version)) if version else 'unavailable'}")
+    print(f"board: {identity.board_name or 'not reported'}")
+    print(f"mcu: {identity.mcu_name or 'not reported'}")
+    print(f"firmware: {'.'.join(map(str, version)) if version else 'not reported'}")
     print("protocol: 1")
     print(f"session_id: {identity.session_id}")
     print(f"I2C channels: {identity.i2c_count}")
@@ -194,7 +195,7 @@ def _print_device_info(adapter: HidAdapter) -> None:
             continue
         caps = info.capabilities
         print(f"I2C {channel}: INFO 0x{info_id:02x}, data 0x{data_id:02x}")
-        print(f"  state: {info.state}; clock_hz: {info.clock_hz}; topology: 1")
+        print(f"  state: {_channel_state_name(info.state)}; clock_hz: {info.clock_hz}; topology: 1")
         print(
             f"  max_write: {caps.max_write}; max_read: {caps.max_read}; "
             f"max_message_size: {caps.max_message_size}"
@@ -214,7 +215,7 @@ def _print_device_info(adapter: HidAdapter) -> None:
         spi_caps = spi_info.capabilities
         print(f"SPI {channel}: INFO 0x{info_id:02x}, data 0x{data_id:02x}")
         print(
-            f"  state: {spi_info.state}; clock_hz: {spi_info.clock_hz}; "
+            f"  state: {_channel_state_name(spi_info.state)}; clock_hz: {spi_info.clock_hz}; "
             f"min_hz: {spi_caps.min_hz}; max_hz: {spi_caps.max_hz}"
         )
         print(

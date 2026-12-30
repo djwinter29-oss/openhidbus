@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from openhidbus.codecs import normalize_report
-from openhidbus.errors import NotFoundError, TransportError
+from openhidbus.errors import NotFoundError, OpenHidBusError, TransportError
 
 _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842
@@ -74,10 +74,10 @@ def enumerate_candidates(hid_module: HidEnumerator) -> list[Candidate]:
     candidates = []
     try:
         entries = hid_module.enumerate(0, 0)
-    except TransportError:
+    except OpenHidBusError:
         raise
     except OSError as exc:
-        raise TransportError("failed to enumerate HID interfaces") from exc
+        raise TransportError(f"failed to enumerate HID interfaces: {exc}") from exc
     for entry in entries:
         path = _candidate_path(entry.get("path"))
         if path is None:

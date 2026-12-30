@@ -89,8 +89,11 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
   matching channel and sequence. Report IDs come from the validated identity.
 * **Native calls.** The host never imports or calls the `hidapi` binding; it
   only locates it. Importing it would initialize HIDAPI in the host, which can
-  crash the host at exit on macOS. One child process owns the HID handle; a second child tries to open a separate
-  diagnostic handle. They exchange length-prefixed JSON frames of at most
+  crash the host at exit on macOS. One child process owns the HID handle; a
+  second child tries to open a separate diagnostic handle. A child imports
+  the first binding that loads (on Linux `hidraw`, then `hid`) and exits with
+  status 3 if none loads; the host reports that as a missing `hidapi`
+  binding with the child's reasons. They exchange length-prefixed JSON frames of at most
   1 MiB (`backends/hidapi_frame.py`). Each child runs in its own process group,
   so Ctrl-C reaches only the host. Output, Input, management and diagnostic
   calls each have a reserved worker; a busy worker rejects new work instead of
@@ -146,13 +149,15 @@ metadata and falls back to `0.0.0.dev0` when the package is not installed.
 ### Continuous integration
 
 The `Python host` workflow runs on pull requests on Ubuntu and Windows with
-Python 3.10 and 3.14, and on macOS with Python 3.14. Every job:
+Python 3.10 and 3.14, and on macOS with Python 3.14. A second macOS /
+Python 3.14 job pins `hidapi==0.15.*`, the oldest supported binding, in every
+environment it creates. Every job:
 
 1. runs the tests with the coverage minimum, including
    `tests/integration/test_hidapi_runtime.py`, which loads the real binding,
    starts the process owner and enumerates devices;
 2. builds the wheel and sdist and installs each into a fresh environment with
-   the latest `hidapi` from PyPI;
+   the latest `hidapi` from PyPI (or the pinned one);
 3. runs `ohbp --version`, the help of every command and invalid commands that
    must fail before opening an adapter;
 4. runs the installed smoke check;

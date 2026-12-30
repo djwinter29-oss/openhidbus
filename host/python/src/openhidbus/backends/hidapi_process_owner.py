@@ -69,8 +69,16 @@ def _perform(module: Any, device: Any, operation: object, argument: object) -> o
     raise ValueError(f"unsupported HID process operation: {operation}")
 
 
+# Exit status when the requested binding cannot be imported.
+BINDING_UNAVAILABLE_EXIT = 3
+
+
 def serve(module_name: str, source: BinaryIO, target: BinaryIO) -> int:
-    module = import_module(module_name)
+    try:
+        module = import_module(module_name)
+    except ImportError as exc:
+        print(f"cannot load the {module_name} HID binding: {exc}", file=sys.stderr)
+        return BINDING_UNAVAILABLE_EXIT
     device = module.device()
     try:
         while True:

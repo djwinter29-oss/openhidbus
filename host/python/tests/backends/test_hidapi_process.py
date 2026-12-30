@@ -17,6 +17,7 @@ from openhidbus.backends.hidapi_process import (
     HidProcessError,
     ProcessHidDevice,
 )
+from openhidbus.errors import UnsupportedOperationError
 from openhidbus.session.native import NativeCallWorker
 
 
@@ -124,19 +125,66 @@ def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
         raise AssertionError("native enumeration ran in the host process")
 
     monkeypatch.setattr(module, "enumerate", host_enumerate)
-    monkeypatch.setattr(discovery, "_load_hid", lambda: module)
+    binding = discovery._OwnerBinding(("tests.backends.process_device",))
+    monkeypatch.setattr(discovery, "_load_hid", lambda: binding)
 
     assert discovery.discover_selectors() == ("ohbp",)
 
 
-def test_owner_start_failure_reports_child_diagnostic():
+def test_cli_device_list_never_imports_the_binding_in_the_host(tmp_path):
+    # A preferred binding that cannot load makes the owner fall back to "hid".
+    (tmp_path / "hidraw.py").write_text("raise ImportError('libhidapi-hidraw is missing')\n")
+    (tmp_path / "hid.py").write_text(
+        "from tests.backends.process_device import device, enumerate\n"
+    )
+    script = (
+        "import sys\n"
+        "from openhidbus.cli import main\n"
+        "status = main(['device', 'list'])\n"
+        "assert 'hid' not in sys.modules and 'hidraw' not in sys.modules, 'binding imported'\n"
+        "sys.exit(status)\n"
+    )
+    environment = dict(os.environ)
+    environment["PYTHONPATH"] = os.pathsep.join(
+        (str(tmp_path), os.getcwd(), os.path.join(os.getcwd(), "src"))
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert '"ohbp"' in result.stdout
+
+
+def test_owner_reports_unloadable_bindings_with_install_hint():
     device = ProcessHidDevice("tests.backends.missing_hid_module")
+    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\].*missing_hid_module"):
+        device.open_path(b"fake")
+    # The owner has already exited, so closing reports no cleanup failure.
+    device.close()
+
+
+def test_owner_falls_back_to_the_next_binding_that_loads():
+    device = ProcessHidDevice("tests.backends.missing_hid_module", "tests.backends.process_device")
     try:
-        with pytest.raises(OSError, match="unavailable: ModuleNotFoundError"):
-            device.open_path(b"fake")
+        assert [entry["path"] for entry in device.enumerate()] == [b"ohbp", b"other"]
     finally:
-        with pytest.raises(OSError):
-            device.close()
+        device.close()
+
+
+def test_owner_start_failure_reports_child_diagnostic(tmp_path, monkeypatch):
+    (tmp_path / "failing_hid.py").write_text(
+        "def device():\n    raise RuntimeError('no HID backend')\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    device = ProcessHidDevice("failing_hid")
+    with pytest.raises(OSError, match="unavailable: RuntimeError: no HID backend"):
+        device.open_path(b"fake")
+    device.close()
 
 
 @pytest.mark.parametrize("payload", [b"\x80\x05garbage", b"short", b'{"x":1}'])
@@ -218,10 +266,10 @@ def test_owner_import_path_is_limited_to_package_and_hid_roots(tmp_path):
     package_root = str(Path(openhidbus.__file__).parents[1])
     tests_root = str(Path(__file__).parents[2])
 
-    assert _owner_import_path("tests.backends.process_device", None) == os.pathsep.join(
+    assert _owner_import_path(("tests.backends.process_device",), None) == os.pathsep.join(
         (package_root, tests_root)
     )
-    assert _owner_import_path("tests.backends.missing_hid_module", str(tmp_path)) == (
+    assert _owner_import_path(("tests.backends.missing_hid_module",), str(tmp_path)) == (
         os.pathsep.join((package_root, str(tmp_path)))
     )
 
@@ -235,7 +283,7 @@ def _run_owner(monkeypatch, requests, raw=b""):
     stream.write(raw)
     stream.seek(0)
     responses = io.BytesIO()
-    status = owner.serve("tests.backends.process_device", stream, responses)
+    status = owner.serve(("tests.backends.process_device",), stream, responses)
     responses.seek(0)
     decoded = []
     while (value := read_frame(responses)) is not None:

@@ -70,12 +70,11 @@ def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
     module.__file__ = "hid.so"
     if version is not None:
         module.__version__ = version
-    module.__name__ = "hidraw"
     devices = []
     module_names = []
 
-    def process_device(module_name):
-        module_names.append(module_name)
+    def process_device(*names):
+        module_names.append(names)
         device = FakeHidDevice()
         devices.append(device)
         return device
@@ -83,7 +82,8 @@ def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
     monkeypatch.setattr(discovery, "ProcessHidDevice", process_device)
     with open_adapter() as adapter:
         assert len(devices) == 2
-        assert module_names == ["hidraw", "hidraw"]
+        expected = ("hidraw", "hid") if sys.platform == "linux" else ("hid",)
+        assert module_names == [expected, expected]
         assert adapter._session._diagnostic_device is devices[1]
         assert all(device.path == b"hid-path-0" for device in devices)
     assert all(device.closed for device in devices)

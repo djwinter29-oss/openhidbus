@@ -17,7 +17,8 @@ from threading import Lock
 from typing import IO, Any, cast
 
 from openhidbus.backends.hidapi_frame import read_frame, write_frame
-from openhidbus.errors import TransportError, _pickle_state
+from openhidbus.backends.hidapi_process_owner import BINDING_UNAVAILABLE_EXIT
+from openhidbus.errors import TransportError, UnsupportedOperationError, _pickle_state
 
 
 def _import_root(module_name: str) -> str | None:
@@ -164,7 +165,8 @@ class ProcessHidDevice:
             first_close = not self._close_started
             self._close_started = True
             close_error: BaseException | None = None
-            if first_close:
+            # An owner that has already exited has no handle left to close.
+            if first_close and self._process.poll() is None:
                 try:
                     self._call_locked("close", None)
                 except BaseException as exc:
@@ -194,7 +196,13 @@ class ProcessHidDevice:
             self._write_request(operation, argument)
             response = self._read_response()
         except (BrokenPipeError, EOFError, OSError) as exc:
-            raise OSError("HID process owner is unavailable" + self._owner_diagnostic()) from exc
+            diagnostic = self._owner_diagnostic()
+            if self._process.returncode == BINDING_UNAVAILABLE_EXIT:
+                raise UnsupportedOperationError(
+                    "HID access requires a working hidapi binding; install openhidbus[hid]"
+                    + diagnostic
+                ) from exc
+            raise OSError("HID process owner is unavailable" + diagnostic) from exc
         if not isinstance(response, tuple) or not response or response[0] not in {"ok", "error"}:
             raise OSError("invalid HID process response")
         status = response[0]

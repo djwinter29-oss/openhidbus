@@ -79,15 +79,33 @@ def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
 
     for name in ("hid", "hidraw"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    spec = ModuleSpec("hid", None, origin="/site/hid.so")
-    spec.has_location = True
-    monkeypatch.setattr(discovery, "find_spec", lambda name: spec if name == "hid" else None)
+
+    def spec(name):
+        located = ModuleSpec(name, None, origin=f"/site/{name}.so")
+        located.has_location = True
+        return located
+
+    monkeypatch.setattr(discovery, "find_spec", spec)
     monkeypatch.setattr(discovery, "import_module", no_import)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
-    module = discovery._load_hid()
-    assert module.__name__ == "hid"
-    assert discovery._requires_process_hidapi(module)
-    assert "hid" not in sys.modules
+    binding = discovery._load_hid()
+    # The owner process tries each binding in order and uses the first that loads.
+    assert isinstance(binding, discovery._OwnerBinding)
+    assert binding.names == ("hidraw", "hid")
+    assert discovery._requires_process_hidapi(binding)
+    assert "hid" not in sys.modules and "hidraw" not in sys.modules
+
+
+def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
+    from types import ModuleType
+
+    module = ModuleType("hid")
+    module.__file__ = "/site/hid.so"
+    monkeypatch.setitem(sys.modules, "hid", module)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="win32"))
+    binding = discovery._load_hid()
+    assert isinstance(binding, discovery._OwnerBinding)
+    assert binding.names == ("hid",)
 
 
 def test_load_hid_reports_missing_binding(monkeypatch):
@@ -123,8 +141,8 @@ def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
     ("platform", "message"),
     [
         ("linux", r"open.*hidraw"),
-        ("win32", r"failed to open HID interface$"),
-        ("darwin", r"failed to open HID interface$"),
+        ("win32", r"failed to open HID interface: open failed$"),
+        ("darwin", r"failed to open HID interface: open failed$"),
     ],
 )
 def test_failed_open_preserves_close_failure(monkeypatch, platform, message):

@@ -27,7 +27,12 @@ from openhidbus.backends.hidapi import (
 )
 from openhidbus.backends.hidapi_process import ProcessHidDevice
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
-from openhidbus.errors import TransportError, UnsupportedOperationError, _attach
+from openhidbus.errors import (
+    OpenHidBusError,
+    TransportError,
+    UnsupportedOperationError,
+    _attach,
+)
 from openhidbus.session.channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     validate_total_wait_allowance,
@@ -45,24 +50,34 @@ from openhidbus.session.native import NativeCallPool
 _Device = TypeVar("_Device")
 
 
-class _OwnerOnlyHidModule:
-    """Names a native binding that only an owner process imports.
+class _OwnerBinding:
+    """A native binding that only an owner process imports.
 
-    Importing the hidapi binding initializes HIDAPI and registers its exit
+    Importing a hidapi binding initializes HIDAPI and registers its exit
     handler in the importing process; on macOS that can crash the host when
     it exits.
     """
 
-    def __init__(self, name: str, origin: str) -> None:
-        self.__name__ = name
-        self.__file__ = origin
+    def __init__(self, name: str) -> None:
+        self.name = name
 
 
-def _locate_hid(name: str) -> HidModule | None:
-    """Return an imported module, or a placeholder for a binding file, without importing."""
+_HidBinding = HidModule | _OwnerBinding
+
+
+def _locate_hid(name: str) -> _HidBinding | None:
+    """Locate a binding without importing native code into the host process.
+
+    Only a binding without a file, such as an in-memory test double, is used
+    in the host.
+    """
     if name in _imported_modules:
         module = _imported_modules[name]
-        return None if module is None else cast(HidModule, module)
+        if module is None:
+            return None
+        if getattr(module, "__file__", None) is not None:
+            return _OwnerBinding(name)
+        return cast(HidModule, module)
     try:
         spec = find_spec(name)
     except (ImportError, ValueError):
@@ -70,41 +85,40 @@ def _locate_hid(name: str) -> HidModule | None:
     if spec is None:
         return None
     if spec.has_location and spec.origin is not None:
-        return cast(HidModule, _OwnerOnlyHidModule(name, spec.origin))
+        return _OwnerBinding(name)
     try:
-        return cast(HidModule, import_module(name))
+        module = import_module(name)
     except ImportError:
         return None
+    if getattr(module, "__file__", None) is not None:
+        return _OwnerBinding(name)
+    return cast(HidModule, module)
 
 
-def _load_hid() -> HidModule:
+def _load_hid() -> _HidBinding:
     # On Linux, the hidapi package's "hid" module uses libusb, which reports no
-    # usage page and detaches the kernel driver; its "hidraw" module does not.
-    names = ("hidraw", "hid") if sys.platform == "linux" else ("hid",)
-    for name in names:
-        module = _locate_hid(name)
-        if module is not None:
-            return module
+    # usage page and so finds no adapters; only its "hidraw" module is usable.
+    binding = _locate_hid("hidraw" if sys.platform == "linux" else "hid")
+    if binding is not None:
+        return binding
     raise UnsupportedOperationError(
         "HID access requires the optional hidapi dependency; install openhidbus[hid]"
     )
 
 
-def _requires_process_hidapi(hid_module: HidModule) -> bool:
-    # A binding loaded from a file is native code whose calls can block while
-    # holding the interpreter lock, so a child process owns its handles.
-    return getattr(hid_module, "__file__", None) is not None
+def _requires_process_hidapi(hid_module: _HidBinding) -> bool:
+    return isinstance(hid_module, _OwnerBinding)
 
 
-def _enumerate(hid_module: HidModule) -> list[Candidate]:
+def _enumerate(hid_module: _HidBinding) -> list[Candidate]:
     """Enumerate candidates, in an owner process for a native binding.
 
     Native HIDAPI then never initializes on a host worker thread; on macOS
     that can crash the host process when it exits.
     """
-    if not _requires_process_hidapi(hid_module):
-        return enumerate_candidates(hid_module)
-    return _enumerate_in_owner(str(getattr(hid_module, "__name__", "hid")))
+    if isinstance(hid_module, _OwnerBinding):
+        return _enumerate_in_owner(hid_module.name)
+    return enumerate_candidates(hid_module)
 
 
 def _enumerate_in_owner(module_name: str) -> list[Candidate]:
@@ -129,6 +143,9 @@ def discover_selectors() -> tuple[str, ...]:
             lambda: _enumerate(_load_hid()), _NATIVE_FEATURE_TIMEOUT_S
         )
         return tuple(candidate.selector for candidate in candidates)
+    except BaseException as exc:
+        _attach(exc, "_ohbp_discovery_failure", True)
+        raise
     finally:
         pool.close(lambda: None)
 
@@ -169,6 +186,7 @@ def open_session(
             native_pool=native_pool,
         )
     except BaseException as exc:
+        _attach(exc, "_ohbp_discovery_failure", True)
         native_pool.close(lambda: None)
         raise exc
 
@@ -183,10 +201,10 @@ def _open_candidate_path(
         pool.management.invoke(
             lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
         )
-    except TransportError:
+    except OpenHidBusError:
         raise
     except OSError as exc:
-        message = "failed to open HID interface"
+        message = f"failed to open HID interface: {exc}"
         if sys.platform == "linux":
             message += "; verify access to the selected /dev/hidraw* node"
         raise TransportError(message) from exc
@@ -201,7 +219,7 @@ def _open_diagnostic_handle(
     """Open a second owner on the same path, or return None if the OS refuses it."""
     try:
         device = pool.management.invoke(new_device, _DISCOVERY_TIMEOUT_S, remaining=remaining)
-    except TransportError:
+    except OpenHidBusError:
         raise
     except OSError:
         return None
@@ -211,7 +229,7 @@ def _open_diagnostic_handle(
         )
     except BaseException as exc:
         # The OS may refuse a second handle; failures of our own calls propagate.
-        if isinstance(exc, OSError) and not isinstance(exc, TransportError):
+        if isinstance(exc, OSError) and not isinstance(exc, OpenHidBusError):
             pool.diagnostic.invoke(
                 lambda: _close_devices((device,)), _DISCOVERY_TIMEOUT_S, remaining=remaining
             )
@@ -236,14 +254,14 @@ def _create_device(
 ) -> _Device:
     try:
         return pool.management.invoke(factory, _DISCOVERY_TIMEOUT_S, remaining=remaining)
-    except TransportError:
+    except OpenHidBusError:
         raise
     except OSError as exc:
-        raise TransportError("failed to create HID device") from exc
+        raise TransportError(f"failed to create HID device: {exc}") from exc
 
 
 def _open_candidate(
-    hid_module: HidModule,
+    hid_module: _HidBinding,
     candidate: Candidate,
     deadline: float,
     *,
@@ -258,8 +276,7 @@ def _open_candidate(
     device: HidDevice | None = None
     process_device: ProcessHidDevice | None = None
     diagnostic_device: HidDevice | None = None
-    process_hidapi = _requires_process_hidapi(hid_module)
-    module_name = str(getattr(hid_module, "__name__", "hid"))
+    module_name = hid_module.name if isinstance(hid_module, _OwnerBinding) else "hid"
 
     def new_process_device() -> ProcessHidDevice:
         return ProcessHidDevice(module_name)
@@ -272,7 +289,7 @@ def _open_candidate(
         return deadline - monotonic()
 
     try:
-        if process_hidapi:
+        if isinstance(hid_module, _OwnerBinding):
             process_device = _create_device(pool, new_process_device, remaining)
             device = process_device
         else:

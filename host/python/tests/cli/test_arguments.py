@@ -164,6 +164,7 @@ def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
     assert main(["device", "info"]) == 0
     result = capsys.readouterr()
     assert "protocol: 1" in result.out
+    assert "  state: clock not set;" in result.out
     assert "I2C 0" in result.out
     assert "SPI 0" in result.out
     assert "cs_count:" in result.out
@@ -226,7 +227,9 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""
-    assert "failed to enumerate HID interfaces" in result.err
+    assert "failed to enumerate HID interfaces: enumeration failed" in result.err
+    assert "no bus operation was attempted" in result.err
+    assert "prior operation" not in result.err
     assert module.opened == []
 
 

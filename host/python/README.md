@@ -219,8 +219,9 @@ Paths are not serial numbers and can change after a replug or reset. Without
 several.
 
 `device info` reads the adapter's identity and channel information only.
-It shows each channel's current clock, which may differ from the firmware's
-startup rate.
+It shows each channel's state and current clock, which may differ from the
+firmware's startup rate; fields the adapter does not report are shown as
+`not reported`.
 
 `device reset` asks for confirmation, then reboots the adapter. Use it only
 when no other program uses the adapter and a board-wide reset is safe for

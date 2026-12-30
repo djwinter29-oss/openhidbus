@@ -4,7 +4,9 @@
 """Install one built openhidbus distribution into a fresh virtual environment.
 
 The distribution is installed with the ``hid`` extra, as a user would install
-it, so pip resolves the dependencies declared in its metadata. The script then
+it, so pip resolves the dependencies declared in its metadata. Extra
+requirements, such as an oldest supported dependency, can pin that resolution.
+The script then
 runs ``pip check`` and confirms that the installed version matches the built
 version and was derived from git.
 """
@@ -47,6 +49,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="append the environment's scripts directory to $GITHUB_PATH",
     )
+    parser.add_argument(
+        "--requirement",
+        action="append",
+        default=[],
+        help="extra pip requirement to install with the distribution (repeatable)",
+    )
     args = parser.parse_args(argv)
 
     distributions = sorted(args.dist_dir.glob(PATTERNS[args.kind]))
@@ -59,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     scripts = args.venv.resolve() / ("Scripts" if os.name == "nt" else "bin")
     python = scripts / ("python.exe" if os.name == "nt" else "python")
 
-    run(python, "-m", "pip", "install", f"openhidbus[hid] @ {distribution.as_uri()}")
+    run(python, "-m", "pip", "install", f"openhidbus[hid] @ {distribution.as_uri()}", *args.requirement)
     run(python, "-m", "pip", "check")
     installed = run(
         python, "-c", "import openhidbus; print(openhidbus.__version__)", capture=True
