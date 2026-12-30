@@ -4,6 +4,7 @@
 import errno
 import io
 import sys
+import threading
 
 import pytest
 
@@ -374,6 +375,62 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
     assert writes == [_RESET_WRITE]
     assert "may still reboot" in error
     assert "Do not repeat the reset" in error
+
+
+@pytest.mark.parametrize("blocked_stage", ["write", "reopen"])
+def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage):
+    from openhidbus.adapter import facade
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    notified = threading.Event()
+    results = []
+
+    class ErrorOutput(io.StringIO):
+        def write(self, text):
+            written = super().write(text)
+            if "manual intervention is required" in self.getvalue():
+                notified.set()
+            return written
+
+    error = ErrorOutput()
+    monkeypatch.setattr(sys, "stderr", error)
+    if blocked_stage == "write":
+        def blocked_write(data):
+            module.handle.feature_output.append(bytes(data))
+            entered.set()
+            release.wait(5)
+            return len(data)
+
+        monkeypatch.setattr(connection, "_NATIVE_FEATURE_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(module.handle, "send_feature_report", blocked_write)
+    else:
+        reopen = facade.open_adapter
+
+        def blocked_reopen(selector=None, **kwargs):
+            entered.set()
+            release.wait(5)
+            return reopen(selector, **kwargs)
+
+        monkeypatch.setattr(facade, "open_adapter", blocked_reopen)
+
+    command = threading.Thread(
+        target=lambda: results.append(main(["device", "reset", "-y", "--timeout", "0.1"]))
+    )
+    command.start()
+    try:
+        assert entered.wait(2)
+        assert notified.wait(1)
+        assert command.is_alive()
+        assert module.handle.feature_output == [_RESET_WRITE]
+        assert "Do not repeat" in error.getvalue()
+    finally:
+        release.set()
+        command.join(5)
+    assert not command.is_alive()
+    assert results == [1]
 
 
 def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, capsys):

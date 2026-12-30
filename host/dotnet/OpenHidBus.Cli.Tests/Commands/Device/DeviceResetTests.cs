@@ -11,6 +11,18 @@ namespace OpenHidBus.Cli.Tests;
 
 public class DeviceResetTests
 {
+    private sealed class NotificationWriter : StringWriter
+    {
+        internal TaskCompletionSource Notified = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override void WriteLine(string? value)
+        {
+            base.WriteLine(value);
+            if (value?.Contains("manual intervention is required", StringComparison.Ordinal) == true)
+                Notified.TrySetResult();
+        }
+    }
+
     private sealed class Backend : ISystemResetBackend
     {
         private readonly Dictionary<byte, byte[]> _reports;
@@ -113,22 +125,52 @@ public class DeviceResetTests
         using var gate = new ManualResetEventSlim();
         var old = new Backend { CloseGate = gate };
         using var output = new StringWriter();
-        using var error = new StringWriter();
+        using var error = new NotificationWriter();
+        Task<int> run = Task.Run(() => DeviceReset.Run(["-y", "--timeout", "0.1"],
+            TextReader.Null, output, error, _ => (HostSession.Open(old), "old"),
+            (_, _, _) => throw new InvalidOperationException("unexpected rediscovery")));
         try
         {
-            int result = DeviceReset.Run(["-y", "--timeout", "0.1"], TextReader.Null, output, error,
-                _ => (HostSession.Open(old), "old"),
-                (_, _, _) => throw new InvalidOperationException("unexpected rediscovery"));
-            Assert.Equal(1, result);
+            await error.Notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(run.IsCompleted);
             Assert.Equal(1, old.Writes);
             Assert.Contains("accepted but restart was not confirmed", error.ToString());
-            Assert.Contains("manual reset or unplug", error.ToString());
+            Assert.Contains("manual intervention is required", error.ToString());
         }
         finally
         {
             gate.Set();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
             await old.Closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
+        Assert.Equal(1, await run);
+    }
+
+    [Fact]
+    public async Task UnknownAcceptanceIsReportedBeforeBlockedCleanup()
+    {
+        using var gate = new ManualResetEventSlim();
+        var old = new Backend { FailWrite = true, CloseGate = gate, FailClose = true };
+        using var output = new StringWriter();
+        using var error = new NotificationWriter();
+        Task<int> run = Task.Run(() => DeviceReset.Run(["-y"], TextReader.Null, output, error,
+            _ => (HostSession.Open(old), "old"),
+            (_, _, _) => throw new InvalidOperationException("unexpected rediscovery")));
+        try
+        {
+            await error.Notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(run.IsCompleted);
+            Assert.Equal(1, old.Writes);
+            Assert.Contains("acceptance is unknown", error.ToString());
+            Assert.Contains("Do not repeat", error.ToString());
+        }
+        finally
+        {
+            gate.Set();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(1, await run);
+        Assert.Contains("close failed", error.ToString());
     }
 
     [Fact]
@@ -137,23 +179,26 @@ public class DeviceResetTests
         using var gate = new ManualResetEventSlim();
         var old = new Backend { CloseGate = gate };
         using var output = new StringWriter();
-        using var error = new StringWriter();
+        using var error = new NotificationWriter();
+        var elapsed = Stopwatch.StartNew();
+        Task<int> run = Task.Run(() => DeviceReset.Run(["-y"], TextReader.Null, output, error,
+            _ => (HostSession.Open(old), "old"),
+            (_, _, _) => throw new InvalidOperationException("unexpected rediscovery")));
         try
         {
-            var elapsed = Stopwatch.StartNew();
-            int result = DeviceReset.Run(["-y"], TextReader.Null, output, error,
-                _ => (HostSession.Open(old), "old"),
-                (_, _, _) => throw new InvalidOperationException("unexpected rediscovery"));
+            await error.Notified.Task.WaitAsync(TimeSpan.FromSeconds(8));
             elapsed.Stop();
-            Assert.Equal(1, result);
+            Assert.False(run.IsCompleted);
             Assert.InRange(elapsed.Elapsed.TotalSeconds, 4.5, 8);
             Assert.Contains("accepted but restart was not confirmed", error.ToString());
         }
         finally
         {
             gate.Set();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
             await old.Closed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
+        Assert.Equal(1, await run);
     }
 
     [Fact]

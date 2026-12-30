@@ -4,20 +4,21 @@
 """Full device adapter composed from transport, I²C, and SPI."""
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from threading import Lock
 from time import monotonic, sleep
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
-from openhidbus.codecs import SystemStatus
+from openhidbus.codecs import SystemStatus, _AdapterRebootingError
 from openhidbus.errors import (
     NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
+    _evidence,
 )
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
@@ -110,7 +111,7 @@ class HidAdapter:
             # Re-enumeration can assign a new OS path, so fall back to the only
             # remaining candidate; several candidates cannot be told apart.
             try:
-                selectors = discover_adapters()
+                selectors = discover_selectors(_deadline=deadline)
                 if outcome.selector in selectors:
                     selector = outcome.selector
                 elif len(selectors) == 1:
@@ -128,26 +129,31 @@ class HidAdapter:
                 SessionMismatchError,
                 ValueError,
                 UnsupportedOperationError,
+                _AdapterRebootingError,
             ) as exc:
+                if _evidence(exc, "cleanup_errors"):
+                    raise TransportError(
+                        "System Reset restart was not confirmed; rediscovery cleanup failed"
+                    ) from exc
                 last_error = exc
                 sleep(min(0.05, max(0.0, deadline - monotonic())))
                 continue
             current = adapter.identity
             same_adapter = (
-                current.board_name == prior.board_name
-                and current.mcu_name == prior.mcu_name
-                and current.firmware_version == prior.firmware_version
-                and current.i2c_count == prior.i2c_count
-                and current.spi_count == prior.spi_count
+                replace(current, session_id=prior.session_id) == prior
                 and current.session_id != prior.session_id
             )
-            if same_adapter:
+            if same_adapter and monotonic() < deadline:
                 return adapter
             adapter.close()
             last_error = TransportError(
-                "the returning adapter reported the prior session ID"
-                if current.session_id == prior.session_id
-                else "the returning adapter does not match the reset candidate"
+                "the adapter returned after the recovery deadline"
+                if same_adapter
+                else (
+                    "the returning adapter reported the prior session ID"
+                    if current.session_id == prior.session_id
+                    else "the returning adapter does not match the reset candidate"
+                )
             )
             sleep(min(0.05, max(0.0, deadline - monotonic())))
         error = TransportError("System Reset restart was not confirmed in time")

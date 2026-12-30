@@ -448,11 +448,15 @@ The library never resets implicitly, and the host never issues a USB reset.
 * **System Reset.** `HidAdapter.request_system_reset` requires board-wide
   safety and prior-reset exclusion evidence, stops channel Output and writes
   report `0x02` once; a completed write confirms acceptance only.
-  `wait_for_system_reset()` closes the old session and waits within a given
-  bound, following a changed path only when exactly one candidate is present
-  and retrying discovery failures. It succeeds only when the returning adapter
-  is `Ready` with matching identity fields and a new session ID. Identity has
-  no serial number, so keep other identical adapters detached.
+  `wait_for_system_reset()` closes the old session and attempts recovery within
+  the given timeout, following a changed path only when exactly one candidate
+  is present and retrying discovery failures. It rejects a result observed
+  after the timeout, but reopening or closing a candidate may exceed it.
+  The reset CLI can also wait indefinitely when its context manager closes
+  after a blocked native write; a timed-out native write may still execute.
+  Recovery succeeds only when the returning adapter is `Ready` with matching
+  identity fields and a new session ID. Identity has no serial number, so keep
+  other identical adapters detached.
 * An inhibited or resetting channel, or a valid `INTERNAL` or
   `CONTROLLER_INHIBITED` response, blocks bus work until a synchronized,
   authorized reset passes its INFO check. Reopening with unverified history

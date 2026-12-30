@@ -546,65 +546,60 @@ board-wide polarity mask and require separate
 [physical-safety evidence](../reference/openhidbus-host.md#spi-configuration);
 unverified safety does not permit exchanges, configuration changes or resets.
 
-For an adapter-wide reset, `reset_safety` supplies board-specific assurance for
-every affected SPI channel, including channels without open handles. A
-declaration of no external selects covers only the declared channel; otherwise
-the caller or backend supplies the corresponding owner and safety evidence.
-The session performs the interface-wide barrier and assessment described in
-[opening and ownership](#opening-and-ownership); the CLI passes the evidence
-through the library rather than resetting the backend directly.
-
-At startup, discover and validate the selected adapter with a `management_only`
-open, collect and check the assurances, then issue the explicitly requested
-reset. Report refusal, accepted request or uncertain outcome without repeating
-it. Keep channel Output stopped through recovery. On session change or
-disconnect invalidate old handles; after an uncertain reset, do not treat them
-as safe to reuse. Rediscover and identify the intended adapter before admitting
-channel Output. A new session alone neither excludes old host-buffered traffic
-nor resolves an earlier operation's outcome.
-
-Hosts request only System Reset; they observe, but do not request, USB resets:
+For an explicitly requested adapter-wide reset, open the selected adapter with
+`management_only` and complete discovery. `reset_safety` supplies board-specific
+assurance for every affected SPI channel, including those without open handles.
+A declaration of no external selects covers only that channel; otherwise the
+caller or backend supplies owner and safety evidence. The session performs the
+[interface-wide barrier and assessment](#opening-and-ownership); the CLI passes
+the evidence through the library. Hosts request System Reset, not USB reset:
 
 ![System Reset sequence: an authorized host writes once, then confirms the
 identified returning adapter with a fresh Ready status. Uncertain acceptance
 or an expired return limit is reported without replay.](../diagrams/host-system-reset.svg)
 
-- **Observed USB reset or re-enumeration:** A new session does not itself
-  prove a usable adapter. Follow the caller's history policy and the
-  [recovery guidance](../reference/openhidbus-host.md#recovery); a reset alone
-  does not establish verified history.
-- **System Reset:** Before writing, stop channel Output and exclude earlier
-  System Reset writes, including writes that could still arrive. The protocol
-  permits this reset before excluding earlier channel traffic, but requires
-  excluding old traffic before using the new session. An `unverified` history
-  choice cannot waive that boundary. Follow the
-  [ownership rules](../reference/openhidbus-protocol.md#usb-sessions).
+On session change or disconnect, invalidate old handles; an uncertain reset
+does not make them safe to reuse. An observed USB reset or re-enumeration does
+not itself establish verified history. Rediscover and identify the intended
+adapter before admitting Output; follow the caller's history policy and the
+[recovery guidance](../reference/openhidbus-host.md#recovery).
 
-  A completed reset write confirms acceptance, not completion. The session
-  owner accepts `Ready` as restart evidence only from a new status read on
-  the re-identified adapter, submitted after observing write acceptance or
-  a valid `Rebooting` in that recovery attempt. A read already submitted
-  before that observation cannot confirm restart even if it completes later.
-  Keep status observations tied to their recovery attempt; neither a read
-  from an earlier attempt nor a changed session ID confirms restart. If
-  acceptance is uncertain, `Ready` alone does not prove that the write was
-  accepted or completed. Keep Output stopped until completion is confirmed, or
-  reliable evidence establishes that the write was not accepted and cannot
-  still arrive. Otherwise stop and report the uncertainty; a separate
-  caller-authorized recovery must follow the
-  [reboot guidance](../reference/openhidbus-host.md#recovery). Do not
-  automatically repeat the write or assume a USB reset cancels an accepted
-  reboot. See the [System Reset contract](../reference/openhidbus-protocol.md#system-reset-report-0x02).
+Before System Reset, stop channel Output and exclude earlier reset writes,
+including any that could still arrive. Old channel traffic may be excluded
+after the reset, but must be excluded before new-session Output, even under
+`unverified` history. A new session does not resolve an earlier operation's
+outcome. Follow the [ownership rules](../reference/openhidbus-protocol.md#usb-sessions).
 
-The session owner bounds the reset write independently of the reboot-return
-wait. When the write returns or its deadline expires with acceptance unresolved,
-start a finite elapsed-time return budget for re-identification and confirmation.
-Discovery during recovery has its own limit and cannot extend the return budget.
-If acceptance is possible but confirmation expires, report acceptance evidence
-and unconfirmed completion separately, keep channel Output blocked, and
-quarantine any write that may still arrive. Late evidence may establish safety
-for a later caller decision; it does not revise the reported outcome or
-automatically resume Output.
+Confirm restart only with `Ready` from the re-identified adapter, using a status
+read submitted after write acceptance or a valid `Rebooting` observation in
+the same recovery attempt. An earlier submitted read, a previous attempt's
+observation or a changed session ID is insufficient. If acceptance is
+uncertain, `Ready` alone proves neither acceptance nor completion. Keep Output
+stopped until completion is confirmed or reliable evidence shows the write was
+not accepted and cannot still arrive. Report refusal, acceptance or uncertainty
+without automatically repeating the write. Do not assume a USB reset cancels an
+accepted reboot; any separate recovery requires caller authorization and the
+[reboot guidance](../reference/openhidbus-host.md#recovery). See the
+[System Reset contract](../reference/openhidbus-protocol.md#system-reset-report-0x02).
+
+Bound the write independently. When it returns or its deadline expires with
+acceptance unresolved, start a finite elapsed-time return budget for
+re-identification and confirmation. Discovery has its own limit and cannot
+extend that budget. The CLI defaults to five seconds, which is a host wait,
+not a USB detach requirement.
+
+If confirmation expires when acceptance is possible, report acceptance evidence
+and unconfirmed completion separately; do not report the reset as failed.
+Tell the user automatic recovery could not confirm restart and manual
+intervention is required: check the adapter or, when safe under the board
+procedure, reconnect it or power cycle it. Keep Output blocked and quarantine
+any write that may still arrive. Late evidence may inform a later caller
+decision, but does not revise the reported outcome or resume Output. Neither
+intervention nor reset undoes peripheral activity or excludes old host traffic.
+
+Notify the user without waiting for a blocked native call or cleanup. Cleanup
+may continue indefinitely after notification, retaining resources as necessary
+and reporting cleanup failures; it must not indefinitely delay the report.
 
 ### I2C channel
 

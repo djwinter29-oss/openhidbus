@@ -88,7 +88,10 @@ internal static class DeviceReset
             if (!outcome.Accepted)
             {
                 error.WriteLine($"ohbp: System Reset acceptance is unknown ({outcome.AcceptanceError?.Message}); " +
-                    "the adapter may still reboot. Do not repeat the command; if needed, use a board-safe manual reset or unplug.");
+                    "the adapter may still reboot. Automatic recovery cannot confirm it; manual intervention is required. " +
+                    "Do not repeat the command; check the adapter or reconnect it when safe for the board. Cleanup may still be pending.");
+                error.Flush();
+                WaitForCleanup(outcome.CleanupCompletion, error);
                 return 1;
             }
             try
@@ -101,15 +104,15 @@ internal static class DeviceReset
                 output.WriteLine("System Reset complete; adapter is ready.");
                 output.WriteLine($"adapter: {JsonSerializer.Serialize(returned.Path)}");
                 output.WriteLine($"session_id: {sessionId}");
-                Task cleanup = Task.Run(returned.Session.Dispose);
+                output.Flush();
                 try
                 {
-                    cleanup.WaitAsync(Remaining(timeout, outcome)).GetAwaiter().GetResult();
+                    returned.Session.Dispose();
                 }
                 catch (Exception failure) when (failure is IOException or UnauthorizedAccessException
                     or InvalidOperationException or AggregateException or TimeoutException)
                 {
-                    error.WriteLine($"ohbp: reset was confirmed, but closing the returning adapter failed or is still pending: {failure.Message}");
+                    error.WriteLine($"ohbp: reset was confirmed, but closing the returning adapter failed: {failure.Message}");
                     return 1;
                 }
                 return 0;
@@ -119,7 +122,12 @@ internal static class DeviceReset
                 or AggregateException or OhbpFormatException or TimeoutException)
             {
                 error.WriteLine($"ohbp: System Reset was accepted but restart was not confirmed: {failure.Message}. " +
-                    "Do not repeat the reset; use a board-safe manual reset or unplug if needed.");
+                    "Automatic recovery could not confirm restart; manual intervention is required. " +
+                    "Do not repeat the reset; check the adapter or reconnect it when safe for the board. Cleanup may still be pending.");
+                error.Flush();
+                WaitForCleanup(outcome.CleanupCompletion, error);
+                if (failure is ResetRediscoveryTimeoutException pending)
+                    WaitForCleanup(pending.Completion, error);
                 return 1;
             }
         }
@@ -129,6 +137,16 @@ internal static class DeviceReset
         {
             error.WriteLine($"ohbp: {failure.Message}");
             return 1;
+        }
+    }
+
+    private static void WaitForCleanup(Task completion, TextWriter error)
+    {
+        try { completion.GetAwaiter().GetResult(); }
+        catch (Exception failure)
+        {
+            error.WriteLine($"ohbp: late reset recovery or cleanup ended: {failure.Message}");
+            error.Flush();
         }
     }
 

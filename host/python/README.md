@@ -223,11 +223,13 @@ It shows each channel's state and current clock, which may differ from the
 firmware's startup rate; fields the adapter does not report are shown as
 `not reported`.
 
-`device reset` asks for confirmation, then reboots the adapter. Use it only
+`device reset` asks for confirmation, then requests an adapter reboot. Use it only
 when no other program uses the adapter and a board-wide reset is safe for
 every attached device, including SPI selects; `-y` confirms these conditions.
-The command waits up to `--timeout` seconds (default 5, at most 60) for the
-adapter to return with a new session and exits 0 only when that is confirmed.
+The return timeout defaults to 5 seconds and is at most 60 seconds. A slow
+candidate open or cleanup can exceed it; cleanup after a blocked reset write
+can also wait indefinitely. The command exits 0 only when the adapter returns
+with a new session and reports `Ready` before the return deadline.
 It follows a changed path only when exactly one adapter returns, and it
 cannot tell identical adapters apart, so keep others detached. If it
 cannot confirm the reset, it exits 1 without trying again; check or reconnect

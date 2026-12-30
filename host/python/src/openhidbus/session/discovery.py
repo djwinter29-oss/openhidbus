@@ -137,12 +137,17 @@ def _enumerate_in_owner(module_name: str) -> list[Candidate]:
     return candidates
 
 
-def discover_selectors() -> tuple[str, ...]:
+def discover_selectors(*, _deadline: float | None = None) -> tuple[str, ...]:
     """List HID interface candidates without opening them."""
+    deadline = monotonic() + _NATIVE_FEATURE_TIMEOUT_S
+    if _deadline is not None:
+        deadline = min(deadline, _deadline)
     pool = NativeCallPool()
     try:
         candidates = pool.management.invoke(
-            lambda: _enumerate(_load_hid()), _NATIVE_FEATURE_TIMEOUT_S
+            lambda: _enumerate(_load_hid()),
+            _NATIVE_FEATURE_TIMEOUT_S,
+            remaining=lambda: deadline - monotonic(),
         )
         return tuple(candidate.selector for candidate in candidates)
     except BaseException as exc:

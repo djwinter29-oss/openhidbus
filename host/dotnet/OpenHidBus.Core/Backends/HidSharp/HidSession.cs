@@ -67,13 +67,8 @@ public static class HidSession
     /// its guarded resources are retained. Call
     /// <see cref="HostSession.EnableBusIoAfterSystemReset"/> to use channels.
     /// </summary>
-    public static HostSession OpenAfterSystemReset(SystemResetOutcome outcome, string priorDevicePath, TimeSpan timeout)
-    {
-        ValidateResetSearch(outcome, priorDevicePath, timeout);
-        return ResetRediscoveryOperation.Run(timeout,
-            (deadline, reportFailure) => SearchAfterSystemReset(outcome, priorDevicePath, deadline,
-                FindResetCandidates, OpenForReset, reportFailure), null);
-    }
+    public static HostSession OpenAfterSystemReset(SystemResetOutcome outcome, string priorDevicePath, TimeSpan timeout) =>
+        OpenAfterSystemReset(outcome, priorDevicePath, timeout, out _);
 
     /// <summary>Rediscover after reset and return the selected returning HID path.</summary>
     public static HostSession OpenAfterSystemReset(SystemResetOutcome outcome, string priorDevicePath,

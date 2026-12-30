@@ -9,7 +9,10 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import dataclass
+from threading import Thread
+from time import monotonic
 from typing import Any, TextIO, TypeVar, cast
 
 from openhidbus import SystemResetAuthorization
@@ -49,6 +52,7 @@ from openhidbus.i2c import (
     open_i2c_channel,
     read_i2c_info,
 )
+from openhidbus.session.reset import SystemResetOutcome
 from openhidbus.spi import (
     SpiDev,
     SpiTransferResult,
@@ -249,6 +253,21 @@ def _confirm_system_reset(args: argparse.Namespace) -> bool:
     )
 
 
+def _start_reset_recovery(
+    adapter: HidAdapter, outcome: SystemResetOutcome, timeout: float
+) -> Future[HidAdapter]:
+    result: Future[HidAdapter] = Future()
+
+    def recover() -> None:
+        try:
+            result.set_result(adapter.wait_for_system_reset(outcome, timeout=timeout))
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    Thread(target=recover, name="openhidbus-reset-recovery", daemon=False).start()
+    return result
+
+
 def _system_reset(args: argparse.Namespace) -> int:
     if not _confirm_system_reset(args):
         return 1
@@ -259,21 +278,48 @@ def _system_reset(args: argparse.Namespace) -> int:
             detail = f" ({type(error).__name__})" if error is not None else ""
             print(
                 f"ohbp: System Reset write did not complete{detail}; the adapter may "
-                "still reboot. Do not repeat the reset: wait, then check with "
-                "`ohbp device info`, or reconnect the adapter.",
+                "still reboot. Automatic recovery cannot confirm it; manual intervention "
+                "is required. Do not repeat the reset; check the adapter or reconnect it "
+                "when safe for the board. Cleanup may still be pending.",
                 file=sys.stderr,
+                flush=True,
             )
             return 1
+        deadline = monotonic() + args.timeout
+        recovery = _start_reset_recovery(adapter, outcome, args.timeout)
         try:
-            returned = adapter.wait_for_system_reset(outcome, timeout=args.timeout)
+            returned = recovery.result(timeout=max(0.0, deadline - monotonic()))
+            if monotonic() >= deadline:
+                raise TimeoutError("System Reset return deadline expired")
         except (OpenHidBusError, OSError) as exc:
             cause = f" ({exc.__cause__})" if exc.__cause__ is not None else ""
+            detail = str(exc) or "return deadline expired"
             print(
                 f"ohbp: System Reset was accepted but the restart was not confirmed: "
-                f"{exc}{cause}. Do not repeat the reset: check `ohbp device list`, or "
-                "reconnect the adapter.",
+                f"{detail}{cause}. Automatic recovery could not confirm restart; manual "
+                "intervention is required. Do not repeat the reset; check the adapter "
+                "or reconnect it when safe for the board. Cleanup may still be pending.",
                 file=sys.stderr,
+                flush=True,
             )
+            if isinstance(exc, TimeoutError):
+                try:
+                    late = recovery.result()
+                except (OpenHidBusError, OSError) as late_error:
+                    if late_error is not exc:
+                        late_cause = (
+                            f" ({late_error.__cause__})"
+                            if late_error.__cause__ is not None
+                            else ""
+                        )
+                        print(
+                            f"ohbp: late reset recovery or cleanup ended: "
+                            f"{late_error}{late_cause}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                else:
+                    late.close()
             return 1
     with returned:
         print("System Reset complete; adapter is ready.")

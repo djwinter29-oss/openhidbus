@@ -152,9 +152,13 @@ class SystemStatus(IntEnum):
         return cls(report[1])
 
 
+class _AdapterRebootingError(OpenHidBusError):
+    """A valid System Reset status reports an ongoing reboot."""
+
+
 def _validate_reset_ready(report: bytes) -> None:
     if SystemStatus.from_report(report) is SystemStatus.REBOOTING:
-        raise OpenHidBusError("adapter is rebooting; wait for it to return before using it")
+        raise _AdapterRebootingError("adapter is rebooting; wait for it to return before using it")
 
 
 def _data_id(report_id: int) -> None:

@@ -317,6 +317,76 @@ def test_system_reset_recovery_retries_a_discovery_session_change(monkeypatch):
     assert len(calls) == 2
 
 
+def test_system_reset_recovery_waits_for_ready_after_rebooting(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    read_feature = module.handle.get_feature_report
+    status_reads = 0
+
+    def rebooting_once(report_id, length):
+        nonlocal status_reads
+        if report_id == 0x02:
+            status_reads += 1
+            if status_reads == 1:
+                return list(bytes((0x02, 0x01)) + bytes(62))
+        return read_feature(report_id, length)
+
+    monkeypatch.setattr(module.handle, "get_feature_report", rebooting_once)
+    with adapter.wait_for_system_reset(outcome, timeout=0.5) as returned:
+        assert returned.identity.session_id != outcome.prior_session_id
+    assert status_reads >= 2
+
+
+def test_system_reset_recovery_reports_rebooting_at_deadline(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    module.handle.features[0x02] = bytes((0x02, 0x01)) + bytes(62)
+
+    with pytest.raises(TransportError, match="not confirmed") as caught:
+        adapter.wait_for_system_reset(outcome, timeout=0.1)
+    assert "adapter is rebooting" in str(caught.value.__cause__)
+
+
+def test_system_reset_recovery_stops_when_rebooting_candidate_cleanup_fails(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    read_feature = module.handle.get_feature_report
+    status_reads = 0
+
+    def failed_close():
+        raise OSError("close failed")
+
+    def rebooting(report_id, length):
+        nonlocal status_reads
+        if report_id == 0x02:
+            status_reads += 1
+            monkeypatch.setattr(module.handle, "close", failed_close)
+            return list(bytes((0x02, 0x01)) + bytes(62))
+        return read_feature(report_id, length)
+
+    monkeypatch.setattr(module.handle, "get_feature_report", rebooting)
+    with pytest.raises(TransportError, match="cleanup failed") as caught:
+        adapter.wait_for_system_reset(outcome, timeout=0.5)
+    assert status_reads == 1
+    assert caught.value.__cause__.cleanup_errors
+
+
+def test_system_reset_recovery_rejects_different_identity(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    identity = bytearray(module.handle.features[0x01])
+    identity[8:16] = b"OTHER\0\0\0"
+    module.handle.features[0x01] = bytes(identity)
+
+    with pytest.raises(TransportError, match="not confirmed") as caught:
+        adapter.wait_for_system_reset(outcome, timeout=0.1)
+    assert "does not match the reset candidate" in str(caught.value.__cause__)
+
+
 def test_system_reset_recovery_refuses_ambiguous_changed_paths(monkeypatch):
     module = install_fake_hid(monkeypatch)
     adapter = open_adapter()
@@ -329,6 +399,56 @@ def test_system_reset_recovery_refuses_ambiguous_changed_paths(monkeypatch):
 
     assert "several adapters" in str(caught.value.__cause__)
     assert len(module.opened) == opened_before
+
+
+def test_system_reset_recovery_deadline_bounds_blocked_discovery(monkeypatch):
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    release = threading.Event()
+    started = threading.Event()
+    finished = threading.Event()
+    original = discovery._load_hid
+
+    def blocked_binding():
+        started.set()
+        try:
+            release.wait(2)
+            return original()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(discovery, "_load_hid", blocked_binding)
+    start = time.monotonic()
+    try:
+        with pytest.raises(TransportError, match="not confirmed"):
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert started.is_set()
+        assert time.monotonic() - start < 0.6
+    finally:
+        release.set()
+        assert finished.wait(2)
+
+
+def test_system_reset_recovery_rejects_adapter_opened_after_deadline(monkeypatch):
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    original = discovery._load_hid
+    calls = 0
+
+    def slow_open_binding():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            time.sleep(0.15)
+        return original()
+
+    monkeypatch.setattr(discovery, "_load_hid", slow_open_binding)
+    with pytest.raises(TransportError, match="not confirmed") as caught:
+        adapter.wait_for_system_reset(outcome, timeout=0.05)
+
+    assert "after the recovery deadline" in str(caught.value.__cause__)
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
