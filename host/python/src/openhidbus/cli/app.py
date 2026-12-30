@@ -165,7 +165,10 @@ def _validate_spi_options(args: argparse.Namespace) -> None:
     if not 0 <= args.mode <= 3:
         raise ValueError("SPI mode must be between 0 and 3")
     if args.spi_cs_polarity_mask is None:
-        raise ValueError("SPI requires --spi-cs-polarity-mask")
+        raise ValueError(
+            "SPI requires --spi-cs-polarity-mask matching the board's chip-select wiring; "
+            "'ohbp device info' shows the adapter's current cs_polarity_mask"
+        )
     if not 0 <= args.spi_cs_polarity_mask <= 0xFF:
         raise ValueError("SPI chip-select polarity mask must be between 0 and 0xff")
     if args.channel not in args.no_external_selects:

@@ -6,6 +6,8 @@
 import sys
 from collections.abc import Callable
 from importlib import import_module
+from importlib.util import find_spec
+from sys import modules as _imported_modules
 from time import monotonic
 from typing import TypeVar, cast
 
@@ -43,20 +45,49 @@ from openhidbus.session.native import NativeCallPool
 _Device = TypeVar("_Device")
 
 
+class _OwnerOnlyHidModule:
+    """Names a native binding that only an owner process imports.
+
+    Importing the hidapi binding initializes HIDAPI and registers its exit
+    handler in the importing process; on macOS that can crash the host when
+    it exits.
+    """
+
+    def __init__(self, name: str, origin: str) -> None:
+        self.__name__ = name
+        self.__file__ = origin
+
+
+def _locate_hid(name: str) -> HidModule | None:
+    """Return an imported module, or a placeholder for a binding file, without importing."""
+    if name in _imported_modules:
+        module = _imported_modules[name]
+        return None if module is None else cast(HidModule, module)
+    try:
+        spec = find_spec(name)
+    except (ImportError, ValueError):
+        return None
+    if spec is None:
+        return None
+    if spec.has_location and spec.origin is not None:
+        return cast(HidModule, _OwnerOnlyHidModule(name, spec.origin))
+    try:
+        return cast(HidModule, import_module(name))
+    except ImportError:
+        return None
+
+
 def _load_hid() -> HidModule:
     # On Linux, the hidapi package's "hid" module uses libusb, which reports no
     # usage page and detaches the kernel driver; its "hidraw" module does not.
-    if sys.platform == "linux":
-        try:
-            return cast(HidModule, import_module("hidraw"))
-        except ImportError:
-            pass
-    try:
-        return cast(HidModule, import_module("hid"))
-    except ImportError as exc:
-        raise UnsupportedOperationError(
-            "HID access requires the optional hidapi dependency; install openhidbus[hid]"
-        ) from exc
+    names = ("hidraw", "hid") if sys.platform == "linux" else ("hid",)
+    for name in names:
+        module = _locate_hid(name)
+        if module is not None:
+            return module
+    raise UnsupportedOperationError(
+        "HID access requires the optional hidapi dependency; install openhidbus[hid]"
+    )
 
 
 def _requires_process_hidapi(hid_module: HidModule) -> bool:

@@ -873,7 +873,7 @@ and whether interrupt traffic continues, as described in the
 [conformance plan](../reference/openhidbus-conformance.md#what-a-result-shows).
 Include the fixture, versions, outcomes and omissions; do not promote a fake
 or one OS result to hardware or cross-platform evidence. See the
-[Python backend status](../../host/python/ADVANCED.md#hidapi-backend)
+[Python backend status](../../host/python/DEVELOPMENT.md#hidapi-backend)
 and [conformance evidence levels](../../tests/conformance/README.md#evidence-levels).
 
 For the target architecture, missing mandatory report-layout evidence prevents

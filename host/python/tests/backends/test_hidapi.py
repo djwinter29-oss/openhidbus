@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.errors import NotFoundError, TransportError
+from openhidbus.errors import NotFoundError, TransportError, UnsupportedOperationError
 from openhidbus.session import discovery, open_session
 from tests.backends.fakes import install_fake_hid
 
@@ -66,6 +66,38 @@ def test_load_hid_falls_back_without_hidraw_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "hidraw", None)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
     assert discovery._load_hid().__name__ == "hid"
+
+
+def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
+    from importlib.machinery import ModuleSpec
+    from types import SimpleNamespace
+
+    from openhidbus.session import discovery
+
+    def no_import(name):
+        raise AssertionError(f"{name} was imported in the host process")
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    spec = ModuleSpec("hid", None, origin="/site/hid.so")
+    spec.has_location = True
+    monkeypatch.setattr(discovery, "find_spec", lambda name: spec if name == "hid" else None)
+    monkeypatch.setattr(discovery, "import_module", no_import)
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
+    module = discovery._load_hid()
+    assert module.__name__ == "hid"
+    assert discovery._requires_process_hidapi(module)
+    assert "hid" not in sys.modules
+
+
+def test_load_hid_reports_missing_binding(monkeypatch):
+    from openhidbus.session import discovery
+
+    for name in ("hid", "hidraw"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(discovery, "find_spec", lambda name: None)
+    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+        discovery._load_hid()
 
 
 @pytest.mark.parametrize("stage", ["enumerate", "device", "open"])

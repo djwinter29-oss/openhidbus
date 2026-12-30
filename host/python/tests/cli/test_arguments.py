@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
+import sys
+
 import pytest
 
 import openhidbus
@@ -21,6 +23,17 @@ def test_bus_help_has_no_history_or_usb_reset_option(command, capsys):
     help_text = " ".join(capsys.readouterr().out.split())
     assert "--history" not in help_text
     assert "--reset-usb-on-start" not in help_text
+
+
+def test_removed_history_option_is_rejected_before_open(monkeypatch, capsys):
+    from openhidbus.cli import app
+
+    monkeypatch.setattr(app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    with pytest.raises(SystemExit) as exc:
+        main(["i2cget", "--history", "unverified", "-y", "0", "0x50"])
+
+    assert exc.value.code == 2
+    assert "usage: ohbp i2cget" in capsys.readouterr().err
 
 
 def test_version_option_prints_package_version(capsys):
@@ -218,12 +231,8 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
 
 
 def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
-    from openhidbus.session import discovery as session
-
-    def missing_hid(name):
-        raise ImportError("hid is not installed")
-
-    monkeypatch.setattr(session, "import_module", missing_hid)
+    monkeypatch.setitem(sys.modules, "hid", None)
+    monkeypatch.setitem(sys.modules, "hidraw", None)
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""

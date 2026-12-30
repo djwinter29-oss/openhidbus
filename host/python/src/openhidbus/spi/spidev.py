@@ -5,20 +5,15 @@
 
 import sys
 from collections.abc import Callable, Sequence
-from concurrent.futures import CancelledError
 from typing import TYPE_CHECKING
 
 from openhidbus.errors import (
     CompletionUnknownError,
-    DeviceError,
     NotFoundError,
-    SessionMismatchError,
     UnsupportedOperationError,
     _check_limit,
     _cleanup_preserving_error,
-    _invalidate_interrupted_channel,
-    _invalidate_preserving_error,
-    _unknown_channel_error,
+    _run_channel_operation,
 )
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
@@ -90,12 +85,13 @@ class SpiDev:
 
     def __init__(
         self,
-        channel: SpiChannel | int | None = None,
-        chip_select: int | None = None,
+        bus: SpiChannel | int | None = None,
+        client: int | None = None,
         *,
         adapter: "HidAdapter | str | None" = None,
         cs_polarity_mask: int | None = None,
     ):
+        channel, chip_select = bus, client
         self._channel: SpiChannel | None = None
         self._adapter: HidAdapter | None = None
         self._adapter_choice = adapter
@@ -119,6 +115,8 @@ class SpiDev:
             self._bind(channel, chip_select)
 
     def _bind(self, channel: SpiChannel, chip_select: int | None) -> None:
+        if not callable(getattr(channel, "exchange", None)):
+            raise TypeError(f"unexpected SPI bus type {type(channel).__name__}")
         if not isinstance(chip_select, int) or isinstance(chip_select, bool) or chip_select < 0:
             raise ValueError("chip select must be a nonnegative integer")
         if chip_select >= channel.capabilities.cs_count:
@@ -138,7 +136,8 @@ class SpiDev:
     def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
         # At interpreter shutdown no close worker can start; the HID owner
         # process exits when this process does.
-        if not _finalizing():
+        # A failed constructor call can leave the slots unset.
+        if not _finalizing() and hasattr(self, "_closed"):
             self._close(finalizing=True)
 
     def __enter__(self) -> "SpiDev":
@@ -341,36 +340,22 @@ class SpiDev:
         requested_speed = speed_hz or self._speed_hz
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
-            result = channel.exchange(
-                self._chip_select,
-                self._mode,
-                self._lsbfirst,
-                self._cshigh,
-                speed,
-                write,
-                read_length,
+            result = _run_channel_operation(
+                lambda: channel.exchange(
+                    self._chip_select,
+                    self._mode,
+                    self._lsbfirst,
+                    self._cshigh,
+                    speed,
+                    write,
+                    read_length,
+                ),
+                channel.invalidate,
             )
-        except (CompletionUnknownError, SessionMismatchError) as exc:
-            self._committed_speed_hz = None
-            _invalidate_preserving_error(channel.invalidate, exc)
-            raise
-        except DeviceError:
-            self._committed_speed_hz = None
-            raise
         except UnsupportedOperationError:
             raise
-        except CancelledError as exc:
+        except BaseException:
             self._committed_speed_hz = None
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
-        except Exception as exc:
-            self._committed_speed_hz = None
-            error = _unknown_channel_error(exc)
-            _invalidate_preserving_error(channel.invalidate, error)
-            raise error from exc
-        except BaseException as exc:
-            self._committed_speed_hz = None
-            _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
         if not _valid_exchange_result(result, caps, speed, read_length):
             self._committed_speed_hz = None
@@ -390,7 +375,7 @@ class SpiDev:
         returns a new list.
         """
         received = self._xfer(values, speed_hz, delay_usec, bits_per_word)
-        if type(values) is list:
+        if isinstance(values, list):
             values[:] = received
             return values
         if isinstance(values, tuple):
@@ -421,8 +406,16 @@ class SpiDev:
         data = _data(values, self._require_channel().capabilities.max_write)
         return self._exchange(data, len(data), speed_hz)
 
+    def fileno(self) -> int:
+        """Raise: the adapter has no OS file descriptor for ioctl or polling."""
+        raise UnsupportedOperationError("SPI fileno is not available for an OHBP adapter")
+
     def readbytes(self, n: int) -> list[int]:
-        """Read bytes using zero as the transmitted fill byte."""
+        """Read ``n`` bytes using zero as the transmitted fill byte.
+
+        Unlike upstream spidev, which reads one byte for ``n < 1``, a
+        nonpositive length raises :class:`ValueError`.
+        """
         if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
             raise ValueError("SPI read length must be positive")
         return list(self._exchange(b"", n))

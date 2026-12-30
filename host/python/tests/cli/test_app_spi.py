@@ -313,7 +313,10 @@ def test_spi_requires_board_safety_before_open(monkeypatch, capsys, option):
     index = args.index(option)
     del args[index : index + 2]
     assert cli.main(args) == 1
-    assert option in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert option in error
+    if option == "--spi-cs-polarity-mask":
+        assert "ohbp device info" in error
 
 
 @pytest.mark.parametrize(

@@ -6,7 +6,8 @@
 import errno
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, overload
+from concurrent.futures import CancelledError
+from typing import TYPE_CHECKING, Literal, TypeVar, overload
 
 if TYPE_CHECKING:
     from openhidbus.i2c.channel import I2cClockResult
@@ -144,10 +145,6 @@ def _invalidate_preserving_error(invalidate: Callable[[], None], primary: BaseEx
         _cleanup_preserving_error(invalidate, primary, action="Channel invalidation")
 
 
-class UnsupportedOperationError(OpenHidBusError, NotImplementedError):
-    """The operation cannot be represented or is not supported."""
-
-
 class SMBusBlockLengthError(OpenHidBusError):
     """A valid count-prefixed result exceeds the SMBus 32-byte block limit."""
 
@@ -167,6 +164,20 @@ class _BusOSError(OpenHidBusError, OSError):
         if self.errno is not None and self.strerror is not None:
             return self.strerror
         return super().__str__()
+
+
+class UnsupportedOperationError(_BusOSError, NotImplementedError):
+    """The operation cannot be represented or is not supported (``errno.EOPNOTSUPP``).
+
+    ``smbus2`` and ``spidev`` report unsupported functions as ``OSError``, so
+    this is an ``OSError``; it is also a ``NotImplementedError``.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(errno.EOPNOTSUPP, message)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return type(self), (self.strerror,), _pickle_state(self)
 
 
 class TransportError(_BusOSError):
@@ -267,3 +278,31 @@ def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:
         if _has_evidence(cause, name):
             _attach(error, name, getattr(cause, name))
     return error
+
+
+_T = TypeVar("_T")
+
+
+def _run_channel_operation(operation: Callable[[], _T], invalidate: Callable[[], None]) -> _T:
+    """Run a submitted channel call, invalidating the channel if its outcome is unsafe.
+
+    Device and unsupported-operation errors are valid outcomes and keep the
+    channel usable; any other exception leaves completion unknown.
+    """
+    try:
+        return operation()
+    except (CompletionUnknownError, SessionMismatchError) as exc:
+        _invalidate_preserving_error(invalidate, exc)
+        raise
+    except (DeviceError, UnsupportedOperationError):
+        raise
+    except CancelledError as exc:
+        _invalidate_interrupted_channel(invalidate, exc)
+        raise
+    except Exception as exc:
+        error = _unknown_channel_error(exc)
+        _invalidate_preserving_error(invalidate, error)
+        raise error from exc
+    except BaseException as exc:
+        _invalidate_interrupted_channel(invalidate, exc)
+        raise

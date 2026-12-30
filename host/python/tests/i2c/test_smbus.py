@@ -707,9 +707,15 @@ def test_pec_reads_zero_and_force_is_accepted_like_smbus2():
     with SMBus(channel, force=True) as bus:
         assert bus.pec == 0
         assert bus.force is True
+        assert bus.fd is None
         assert bus.read_byte(0x50, force=True) == 0
         bus.write_byte(0x50, 1, force=False)
     assert len(channel.calls) == 2
+
+
+def test_smbus_rejects_an_unexpected_bus_type_like_smbus2():
+    with pytest.raises(TypeError, match="I2C bus type float"):
+        SMBus(1.5)
 
 
 def test_unbound_smbus_fails_explicitly_without_io():

@@ -5,21 +5,17 @@
 
 import sys
 from collections.abc import Callable, Sequence
-from concurrent.futures import CancelledError
 from enum import IntFlag
 from typing import TYPE_CHECKING, NoReturn
 
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
-    SessionMismatchError,
     SMBusBlockLengthError,
     UnsupportedOperationError,
     _check_limit,
     _cleanup_preserving_error,
-    _invalidate_interrupted_channel,
-    _invalidate_preserving_error,
-    _unknown_channel_error,
+    _run_channel_operation,
 )
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.commands import I2cTransferResult
@@ -68,6 +64,8 @@ class SMBus:
     _closed = True
     _channel: "I2cChannel | None" = None
     _adapter: "HidAdapter | None" = None
+    #: Always ``None``: the adapter has no OS file descriptor for ioctl calls.
+    fd: None = None
 
     def __init__(
         self,
@@ -89,7 +87,9 @@ class SMBus:
         selector = bus if bus is not None else channel
         if isinstance(selector, (int, str)):
             self.open(selector)
-        else:
+        elif selector is not None:
+            if not callable(getattr(selector, "transfer", None)):
+                raise TypeError(f"unexpected I2C bus type {type(selector).__name__}")
             self._channel = selector
 
     def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
@@ -201,23 +201,9 @@ class SMBus:
             raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
             raise UnsupportedOperationError("combined write-read is not supported")
-        try:
-            result = channel.transfer(address, write, read_length)
-        except (CompletionUnknownError, SessionMismatchError) as exc:
-            _invalidate_preserving_error(channel.invalidate, exc)
-            raise
-        except (DeviceError, UnsupportedOperationError):
-            raise
-        except CancelledError as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
-        except Exception as exc:
-            error = _unknown_channel_error(exc)
-            _invalidate_preserving_error(channel.invalidate, error)
-            raise error from exc
-        except BaseException as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
+        result = _run_channel_operation(
+            lambda: channel.transfer(address, write, read_length), channel.invalidate
+        )
         if not isinstance(result, bytes) or len(result) != read_length:
             self._invalidate_after_invalid_response(
                 channel, "invalid transfer response; completion is unknown"
@@ -228,23 +214,7 @@ class SMBus:
         self, operation: Callable[[I2cChannel], I2cTransferResult]
     ) -> I2cTransferResult:
         channel = self._require_channel()
-        try:
-            result = operation(channel)
-        except (CompletionUnknownError, SessionMismatchError) as exc:
-            _invalidate_preserving_error(channel.invalidate, exc)
-            raise
-        except (DeviceError, UnsupportedOperationError):
-            raise
-        except CancelledError as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
-        except Exception as exc:
-            error = _unknown_channel_error(exc)
-            _invalidate_preserving_error(channel.invalidate, error)
-            raise error from exc
-        except BaseException as exc:
-            _invalidate_interrupted_channel(channel.invalidate, exc)
-            raise
+        result = _run_channel_operation(lambda: operation(channel), channel.invalidate)
         if (
             not isinstance(result, I2cTransferResult)
             or not isinstance(result.status, int)

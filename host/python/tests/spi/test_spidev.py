@@ -2,6 +2,8 @@
 # Copyright (c) 2026 Ji Dong
 
 import asyncio
+import gc
+import sys
 from concurrent.futures import CancelledError
 
 import pytest
@@ -88,6 +90,13 @@ def test_xfer_returns_received_bytes_like_spidev():
         assert spi.xfer((0x9F, 0)) == (0, 1)
         assert spi.xfer(b"\x9f\x00") == [0, 1]
         assert spi.xfer3([0x9F, 0]) == (0, 1)
+
+        class Values(list):
+            pass
+
+        subclassed = Values([0x9F, 0])
+        assert spi.xfer(subclassed) is subclassed
+        assert subclassed == [0, 1]
 
 
 def test_per_transfer_speed_and_clock_ceiling():
@@ -420,4 +429,25 @@ def test_unbound_spi_fails_explicitly_without_io():
     with pytest.raises(ValueError, match="closed"):
         spi.xfer([1])
     with pytest.raises(ValueError, match="requires"):
-        SpiDev(chip_select=0)
+        SpiDev(client=0)
+    with pytest.raises(TypeError, match="SPI bus type float"):
+        SpiDev(1.5, 0)
+
+
+def test_spidev_accepts_upstream_keywords_and_has_no_file_descriptor():
+    channel = FakeSpiChannel()
+    with SpiDev(bus=channel, client=0) as spi:
+        with pytest.raises(UnsupportedOperationError):
+            spi.fileno()
+        with pytest.raises(ValueError, match="positive"):
+            spi.readbytes(0)
+    assert channel.calls == []
+
+
+def test_failed_spidev_construction_does_not_fail_finalization(monkeypatch):
+    unraisable = []
+    monkeypatch.setattr(sys, "unraisablehook", unraisable.append)
+    with pytest.raises(TypeError):
+        SpiDev(device=0)
+    gc.collect()
+    assert unraisable == []

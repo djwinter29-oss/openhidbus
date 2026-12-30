@@ -22,9 +22,9 @@ The facades follow the `smbus2` and `spidev` APIs under the `openhidbus`
 import name, so they coexist with the upstream packages; porting an
 application starts with changing its import. The test
 targets are `smbus2` 0.6.1 and `spidev` 3.8, not evidence of compatibility.
-Unsupported calls fail explicitly without bus activity. Bus and transport
-failures are `OSError` subclasses with Linux I²C fault codes in `errno`, as
-upstream callers expect.
+Unsupported calls fail explicitly without bus activity, with an `OSError`
+whose `errno` is `EOPNOTSUPP`. Bus and transport failures are `OSError`
+subclasses with Linux I²C fault codes in `errno`, as upstream callers expect.
 
 Bus numbers are channel numbers of an adapter, not Linux device nodes. With
 one connected adapter, `SMBus(bus)` and `SpiDev(bus, client)` use it; with
@@ -71,7 +71,8 @@ block exceeds 32 bytes. Neither is an upstream `smbus2` API.
 `pec` reads 0 and enabling PEC fails. `i2c_msg` has no ctypes `buf` pointer.
 Arbitrary message lists and unsupported SMBus operations fail rather than
 changing transaction semantics. A missing adapter, channel or chip select
-raises `FileNotFoundError` (`ENOENT`), as for a missing device node. Routing and board/session
+raises `FileNotFoundError` (`ENOENT`), as for a missing device node. `fd` is
+always `None`. Routing and board/session
 configuration are OpenHIDBus-specific.
 
 #### C# / .NET: `System.Device.I2c`
@@ -129,7 +130,8 @@ requested nonzero delays and oversized transfers are rejected instead of
 split. The facade preserves existing channel settings, including delays, and
 rejects an unsafe polarity or unsupported selection rather than reconfiguring
 them. `no_cs`, `threewire`, `loop`, `read0` and `mosi_idle_low` read `False`;
-enabling one fails.
+enabling one fails. `fileno()` fails because there is no OS file descriptor,
+and `readbytes` rejects a nonpositive length instead of reading one byte.
 
 #### C# / .NET: `System.Device.Spi`
 

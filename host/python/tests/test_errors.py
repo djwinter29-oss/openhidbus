@@ -15,6 +15,7 @@ from openhidbus.errors import (
     NotFoundError,
     SMBusBlockLengthError,
     TransportError,
+    UnsupportedOperationError,
     _attach,
 )
 
@@ -33,6 +34,7 @@ def _state(error):
         HidProcessError("read", "RuntimeError", ("detail",)),
         SMBusBlockLengthError(40, bytes(40)),
         NotFoundError("chip select is not advertised"),
+        UnsupportedOperationError("SMBus PEC is not supported"),
     ],
 )
 @pytest.mark.parametrize("clone", [copy.copy, lambda e: pickle.loads(pickle.dumps(e))])
@@ -76,3 +78,12 @@ def test_not_found_error_matches_upstream_missing_device():
     assert isinstance(error, FileNotFoundError)
     assert error.errno == errno.ENOENT
     assert error.strerror == "I2C channel is not advertised"
+
+
+def test_unsupported_operation_error_is_caught_as_upstream_os_error():
+    error = UnsupportedOperationError("SMBus PEC is not supported")
+
+    assert isinstance(error, OSError)
+    assert isinstance(error, NotImplementedError)
+    assert error.errno == errno.EOPNOTSUPP
+    assert str(error) == "SMBus PEC is not supported"

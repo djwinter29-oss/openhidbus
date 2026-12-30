@@ -30,7 +30,7 @@ jobs:
         working-directory: host/python
         shell: bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # hatch-vcs derives the package version from release tags.
           fetch-depth: 0
@@ -66,6 +66,7 @@ jobs:
       - name: Show the installed CLI help
         run: |
           command -v ohbp
+          ohbp --version | grep -E '^ohbp [0-9]'
           ohbp --help
           for command in device i2cget i2cset i2ctransfer i2cdetect spidev_test; do
             ohbp "$command" --help
