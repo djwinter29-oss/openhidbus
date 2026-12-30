@@ -68,19 +68,23 @@ same change.
 
 ### Runners and matrix size
 
+- **One host job per platform.** Each Ubuntu, Windows and macOS job runs the
+  Python, .NET and Rust checks in sequence instead of in separate parallel
+  jobs. Add a new host check to these jobs, not as a new job.
 - **Exactly one macOS job.** macOS runners are scarce, so every macOS check
-  runs in sequence in one longer job: the macOS entry of the Python matrix,
-  which also runs the .NET checks. It uses the `macos-host-validation`
+  runs in sequence in the one macOS host job. It uses the `macos-host-validation`
   concurrency group with `queue: max`, so only one macOS job runs at a time
   across all workflows and later ones queue instead of being cancelled. Do not
   add another macOS matrix entry or job.
 - **Two Python versions.** Test the newest supported Python on Ubuntu, Windows
   and macOS, and the oldest supported Python once on Ubuntu with the oldest
   supported `hidapi`. Do not add intermediate versions.
-- **Runner-independent checks run once.** Lint, formatting and type checks run
-  only in the Ubuntu job with the newest Python.
-- **Linux-only hosts run on Linux only.** The Rust host runs on Ubuntu because
-  its HID backend and CLI support Linux only.
+- **Runner-independent checks run once.** Python lint and type checks, Rust
+  formatting and the embedded `no_std` check run only in the Ubuntu job with
+  the newest Python.
+- **Every host builds and tests on every platform.** A host with
+  platform-limited features still builds and runs its tests on Ubuntu, Windows
+  and macOS, so its unsupported-platform behavior stays tested.
 
 ### Cancellation and concurrency
 
@@ -125,14 +129,14 @@ but not run on a board.
 
 | Job | Runner | Checks |
 |---|---|---|
-| Python 3.14 (ubuntu-latest) | Ubuntu | Python host checks (below), plus Ruff and mypy |
-| Python 3.14 (windows-latest) | Windows | Python host checks |
-| Python 3.14 (macos-latest) + .NET | macOS | Python host checks, then the .NET checks |
-| Python 3.10 (ubuntu-latest, minimum hidapi) | Ubuntu | Python host checks with the oldest supported Python and `hidapi==0.15.*` |
-| .NET | Ubuntu, Windows | `dotnet build` and `dotnet test` for `host/dotnet/OpenHidBus.slnx` |
-| Rust | Ubuntu | `cargo fmt --check`, `cargo test`, `cargo clippy -D warnings` and a `thumbv7em-none-eabihf` check of `openhidbus-protocol` |
+| Python + .NET + Rust (ubuntu-latest, Python 3.14) | Ubuntu | Python, .NET and Rust checks (below), plus the runner-independent checks |
+| Python + .NET + Rust (windows-latest, Python 3.14) | Windows | Python, .NET and Rust checks |
+| Python + .NET + Rust (macos-latest, Python 3.14) | macOS | Python, .NET and Rust checks |
+| Python (ubuntu-latest, Python 3.10, minimum hidapi) | Ubuntu | Python checks only, with the oldest supported Python and `hidapi==0.15.*` |
 
-The four Python jobs are entries of one matrix job and run the same steps.
+The four jobs are entries of one matrix job. Each platform job runs every
+host's checks one after another, so host validation needs four runners
+instead of one per host and platform.
 **There is exactly one macOS job.** macOS runners are scarce and often
 queue, so the macOS checks run one after another in one longer job instead of
 several parallel ones. The job also uses the `macos-host-validation`
@@ -140,10 +144,9 @@ concurrency group with `queue: max`, so only one macOS job runs at a time
 across PR Check and Release; later macOS jobs wait in a queue (up to 100)
 instead of replacing each other. A queued macOS job can therefore delay a
 run's result. Add any future macOS check to that job, not as a new job or
-matrix entry. Rust is not run on macOS or Windows because its HID backend and
-CLI support Linux only.
+matrix entry.
 
-Each Python job runs these steps, in order:
+Each job runs the Python steps first, in order:
 
 | Step | What it checks |
 |---|---|
@@ -164,6 +167,19 @@ oldest version.
 Ruff and mypy results do not depend on the runner, so only the Ubuntu /
 Python 3.14 job runs them. mypy checks the `linux`, `win32` and `darwin`
 platforms with Python 3.10 and 3.14.
+
+The three platform jobs then run the .NET and Rust steps:
+
+| Step | What it checks |
+|---|---|
+| Build and test the .NET solution | `dotnet build` and `dotnet test` for `host/dotnet/OpenHidBus.slnx` with .NET 10 |
+| Install the Rust toolchain | Stable Rust with clippy and rustfmt; on Ubuntu also the system `libhidapi-dev`. Windows and macOS compile the HIDAPI sources bundled with the `hidapi` crate |
+| Check Rust formatting and the no_std protocol crate | Ubuntu only: `cargo fmt --check` and a `thumbv7em-none-eabihf` check of `openhidbus-protocol` |
+| Run the Rust tests and clippy | `cargo test --workspace` and `cargo clippy --all-targets -D warnings` |
+
+The Rust HID backend and CLI support Linux only. On Windows and macOS the
+Rust tests check the shared protocol and host code, and that `ohbp` reports
+that it requires Linux.
 
 ## Release
 

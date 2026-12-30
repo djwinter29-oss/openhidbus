@@ -6,7 +6,7 @@ ordinary setting differences as normal. Applications should present actual
 faults and safety-qualified recovery options; hosts do not automatically
 retry operations or reset. The availability and limitations below still apply.
 
-The workspace has three unpublished crates:
+The workspace has four unpublished crates:
 
 - `openhidbus-protocol` is a `no_std`, allocation-free OHBP codec. It
   validates Device Identity, System Reset status and I²C/SPI INFO, frames and
@@ -64,6 +64,9 @@ The workspace has three unpublished crates:
   Output frame before sending anything. Multi-frame responses are accepted.
   Input dropped by the OS before the reader observes it cannot be detected;
   a lost response is reported as completion unknown.
+- `openhidbus-cli` builds the `ohbp` command-line front end on
+  `openhidbus-hidapi`. It runs on Linux only; on other platforms it reports
+  that it requires Linux and exits with status 1.
 
 A read-direction probe can leave a target holding SDA low and block the entire
 bus even if INFO reports ready. An ACK does not identify a device, and a bus
@@ -158,8 +161,8 @@ are not complete protocol conformance or hardware evidence.
 For a read-only example, from this directory:
 
 ```sh
-cargo run -p openhidbus-hidapi --bin ohbp -- device list
-cargo run -p openhidbus-hidapi --bin ohbp -- device info --device /dev/hidrawN
+cargo run -p openhidbus-cli -- device list
+cargo run -p openhidbus-cli -- device info --device /dev/hidrawN
 ```
 
 Omit `--device` only when discovery finds exactly one candidate. Pass the

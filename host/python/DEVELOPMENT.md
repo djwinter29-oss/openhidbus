@@ -153,10 +153,11 @@ runs for other branches) and again in **Release**. The
 [GitHub Actions guide](../../docs/tests/github-actions.md) describes the
 workflows. One matrix job in
 [`host-validation.yml`](../../.github/workflows/host-validation.yml) runs the
-same steps for every entry. It tests Python 3.14 on Ubuntu and Windows, and in
-the single macOS job, which also runs the .NET checks. One Ubuntu job tests the
-oldest supported Python, 3.10, and pins `hidapi==0.15.*`, the oldest supported
-binding, in every environment it creates. Python 3.11 to 3.13 are not run in
+Python steps for every entry. It tests Python 3.14 on Ubuntu, Windows and
+macOS, where the same job also runs the .NET and Rust checks. One Ubuntu job,
+for Python only, tests the oldest supported Python, 3.10, and pins
+`hidapi==0.15.*`, the oldest supported binding, in every environment it
+creates. Python 3.11 to 3.13 are not run in
 CI. Every Python job:
 
 1. runs the tests with the coverage minimum, including

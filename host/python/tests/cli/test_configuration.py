@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from openhidbus.cli import app
+from openhidbus.cli import app, configuration
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
 from tests.spi.fakes import FakeSpiChannel
@@ -189,9 +189,10 @@ _MINIMAL = b'{"version": 1}'
     [
         (_MINIMAL.ljust(64 * 1024 + 1), "larger than 64 KiB"),
         (b"[" * 60_000, "nested too deeply"),
+        (b"[" * 33 + b"]" * 33, "nested too deeply"),
         (b"\xff\xfe", "can't decode byte 0xff"),
     ],
-    ids=["oversized", "deeply-nested", "not-utf8"],
+    ids=["oversized", "deeply-nested", "nested-past-limit", "not-utf8"],
 )
 def test_unreadable_configuration_is_a_configuration_error(
     contents, message, tmp_path, monkeypatch, capsys
@@ -203,6 +204,13 @@ def test_unreadable_configuration_is_a_configuration_error(
     error = capsys.readouterr().err
     assert error.startswith("ohbp: configuration error:")
     assert message in error
+
+
+def test_brackets_in_configuration_strings_are_not_nesting(tmp_path):
+    device = '\\"' + "[{" * 40
+    config = tmp_path / "board.json"
+    config.write_text(json.dumps({"version": 1, "device": device}))
+    assert configuration._read_settings(str(config)).device == device
 
 
 def test_configuration_at_the_size_limit_is_read(tmp_path, monkeypatch):

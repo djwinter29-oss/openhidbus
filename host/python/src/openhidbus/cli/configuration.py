@@ -12,6 +12,9 @@ from typing import NoReturn
 from openhidbus.adapter import HidAdapter
 
 _MAX_CONFIGURATION_BYTES = 64 * 1024
+# The schema nests three levels; the parser's own recursion limit is
+# platform-dependent, so deeper input is rejected before parsing.
+_MAX_CONFIGURATION_DEPTH = 32
 
 
 @dataclass(frozen=True)
@@ -67,19 +70,37 @@ def _channel_objects(value: object, name: str) -> dict[int, object]:
     return {_channel(key): entry for key, entry in value.items()}
 
 
+def _check_depth(text: str) -> None:
+    depth = 0
+    in_string = escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > _MAX_CONFIGURATION_DEPTH:
+                raise ValueError("configuration is nested too deeply")
+        elif char in "]}":
+            depth -= 1
+
+
 def _read_settings(path: str) -> _Settings:
     with Path(path).open("rb") as source:
         content = source.read(_MAX_CONFIGURATION_BYTES + 1)
     if len(content) > _MAX_CONFIGURATION_BYTES:
         raise ValueError("configuration file is larger than 64 KiB")
-    try:
-        data: object = json.loads(
-            content.decode("utf-8"),
-            object_pairs_hook=_unique_object,
-            parse_constant=_invalid_constant,
-        )
-    except RecursionError as exc:
-        raise ValueError("configuration is nested too deeply") from exc
+    text = content.decode("utf-8")
+    _check_depth(text)
+    data: object = json.loads(
+        text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+    )
     root = _object(data, {"version", "device", "i2c", "spi"}, "configuration")
     if type(root.get("version")) is not int or root["version"] != 1:
         raise ValueError("configuration version must be 1")

@@ -10,36 +10,40 @@ permissions:
   contents: read
 
 jobs:
-  python:
+  host:
+    # One job per platform runs the Python, .NET and Rust checks in sequence,
+    # which keeps the number of parallel runners small.
     name: >-
-      Python ${{ matrix.python-version }} (${{ matrix.os }}${{ matrix.hidapi && ', minimum hidapi' || '' }})${{ matrix.dotnet && ' + .NET' || '' }}
+      ${{ matrix.full && 'Python + .NET + Rust' || 'Python' }}
+      (${{ matrix.os }}, Python ${{ matrix.python-version }}${{ matrix.hidapi && ', minimum hidapi' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 60 }}
     # macOS runners are scarce: one macOS job at a time across all workflows, and
     # later macOS jobs queue instead of replacing each other. Other jobs get a
     # unique group, so they never wait.
     concurrency:
       group: >-
         ${{ matrix.os == 'macos-latest' && 'macos-host-validation'
-        || format('host-python-{0}-{1}', github.run_id, strategy.job-index) }}
+        || format('host-validation-{0}-{1}', github.run_id, strategy.job-index) }}
       cancel-in-progress: false
       queue: max
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The newest supported Python on every OS. Runner-independent static
-          # checks run once.
+          # Every host on every OS with the newest supported Python.
+          # Runner-independent static checks run once, on Ubuntu.
           - os: ubuntu-latest
             python-version: "3.14"
+            full: true
             static-checks: true
           - os: windows-latest
             python-version: "3.14"
-          # The only macOS job also runs the .NET checks, in sequence.
+            full: true
           - os: macos-latest
             python-version: "3.14"
-            dotnet: true
-          # The oldest supported Python with the oldest supported hidapi binding.
+            full: true
+          # Python only: the oldest supported Python with the oldest supported hidapi.
           - os: ubuntu-latest
             python-version: "3.10"
             hidapi: "hidapi==0.15.*"
@@ -129,62 +133,38 @@ jobs:
             exit 1
           fi
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: matrix.dotnet
+        if: matrix.full
         with:
           dotnet-version: "10.0.x"
           cache: false
       - name: Build and test the .NET solution
-        if: matrix.dotnet
+        if: matrix.full
         working-directory: host/dotnet
         run: |
           dotnet build OpenHidBus.slnx
           dotnet test OpenHidBus.slnx --no-build
-
-  dotnet:
-    name: .NET (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "10.0.x"
-          cache: false
-      - name: Build and test the .NET solution
-        working-directory: host/dotnet
-        run: |
-          dotnet build OpenHidBus.slnx
-          dotnet test OpenHidBus.slnx --no-build
-
-  rust:
-    # The Rust HID backend and CLI support Linux only.
-    name: Rust (ubuntu-latest)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
+      - name: Install the Rust toolchain
+        if: matrix.full
         working-directory: host/rust
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the HIDAPI library and Rust targets
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libhidapi-dev pkg-config
+          # Linux builds against the system hidraw library; Windows and macOS
+          # compile the HIDAPI sources bundled with the hidapi crate.
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libhidapi-dev pkg-config
+          fi
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - name: Check Rust formatting and the no_std protocol crate
+        if: matrix.static-checks
+        working-directory: host/rust
+        run: |
           rustup target add thumbv7em-none-eabihf
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Run tests
-        run: cargo test --workspace --locked
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Check the no_std protocol crate for an embedded target
-        run: cargo check -p openhidbus-protocol --target thumbv7em-none-eabihf --locked
+          cargo fmt --all -- --check
+          cargo check -p openhidbus-protocol --target thumbv7em-none-eabihf --locked
+      - name: Run the Rust tests and clippy
+        if: matrix.full
+        working-directory: host/rust
+        run: |
+          cargo test --workspace --locked
+          cargo clippy --workspace --all-targets --locked -- -D warnings

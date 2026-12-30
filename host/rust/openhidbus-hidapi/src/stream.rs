@@ -303,12 +303,26 @@ mod tests {
         stream.next_event(Duration::from_secs(5))
     }
 
+    /// Start Output, retrying while the reader thread briefly holds the Input lock.
+    fn start(stream: &mut ReportStream) -> io::Result<StartOutcome> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match stream.start_output(&[0x21; 64])? {
+                StartOutcome::NotReady => {
+                    assert!(Instant::now() < deadline);
+                    thread::sleep(EVENT_POLL);
+                }
+                outcome => return Ok(outcome),
+            }
+        }
+    }
+
     #[test]
     fn observed_input_stops_output_submission() {
         let (mut stream, input, output) = stream([Ok(vec![0x21; 64])]);
         wait_for_reader(&input);
         assert!(stream.check_handover().is_err());
-        let StartOutcome::Input(report) = stream.start_output(&[0x21; 64]).unwrap() else {
+        let StartOutcome::Input(report) = start(&mut stream).unwrap() else {
             panic!("Output was submitted after observed Input");
         };
         assert_eq!(report, [0x21; 64]);
@@ -319,10 +333,7 @@ mod tests {
     #[test]
     fn one_output_is_outstanding_until_its_terminal_completion() {
         let (mut stream, _, output) = stream([]);
-        assert!(matches!(
-            stream.start_output(&[0x21; 64]).unwrap(),
-            StartOutcome::Started
-        ));
+        assert!(matches!(start(&mut stream).unwrap(), StartOutcome::Started));
         assert!(stream.start_output(&[0x21; 64]).is_err());
         assert!(stream.check_handover().is_err());
         assert!(matches!(
@@ -344,10 +355,7 @@ mod tests {
     #[test]
     fn input_is_delivered_in_order_before_output_completion() {
         let (mut stream, input, _) = stream([]);
-        assert!(matches!(
-            stream.start_output(&[0x21; 64]).unwrap(),
-            StartOutcome::Started
-        ));
+        assert!(matches!(start(&mut stream).unwrap(), StartOutcome::Started));
         input
             .0
             .lock()
@@ -374,9 +382,9 @@ mod tests {
             .lock()
             .unwrap()
             .extend([Err(io::Error::other("write failed")), Ok(63)]);
-        stream.start_output(&[0x21; 64]).unwrap();
+        assert!(matches!(start(&mut stream).unwrap(), StartOutcome::Started));
         assert_eq!(next(&mut stream).err().unwrap().to_string(), "write failed");
-        stream.start_output(&[0x21; 64]).unwrap();
+        assert!(matches!(start(&mut stream).unwrap(), StartOutcome::Started));
         assert_eq!(
             next(&mut stream).err().unwrap().kind(),
             io::ErrorKind::WriteZero
@@ -395,7 +403,7 @@ mod tests {
             wait_for_reader(&input);
             let mut stream_check = || -> io::Result<()> {
                 loop {
-                    match stream.start_output(&[0x21; 64])? {
+                    match start(&mut stream)? {
                         StartOutcome::Input(_) => {}
                         _ => panic!("Output was submitted after an Input failure"),
                     }
