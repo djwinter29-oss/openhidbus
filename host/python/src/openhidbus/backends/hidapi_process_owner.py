@@ -9,7 +9,7 @@ import pickle
 import sys
 from contextlib import suppress
 from importlib import import_module
-from typing import BinaryIO, cast
+from typing import Any, BinaryIO, cast
 
 
 def _read(stream: BinaryIO) -> tuple[str, object] | None:
@@ -46,6 +46,28 @@ def _safe_args(exc: BaseException) -> tuple[object, ...]:
     )
 
 
+def _perform(device: Any, operation: object, argument: object) -> object:
+    if operation == "open_path":
+        device.open_path(argument)
+        return None
+    if operation == "get_report_descriptor":
+        return list(device.get_report_descriptor())
+    if operation == "get_feature_report":
+        report_id, length = cast(tuple[int, int], argument)
+        return list(device.get_feature_report(report_id, length))
+    if operation == "send_feature_report":
+        return device.send_feature_report(argument)
+    if operation == "write":
+        return device.write(argument)
+    if operation == "read":
+        length, timeout_ms = cast(tuple[int, int], argument)
+        return list(device.read(length, timeout_ms))
+    if operation == "close":
+        device.close()
+        return None
+    raise ValueError(f"unsupported HID process operation: {operation}")
+
+
 def main() -> int:
     module_name = sys.argv[1] if len(sys.argv) == 2 else "hid"
     device = import_module(module_name).device()
@@ -58,28 +80,7 @@ def main() -> int:
                 return 0
             operation, argument = request
             try:
-                if operation == "open_path":
-                    device.open_path(argument)
-                    result: object = None
-                elif operation == "get_report_descriptor":
-                    result = list(device.get_report_descriptor())
-                elif operation == "get_feature_report":
-                    report_id, length = cast(tuple[int, int], argument)
-                    result = list(device.get_feature_report(report_id, length))
-                elif operation == "send_feature_report":
-                    result = device.send_feature_report(argument)
-                elif operation == "write":
-                    result = device.write(argument)
-                elif operation == "read":
-                    length, timeout_ms = cast(tuple[int, int], argument)
-                    result = list(device.read(length, timeout_ms))
-                elif operation == "close":
-                    device.close()
-                    result = None
-                else:
-                    raise ValueError(
-                        f"unsupported HID process operation: {operation}"
-                    )
+                result = _perform(device, operation, argument)
             except BaseException as exc:
                 _write(target, ("error", exc.__class__.__name__, _safe_args(exc)))
                 if operation == "close":

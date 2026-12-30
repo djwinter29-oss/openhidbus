@@ -211,6 +211,8 @@ class ProcessHidDevice:
                 raise OSError(*cast(tuple[object, ...], args))
             if name in {"ValueError", "TypeError"}:
                 raise ValueError(*cast(tuple[object, ...], args))
+            if name == "AttributeError":
+                raise AttributeError(*cast(tuple[object, ...], args))
             raise HidProcessError(operation, name, cast(tuple[object, ...], args))
         raise OSError("invalid HID process status")
 

@@ -3,6 +3,8 @@
 
 """Hardware-independent OpenHIDBus Python host foundations."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -50,7 +52,13 @@ from openhidbus.spi import (
     SpiTransferResult,
 )
 
+try:
+    __version__ = version("openhidbus")
+except PackageNotFoundError:
+    __version__ = "0.0.0-debug"
+
 __all__ = [
+    "__version__",
     "CompletionUnknownError",
     "ChannelResetAuthorization",
     "ChannelResetResult",

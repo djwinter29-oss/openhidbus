@@ -17,7 +17,7 @@ from openhidbus.errors import (
     _unknown_channel_error,
 )
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
-from openhidbus.spi.info import SpiInfo
+from openhidbus.spi.info import SpiCapabilities, SpiInfo
 from openhidbus.spi.validation import _data, _speed
 
 
@@ -221,9 +221,7 @@ class SpiDev:
         """Clock used by the last successful exchange, or None before one."""
         return self._committed_speed_hz
 
-    def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
-        channel = self._require_channel()
-        caps = channel.capabilities
+    def _check_request(self, caps: SpiCapabilities, write: bytes, read_length: int) -> None:
         if not caps.modes & (1 << self._mode):
             raise UnsupportedOperationError("SPI mode is not supported")
         if self._cshigh != bool(self._polarity_mask & (1 << self._chip_select)):
@@ -238,6 +236,11 @@ class SpiDev:
             or max(len(write), read_length) > caps.max_exchange
         ):
             raise ValueError("SPI exchange exceeds channel limits")
+
+    def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
+        channel = self._require_channel()
+        caps = channel.capabilities
+        self._check_request(caps, write, read_length)
         requested_speed = speed_hz or self._speed_hz
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
@@ -267,17 +270,7 @@ class SpiDev:
             self._committed_speed_hz = None
             _invalidate_interrupted_channel(channel.invalidate, exc)
             raise
-        if (
-            not isinstance(result, SpiExchangeResult)
-            or not isinstance(result.data, bytes)
-            or len(result.data) != read_length
-            or not isinstance(result.clock_hz, int)
-            or isinstance(result.clock_hz, bool)
-            or not caps.min_hz <= result.clock_hz <= (
-                min(speed, caps.max_hz) if speed is not None else caps.max_hz
-            )
-            or (speed is not None and speed >= caps.max_hz and result.clock_hz != caps.max_hz)
-        ):
+        if not _valid_exchange_result(result, caps, speed, read_length):
             self._committed_speed_hz = None
             error = CompletionUnknownError("invalid SPI response; completion is unknown")
             _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
@@ -326,3 +319,20 @@ class SpiDev:
     def writebytes2(self, values: Sequence[int]) -> None:
         """Write bytes without splitting an oversized request."""
         self.writebytes(values)
+
+
+def _valid_exchange_result(
+    result: object, caps: SpiCapabilities, speed: int | None, read_length: int
+) -> bool:
+    if (
+        not isinstance(result, SpiExchangeResult)
+        or not isinstance(result.data, bytes)
+        or len(result.data) != read_length
+        or not isinstance(result.clock_hz, int)
+        or isinstance(result.clock_hz, bool)
+    ):
+        return False
+    ceiling = min(speed, caps.max_hz) if speed is not None else caps.max_hz
+    if not caps.min_hz <= result.clock_hz <= ceiling:
+        return False
+    return speed is None or speed < caps.max_hz or result.clock_hz == caps.max_hz

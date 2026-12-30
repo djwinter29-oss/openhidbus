@@ -14,7 +14,7 @@ def test_installed_wheel_and_sdist(tmp_path):
     root = Path(__file__).resolve().parents[1]
     source = tmp_path / "source"
     source.mkdir()
-    for name in ("pyproject.toml", "MANIFEST.in", "README.md", "LICENSE"):
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
         shutil.copy2(root / name, source / name)
     for name in ("src", "tests"):
         shutil.copytree(

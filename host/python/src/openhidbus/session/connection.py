@@ -106,7 +106,6 @@ class HidSession:
         fragmented_output: bool = False,
         diagnostic_device: HidDevice | None = None,
         diagnostic_feature_reader: Callable[[int], bytes] | None = None,
-        native_process: bool = False,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
@@ -123,7 +122,6 @@ class HidSession:
         self._reset_owned = False
         self._native_pool = native_pool or NativeCallPool()
         self._fragmented_output = fragmented_output
-        self._native_process = native_process
         self._data_report_ids = frozenset(
             data_id
             for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
@@ -234,10 +232,6 @@ class HidSession:
     def _complete_protocol_write_discovery(self) -> None:
         if self._write_discovery_done:
             return
-        if self._native_process and sys.platform != "linux":
-            raise UnsupportedOperationError(
-                "System Reset is not admitted for this OS backend"
-            )
         raw = self._native_pool.management.invoke(
             lambda: read_report_descriptor(self._device),
             _NATIVE_FEATURE_TIMEOUT_S,
@@ -498,18 +492,9 @@ def _load_hid() -> HidModule:
 
 
 def _requires_process_hidapi(hid_module: HidModule) -> bool:
-    version = getattr(hid_module, "__version__", None)
-    if version is None:
-        if getattr(hid_module, "__file__", None):
-            raise UnsupportedOperationError(
-                "the HIDAPI binding has no admitted version profile"
-            )
-        return False
-    if not isinstance(version, str) or not version.startswith(("0.15.", "0.16.")):
-        raise UnsupportedOperationError(
-            "the admitted HIDAPI binding profile requires hidapi 0.15 or 0.16"
-        )
-    return True
+    # A binding loaded from a file is native code whose calls can block while
+    # holding the interpreter lock, so a child process owns its handles.
+    return getattr(hid_module, "__file__", None) is not None
 
 
 def discover_selectors() -> tuple[str, ...]:
@@ -561,34 +546,55 @@ def open_session(
         raise exc
 
 
-def _open_candidate_paths(
+def _open_candidate_path(
     pool: NativeCallPool,
     path: bytes,
     device: HidDevice,
-    diagnostic_device: HidDevice | None,
-    process_device: ProcessHidDevice | None,
     remaining: Callable[[], float],
-) -> Callable[[int], bytes] | None:
+) -> None:
     try:
         pool.management.invoke(
             lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
         )
-        if diagnostic_device is not None:
-            pool.diagnostic.invoke(
-                lambda: diagnostic_device.open_path(path),
-                _DISCOVERY_TIMEOUT_S,
-                remaining=remaining,
-            )
     except OSError as exc:
         message = "failed to open HID interface"
         if sys.platform == "linux":
             message += "; verify access to the selected /dev/hidraw* node"
         raise TransportError(message) from exc
-    if diagnostic_device is not None or process_device is None:
-        return None
 
+
+def _open_diagnostic_handle(
+    pool: NativeCallPool,
+    path: bytes,
+    new_device: Callable[[], ProcessHidDevice],
+    remaining: Callable[[], float],
+) -> ProcessHidDevice | None:
+    """Open a second owner on the same path, or return None if the OS refuses it."""
+    try:
+        device = pool.management.invoke(new_device, _DISCOVERY_TIMEOUT_S, remaining=remaining)
+    except OSError:
+        return None
+    try:
+        pool.diagnostic.invoke(
+            lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
+        )
+    except OSError:
+        pool.diagnostic.invoke(
+            lambda: _close_devices((device,)), _DISCOVERY_TIMEOUT_S, remaining=remaining
+        )
+        return None
+    except BaseException as exc:
+        try:
+            _close_devices((device,))
+        except BaseException as cleanup:
+            _attach(exc, "cleanup_errors", (cleanup,))
+        raise
+    return device
+
+
+def _idle_diagnostic_reader(device: ProcessHidDevice) -> Callable[[int], bytes]:
     def read_diagnostic_feature(report_id: int) -> bytes:
-        return read_feature_report_from(process_device.get_feature_report_if_idle, report_id)
+        return read_feature_report_from(device.get_feature_report_if_idle, report_id)
 
     return read_diagnostic_feature
 
@@ -631,19 +637,22 @@ def _open_candidate(
                     new_process_device, _DISCOVERY_TIMEOUT_S, remaining=remaining
                 )
                 device = process_device
-                if str(getattr(hid_module, "__version__", "")).startswith("0.16."):
-                    diagnostic_device = pool.management.invoke(
-                        new_process_device, _DISCOVERY_TIMEOUT_S, remaining=remaining
-                    )
             else:
                 device = pool.management.invoke(
                     hid_module.device, _DISCOVERY_TIMEOUT_S, remaining=remaining
                 )
         except OSError as exc:
             raise TransportError("failed to create HID device") from exc
-        diagnostic_feature_reader = _open_candidate_paths(
-            pool, candidate.path, device, diagnostic_device, process_device, remaining
-        )
+        _open_candidate_path(pool, candidate.path, device, remaining)
+        diagnostic_feature_reader: Callable[[int], bytes] | None = None
+        if process_device is not None:
+            # Some OS/HIDAPI combinations allow only one open handle per path;
+            # diagnostics then read only while the main owner is idle.
+            diagnostic_device = _open_diagnostic_handle(
+                pool, candidate.path, new_process_device, remaining
+            )
+            if diagnostic_device is None:
+                diagnostic_feature_reader = _idle_diagnostic_reader(process_device)
         identity = _identify_opened(
             pool, device, deadline, bus_io=bus_io, process_hidapi=process_hidapi
         )
@@ -670,7 +679,6 @@ def _open_candidate(
             native_pool=pool,
             diagnostic_device=diagnostic_device,
             diagnostic_feature_reader=diagnostic_feature_reader,
-            native_process=process_hidapi,
             fragmented_output=False,
         )
     except BaseException:
@@ -694,7 +702,9 @@ def _identify_opened(
     _check_discovery_deadline(deadline)
     if bus_io and process_hidapi and sys.platform != "linux":
         raise UnsupportedOperationError(
-            "direct bus I/O is not admitted for this OS backend"
+            "direct bus I/O is not admitted for this OS backend; bus access "
+            "requires Linux, while discovery, information reads and System "
+            "Reset remain available"
         )
     declarations = None
     if bus_io:

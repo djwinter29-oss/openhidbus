@@ -32,7 +32,7 @@ shared host architecture. Neither document claims protocol conformance.
 | Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
 | Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
 | Tests | pytest tests using fake channels; no USB device or native HID library is required |
-| Packaging | Version `0.1.0.dev0`; `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
+| Packaging | Hatchling with hatch-vcs: the version comes from the repository's `vX.Y.Z` release tag (untagged builds get a development version), and `openhidbus.__version__` reads the installed metadata (`0.0.0-debug` when not installed); `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
 
 The CLI calls the library rather than implementing transactions itself. The
 shared codecs remain usable without importing the optional HIDAPI binding.
@@ -56,8 +56,7 @@ not mean every target in the host architecture is implemented.
 
 ```text
 host/python/
-├── pyproject.toml              Package, test and CLI configuration
-├── MANIFEST.in                 Source-distribution test files
+├── pyproject.toml              Package, build, test and CLI configuration
 ├── src/openhidbus/
 │   ├── i2c/
 │   │   ├── channel.py
@@ -116,16 +115,17 @@ Python 3.10 or later is required. From this directory:
 
 ```sh
 python3 -m pip install -e '.[hid,test,quality]' build
-python3 -m pytest
+python3 -m pytest --cov=openhidbus --cov-fail-under=92
 python3 -m ruff check src tests
-python3 -m mypy src/openhidbus
+python3 -m mypy
 python3 -m build
 ```
 
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
-The `hid` extra installs the `hidapi` binding. Pull-request CI is configured
-for Python 3.10 and 3.14 on Linux and Windows, and Python 3.14 on macOS.
-Configuration is not evidence of a successful CI run. A previous
+The `hid` extra installs the `hidapi` binding. Pytest treats warnings as
+errors, and `mypy` checks both `src/openhidbus` and the tests. Pull-request CI
+runs the tests on Linux, Windows and macOS with Python 3.10 to 3.14 and both
+both the oldest supported HIDAPI (0.15) and the latest release, and type-checks every platform. Configuration is not evidence of a successful CI run. A previous
 discovery-only smoke check found a reference Pico 2 before the current
 direct-access implementation. A later
 Linux/Pico 2 check validated bus-enabled discovery after flashing, without
@@ -444,7 +444,10 @@ status. Device Identity has no serial number, so this confirms a compatible
 adapter, not the same physical unit; keep other identical adapters detached.
 If the write outcome is uncertain or the return is not confirmed, the
 command exits 1 and does not repeat the reset; check the adapter or reconnect
-it.
+it. The command is available on Linux, Windows and macOS. Before the write,
+the backend validates the report-descriptor profile against Device Identity;
+on Windows, HIDAPI reconstructs that descriptor from OS-parsed report
+capabilities. Windows and macOS reset is covered by fake-backed tests only.
 
 Bus commands also accept an explicitly named JSON configuration file:
 
@@ -630,12 +633,13 @@ Before enabling channel Output, the backend validates a conservative
 byte-field report descriptor profile against Device Identity, reads advertised
 channel INFO, and reads reset status last. USB interface, speed and endpoint
 properties are not visible through HIDAPI, so the backend does not check them.
-Windows and macOS retain discovery and information reads; direct bus access
-is admitted only on Linux, where it has been exercised. Linux's admitted profile
-supports single-frame Output; fragmented requests are rejected before
-submission until Output ordering and delivery evidence exists for the backend.
-Windows HIDAPI can reconstruct a report descriptor, but direct writes remain
-blocked independently of report-layout parsing. In addition to fake-backed
+Windows and macOS retain discovery, information reads and System Reset;
+direct bus access is admitted only on Linux, where it has been exercised.
+Linux's admitted profile supports single-frame Output; fragmented requests are
+rejected before submission until Output ordering and delivery evidence exists
+for the backend. Windows HIDAPI reconstructs a report descriptor that the same
+profile check validates before a System Reset write; channel Output remains
+blocked on Windows and macOS independently of report-layout parsing. In addition to fake-backed
 tests, one Linux/Pico 2 discovery
 check exercised the corrected descriptor; it did not test bus transactions.
 If report declarations do not match Device Identity, the error identifies the
@@ -652,14 +656,16 @@ Default `open_adapter()` provides read-only discovery.
 `unverified_bus_io=True` enables channel access without proof of prior session
 history; the caller accepts the stale traffic risks above. The CLI uses this
 mode.
-The supported HIDAPI native profile admits 0.15 and 0.16. One child process
-owns the main HID handle and serializes native calls. HIDAPI 0.16 can also own
-a separate diagnostic handle. With HIDAPI 0.15, a diagnostic that finds the
-process owner busy fails fast as explicitly not attempted, and its reason
-is preserved with the original operation error.
-**Recommendation only, not a compatibility restriction:** prefer HIDAPI 0.16
-for its separate diagnostic handle; 0.15 remains supported and admitted, with
-no version gate. Open, close,
+Any `hidapi` release from 0.15 onwards is supported; there is no version gate
+or upper bound. 0.15 is the floor because it is the first release that exposes
+`get_report_descriptor`, which the report-declaration check requires; an older
+binding fails that check before any Output. One child process owns the main
+HID handle and serializes native calls. At open, a second child process tries
+to open the same path as a separate diagnostic handle. If the OS or binding
+refuses that second open, the host closes it and falls back to the main
+handle: a diagnostic that finds the process owner busy fails fast as
+explicitly not attempted, and its reason is preserved with the original
+operation error. Open, close,
 Output, Input and Feature calls can
 therefore block without holding the host interpreter's runtime lock. Reserved
 Output, Input, management and diagnostic caller workers provide independent

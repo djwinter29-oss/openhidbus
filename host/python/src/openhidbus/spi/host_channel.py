@@ -397,18 +397,10 @@ class HidSpiChannel:
             1, speed_hz, self.capabilities.min_hz, self.capabilities.max_hz,
             self._info.clock_hz,
         )
-        configuration_result = None
-        clock_result = None
+        configuration_result, committed_hz, clock_result = self._prepare_exchange(
+            configuration, settings, speed_hz, use_current
+        )
         try:
-            try:
-                if self._prepare_settings(configuration):
-                    configuration_result = SpiConfigResult(0, settings, self._info)
-                committed_hz, clock_result = self._prepare_clock(
-                    speed_hz, use_current=use_current
-                )
-            except BaseException as exc:
-                _attach(exc, "bus_operation_not_submitted", True)
-                raise
             selection = SpiSelectSelection(chip_select, cs_high)
             prepared = False
             exchange_started = False
@@ -469,6 +461,28 @@ class HidSpiChannel:
             if clock_result is not None:
                 _attach(exc, "confirmed_clock_result", clock_result)
             raise
+
+    def _prepare_exchange(
+        self,
+        configuration: SpiConfiguration,
+        settings: SpiSettings,
+        speed_hz: int,
+        use_current: bool,
+    ) -> tuple[SpiConfigResult | None, int, SpiClockResult | None]:
+        """Apply settings and clock; failures carry not-submitted evidence."""
+        configuration_result = None
+        try:
+            if self._prepare_settings(configuration):
+                configuration_result = SpiConfigResult(0, settings, self._info)
+            committed_hz, clock_result = self._prepare_clock(
+                speed_hz, use_current=use_current
+            )
+        except BaseException as exc:
+            _attach(exc, "bus_operation_not_submitted", True)
+            if configuration_result is not None:
+                _attach(exc, "spi_configuration_result", configuration_result)
+            raise
+        return configuration_result, committed_hz, clock_result
 
     def _call_coordinator(self, method: str, argument: object) -> object:
         coordinator = self._external_select_coordinator

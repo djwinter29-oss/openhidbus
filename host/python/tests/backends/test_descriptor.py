@@ -105,3 +105,28 @@ def test_descriptor_restores_globals_and_accepts_extended_usage():
     )
 
     assert read_report_declarations(pushed) == read_report_declarations(_BASE)
+
+
+def test_descriptor_accepts_windows_reconstructed_layout():
+    # Windows HIDAPI rebuilds the descriptor from preparsed data: it groups
+    # reports by type, repeats the logical range per field and emits each
+    # report ID only when it changes.
+    reports = {
+        0x81: [(0x21, 0x03), (0x23, 0x03), (0x41, 0x03)],
+        0x91: [(0x21, 0x02), (0x23, 0x02), (0x41, 0x02)],
+        0xB1: [
+            (0x01, 0x04), (0x02, 0x07), (0x20, 0x05), (0x22, 0x05), (0x40, 0x06),
+        ],
+    }
+    descriptor = bytearray.fromhex("06 4f ff 0a 42 48 a1 01")
+    for tag, fields in reports.items():
+        for report_id, usage in fields:
+            descriptor += bytes((0x85, report_id, 0x09, usage))
+            descriptor += bytes.fromhex("15 00 26 ff 00 75 08 95 3f")
+            descriptor += bytes((tag, 0x02))
+    descriptor.append(0xC0)
+
+    declarations = read_report_declarations(bytes(descriptor))
+
+    validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+    assert declarations == read_report_declarations(_BASE)

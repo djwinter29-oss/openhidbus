@@ -27,11 +27,8 @@ _CLOCK_RATE = os.environ.get("OPENHIDBUS_I2C_RATE_HZ")
     _SELECTOR is None,
     reason="set OPENHIDBUS_HID_PATH to an exclusive OHBP HID interface path",
 )
-def test_hidapi_016_process_discovers_exclusive_adapter():
-    hid = pytest.importorskip("hid")
-    version = getattr(hid, "__version__", None)
-    if version is None or not version.startswith(("0.15.", "0.16.")):
-        pytest.skip("this opt-in test requires HIDAPI 0.15 or 0.16")
+def test_hidapi_process_discovers_exclusive_adapter():
+    pytest.importorskip("hid")
     assert _SELECTOR is not None
     device = ProcessHidDevice()
     try:
@@ -59,11 +56,8 @@ def test_hidapi_016_process_discovers_exclusive_adapter():
         "OPENHIDBUS_I2C_CHANNEL and OPENHIDBUS_I2C_RATE_HZ"
     ),
 )
-def test_hidapi_016_process_sets_and_verifies_i2c_clock():
-    hid = pytest.importorskip("hid")
-    version = getattr(hid, "__version__", None)
-    if version is None or not version.startswith(("0.15.", "0.16.")):
-        pytest.skip("this opt-in test requires HIDAPI 0.15 or 0.16")
+def test_hidapi_process_sets_and_verifies_i2c_clock():
+    pytest.importorskip("hid")
     assert _SELECTOR is not None
     assert _CLOCK_CHANNEL is not None and _CLOCK_RATE is not None
     channel = int(_CLOCK_CHANNEL)

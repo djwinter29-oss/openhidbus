@@ -6,6 +6,7 @@
 import contextlib
 import io
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from cli.fakes import FakeAdapter
@@ -17,15 +18,20 @@ from openhidbus import I2cClock, SpiClock, SpiSettings
 from openhidbus.cli import app
 
 
-def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit("usage: installed_smoke.py INSTALLED_TARGET")
-    target = Path(sys.argv[1]).resolve()
+def check_installed_package(target: Path) -> None:
     package = Path(openhidbus.__file__).resolve()
     if not package.is_relative_to(target):
         raise AssertionError(f"package imported from {package}, not {target}")
     if not package.with_name("py.typed").is_file():
         raise AssertionError("installed package is missing py.typed")
+    if openhidbus.__version__ != version("openhidbus"):
+        raise AssertionError("installed __version__ does not match package metadata")
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: installed_smoke.py INSTALLED_TARGET")
+    check_installed_package(Path(sys.argv[1]).resolve())
     i2c_clock = I2cClock(1, 100_000)
     if i2c_clock.encode().hex() != "01002100000000000000a0860100":
         raise AssertionError("incorrect installed I2C clock encoding")

@@ -1523,7 +1523,7 @@ def test_interruption_after_native_read_retains_input_for_reconciliation():
     assert adapter.commands == [0x20]
 
 
-def test_held_input_cannot_be_attributed_to_later_channel_handoff():
+def test_held_input_cannot_be_attributed_to_later_channel_handoff():  # noqa: C901 - threaded fake device
     class CrossChannelAdapter(ReportAdapter):
         i2c_clock_calls = 0
         used_stale = False
@@ -1696,7 +1696,7 @@ def test_session_close_during_interruption_reports_unknown_completion():
 
 
 @pytest.mark.parametrize("operation", ["read", "read_iterator", "write", "feature"])
-def test_session_close_waits_for_active_native_io(operation):
+def test_session_close_waits_for_active_native_io(operation):  # noqa: C901 - threaded fake device
     class BlockingDevice:
         def __init__(self):
             self.started = Event()
@@ -2210,7 +2210,7 @@ def test_pending_info_must_be_verified_before_reuse():
 
 
 @pytest.mark.parametrize("invalid_input", [None, b"\xff", b"\x21"])
-def test_input_failure_scope_and_later_calls(invalid_input):
+def test_input_failure_scope_and_later_calls(invalid_input):  # noqa: C901 - failure matrix
     class FailedReadAdapter(ReportAdapter):
         def __init__(self, i2c_info):
             super().__init__(i2c_info=i2c_info)

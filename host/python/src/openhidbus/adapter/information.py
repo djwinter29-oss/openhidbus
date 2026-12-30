@@ -105,93 +105,101 @@ class AdapterInformation:
                 self._record_invalid(report_id)
                 self._session.invalidate_info(report_id)
                 raise
-            unusable = False
-            changed = False
-            unresolved_reset = False
+            unusable = changed = unresolved_reset = False
             with self._cache_lock:
                 if report_id in (0x20 + 2 * channel for channel in range(self.identity.i2c_count)):
-                    channel = (report_id - 0x20) // 2
-                    try:
-                        info = I2cInfo.from_report(
-                            self.identity, channel, report
-                        )
-                        previous = self._i2c_baselines.get(channel)
-                        if previous is not None and (
-                            info.capabilities != previous.capabilities
-                            or info.stretch_ms != previous.stretch_ms
-                            or info.operation_ms != previous.operation_ms
-                        ):
-                            raise SessionMismatchError("I2C capabilities changed in the session")
-                        cached = self._i2c_infos.get(channel)
-                        if cached is not None and cached.state == 0 and info.state == 3:
-                            raise SessionMismatchError(
-                                "I2C clock state changed; rediscovery is required"
-                            )
-                        changed = cached is not None and (
-                            info.state != cached.state or info.clock_hz != cached.clock_hz
-                        )
-                        self._i2c_baselines.setdefault(channel, info)
-                        self._i2c_infos[channel] = info
-                        self._unavailable_i2c.discard(channel)
-                        unusable = info.state in (1, 2)
-                        unresolved_reset = unusable
-                    except SessionMismatchError as exc:
-                        self._i2c_infos.pop(channel, None)
-                        self._unavailable_i2c.add(channel)
-                        self._session.fail_identity(exc)
-                        raise
-                    except ValueError:
-                        self._i2c_infos.pop(channel, None)
-                        self._unavailable_i2c.add(channel)
-                        unusable = True
+                    unusable, changed, unresolved_reset = self._update_i2c_locked(
+                        (report_id - 0x20) // 2, report
+                    )
                 if report_id in (0x40 + 2 * channel for channel in range(self.identity.spi_count)):
-                    channel = (report_id - 0x40) // 2
-                    try:
-                        spi_info = SpiInfo.from_report(
-                            self.identity, channel, report
-                        )
-                        previous_spi = self._spi_baselines.get(channel)
-                        if previous_spi is not None and (
-                            replace(
-                                spi_info.capabilities,
-                                cs_high=previous_spi.capabilities.cs_high,
-                            ) != previous_spi.capabilities
-                            or spi_info.config_features != previous_spi.config_features
-                            or spi_info.operation_ms != previous_spi.operation_ms
-                        ):
-                            raise SessionMismatchError("SPI capabilities changed in the session")
-                        cached_spi = self._spi_infos.get(channel)
-                        if cached_spi is not None and cached_spi.state == 0 and spi_info.state == 3:
-                            raise SessionMismatchError(
-                                "SPI clock state changed; rediscovery is required"
-                            )
-                        changed = cached_spi is not None and (
-                            spi_info.state != cached_spi.state
-                            or spi_info.clock_hz != cached_spi.clock_hz
-                            or spi_info.capabilities.cs_high != cached_spi.capabilities.cs_high
-                            or spi_info.settings != cached_spi.settings
-                            or spi_info.word_delay_us != cached_spi.word_delay_us
-                            or spi_info.post_transfer_delay_us != cached_spi.post_transfer_delay_us
-                        )
-                        self._spi_baselines.setdefault(channel, spi_info)
-                        self._spi_infos[channel] = spi_info
-                        self._unavailable_spi.discard(channel)
-                        unusable = spi_info.state in (1, 2)
-                        unresolved_reset = unusable
-                    except SessionMismatchError as exc:
-                        self._spi_infos.pop(channel, None)
-                        self._unavailable_spi.add(channel)
-                        self._session.fail_identity(exc)
-                        raise
-                    except ValueError:
-                        self._spi_infos.pop(channel, None)
-                        self._unavailable_spi.add(channel)
-                        unusable = True
+                    unusable, changed, unresolved_reset = self._update_spi_locked(
+                        (report_id - 0x40) // 2, report
+                    )
             if unusable:
                 self._session.invalidate_info(report_id, unresolved_reset=unresolved_reset)
             elif changed:
                 self._session.invalidate_info(report_id, if_no_pending=True)
             return report
+
+    def _update_i2c_locked(self, channel: int, report: bytes) -> tuple[bool, bool, bool]:
+        """Cache I2C INFO; return unusable, changed and unresolved-reset flags."""
+        try:
+            info = I2cInfo.from_report(
+                self.identity, channel, report
+            )
+            previous = self._i2c_baselines.get(channel)
+            if previous is not None and (
+                info.capabilities != previous.capabilities
+                or info.stretch_ms != previous.stretch_ms
+                or info.operation_ms != previous.operation_ms
+            ):
+                raise SessionMismatchError("I2C capabilities changed in the session")
+            cached = self._i2c_infos.get(channel)
+            if cached is not None and cached.state == 0 and info.state == 3:
+                raise SessionMismatchError(
+                    "I2C clock state changed; rediscovery is required"
+                )
+            changed = cached is not None and (
+                info.state != cached.state or info.clock_hz != cached.clock_hz
+            )
+            self._i2c_baselines.setdefault(channel, info)
+            self._i2c_infos[channel] = info
+            self._unavailable_i2c.discard(channel)
+            unusable = info.state in (1, 2)
+            return unusable, changed, unusable
+        except SessionMismatchError as exc:
+            self._i2c_infos.pop(channel, None)
+            self._unavailable_i2c.add(channel)
+            self._session.fail_identity(exc)
+            raise
+        except ValueError:
+            self._i2c_infos.pop(channel, None)
+            self._unavailable_i2c.add(channel)
+            return True, False, False
+
+    def _update_spi_locked(self, channel: int, report: bytes) -> tuple[bool, bool, bool]:
+        """Cache SPI INFO; return unusable, changed and unresolved-reset flags."""
+        try:
+            spi_info = SpiInfo.from_report(
+                self.identity, channel, report
+            )
+            previous_spi = self._spi_baselines.get(channel)
+            if previous_spi is not None and (
+                replace(
+                    spi_info.capabilities,
+                    cs_high=previous_spi.capabilities.cs_high,
+                ) != previous_spi.capabilities
+                or spi_info.config_features != previous_spi.config_features
+                or spi_info.operation_ms != previous_spi.operation_ms
+            ):
+                raise SessionMismatchError("SPI capabilities changed in the session")
+            cached_spi = self._spi_infos.get(channel)
+            if cached_spi is not None and cached_spi.state == 0 and spi_info.state == 3:
+                raise SessionMismatchError(
+                    "SPI clock state changed; rediscovery is required"
+                )
+            changed = cached_spi is not None and (
+                spi_info.state != cached_spi.state
+                or spi_info.clock_hz != cached_spi.clock_hz
+                or spi_info.capabilities.cs_high != cached_spi.capabilities.cs_high
+                or spi_info.settings != cached_spi.settings
+                or spi_info.word_delay_us != cached_spi.word_delay_us
+                or spi_info.post_transfer_delay_us != cached_spi.post_transfer_delay_us
+            )
+            self._spi_baselines.setdefault(channel, spi_info)
+            self._spi_infos[channel] = spi_info
+            self._unavailable_spi.discard(channel)
+            unusable = spi_info.state in (1, 2)
+            return unusable, changed, unusable
+        except SessionMismatchError as exc:
+            self._spi_infos.pop(channel, None)
+            self._unavailable_spi.add(channel)
+            self._session.fail_identity(exc)
+            raise
+        except ValueError:
+            self._spi_infos.pop(channel, None)
+            self._unavailable_spi.add(channel)
+            return True, False, False
 
     def _record_invalid(self, report_id: int) -> None:
         with self._cache_lock:

@@ -321,16 +321,7 @@ class HidChannels:
         if waiter.write_error is not None:
             _attach(exc, "write_error", waiter.write_error)
         if waiter.output_started and waiter.deadline is not None:
-            while not waiter.event.is_set():
-                try:
-                    self._await_response(report_id, waiter, waiter.deadline)
-                except (KeyboardInterrupt, SystemExit, CancelledError, AsyncCancelledError):
-                    continue
-                except Exception as failure:
-                    _attach(exc, "completion_error", failure)
-                    break
-                else:
-                    break
+            self._await_interrupted_response(report_id, waiter, waiter.deadline, exc)
         with self._waiters_lock:
             if not waiter.output_started and not waiter.event.is_set():
                 self._tracker.cancel_unsubmitted(report_id)
@@ -354,6 +345,25 @@ class HidChannels:
                         TransportError("request was interrupted"),
                     ),
                 )
+
+    def _await_interrupted_response(
+        self,
+        report_id: int,
+        waiter: _ExchangeWaiter,
+        deadline: float,
+        exc: BaseException,
+    ) -> None:
+        """Keep waiting through further interruptions until the response deadline."""
+        while not waiter.event.is_set():
+            try:
+                self._await_response(report_id, waiter, deadline)
+            except (KeyboardInterrupt, SystemExit, CancelledError, AsyncCancelledError):
+                continue
+            except Exception as failure:
+                _attach(exc, "completion_error", failure)
+                return
+            else:
+                return
 
     def _await_read_idle_locked(self, deadline: float) -> None:
         """Wait, until the deadline, for any in-progress read to finish.

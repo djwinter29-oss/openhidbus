@@ -37,28 +37,34 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
     assert module.handle.closed
 
 
-def test_open_adapter_rejects_unadmitted_hidapi_version(monkeypatch):
-    module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.14.0"
-
-    with pytest.raises(UnsupportedOperationError, match="hidapi 0.15 or 0.16"):
-        open_adapter()
+class SingleOpenHidDevice(FakeHidDevice):
+    def open_path(self, path):
+        raise OSError("open failed")
 
 
-def test_open_adapter_rejects_unprofiled_native_module(monkeypatch):
-    module = install_fake_hid(monkeypatch)
-    module.__file__ = "hid.pyd"
+def single_open_factory(first):
+    """Return ``first``, then owners whose open fails as on a single-open OS path."""
+    refused = []
 
-    with pytest.raises(UnsupportedOperationError, match="admitted version profile"):
-        open_adapter()
+    def process_device(*_args):
+        if first.path is None and not refused:
+            refused.append(first)
+            return first
+        device = SingleOpenHidDevice()
+        refused.append(device)
+        return device
+
+    return process_device, refused
 
 
-@pytest.mark.parametrize("version, handle_count", [("0.15.0", 1), ("0.16.0", 2)])
-def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count):
+@pytest.mark.parametrize("version", [None, "0.15.0", "0.16.0", "0.17.0", "1.0.0"])
+def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
-    module.__version__ = version
+    module.__file__ = "hid.so"
+    if version is not None:
+        module.__version__ = version
     module.__name__ = "hidraw"
     devices = []
     module_names = []
@@ -70,18 +76,37 @@ def test_hidapi_uses_admitted_process_handles(monkeypatch, version, handle_count
         return device
 
     monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
-    with open_adapter():
-        assert len(devices) == handle_count
-        assert module_names == ["hidraw"] * handle_count
+    with open_adapter() as adapter:
+        assert len(devices) == 2
+        assert module_names == ["hidraw", "hidraw"]
+        assert adapter._session._diagnostic_device is devices[1]
         assert all(device.path == b"hid-path-0" for device in devices)
     assert all(device.closed for device in devices)
 
 
-def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch):
+def test_binding_without_report_descriptor_api_fails_before_writing(monkeypatch):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.15.0"
+    module.__file__ = "hid.so"
+    device = FakeHidDevice()
+
+    def missing_descriptor_api():
+        raise AttributeError("get_report_descriptor")
+
+    device.get_report_descriptor = missing_descriptor_api
+    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: device)
+
+    with open_adapter() as adapter, pytest.raises(TransportError, match="hidapi 0.15 or later"):
+        adapter.request_system_reset(SystemResetAuthorization(True, True))
+    assert device.feature_output == []
+
+
+def test_single_open_path_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch):
+    from openhidbus.session import connection
+
+    module = install_fake_hid(monkeypatch)
+    module.__file__ = "hid.so"
     device = FakeHidDevice()
     diagnostic_reads = []
 
@@ -90,17 +115,21 @@ def test_hidapi_015_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch)
         return device.get_feature_report(report_num, max_length)
 
     device.get_feature_report_if_idle = get_feature_report_if_idle
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: device)
+    factory, owners = single_open_factory(device)
+    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
 
     with open_adapter() as adapter:
+        assert adapter._session._diagnostic_device is device
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
 
     assert diagnostic_reads == [0x20]
+    assert len(owners) == 2
+    assert all(owner.closed for owner in owners)
 
 
-def test_hidapi_015_bus_session_uses_idle_only_diagnostics(monkeypatch):
+def test_single_open_bus_session_uses_idle_only_diagnostics(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.15.0"
+    module.__file__ = "hid.so"
     diagnostic_reads = []
 
     def get_feature_report_if_idle(report_num, max_length):
@@ -108,13 +137,16 @@ def test_hidapi_015_bus_session_uses_idle_only_diagnostics(monkeypatch):
         return module.handle.get_feature_report(report_num, max_length)
 
     module.handle.get_feature_report_if_idle = get_feature_report_if_idle
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: module.handle)
+    factory, owners = single_open_factory(module.handle)
+    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
+    # Process-owned bus I/O is admitted only on Linux.
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
 
     with open_adapter(unverified_bus_io=True) as adapter:
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
 
     assert diagnostic_reads == [0x20]
-    assert module.handle.closed
+    assert all(owner.closed for owner in owners)
 
 
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
@@ -170,6 +202,40 @@ def test_adapter_system_reset_is_explicit_and_never_repeated(monkeypatch):
             adapter.request_system_reset(
                 SystemResetAuthorization(True, True)
             )
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("second_open", [True, False])
+def test_process_hidapi_system_reset_is_admitted_on_each_platform(
+    monkeypatch, platform, second_open
+):
+    module = install_fake_hid(monkeypatch)
+    module.__file__ = "hid.so"
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    factory = (
+        (lambda *_args: FakeHidDevice()) if second_open
+        else single_open_factory(FakeHidDevice())[0]
+    )
+    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
+
+    with open_adapter() as adapter:
+        outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+        device = adapter._session._device
+        assert outcome.accepted is True
+        assert device.feature_output == [bytes((0x02, 0x01)) + bytes(62)]
+        assert device.output == []
+
+
+def test_system_reset_rejects_mismatched_descriptor_before_writing(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    descriptor = module.handle.get_report_descriptor()
+    module.handle.get_report_descriptor = lambda: descriptor.replace(
+        bytes((0x85, 0x02, 0x09, 0x07)), bytes((0x85, 0x02, 0x09, 0x06))
+    )
+
+    with open_adapter() as adapter, pytest.raises(TransportError, match="0x02"):
+        adapter.request_system_reset(SystemResetAuthorization(True, True))
+    assert module.handle.feature_output == []
 
 
 def test_adapter_system_reset_requires_exclusive_board_evidence(monkeypatch):
@@ -454,7 +520,7 @@ def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
-    module.__version__ = "0.16.0"
+    module.__file__ = "hid.so"
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
     devices = []
 
@@ -464,7 +530,7 @@ def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
         return device
 
     monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
-    with pytest.raises(UnsupportedOperationError, match="OS backend"):
+    with pytest.raises(UnsupportedOperationError, match="OS backend.*requires Linux"):
         open_adapter(unverified_bus_io=True)
     assert all(not device.output for device in devices)
     assert all(device.closed for device in devices)

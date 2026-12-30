@@ -4,6 +4,7 @@
 """Process-isolated native HID backend behavior."""
 
 import io
+import os
 import pickle
 import subprocess
 import sys
@@ -131,6 +132,73 @@ def test_malformed_owner_response_is_a_transport_failure(payload):
         device._process.wait(timeout=1)
         stdout.close()
         device._stderr.close()
+
+
+def _call_with_owner_response(response, call):
+    device = ProcessHidDevice("tests.backends.process_device")
+    stdout = device._stdout
+    try:
+        payload = pickle.dumps(response)
+        device._stdout = io.BytesIO(len(payload).to_bytes(4, "little") + payload)
+        return call(device)
+    finally:
+        device._stdout = stdout
+        device._close_started = True
+        device._stdin.close()
+        device._process.wait(timeout=1)
+        stdout.close()
+        device._stderr.close()
+
+
+@pytest.mark.parametrize(
+    ("response", "error", "message"),
+    [
+        ((), OSError, "invalid HID process response"),
+        (("bogus", 1), OSError, "invalid HID process response"),
+        (("ok",), OSError, "invalid HID process result"),
+        (("error", 1, ()), OSError, "invalid HID process error"),
+        (("error", "OSError"), OSError, "invalid HID process status"),
+        (("error", "OSError", ("denied",)), OSError, "denied"),
+        (("error", "TypeError", ("bad",)), ValueError, "bad"),
+        (("error", "AttributeError", ("missing",)), AttributeError, "missing"),
+        (("error", "KeyError", ("k",)), HidProcessError, "KeyError"),
+        (("ok", "not a list"), OSError, "invalid HID Feature report response"),
+    ],
+)
+def test_owner_response_is_validated(response, error, message):
+    with pytest.raises(error, match=message):
+        _call_with_owner_response(response, lambda device: device.get_feature_report(0x20, 64))
+
+
+@pytest.mark.parametrize(
+    ("call", "message"),
+    [
+        (lambda device: device.get_report_descriptor(), "report-descriptor"),
+        (lambda device: device.send_feature_report(b"\x01"), "Feature write"),
+        (lambda device: device.write(b"\x21"), "Output"),
+        (lambda device: device.read(64, 1), "Input"),
+    ],
+)
+def test_owner_result_type_is_validated_per_operation(call, message):
+    with pytest.raises(OSError, match=message):
+        _call_with_owner_response(("ok", object.__name__), call)
+
+
+def test_owner_import_path_is_limited_to_package_and_hid_roots(tmp_path):
+    from pathlib import Path
+
+    import openhidbus
+    from openhidbus.backends.hidapi_process import _owner_import_path
+
+    package_root = str(Path(openhidbus.__file__).parents[1])
+    tests_root = str(Path(__file__).parents[2])
+
+    assert _owner_import_path("tests.backends.process_device", None) == os.pathsep.join(
+        (package_root, tests_root)
+    )
+    assert _owner_import_path("tests.backends.missing_hid_module", str(tmp_path)) == (
+        os.pathsep.join((package_root, str(tmp_path)))
+    )
 
 
 def _run_owner(monkeypatch, requests, raw=b""):

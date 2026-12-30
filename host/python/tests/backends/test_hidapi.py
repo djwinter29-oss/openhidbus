@@ -4,11 +4,12 @@
 """Selection behavior through the public adapter entry point."""
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.session import open_session
+from openhidbus.session import connection, open_session
 from tests.backends.fakes import install_fake_hid
 
 
@@ -90,8 +91,17 @@ def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
         assert module.handle.closed
 
 
-def test_failed_open_preserves_close_failure(monkeypatch):
+@pytest.mark.parametrize(
+    ("platform", "message"),
+    [
+        ("linux", r"open.*hidraw"),
+        ("win32", r"failed to open HID interface$"),
+        ("darwin", r"failed to open HID interface$"),
+    ],
+)
+def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
     module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
     failure = OSError("open failed")
     cleanup = OSError("close failed")
 
@@ -103,7 +113,6 @@ def test_failed_open_preserves_close_failure(monkeypatch):
 
     monkeypatch.setattr(module.handle, "open_path", fail_open)
     monkeypatch.setattr(module.handle, "close", fail_close)
-    message = r"open.*hidraw" if sys.platform == "linux" else "failed to open HID interface"
     with pytest.raises(TransportError, match=message) as caught:
         open_session()
     assert caught.value.__cause__ is failure

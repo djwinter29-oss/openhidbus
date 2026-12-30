@@ -132,6 +132,8 @@ def read_report_descriptor(device: HidDevice) -> bytes:
     try:
         return bytes(device.get_report_descriptor())
     except AttributeError as exc:
-        raise TransportError("HID backend cannot read the report descriptor") from exc
+        raise TransportError(
+            "HID backend cannot read the report descriptor; hidapi 0.15 or later is required"
+        ) from exc
     except (OSError, ValueError, TypeError) as exc:
         raise TransportError("failed to read the HID report descriptor") from exc
