@@ -94,11 +94,12 @@ contracts, not proof that the implementation satisfies them; see
 
 - Discovery validates Identity and report declarations, reads INFO and reset
   status, and restarts inconsistent snapshots within one 10-second budget.
-  Candidate enumeration has its own 10-second deadline and four-worker
-  process limit; report validation runs on the session's management worker.
-  Ordinary HID open and cleanup can still block, and selection and opening
-  do not share one end-to-end deadline. Reset rediscovery separately bounds
-  its caller's wait.
+  Selection, candidate path access and opening share this deadline through
+  `OpenSelected`; `CandidatePaths` bounds listing. The same retained-work
+  mechanism is used for reset rediscovery. Each operation class has bounded
+  worker capacity. Timeouts report independently of native calls and expose
+  late cleanup through a completion task. Direct access to properties on
+  HidSharp objects returned by `Candidates` is not bounded by the library.
   Invalid channel INFO is reported separately. A session change, observed
   reboot or unexpected clock-not-set state after a ready clock invalidates
   affected use; no old handle becomes safe merely because status later

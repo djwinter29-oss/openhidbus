@@ -34,41 +34,58 @@ public sealed class ResetRediscoveryInterruptedException : OperationCanceledExce
 internal sealed class ResetRediscoveryOperation
 {
     private static readonly SemaphoreSlim Capacity = new(4, 4);
+    internal static HostSession Run(TimeSpan timeout, Func<long, Action<Exception>, HostSession> search, IDisposable? reservation) =>
+        DeadlineOperation<HostSession>.Run(timeout, search, session => session.DisposeForRediscovery(), reservation,
+            Capacity, "openhidbus-reset-rediscovery",
+            (completion, failure) => new ResetRediscoveryTimeoutException(completion, failure),
+            (completion, error) => new ResetRediscoveryInterruptedException(completion, error));
+}
+
+internal sealed class DeadlineOperation<T> where T : class
+{
     private readonly object _gate = new();
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly long _deadline;
+    private readonly Func<Task, Exception?, Exception> _timeout;
+    private readonly Func<Task, ThreadInterruptedException, Exception> _interrupted;
     private bool _abandoned;
     private bool _finished;
-    private HostSession? _result;
+    private bool _claimed;
+    private T? _result;
     private Exception? _error;
     private Exception? _lastFailure;
 
-    private ResetRediscoveryOperation(long deadline) => _deadline = deadline;
+    private DeadlineOperation(long deadline, Func<Task, Exception?, Exception> timeout,
+        Func<Task, ThreadInterruptedException, Exception> interrupted) =>
+        (_deadline, _timeout, _interrupted) = (deadline, timeout, interrupted);
 
-    internal static HostSession Run(TimeSpan timeout, Func<long, Action<Exception>, HostSession> search, IDisposable? reservation)
+    internal static T Run(TimeSpan timeout, Func<long, Action<Exception>, T> search, Action<T> discard,
+        IDisposable? reservation, SemaphoreSlim capacity, string name,
+        Func<Task, Exception?, Exception> timeoutError,
+        Func<Task, ThreadInterruptedException, Exception> interruptedError)
     {
-        if (!Capacity.Wait(0))
+        if (!capacity.Wait(0))
         {
-            var error = new InvalidOperationException("Reset rediscovery worker capacity is exhausted");
+            var error = new InvalidOperationException("HID discovery worker capacity is exhausted");
             try { reservation?.Dispose(); }
             catch (Exception cleanup) { throw new AggregateException("Rediscovery admission and cleanup failed", error, cleanup); }
             throw error;
         }
 
-        var operation = new ResetRediscoveryOperation(
-            Environment.TickCount64 + (long)Math.Ceiling(timeout.TotalMilliseconds));
+        var operation = new DeadlineOperation<T>(
+            Environment.TickCount64 + (long)Math.Ceiling(timeout.TotalMilliseconds), timeoutError, interruptedError);
         try
         {
-            var thread = new Thread(() => operation.Execute(search, reservation))
+            var thread = new Thread(() => operation.Execute(search, discard, reservation, capacity))
             {
                 IsBackground = true,
-                Name = "openhidbus-reset-rediscovery"
+                Name = name
             };
             thread.Start();
         }
         catch (Exception error)
         {
-            Capacity.Release();
+            capacity.Release();
             try { reservation?.Dispose(); }
             catch (Exception cleanup) { throw new AggregateException("Rediscovery startup and cleanup failed", error, cleanup); }
             throw;
@@ -76,7 +93,7 @@ internal sealed class ResetRediscoveryOperation
         return operation.Wait();
     }
 
-    private HostSession Wait()
+    private T Wait()
     {
         lock (_gate)
         {
@@ -86,15 +103,18 @@ internal sealed class ResetRediscoveryOperation
                 if (remaining <= 0)
                 {
                     _abandoned = true;
-                    throw new ResetRediscoveryTimeoutException(_completion.Task, _lastFailure);
+                    throw _timeout(_completion.Task, _lastFailure);
                 }
                 try { Monitor.Wait(_gate, (int)Math.Min(remaining, int.MaxValue)); }
                 catch (ThreadInterruptedException error)
                 {
                     _abandoned = true;
-                    throw new ResetRediscoveryInterruptedException(_completion.Task, error);
+                    Monitor.PulseAll(_gate);
+                    throw _interrupted(_completion.Task, error);
                 }
             }
+            _claimed = true;
+            Monitor.PulseAll(_gate);
             if (_error is not null) ExceptionDispatchInfo.Capture(_error).Throw();
             return _result!;
         }
@@ -105,9 +125,10 @@ internal sealed class ResetRediscoveryOperation
         lock (_gate) _lastFailure = failure;
     }
 
-    private void Execute(Func<long, Action<Exception>, HostSession> search, IDisposable? reservation)
+    private void Execute(Func<long, Action<Exception>, T> search, Action<T> discard,
+        IDisposable? reservation, SemaphoreSlim capacity)
     {
-        HostSession? result = null;
+        T? result = null;
         Exception? error = null;
         try { result = search(_deadline, ReportFailure); }
         catch (Exception failure) { error = failure; }
@@ -118,7 +139,7 @@ internal sealed class ResetRediscoveryOperation
         }
         if (error is not null && result is not null)
         {
-            try { result.DisposeForRediscovery(); }
+            try { discard(result); }
             catch (Exception cleanup) { error = new AggregateException("Rediscovery and session cleanup failed", error, cleanup); }
             result = null;
         }
@@ -133,6 +154,8 @@ internal sealed class ResetRediscoveryOperation
                 _error = error;
                 _finished = true;
                 Monitor.PulseAll(_gate);
+                while (!_claimed && !_abandoned) Monitor.Wait(_gate);
+                publish = _claimed;
             }
             else
             {
@@ -141,13 +164,13 @@ internal sealed class ResetRediscoveryOperation
         }
         if (!publish && result is not null)
         {
-            try { result.DisposeForRediscovery(); }
+            try { discard(result); }
             catch (Exception cleanup)
             {
                 error = error is null ? cleanup : new AggregateException("Rediscovery and session cleanup failed", error, cleanup);
             }
         }
-        Capacity.Release();
+        capacity.Release();
         if (!publish)
         {
             if (error is null) _completion.TrySetResult();

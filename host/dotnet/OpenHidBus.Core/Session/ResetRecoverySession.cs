@@ -73,4 +73,14 @@ public sealed class ResetRecoverySession : IDisposable
             session?.Dispose();
         }
     }
+
+    internal void DisposeForRediscovery()
+    {
+        lock (_gate)
+        {
+            HostSession? session = _session;
+            _session = null;
+            session?.DisposeForRediscovery();
+        }
+    }
 }

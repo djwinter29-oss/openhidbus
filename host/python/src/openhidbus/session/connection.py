@@ -50,13 +50,17 @@ _NATIVE_READ_TIMEOUT_S = 1.0
 _ZERO_CLOSE_CLEANUP_GRACE_S = 0.01
 
 
+class _DiscoveryDeadlineExpired(TransportError):
+    pass
+
+
 def _new_discovery_deadline() -> float:
     return monotonic() + _DISCOVERY_TIMEOUT_S
 
 
 def _check_discovery_deadline(deadline: float | None) -> None:
     if deadline is not None and monotonic() >= deadline:
-        raise TransportError("HID adapter discovery deadline expired")
+        raise _DiscoveryDeadlineExpired("HID adapter discovery deadline expired")
 
 
 def _close_device(device: HidFeatureDevice) -> None:

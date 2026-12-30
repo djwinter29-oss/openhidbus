@@ -19,7 +19,8 @@ public static class HidSession
     public static HostSession Open(HidDevice device)
     {
         ArgumentNullException.ThrowIfNull(device);
-        return HostSession.Open(new HidReportBackend(HidSharpReportDevice.Open(device)));
+        return HidDiscovery.RunOpen(deadline => OpenWithinDeadline(device, null, deadline),
+            session => session.DisposeForRediscovery());
     }
 
     /// <summary>Open a HID interface while retaining an acquired cooperative guard.</summary>
@@ -27,25 +28,49 @@ public static class HidSession
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(ownership);
-        ownership.Attach();
+        return HidDiscovery.RunOpen(deadline => OpenWithinDeadline(device, ownership, deadline),
+            session => session.DisposeForRediscovery());
+    }
+
+    private static HostSession OpenWithinDeadline(HidDevice device, CooperativeOwnership? ownership, long deadline)
+    {
+        void Check() => HidDiscovery.CheckDeadline(deadline);
+        Check();
+        ownership?.Attach();
         HidReportBackend backend;
-        try { backend = new HidReportBackend(HidSharpReportDevice.Open(device)); }
+        try { backend = new HidReportBackend(HidSharpReportDevice.Open(device, Check)); }
         catch (Exception error)
         {
-            try { ownership.Detach(); }
+            try { ownership?.Detach(); }
             catch (Exception cleanup) { throw new AggregateException("HID open and ownership cleanup failed", error, cleanup); }
             throw;
         }
-        return HostSession.OpenAttached(backend, ownership);
+        return HostSession.OpenForRediscovery(backend, ownership, deadline);
     }
+
+    /// <summary>Select and open one interface under one discovery deadline.</summary>
+    public static OpenedHidSession OpenSelected(string? devicePath = null, bool includeSystemPath = false) =>
+        OpenSelected(devicePath, includeSystemPath, null);
+
+    private static OpenedHidSession OpenSelected(string? devicePath, bool includeSystemPath,
+        CooperativeOwnership? ownership) =>
+        HidDiscovery.RunOpen(deadline =>
+        {
+            var device = HidDiscovery.Select(devicePath, deadline);
+            string path = device.DevicePath;
+            HidDiscovery.CheckDeadline(deadline);
+            HidDiscovery.ValidatePath(path);
+            string? systemPath = includeSystemPath ? device.GetFileSystemName() : null;
+            HidDiscovery.CheckDeadline(deadline);
+            var session = OpenWithinDeadline(device, ownership, deadline);
+            return new OpenedHidSession(session, path, systemPath);
+        }, result => result.Session.DisposeForRediscovery());
 
     /// <summary>Open one OHBP candidate by its HidSharp path or Linux hidraw path.</summary>
     public static HostSession Open(string devicePath)
     {
         ArgumentException.ThrowIfNullOrEmpty(devicePath);
-        HidDevice[] matches = HidDiscovery.Candidates(devicePath).ToArray();
-        if (matches.Length != 1) throw new IOException("Selected OHBP HID interface was not found");
-        return Open(matches[0]);
+        return OpenSelected(devicePath).Session;
     }
 
     /// <summary>Open one selected candidate with an acquired cooperative guard.</summary>
@@ -53,9 +78,7 @@ public static class HidSession
     {
         ArgumentException.ThrowIfNullOrEmpty(devicePath);
         ArgumentNullException.ThrowIfNull(ownership);
-        HidDevice[] matches = HidDiscovery.Candidates(devicePath).ToArray();
-        if (matches.Length != 1) throw new IOException("Selected OHBP HID interface was not found");
-        return Open(matches[0], ownership);
+        return OpenSelected(devicePath, false, ownership).Session;
     }
 
     /// <summary>

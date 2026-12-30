@@ -4,7 +4,6 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using HidSharp;
 using OpenHidBus.HidSharp;
 
 namespace OpenHidBus.Cli;
@@ -41,40 +40,37 @@ internal static class Program
             Console.Error.WriteLine(usage);
             return 2;
         }
-        return RunDevice(args, HidDiscovery.Candidates, Console.Error);
+        return RunDevice(args, HidDiscovery.CandidatePaths, HidDiscovery.OpenSelected, Console.Error);
     }
 
-    internal static int RunDevice(string[] args, Func<string?, IReadOnlyList<HidDevice>> discover, TextWriter errorOutput)
+    internal static int RunDevice(string[] args, Func<string?, IReadOnlyList<string>> discover,
+        Func<string?, OpenedHidSession> open, TextWriter errorOutput)
     {
         try
         {
             string? path = args.Length == 4 ? args[3] : null;
             if (path is not null) ValidatePath(path);
-            var candidates = discover(path);
-            foreach (var candidate in candidates)
-                ValidatePath(candidate.DevicePath);
             if (args[1] == "list")
             {
+                var candidates = discover(path);
+                foreach (var candidate in candidates) ValidatePath(candidate);
                 if (path is not null && candidates.Count == 0)
                     throw new InvalidOperationException("Selected OHBP HID interface was not found");
                 foreach (var candidate in candidates)
-                    Console.WriteLine(JsonSerializer.Serialize(candidate.DevicePath));
+                    Console.WriteLine(JsonSerializer.Serialize(candidate));
                 return 0;
             }
-            HidDevice[] selected = candidates.ToArray();
-            if (path is not null && selected.Length == 0)
-                throw new InvalidOperationException("Selected OHBP HID interface was not found");
-            if (selected.Length != 1)
-                throw new InvalidOperationException(
-                    "Select exactly one OHBP interface; use --device PATH when multiple candidates exist");
-            using var session = HidDiscovery.Open(selected[0]);
+            var selected = open(path);
+            using var session = selected.Session;
+            ValidatePath(selected.DevicePath);
             var information = session.ReadInformation();
-            DeviceInformation.Write(Console.Out, selected[0].DevicePath, information);
+            DeviceInformation.Write(Console.Out, selected.DevicePath, information);
             return 0;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
             or InvalidOperationException or ArgumentException or NotSupportedException
-            or AggregateException or OpenHidBus.Protocol.OhbpFormatException or TimeoutException)
+            or AggregateException or OpenHidBus.Protocol.OhbpFormatException or TimeoutException
+            or OperationCanceledException)
         {
             errorOutput.WriteLine($"ohbp: {error.Message}");
             return 1;

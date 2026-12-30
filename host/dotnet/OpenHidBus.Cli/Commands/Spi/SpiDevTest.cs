@@ -58,19 +58,14 @@ internal static class SpiDevTest
         try
         {
             if (options.Device is not null) Program.ValidatePath(options.Device);
-            var candidates = HidDiscovery.Candidates(options.Device);
-            if (candidates.Count != 1)
-                throw new InvalidOperationException(options.Device is not null && candidates.Count == 0
-                    ? "Selected OHBP HID interface was not found"
-                    : "Select exactly one OHBP interface; use --device PATH when multiple candidates exist");
-            var device = candidates[0];
-            Program.ValidatePath(device.DevicePath);
-            using var session = HidSession.Open(device);
+            bool systemPathRequired = OperatingSystem.IsLinux()
+                && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true;
+            var selected = HidSession.OpenSelected(options.Device, systemPathRequired);
+            using var session = selected.Session;
+            Program.ValidatePath(selected.DevicePath);
             if (options.NoExternalSelects.Any(channel => channel >= session.Identity.SpiCount))
                 throw new ArgumentException("External-select declaration references an unadvertised SPI channel");
-            string? systemPath = OperatingSystem.IsLinux() && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true
-                ? device.GetFileSystemName() : null;
-            config?.ValidateAdapter(device.DevicePath, systemPath, session.Identity.I2cCount,
+            config?.ValidateAdapter(selected.DevicePath, selected.SystemPath, session.Identity.I2cCount,
                 session.Identity.SpiCount, channel => session.ReadSpiInfo(channel).CsCount, options.NoExternalSelects);
             var info = session.ReadSpiInfo(options.Channel);
             byte mask = options.PolarityMask!.Value;

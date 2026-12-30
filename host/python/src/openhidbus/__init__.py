@@ -34,11 +34,13 @@ from openhidbus.i2c import (
     SMBus,
     i2c_msg,
 )
+from openhidbus.session.discovery import HidDiscoveryTimeout
 from openhidbus.session.reset import (
     ChannelResetAuthorization,
     ChannelResetResult,
     SystemResetAuthorization,
     SystemResetOutcome,
+    SystemResetRecoveryTimeout,
 )
 from openhidbus.spi import (
     SpiCapabilities,
@@ -74,6 +76,7 @@ __all__ = [
     "NotFoundError",
     "DeviceIdentity",
     "HidAdapter",
+    "HidDiscoveryTimeout",
     "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
@@ -105,6 +108,7 @@ __all__ = [
     "SystemStatus",
     "SystemResetAuthorization",
     "SystemResetOutcome",
+    "SystemResetRecoveryTimeout",
     "TransportError",
     "UnsupportedOperationError",
     "discover_adapters",

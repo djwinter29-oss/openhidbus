@@ -17,6 +17,7 @@ public class CliHelpTests
     {
         using var errors = new StringWriter();
         int exit = Program.RunDevice(["device", command],
+            _ => throw new ManagementCallTimeoutException("discovery deadline expired"),
             _ => throw new ManagementCallTimeoutException("discovery deadline expired"), errors);
         Assert.Equal(1, exit);
         Assert.Contains("discovery deadline expired", errors.ToString());

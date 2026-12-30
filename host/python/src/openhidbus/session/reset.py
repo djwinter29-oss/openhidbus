@@ -3,9 +3,19 @@
 
 """Caller assertions and outcomes for explicitly authorized recovery."""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 from openhidbus.codecs import DeviceIdentity
+from openhidbus.errors import TransportError
+
+
+class SystemResetRecoveryTimeout(TransportError):
+    """Restart was not confirmed in time; observe late cleanup through completion."""
+
+    def __init__(self, completion: Future[None]) -> None:
+        super().__init__("System Reset restart was not confirmed in time")
+        self.completion = completion
 
 
 @dataclass(frozen=True)

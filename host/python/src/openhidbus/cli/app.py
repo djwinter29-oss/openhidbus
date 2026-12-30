@@ -9,13 +9,10 @@ import json
 import os
 import sys
 from collections.abc import Callable, Sequence
-from concurrent.futures import Future
 from dataclasses import dataclass
-from threading import Thread
-from time import monotonic
 from typing import Any, TextIO, TypeVar, cast
 
-from openhidbus import SystemResetAuthorization
+from openhidbus import SystemResetAuthorization, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.cli.arguments import _parser
 from openhidbus.cli.configuration import (
@@ -52,7 +49,6 @@ from openhidbus.i2c import (
     open_i2c_channel,
     read_i2c_info,
 )
-from openhidbus.session.reset import SystemResetOutcome
 from openhidbus.spi import (
     SpiDev,
     SpiTransferResult,
@@ -253,21 +249,6 @@ def _confirm_system_reset(args: argparse.Namespace) -> bool:
     )
 
 
-def _start_reset_recovery(
-    adapter: HidAdapter, outcome: SystemResetOutcome, timeout: float
-) -> Future[HidAdapter]:
-    result: Future[HidAdapter] = Future()
-
-    def recover() -> None:
-        try:
-            result.set_result(adapter.wait_for_system_reset(outcome, timeout=timeout))
-        except BaseException as exc:
-            result.set_exception(exc)
-
-    Thread(target=recover, name="openhidbus-reset-recovery", daemon=False).start()
-    return result
-
-
 def _system_reset(args: argparse.Namespace) -> int:
     if not _confirm_system_reset(args):
         return 1
@@ -285,12 +266,8 @@ def _system_reset(args: argparse.Namespace) -> int:
                 flush=True,
             )
             return 1
-        deadline = monotonic() + args.timeout
-        recovery = _start_reset_recovery(adapter, outcome, args.timeout)
         try:
-            returned = recovery.result(timeout=max(0.0, deadline - monotonic()))
-            if monotonic() >= deadline:
-                raise TimeoutError("System Reset return deadline expired")
+            returned = adapter.wait_for_system_reset(outcome, timeout=args.timeout)
         except (OpenHidBusError, OSError) as exc:
             cause = f" ({exc.__cause__})" if exc.__cause__ is not None else ""
             detail = str(exc) or "return deadline expired"
@@ -302,24 +279,24 @@ def _system_reset(args: argparse.Namespace) -> int:
                 file=sys.stderr,
                 flush=True,
             )
-            if isinstance(exc, TimeoutError):
+            if isinstance(exc, SystemResetRecoveryTimeout):
                 try:
-                    late = recovery.result()
-                except (OpenHidBusError, OSError) as late_error:
-                    if late_error is not exc:
-                        late_cause = (
-                            f" ({late_error.__cause__})"
-                            if late_error.__cause__ is not None
-                            else ""
-                        )
+                    exc.completion.result()
+                except Exception as late_error:
+                    late_cause = (
+                        f" ({late_error.__cause__})" if late_error.__cause__ is not None else ""
+                    )
+                    print(
+                        f"ohbp: late reset recovery or cleanup ended: {late_error}{late_cause}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    for cleanup_error in _evidence(late_error, "cleanup_errors"):
                         print(
-                            f"ohbp: late reset recovery or cleanup ended: "
-                            f"{late_error}{late_cause}",
+                            f"ohbp: late cleanup failed ({type(cleanup_error).__name__})",
                             file=sys.stderr,
                             flush=True,
                         )
-                else:
-                    late.close()
             return 1
     with returned:
         print("System Reset complete; adapter is ready.")

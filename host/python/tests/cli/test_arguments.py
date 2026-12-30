@@ -5,6 +5,8 @@ import errno
 import io
 import sys
 import threading
+import time
+from concurrent.futures import Future
 
 import pytest
 
@@ -236,6 +238,23 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
     assert module.opened == []
 
 
+def test_discovery_timeout_does_not_recommend_reopening_before_cleanup(monkeypatch, capsys):
+    from openhidbus.cli import app
+
+    completion = Future()
+    completion.set_running_or_notify_cancel()
+
+    def fail(*args, **kwargs):
+        raise openhidbus.HidDiscoveryTimeout(completion)
+
+    monkeypatch.setattr(app, "open_adapter", fail)
+    assert main(["device", "info"]) == 1
+    error = capsys.readouterr().err
+    assert "wait for pending cleanup before reopening" in error
+    assert "then retry" not in error
+    assert "reset" not in error
+
+
 def test_device_info_reports_malformed_identity_as_firmware_problem(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     report = bytearray(module.handle.features[0x01])
@@ -407,14 +426,15 @@ def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage
         monkeypatch.setattr(connection, "_NATIVE_FEATURE_TIMEOUT_S", 0.05)
         monkeypatch.setattr(module.handle, "send_feature_report", blocked_write)
     else:
-        reopen = facade.open_adapter
+        reopen = facade._open_adapter_with_deadline
 
-        def blocked_reopen(selector=None, **kwargs):
-            entered.set()
-            release.wait(5)
-            return reopen(selector, **kwargs)
+        def blocked_reopen(selector, *args, **kwargs):
+            if module.handle.feature_output:
+                entered.set()
+                release.wait(5)
+            return reopen(selector, *args, **kwargs)
 
-        monkeypatch.setattr(facade, "open_adapter", blocked_reopen)
+        monkeypatch.setattr(facade, "_open_adapter_with_deadline", blocked_reopen)
 
     command = threading.Thread(
         target=lambda: results.append(main(["device", "reset", "-y", "--timeout", "0.1"]))
@@ -431,6 +451,50 @@ def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage
         command.join(5)
     assert not command.is_alive()
     assert results == [1]
+
+
+def test_device_reset_closes_late_return_without_reporting_success(monkeypatch, capsys):
+    from openhidbus.adapter import HidAdapter
+
+    module = install_fake_hid(monkeypatch)
+    closed = threading.Event()
+
+    class LateAdapter:
+        def close(self):
+            closed.set()
+
+    def late_return(self, outcome, deadline, record_failure):
+        threading.Event().wait(max(0, deadline - time.monotonic()) + 0.05)
+        return LateAdapter()
+
+    monkeypatch.setattr(HidAdapter, "_recover_after_system_reset", late_return)
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    result = capsys.readouterr()
+    assert closed.is_set()
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert "manual intervention is required" in result.err
+    assert "System Reset complete" not in result.out
+
+
+def test_device_reset_reports_late_cleanup_failure(monkeypatch, capsys):
+    from openhidbus.adapter import HidAdapter
+    from openhidbus.errors import TransportError, _attach
+
+    module = install_fake_hid(monkeypatch)
+
+    def failed_recovery(self, outcome, deadline, record_failure):
+        threading.Event().wait(max(0, deadline - time.monotonic()) + 0.05)
+        error = TransportError("late recovery failed")
+        _attach(error, "cleanup_errors", (OSError("cleanup failed"),))
+        raise error
+
+    monkeypatch.setattr(HidAdapter, "_recover_after_system_reset", failed_recovery)
+    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
+    result = capsys.readouterr()
+    assert module.handle.feature_output == [_RESET_WRITE]
+    assert "manual intervention is required" in result.err
+    assert "late cleanup failed (OSError)" in result.err
+    assert "System Reset complete" not in result.out
 
 
 def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, capsys):

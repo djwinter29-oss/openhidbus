@@ -5,6 +5,7 @@
 
 import sys
 
+from openhidbus import HidDiscoveryTimeout
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -142,6 +143,10 @@ _STATUS_GUIDANCE = {
 
 def _open_guidance(exc: BaseException) -> str | None:
     """Return guidance for a failure while opening the adapter, before any bus I/O."""
+    if isinstance(exc, HidDiscoveryTimeout):
+        return (
+            "no bus operation was attempted; wait for pending cleanup before reopening the adapter."
+        )
     if _evidence(exc, "_ohbp_invalid_adapter_report"):
         return (
             "no bus operation was attempted; the adapter's reports do not follow "

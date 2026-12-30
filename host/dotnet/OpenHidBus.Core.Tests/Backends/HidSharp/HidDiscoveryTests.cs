@@ -138,9 +138,164 @@ public class HidDiscoveryTests
         Assert.Empty(HidDiscovery.Discover(_ => [], TimeSpan.FromSeconds(1)));
     }
 
-    private sealed class FakeHidDevice(string path, string fileSystemName) : HidDevice
+    [Fact]
+    public async Task CandidatePathAccessIsIncludedInDiscoveryDeadline()
     {
-        public override string DevicePath => path;
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var device = new FakeHidDevice("selected", "/dev/hidraw2", () =>
+        {
+            entered.Set();
+            release.Wait();
+            return "selected";
+        });
+        try
+        {
+            var error = Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                HidDiscovery.CandidatePaths(_ => [device], TimeSpan.FromMilliseconds(200)));
+            Assert.True(entered.IsSet);
+            Assert.False(error.Completion.IsCompleted);
+            release.Set();
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task OpenDeadlineDiscardsLateResultAndReportsCleanupFailure()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        bool disposed = false;
+        try
+        {
+            var error = Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                HidDiscovery.RunOpen(_ =>
+                {
+                    entered.Set();
+                    release.Wait();
+                    return new object();
+                }, _ =>
+                {
+                    disposed = true;
+                    throw new IOException("late cleanup failed");
+                }, TimeSpan.FromMilliseconds(200)));
+            Assert.True(entered.IsSet);
+            Assert.False(error.Completion.IsCompleted);
+            release.Set();
+            var failure = await Assert.ThrowsAsync<IOException>(async () =>
+                await error.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal("late cleanup failed", failure.Message);
+            Assert.True(disposed);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task SelectionAndOpenShareOneDeadline()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var error = Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                HidDiscovery.RunOpen(deadline =>
+                {
+                    Thread.Sleep(150);
+                    HidDiscovery.CheckDeadline(deadline);
+                    entered.Set();
+                    release.Wait();
+                    HidDiscovery.CheckDeadline(deadline);
+                    return new object();
+                }, _ => { }, TimeSpan.FromMilliseconds(300)));
+            Assert.True(entered.IsSet);
+            Assert.InRange(started.ElapsedMilliseconds, 200, 1500);
+            release.Set();
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task OpenReportsTimeoutBeforeBlockedCleanup()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        try
+        {
+            var error = Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                HidDiscovery.RunOpen<object>(_ =>
+                {
+                    try { throw new IOException("open failed"); }
+                    finally
+                    {
+                        entered.Set();
+                        release.Wait();
+                    }
+                }, _ => { }, TimeSpan.FromMilliseconds(200)));
+            Assert.True(entered.IsSet);
+            Assert.False(error.Completion.IsCompleted);
+            release.Set();
+            var failure = await Assert.ThrowsAsync<IOException>(async () =>
+                await error.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal("open failed", failure.Message);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task OpenWorkersStayReservedUntilLateCleanupFinishes()
+    {
+        using var release = new ManualResetEventSlim();
+        var pending = new List<HidDiscoveryTimeoutException>();
+        try
+        {
+            for (int i = 0; i < 4; i++)
+                pending.Add(Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                    HidDiscovery.RunOpen(_ =>
+                    {
+                        release.Wait();
+                        return new object();
+                    }, _ => { }, TimeSpan.FromMilliseconds(100))));
+            var error = Assert.Throws<InvalidOperationException>(() =>
+                HidDiscovery.RunOpen(_ => new object(), _ => { }, TimeSpan.FromSeconds(1)));
+            Assert.Contains("capacity", error.Message);
+        }
+        finally { release.Set(); }
+        foreach (var error in pending)
+            await error.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task DefaultOpenDeadlineIsTenSeconds()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var error = Assert.Throws<HidDiscoveryTimeoutException>(() =>
+                HidDiscovery.RunOpen(_ =>
+                {
+                    entered.Set();
+                    release.Wait();
+                    return new object();
+                }, _ => { }));
+            Assert.True(entered.IsSet);
+            Assert.InRange(started.Elapsed.TotalSeconds, 9, 15);
+            Assert.False(error.Completion.IsCompleted);
+            release.Set();
+            await error.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally { release.Set(); }
+    }
+
+    private sealed class FakeHidDevice(string path, string fileSystemName, Func<string>? getPath = null) : HidDevice
+    {
+        public override string DevicePath => getPath is null ? path : getPath();
         public override string GetFileSystemName() => fileSystemName;
         public override int ProductID => 0;
         public override int ReleaseNumberBcd => 0;

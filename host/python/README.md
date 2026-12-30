@@ -119,6 +119,12 @@ status; `unverified_bus_io=True` enables bus access with the risk described
 under [Safety](#safety). `SMBus` and `SpiDev` objects that open the same
 adapter share one session, which closes when the last of them closes.
 
+Discovery and opening share a 10-second budget. On `HidDiscoveryTimeout`,
+the `completion` future observes late work and cleanup; it may remain pending
+or raise a late failure. The timeout does not cancel native I/O. Avoid
+reopening the same adapter while cleanup is pending. Exiting the process can
+prevent cleanup from finishing.
+
 Supported operations:
 
 * quick, byte and byte-data reads and writes, word data, process call, block
@@ -224,16 +230,24 @@ firmware's startup rate; fields the adapter does not report are shown as
 `not reported`.
 
 `device reset` asks for confirmation, then requests an adapter reboot. Use it only
-when no other program uses the adapter and a board-wide reset is safe for
-every attached device, including SPI selects; `-y` confirms these conditions.
-The return timeout defaults to 5 seconds and is at most 60 seconds. A slow
-candidate open or cleanup can exceed it; cleanup after a blocked reset write
-can also wait indefinitely. The command exits 0 only when the adapter returns
-with a new session and reports `Ready` before the return deadline.
+when no other program uses the adapter, no earlier reset can still arrive, and
+a board-wide reset is safe for every attached device, including SPI selects;
+`-y` confirms these conditions.
+The return timeout defaults to 5 seconds and is at most 60 seconds. If the
+restart cannot be confirmed, the command reports that manual intervention is
+required before waiting for outstanding recovery or cleanup, which can take
+indefinitely. A timed-out write may still execute. The command exits 0 only
+when the adapter returns with a new session and reports `Ready` before the
+return deadline.
 It follows a changed path only when exactly one adapter returns, and it
 cannot tell identical adapters apart, so keep others detached. If it
-cannot confirm the reset, it exits 1 without trying again; check or reconnect
-the adapter.
+cannot confirm the reset, it does not try again and returns exit code 1 once
+the outstanding recovery and cleanup finish.
+
+Python callers of `wait_for_system_reset()` can catch
+`SystemResetRecoveryTimeout` and observe its `completion` future for late
+recovery and cleanup. Waiting for that future can block, and cancelling it
+does not cancel native I/O. Process exit can prevent cleanup from finishing.
 
 ### I²C commands
 

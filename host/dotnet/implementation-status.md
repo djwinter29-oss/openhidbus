@@ -27,6 +27,10 @@ replacement for these reads. A full snapshot is collected sequentially,
 not atomically, and fresh INFO alone does not establish stream synchronization
 or exclude earlier traffic.
 
+`CandidatePaths` and `OpenSelected` bound candidate property access and,
+for opening, selection through validation under one deadline. Late work and
+cleanup remain owned; the deadline does not cancel native calls.
+
 ## Implementation gaps
 
 These are known missing implementation capabilities relative to the
@@ -36,7 +40,6 @@ These are known missing implementation capabilities relative to the
 
 | Area | Remaining implementation work |
 | --- | --- |
-| General discovery deadline | Bound ordinary HID opens, subsequent candidate property access and cleanup independently of potentially blocked platform calls, and apply one end-to-end deadline across selection and opening. Candidate enumeration and report validation now have independent deadlines with retained late workers; reset rediscovery has separate end-to-end containment. |
 | External SPI selects | Add native external-select coordination, including preparation, outcome-aware cleanup, lifecycle notifications, reset barriers and physical-uncertainty handling. Until then, native SPI requires automatic selection and a no-external-selects declaration. |
 | Fragmented Output | Provide a bundled backend that establishes the required Input/Output ordering and delivery guarantees for multi-frame Output. The Linux backend currently rejects such requests before submission; a suitable caller-supplied backend can support them. |
 | Platform integration | Provide counted Feature reads and channel backends beyond Linux x64/arm64, suspend observation on platforms other than Linux, Windows and macOS, and a USB metadata inspector with a binding to the actual backend handles. These facilities are not supplied by the bundled backend. The implemented suspend observer uses a 50 ms threshold and does not guarantee detection of shorter sleeps. |
@@ -50,7 +53,6 @@ requirements are met. None of the following comparisons closes the associated
 
 | Area | Python implementation and limit |
 | --- | --- |
-| General discovery deadline | [Discovery](../python/src/openhidbus/session/discovery.py) shares a deadline across enumeration and opening and uses workers and an isolated HIDAPI owner for native calls. However, `_load_hid()` is called outside the worker, so this is not an independent end-to-end bound on every step. Its approach informs the .NET work but does not by itself satisfy the full listed requirement. |
 | External SPI selects | Python provides a [coordinator interface](../python/src/openhidbus/spi/channel.py) and invokes preparation, cleanup and lifecycle callbacks in its [SPI channel](../python/src/openhidbus/spi/host_channel.py). Those calls are synchronous, and the code does not establish the full required cross-session physical-safety and bounded-callback guarantees. |
 | Fragmented Output | Python [sends fragments and coordinates END with Input](../python/src/openhidbus/session/channels.py), but records END handoff before invoking the native worker. That is not evidence that the bundled .NET backend orders Input with actual submission initiation or supplies its required delivery evidence. Copying the flag alone would not satisfy the backend contract. |
 | Platform integration | Python uses [HIDAPI](../python/src/openhidbus/backends/hidapi_process.py) and implements clocks for Linux, Windows and macOS in its [session](../python/src/openhidbus/session/connection.py). This does not supply a .NET backend, suspend observation for other platforms, or a USB metadata inspector bound to .NET backend handles. Python's platform support is not evidence of hardware behavior. |
@@ -58,6 +60,10 @@ requirements are met. None of the following comparisons closes the associated
 
 ## Verification gaps
 
+- Bounded ordinary discovery and reset recovery have fake-backed timing and
+  cleanup coverage, not platform or hardware evidence. Raw HidSharp objects
+  from `Candidates` expose platform properties outside the library's deadline;
+  use `CandidatePaths` or `OpenSelected` for bounded path access.
 - Current Identity, INFO and transfer vectors and fake-backed session, channel,
   HID and CLI tests cover selected behavior, including scan results and
   interruption; they are not a complete
@@ -85,6 +91,8 @@ requirements are met. None of the following comparisons closes the associated
 - The CLI reset path has fake-backed command and rediscovery coverage, not a
   hardware reset run. Its exclusive-access and board-safety assurances are
   supplied by the operator and are not coordinated across CLI invocations.
+  Uncertain acceptance or a return timeout is reported before waiting for
+  pending recovery or cleanup, which may remain blocked indefinitely.
 - Cross-platform builds and fake-backed tests do not establish HID behavior
   on Windows or macOS or Linux arm64 hardware. USB interface and endpoint
   checks, queue-loss detection and backend lifetime guarantees need separate
@@ -97,6 +105,10 @@ requirements are met. None of the following comparisons closes the associated
 
 ## Verification evidence
 
+- On 2026-12-30, `dotnet test host/dotnet/OpenHidBus.slnx -c Release --no-restore --nologo`
+  passed 295 Core and 117 CLI tests on Linux x64, including fake-backed
+  discovery deadlines, late cleanup and reset recovery. No hardware or
+  cross-platform HID behavior was verified.
 - On 2026-12-30, `dotnet test host/dotnet/OpenHidBus.slnx -c Release --no-restore --nologo`
   passed 289 Core and 115 CLI tests on Linux x64. These include fake-backed
   reset confirmation, uncertain writes, timeout and cleanup; no physical

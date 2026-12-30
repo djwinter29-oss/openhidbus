@@ -66,10 +66,14 @@ unrelated devices just to make discovery succeed. Listing checks the OHBP
 application usage and Identity report declaration; a candidate is not yet a
 fully verified adapter. `device info` validates report declarations against
 Identity and reads sequential snapshots, not one atomic adapter-wide snapshot.
-Candidate enumeration has a 10-second limit and admits at most four workers
-per process; report validation also uses the session's management deadline.
-Ordinary HID open and cleanup can still block, so these limits do not bound
-the complete discovery-and-open sequence.
+Candidate selection, path inspection, opening and validation share a
+10-second deadline. Timed-out work and cleanup remain owned until they finish;
+the timeout does not cancel platform calls. A library caller can observe late
+failures through `HidDiscoveryTimeoutException.Completion`. Avoid reopening
+the same adapter while cleanup is pending; process exit can prevent cleanup
+from finishing. `HidDiscovery.CandidatePaths` and `HidSession.OpenSelected`
+include path access in the deadline. Accessing properties directly on raw
+HidSharp devices returned by `HidDiscovery.Candidates` is outside that bound.
 USB interface and endpoint properties and physical board identity are not
 checked by the bundled backend or CLI. `device info` now prints human-readable fields instead of the earlier
 .NET JSON object; scripts consuming that object need updating.
@@ -196,7 +200,9 @@ confirmation. `-y` asserts that no earlier reset can arrive, no other program
 uses the adapter, and reset is safe for the entire board, including unopened
 SPI channels and externally driven selects. The CLI does not coordinate these
 assurances across invocations. If acceptance or restart is uncertain, it
-does not retry; follow a board-safe manual reset or unplug procedure if needed.
+does not retry and reports that manual intervention is required before waiting
+for pending recovery or cleanup, which can take indefinitely. Check or reconnect
+the adapter only when safe for the board; a timed-out write may still execute.
 Before subsequent bus work, exclude old host-buffered traffic and reassess board
 safety. A reset does not undo peripheral activity. The bundled reset path and
 SPI bus operations have not been validated on hardware.

@@ -119,7 +119,7 @@ internal static class DeviceReset
             }
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException
                 or InvalidOperationException or ArgumentException or NotSupportedException
-                or AggregateException or OhbpFormatException or TimeoutException)
+                or AggregateException or OhbpFormatException or TimeoutException or OperationCanceledException)
             {
                 error.WriteLine($"ohbp: System Reset was accepted but restart was not confirmed: {failure.Message}. " +
                     "Automatic recovery could not confirm restart; manual intervention is required. " +
@@ -133,7 +133,7 @@ internal static class DeviceReset
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException
             or InvalidOperationException or ArgumentException or NotSupportedException
-            or AggregateException or OhbpFormatException or TimeoutException)
+            or AggregateException or OhbpFormatException or TimeoutException or OperationCanceledException)
         {
             error.WriteLine($"ohbp: {failure.Message}");
             return 1;
@@ -159,15 +159,15 @@ internal static class DeviceReset
 
     private static (HostSession Session, string Path) Open(string? path)
     {
-        var candidates = HidDiscovery.Candidates(path);
-        if (candidates.Count != 1)
-            throw new InvalidOperationException(path is not null && candidates.Count == 0
-                ? "Selected OHBP HID interface was not found"
-                : "Select exactly one OHBP interface; use --device PATH when multiple candidates exist");
-        var device = candidates[0];
-        string selectedPath = device.DevicePath;
-        Program.ValidatePath(selectedPath);
-        return (HidSession.Open(device), selectedPath);
+        var selected = HidSession.OpenSelected(path);
+        try { Program.ValidatePath(selected.DevicePath); }
+        catch (Exception error)
+        {
+            try { selected.Session.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException("Path validation and cleanup failed", error, cleanup); }
+            throw;
+        }
+        return (selected.Session, selected.DevicePath);
     }
 
     private static (HostSession Session, string Path) Rediscover(

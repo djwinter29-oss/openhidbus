@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Ji Dong
 
 using System.Globalization;
-using HidSharp;
 using OpenHidBus.HidSharp;
 using OpenHidBus.Host;
 using OpenHidBus.Protocol;
@@ -69,20 +68,15 @@ internal static class I2cDetect
         try
         {
             if (options.Device is not null) Program.ValidatePath(options.Device);
-            var candidates = HidDiscovery.Candidates(options.Device);
-            if (candidates.Count != 1)
-                throw new InvalidOperationException(options.Device is not null && candidates.Count == 0
-                    ? "Selected OHBP HID interface was not found"
-                    : "Select exactly one OHBP interface; use --device PATH when multiple candidates exist");
-            HidDevice device = candidates[0];
-            Program.ValidatePath(device.DevicePath);
-            using var session = HidSession.Open(device);
+            bool systemPathRequired = OperatingSystem.IsLinux()
+                && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true;
+            var selected = HidSession.OpenSelected(options.Device, systemPathRequired);
+            using var session = selected.Session;
+            Program.ValidatePath(selected.DevicePath);
             int[] declarations = options.NoExternalSelects?.ToArray() ?? [];
             if (declarations.Any(channel => channel >= session.Identity.SpiCount))
                 throw new ArgumentException("External-select declaration references an unadvertised SPI channel");
-            string? systemPath = OperatingSystem.IsLinux() && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true
-                ? device.GetFileSystemName() : null;
-            config?.ValidateAdapter(device.DevicePath, systemPath, session.Identity.I2cCount,
+            config?.ValidateAdapter(selected.DevicePath, selected.SystemPath, session.Identity.I2cCount,
                 session.Identity.SpiCount, channel => session.ReadSpiInfo(channel).CsCount, declarations);
             var info = session.ReadI2cInfo(options.Channel);
             if ((info.Features & (options.ReadProbe ? 0x10 : 0x04)) == 0)

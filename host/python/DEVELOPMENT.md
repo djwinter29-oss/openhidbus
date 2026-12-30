@@ -82,7 +82,13 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
   channel INFO and reads reset status last. `open_adapter()` is read-only
-  unless `unverified_bus_io=True`.
+  unless `unverified_bus_io=True`. A shared 10-second deadline covers binding
+  lookup, enumeration, selection and opening. On timeout, `HidDiscoveryTimeout`
+  exposes a non-cancellable `completion` future for retained late work and
+  cleanup. Discovery and reset recovery use the same bounded worker mechanism;
+  up to four operations may remain outstanding. Reset and shared-facade opens
+  reuse their existing outer deadline, and failed opens retain their handles
+  until cleanup completes.
 * **Requests.** Each channel allows one outstanding request and serializes its
   clock, configuration and bus operations. Different channels can have
   requests in flight at once; one HID reader routes Input reports to the
@@ -450,10 +456,14 @@ The library never resets implicitly, and the host never issues a USB reset.
   report `0x02` once; a completed write confirms acceptance only.
   `wait_for_system_reset()` closes the old session and attempts recovery within
   the given timeout, following a changed path only when exactly one candidate
-  is present and retrying discovery failures. It rejects a result observed
-  after the timeout, but reopening or closing a candidate may exceed it.
-  The reset CLI can also wait indefinitely when its context manager closes
-  after a blocked native write; a timed-out native write may still execute.
+  is present and retrying discovery failures. At the deadline it raises
+  `SystemResetRecoveryTimeout`, even if opening or cleanup is blocked. Its
+  `completion` future retains late work and cleanup; `completion.result()`
+  can wait indefinitely or raise a late recovery or cleanup failure. It cannot
+  cancel the work, and process exit can prevent cleanup from finishing.
+  Another recovery on the same adapter is refused until that work settles.
+  The reset CLI reports the unconfirmed restart before waiting for completion.
+  A timed-out native write may still execute.
   Recovery succeeds only when the returning adapter is `Ready` with matching
   identity fields and a new session ID. Identity has no serial number, so keep
   other identical adapters detached.

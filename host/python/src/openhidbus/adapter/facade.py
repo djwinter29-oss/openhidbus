@@ -4,6 +4,8 @@
 """Full device adapter composed from transport, I²C, and SPI."""
 
 import json
+from collections.abc import Callable
+from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from math import isfinite
 from threading import Lock
@@ -17,15 +19,35 @@ from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
+    _attach,
     _cleanup_preserving_error,
     _evidence,
 )
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
-from openhidbus.session.connection import HidSession, _new_discovery_deadline
-from openhidbus.session.discovery import discover_selectors, open_session
-from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
+from openhidbus.session.connection import (
+    HidSession,
+    _check_discovery_deadline,
+    _DiscoveryDeadlineExpired,
+    _new_discovery_deadline,
+)
+from openhidbus.session.discovery import (
+    HidDiscoveryTimeout,
+    _discover_selectors,
+    _open_session_with_deadline,
+    discover_selectors,
+)
+from openhidbus.session.native import DeadlineOperation
+from openhidbus.session.reset import (
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+)
 from openhidbus.spi import SpiInfo
+
+
+class _ResetRecoveryExpired(TransportError):
+    pass
 
 
 class HidAdapter:
@@ -33,6 +55,7 @@ class HidAdapter:
 
     def __init__(self, session: HidSession) -> None:
         self._session = session
+        self._reset_recovery_active = Lock()
         self.identity = session.identity
         self._information = AdapterInformation(session)
         status = self._information.status
@@ -103,15 +126,25 @@ class HidAdapter:
             raise UnsupportedOperationError(
                 "System Reset recovery lacks adapter re-identification evidence"
             )
-        deadline = monotonic() + timeout
-        self.close(native_wait_timeout=max(0.0, deadline - monotonic()))
+        return _ResetRecovery(self, outcome, monotonic() + timeout).wait()
+
+    def _recover_after_system_reset(
+        self,
+        outcome: SystemResetOutcome,
+        deadline: float,
+        record_failure: Callable[[BaseException], None],
+    ) -> "HidAdapter":
+        self.close()
+        assert outcome.selector is not None and outcome.prior_identity is not None
         prior = outcome.prior_identity
         last_error: BaseException | None = None
         while monotonic() < deadline:
             # Re-enumeration can assign a new OS path, so fall back to the only
             # remaining candidate; several candidates cannot be told apart.
             try:
-                selectors = discover_selectors(_deadline=deadline)
+                selectors = _discover_selectors()
+                if monotonic() >= deadline:
+                    break
                 if outcome.selector in selectors:
                     selector = outcome.selector
                 elif len(selectors) == 1:
@@ -122,7 +155,9 @@ class HidAdapter:
                     )
                 else:
                     raise TransportError("the adapter has not returned")
-                adapter = open_adapter(selector)
+                adapter = _open_adapter_with_deadline(
+                    selector, False, DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, deadline
+                )
             except (
                 OSError,
                 TransportError,
@@ -131,11 +166,23 @@ class HidAdapter:
                 UnsupportedOperationError,
                 _AdapterRebootingError,
             ) as exc:
-                if _evidence(exc, "cleanup_errors"):
-                    raise TransportError(
+                cleanup_errors = _evidence(exc, "cleanup_errors")
+                if cleanup_errors:
+                    error = TransportError(
                         "System Reset restart was not confirmed; rediscovery cleanup failed"
+                    )
+                    _attach(error, "cleanup_errors", cleanup_errors)
+                    raise error from exc
+                if (
+                    monotonic() >= deadline
+                    and not isinstance(exc, (TimeoutError, _DiscoveryDeadlineExpired))
+                    and not isinstance(exc.__cause__, TimeoutError)
+                ):
+                    raise TransportError(
+                        "System Reset restart was not confirmed; late rediscovery failed"
                     ) from exc
                 last_error = exc
+                record_failure(exc)
                 sleep(min(0.05, max(0.0, deadline - monotonic())))
                 continue
             current = adapter.identity
@@ -145,7 +192,6 @@ class HidAdapter:
             )
             if same_adapter and monotonic() < deadline:
                 return adapter
-            adapter.close()
             last_error = TransportError(
                 "the adapter returned after the recovery deadline"
                 if same_adapter
@@ -155,8 +201,10 @@ class HidAdapter:
                     else "the returning adapter does not match the reset candidate"
                 )
             )
+            record_failure(last_error)
+            adapter.close()
             sleep(min(0.05, max(0.0, deadline - monotonic())))
-        error = TransportError("System Reset restart was not confirmed in time")
+        error = _ResetRecoveryExpired("System Reset restart was not confirmed in time")
         if last_error is not None:
             error.__cause__ = last_error
         raise error
@@ -181,6 +229,36 @@ class HidAdapter:
         else:
             self._session.close(native_wait_timeout=native_wait_timeout)
 
+
+class _ResetRecovery:
+    def __init__(self, adapter: HidAdapter, outcome: SystemResetOutcome, deadline: float) -> None:
+        self._adapter = adapter
+        self._last_failure: BaseException | None = None
+        self._operation = DeadlineOperation(
+            deadline,
+            lambda: adapter._recover_after_system_reset(outcome, deadline, self._record_failure),
+            lambda result: result.close(),
+            self._timeout,
+            name="System Reset recovery",
+            on_finish=adapter._reset_recovery_active.release,
+            ignore_late_error=lambda error: isinstance(error, _ResetRecoveryExpired),
+        )
+        self._condition = self._operation._condition
+        self.completion = self._operation.completion
+
+    def _timeout(self, completion: Future[None]) -> SystemResetRecoveryTimeout:
+        error = SystemResetRecoveryTimeout(completion)
+        error.__cause__ = self._last_failure
+        return error
+
+    def wait(self) -> HidAdapter:
+        if not self._adapter._reset_recovery_active.acquire(blocking=False):
+            raise UnsupportedOperationError("System Reset recovery is already in progress")
+        return self._operation.wait()
+
+    def _record_failure(self, failure: BaseException) -> None:
+        with self._condition:
+            self._last_failure = failure
 
 @dataclass(eq=False)
 class _SharedAdapter:
@@ -210,9 +288,25 @@ def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, boo
         return adapter, False
     if adapter is not None and not isinstance(adapter, str):
         raise ValueError("adapter must be a selector or an open adapter")
+    deadline = _new_discovery_deadline()
+    return DeadlineOperation(
+        deadline,
+        lambda: _acquire_facade_adapter(adapter, deadline),
+        lambda result: _release_facade_adapter(result[0]),
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    ).wait()
+
+
+def _acquire_facade_adapter(adapter: str | None, deadline: float) -> tuple[HidAdapter, bool]:
     key = adapter
     if key is None:
-        selectors = discover_selectors()
+        try:
+            selectors = _discover_selectors()
+        except BaseException as exc:
+            _attach(exc, "_ohbp_discovery_failure", True)
+            raise
+        _check_discovery_deadline(deadline)
         if not selectors:
             raise NotFoundError("no OHBP HID interfaces were found")
         if len(selectors) > 1:
@@ -224,9 +318,15 @@ def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, boo
         entry.pending += 1
     try:
         with entry.opening:
+            _check_discovery_deadline(deadline)
             current = entry.adapter
             if current is None or current._session.closed:
-                current = open_adapter(key, unverified_bus_io=True)
+                current = _open_adapter_with_deadline(
+                    key,
+                    True,
+                    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+                    deadline,
+                )
                 with _shared_lock:
                     # Holders of a replaced adapter release it directly.
                     entry.adapter, entry.holders = current, 0
@@ -280,12 +380,33 @@ def open_adapter(
     time.
     """
     deadline = _new_discovery_deadline()
+    return DeadlineOperation(
+        deadline,
+        lambda: _open_adapter_with_deadline(
+            selector,
+            unverified_bus_io,
+            total_wait_allowance_ms,
+            deadline,
+        ),
+        lambda adapter: adapter.close(),
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    ).wait()
+
+
+def _open_adapter_with_deadline(
+    selector: str | None,
+    unverified_bus_io: bool,
+    total_wait_allowance_ms: int,
+    deadline: float,
+) -> HidAdapter:
     for attempt in range(3):
-        session = open_session(
+        session = _open_session_with_deadline(
             selector,
             unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
-            _discovery_deadline=deadline,
+            deadline=deadline,
+            retain_discovery_deadline=True,
         )
         try:
             return HidAdapter(session)

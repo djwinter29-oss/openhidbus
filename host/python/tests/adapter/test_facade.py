@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
@@ -25,7 +26,7 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.session import channels, connection, discovery
+from openhidbus.session import channels, connection, discovery, native
 from openhidbus.session.reset import SystemResetAuthorization
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
 from tests.backends.fakes import FakeHidDevice, install_fake_hid
@@ -41,6 +42,237 @@ def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monke
         assert adapter.selector == "hid-path-0"
         assert module.handle.path == b"hid-path-0"
     assert module.handle.closed
+
+
+@pytest.mark.parametrize("stage", ["binding", "factory", "open", "cleanup"])
+def test_ordinary_discovery_deadline_retains_late_work(monkeypatch, stage):
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.1)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block():
+        entered.set()
+        release.wait(5)
+
+    if stage == "binding":
+        original = discovery._load_hid
+
+        def load():
+            block()
+            return original()
+
+        monkeypatch.setattr(discovery, "_load_hid", load)
+    elif stage == "factory":
+        original = module.device
+
+        def create():
+            block()
+            return original()
+
+        monkeypatch.setattr(module, "device", create)
+    elif stage == "open":
+        original = module.handle.open_path
+
+        def open_path(path):
+            block()
+            original(path)
+
+        monkeypatch.setattr(module.handle, "open_path", open_path)
+    else:
+        original = module.handle.close
+
+        def close():
+            block()
+            original()
+
+        monkeypatch.setattr(module.handle, "close", close)
+        monkeypatch.setattr(
+            module.handle, "get_feature_report", lambda *_: (_ for _ in ()).throw(OSError("read"))
+        )
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            open_adapter()
+        assert entered.is_set()
+        assert time.monotonic() - started < 0.6
+        assert not caught.value.completion.done()
+        assert not caught.value.completion.cancel()
+    finally:
+        release.set()
+    with pytest.raises((TransportError, TimeoutError, OSError)):
+        caught.value.completion.result(timeout=2)
+    if stage != "binding":
+        assert module.handle.closed
+    assert not module.handle.output
+
+
+def test_ordinary_discovery_reports_late_cleanup_failure(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.1)
+    entered = threading.Event()
+    release = threading.Event()
+    original = module.handle.open_path
+
+    def open_path(path):
+        entered.set()
+        release.wait(5)
+        original(path)
+
+    def close():
+        raise OSError("late close failed")
+
+    monkeypatch.setattr(module.handle, "open_path", open_path)
+    monkeypatch.setattr(module.handle, "close", close)
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            open_adapter()
+        assert entered.is_set()
+    finally:
+        release.set()
+    with pytest.raises(TransportError) as late:
+        caught.value.completion.result(timeout=2)
+    assert "late close failed" in str(late.value.cleanup_errors[0].__cause__)
+
+
+def test_ordinary_discovery_reports_late_factory_failure(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.1)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def create():
+        entered.set()
+        release.wait(5)
+        raise OSError("late factory failure")
+
+    monkeypatch.setattr(module, "device", create)
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            open_adapter()
+        assert entered.is_set()
+    finally:
+        release.set()
+    with pytest.raises(TransportError) as late:
+        caught.value.completion.result(timeout=2)
+    failures = (late.value.__cause__, *late.value.cleanup_errors)
+    assert any("late factory failure" in str(error) for error in failures)
+
+
+@pytest.mark.parametrize("operation", [discovery.open_session, discover_adapters])
+def test_raw_session_and_listing_bound_binding_loading(monkeypatch, operation):
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.1)
+    entered = threading.Event()
+    release = threading.Event()
+    original = discovery._load_hid
+
+    def load():
+        entered.set()
+        release.wait(5)
+        return original()
+
+    monkeypatch.setattr(discovery, "_load_hid", load)
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            operation()
+        assert entered.is_set()
+        assert not caught.value.completion.done()
+    finally:
+        release.set()
+    if operation is discover_adapters:
+        caught.value.completion.result(timeout=2)
+    else:
+        with pytest.raises(TransportError, match="deadline expired"):
+            caught.value.completion.result(timeout=2)
+
+
+def test_facade_selection_and_open_share_the_discovery_deadline(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.3)
+    entered = threading.Event()
+    release = threading.Event()
+    enumerate_selectors = facade._discover_selectors
+    open_path = module.handle.open_path
+
+    def select():
+        time.sleep(0.15)
+        return enumerate_selectors()
+
+    def open_blocked(path):
+        entered.set()
+        release.wait(5)
+        open_path(path)
+
+    monkeypatch.setattr(facade, "_discover_selectors", select)
+    monkeypatch.setattr(module.handle, "open_path", open_blocked)
+    started = time.monotonic()
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            SMBus(0)
+        assert entered.is_set()
+        assert 0.2 <= time.monotonic() - started < 1.5
+    finally:
+        release.set()
+    with pytest.raises(TransportError):
+        caught.value.completion.result(timeout=2)
+    assert module.handle.closed
+    assert not facade._shared
+
+
+def test_ordinary_discovery_default_deadline_is_ten_seconds(monkeypatch):
+    install_fake_hid(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    original = discovery._load_hid
+
+    def load():
+        entered.set()
+        release.wait(15)
+        return original()
+
+    monkeypatch.setattr(discovery, "_load_hid", load)
+    started = time.monotonic()
+    try:
+        with pytest.raises(HidDiscoveryTimeout) as caught:
+            open_adapter()
+        assert entered.is_set()
+        assert 9 <= time.monotonic() - started < 13
+        assert not caught.value.completion.done()
+    finally:
+        release.set()
+    with pytest.raises(TransportError, match="deadline expired"):
+        caught.value.completion.result(timeout=2)
+
+
+def test_discovery_worker_capacity_stays_reserved_until_late_work_finishes(monkeypatch):
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.03)
+    entered = threading.Semaphore(0)
+    release = threading.Event()
+    original = discovery._load_hid
+
+    def load():
+        entered.release()
+        release.wait(5)
+        return original()
+
+    monkeypatch.setattr(discovery, "_load_hid", load)
+    pending = []
+    try:
+        for _ in range(4):
+            with pytest.raises(HidDiscoveryTimeout) as caught:
+                open_adapter()
+            assert entered.acquire(timeout=1)
+            pending.append(caught.value.completion)
+        with pytest.raises(TransportError, match="capacity is exhausted"):
+            open_adapter()
+    finally:
+        release.set()
+    for completion in pending:
+        with pytest.raises(TransportError, match="deadline expired"):
+            completion.result(timeout=2)
 
 
 class SingleOpenHidDevice(FakeHidDevice):
@@ -301,16 +533,16 @@ def test_system_reset_recovery_retries_a_discovery_session_change(monkeypatch):
     install_fake_hid(monkeypatch)
     adapter = open_adapter()
     outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
-    reopen = facade.open_adapter
+    reopen = facade._open_adapter_with_deadline
     calls = []
 
-    def changing_once(selector, **kwargs):
+    def changing_once(selector, *args, **kwargs):
         calls.append(selector)
         if len(calls) == 1:
             raise SessionMismatchError("session changed during discovery")
-        return reopen(selector, **kwargs)
+        return reopen(selector, *args, **kwargs)
 
-    monkeypatch.setattr(facade, "open_adapter", changing_once)
+    monkeypatch.setattr(facade, "_open_adapter_with_deadline", changing_once)
 
     with adapter.wait_for_system_reset(outcome, timeout=0.5) as returned:
         assert returned.identity.session_id != outcome.prior_session_id
@@ -344,7 +576,7 @@ def test_system_reset_recovery_reports_rebooting_at_deadline(monkeypatch):
     outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
     module.handle.features[0x02] = bytes((0x02, 0x01)) + bytes(62)
 
-    with pytest.raises(TransportError, match="not confirmed") as caught:
+    with pytest.raises(SystemResetRecoveryTimeout, match="not confirmed") as caught:
         adapter.wait_for_system_reset(outcome, timeout=0.1)
     assert "adapter is rebooting" in str(caught.value.__cause__)
 
@@ -448,7 +680,306 @@ def test_system_reset_recovery_rejects_adapter_opened_after_deadline(monkeypatch
     with pytest.raises(TransportError, match="not confirmed") as caught:
         adapter.wait_for_system_reset(outcome, timeout=0.05)
 
-    assert "after the recovery deadline" in str(caught.value.__cause__)
+    caught.value.completion.result(timeout=2)
+
+
+@pytest.mark.parametrize(
+    "blocked_stage", ["old_close", "candidate_open", "device_factory", "candidate_close"]
+)
+def test_system_reset_recovery_deadline_retains_late_cleanup(monkeypatch, blocked_stage):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    entered = threading.Event()
+    release = threading.Event()
+    closes = []
+    close = module.handle.close
+
+    def tracked_close():
+        closes.append(True)
+        if (blocked_stage == "old_close" and len(closes) == 1) or (
+            blocked_stage == "candidate_close" and len(closes) == 2
+        ):
+            entered.set()
+            release.wait(5)
+        close()
+
+    monkeypatch.setattr(module.handle, "close", tracked_close)
+    if blocked_stage == "candidate_open":
+        open_path = module.handle.open_path
+
+        def blocked_open_path(path):
+            entered.set()
+            release.wait(5)
+            open_path(path)
+
+        monkeypatch.setattr(module.handle, "open_path", blocked_open_path)
+    elif blocked_stage == "device_factory":
+        new_device = module.device
+
+        def blocked_device():
+            entered.set()
+            release.wait(5)
+            return new_device()
+
+        monkeypatch.setattr(module, "device", blocked_device)
+    elif blocked_stage == "candidate_close":
+        identity = bytearray(module.handle.features[0x01])
+        identity[8:16] = b"OTHER\0\0\0"
+        module.handle.features[0x01] = bytes(identity)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(SystemResetRecoveryTimeout, match="not confirmed") as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+        assert time.monotonic() - started < 0.6
+        assert not caught.value.completion.done()
+        assert not caught.value.completion.cancel()
+        with pytest.raises(UnsupportedOperationError, match="already in progress"):
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+    finally:
+        release.set()
+    caught.value.completion.result(timeout=2)
+    assert len(closes) == (1 if blocked_stage == "old_close" else 2)
+
+
+def test_system_reset_recovery_reports_late_cleanup_failure(monkeypatch, caplog):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    identity = bytearray(module.handle.features[0x01])
+    identity[8:16] = b"OTHER\0\0\0"
+    module.handle.features[0x01] = bytes(identity)
+    entered = threading.Event()
+    release = threading.Event()
+    close = module.handle.close
+    closes = 0
+
+    def failed_candidate_close():
+        nonlocal closes
+        closes += 1
+        if closes == 2:
+            entered.set()
+            release.wait(5)
+            raise OSError("late close failed")
+        close()
+
+    monkeypatch.setattr(module.handle, "close", failed_candidate_close)
+    try:
+        with pytest.raises(TransportError, match="not confirmed") as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+    finally:
+        release.set()
+    with pytest.raises(TransportError, match="failed to close") as late:
+        caught.value.completion.result(timeout=2)
+    assert "late close failed" in str(late.value.__cause__)
+    assert "Late System Reset recovery or cleanup failed" in caplog.text
+
+
+def test_system_reset_recovery_retains_failed_late_open_cleanup(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    entered = threading.Event()
+    release = threading.Event()
+    close = module.handle.close
+    open_path = module.handle.open_path
+    closes = 0
+
+    def blocked_open(path):
+        entered.set()
+        release.wait(5)
+        open_path(path)
+
+    def failed_late_close():
+        nonlocal closes
+        closes += 1
+        if closes == 2:
+            raise OSError("late open cleanup failed")
+        close()
+
+    monkeypatch.setattr(module.handle, "open_path", blocked_open)
+    monkeypatch.setattr(module.handle, "close", failed_late_close)
+    try:
+        with pytest.raises(SystemResetRecoveryTimeout) as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+    finally:
+        release.set()
+    with pytest.raises(TransportError, match="rediscovery cleanup failed") as late:
+        caught.value.completion.result(timeout=2)
+    assert len(late.value.cleanup_errors) == 1
+    assert "late open cleanup failed" in str(late.value.cleanup_errors[0].__cause__)
+
+
+def test_system_reset_recovery_reports_late_device_factory_failure(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    entered = threading.Event()
+    release = threading.Event()
+
+    def create():
+        entered.set()
+        release.wait(5)
+        raise OSError("late factory failure")
+
+    monkeypatch.setattr(module, "device", create)
+    try:
+        with pytest.raises(SystemResetRecoveryTimeout) as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+    finally:
+        release.set()
+    with pytest.raises(TransportError, match="rediscovery.*failed") as late:
+        caught.value.completion.result(timeout=2)
+    errors = late.value.cleanup_errors
+    if errors:
+        assert any("late factory failure" in str(error) for error in errors)
+    else:
+        assert "late factory failure" in str(late.value.__cause__)
+
+
+@pytest.mark.parametrize("fail_late", [False, True])
+def test_system_reset_recovery_retains_late_candidate_enumeration(monkeypatch, fail_late):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    enumerate_devices = module.enumerate
+    entered = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def blocked_enumerate(*args):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            entered.set()
+            release.wait(5)
+            if fail_late:
+                raise OSError("late enumeration failed")
+        return enumerate_devices(*args)
+
+    monkeypatch.setattr(module, "enumerate", blocked_enumerate)
+    try:
+        with pytest.raises(SystemResetRecoveryTimeout) as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+        assert not caught.value.completion.done()
+    finally:
+        release.set()
+    if fail_late:
+        with pytest.raises(TransportError, match="rediscovery cleanup failed") as late:
+            caught.value.completion.result(timeout=2)
+        assert "late enumeration failed" in str(late.value.cleanup_errors[0])
+    else:
+        caught.value.completion.result(timeout=2)
+
+
+def test_system_reset_recovery_default_deadline_is_five_seconds(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    entered = threading.Event()
+    release = threading.Event()
+    close = module.handle.close
+
+    def blocked_close():
+        entered.set()
+        release.wait(8)
+        close()
+
+    monkeypatch.setattr(module.handle, "close", blocked_close)
+    started = time.monotonic()
+    try:
+        with pytest.raises(SystemResetRecoveryTimeout) as caught:
+            adapter.wait_for_system_reset(outcome)
+        assert entered.is_set()
+        assert 4.5 <= time.monotonic() - started < 7
+        assert not caught.value.completion.done()
+    finally:
+        release.set()
+    caught.value.completion.result(timeout=2)
+
+
+@pytest.mark.parametrize("blocked_stage", ["factory", "open_path"])
+def test_system_reset_recovery_cleans_up_late_diagnostic_handle(monkeypatch, blocked_stage):
+    module = install_fake_hid(monkeypatch)
+    module.__file__ = "hid.so"
+    entered = threading.Event()
+    release = threading.Event()
+    created = []
+    calls = 0
+
+    def owner_factory(_name):
+        nonlocal calls
+        calls += 1
+        if calls == 4 and blocked_stage == "factory":
+            entered.set()
+            release.wait(5)
+        device = FakeHidDevice()
+        if calls == 4 and blocked_stage == "open_path":
+            open_path = device.open_path
+
+            def blocked_open_path(path):
+                entered.set()
+                release.wait(5)
+                open_path(path)
+
+            device.open_path = blocked_open_path
+        created.append(device)
+        return device
+
+    monkeypatch.setattr(discovery, "ProcessHidDevice", owner_factory)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    try:
+        with pytest.raises(TransportError, match="not confirmed") as caught:
+            adapter.wait_for_system_reset(outcome, timeout=0.1)
+        assert entered.is_set()
+        assert not caught.value.completion.done()
+    finally:
+        release.set()
+    caught.value.completion.result(timeout=2)
+    assert len(created) == 4
+    assert all(device.closed for device in created)
+
+
+def test_interrupted_recovery_wait_closes_unclaimed_adapter(monkeypatch):
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    release = threading.Event()
+    closed = threading.Event()
+
+    class ReturningAdapter:
+        def close(self):
+            closed.set()
+
+    def recover(self, outcome, deadline, record_failure):
+        release.wait(2)
+        return ReturningAdapter()
+
+    monkeypatch.setattr(HidAdapter, "_recover_after_system_reset", recover)
+    recovery = facade._ResetRecovery(adapter, outcome, time.monotonic() + 1)
+    condition_wait = recovery._condition.wait
+    waiter = threading.current_thread()
+
+    def interrupted_wait(timeout=None):
+        if threading.current_thread() is not waiter:
+            return condition_wait(timeout)
+        release.set()
+        condition_wait(timeout)
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(recovery._condition, "wait", interrupted_wait)
+    with pytest.raises(KeyboardInterrupt):
+        recovery.wait()
+    recovery.completion.result(timeout=2)
+    assert closed.is_set()
+    adapter.close()
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
@@ -682,7 +1213,7 @@ def test_discovery_rejects_late_final_ready_without_admitting_output(monkeypatch
     original = module.handle.get_feature_report
     now = 0.0
     reads = []
-    for module_under_test in (connection, discovery):
+    for module_under_test in (connection, discovery, native):
         monkeypatch.setattr(module_under_test, "monotonic", lambda: now)
 
     def read(report_id, length):
@@ -705,7 +1236,7 @@ def test_rediscovery_does_not_renew_elapsed_budget(monkeypatch):
     original = module.handle.get_feature_report
     now = 0.0
     reads = []
-    for module_under_test in (connection, discovery):
+    for module_under_test in (connection, discovery, native):
         monkeypatch.setattr(module_under_test, "monotonic", lambda: now)
 
     def read(report_id, length):
@@ -1107,15 +1638,15 @@ def test_opening_one_shared_adapter_does_not_delay_another(monkeypatch):
     install_fake_hid(monkeypatch, paths=(b"hid-path-0", b"hid-path-1"))
     slow, fast = discover_adapters()
     entered, resume = threading.Event(), threading.Event()
-    real_open = facade.open_adapter
+    real_open = facade._open_adapter_with_deadline
 
-    def open_adapter_slowly(selector, **kwargs):
+    def open_adapter_slowly(selector, *args, **kwargs):
         if selector == slow:
             entered.set()
             assert resume.wait(5)
-        return real_open(selector, **kwargs)
+        return real_open(selector, *args, **kwargs)
 
-    monkeypatch.setattr(facade, "open_adapter", open_adapter_slowly)
+    monkeypatch.setattr(facade, "_open_adapter_with_deadline", open_adapter_slowly)
     worker = threading.Thread(target=lambda: SMBus(0, adapter=slow).close())
     worker.start()
     try:

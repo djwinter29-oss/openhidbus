@@ -5,6 +5,7 @@
 
 import sys
 from collections.abc import Callable
+from concurrent.futures import Future
 from importlib import import_module
 from importlib.util import find_spec
 from sys import modules as _imported_modules
@@ -33,6 +34,7 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
     _attach,
+    _evidence,
 )
 from openhidbus.session.channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
@@ -40,16 +42,24 @@ from openhidbus.session.channels import (
 )
 from openhidbus.session.connection import (
     _DISCOVERY_TIMEOUT_S,
-    _NATIVE_FEATURE_TIMEOUT_S,
     HidSession,
     _check_discovery_deadline,
     _close_devices,
     _new_discovery_deadline,
 )
-from openhidbus.session.native import NativeCallPool
+from openhidbus.session.native import DeadlineOperation, NativeCallPool
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")
+
+
+class HidDiscoveryTimeout(TransportError):
+    """Discovery timed out; completion observes retained late work and cleanup."""
+
+    def __init__(self, completion: Future[None]) -> None:
+        super().__init__("HID adapter discovery deadline expired; cleanup may still be pending")
+        self.completion = completion
+        _attach(self, "_ohbp_discovery_failure", True)
 
 
 class _OwnerBinding:
@@ -137,24 +147,26 @@ def _enumerate_in_owner(module_name: str) -> list[Candidate]:
     return candidates
 
 
-def discover_selectors(*, _deadline: float | None = None) -> tuple[str, ...]:
+def _discover_selectors() -> tuple[str, ...]:
+    return tuple(candidate.selector for candidate in _enumerate(_load_hid()))
+
+
+def discover_selectors() -> tuple[str, ...]:
     """List HID interface candidates without opening them."""
-    deadline = monotonic() + _NATIVE_FEATURE_TIMEOUT_S
-    if _deadline is not None:
-        deadline = min(deadline, _deadline)
-    pool = NativeCallPool()
-    try:
-        candidates = pool.management.invoke(
-            lambda: _enumerate(_load_hid()),
-            _NATIVE_FEATURE_TIMEOUT_S,
-            remaining=lambda: deadline - monotonic(),
-        )
-        return tuple(candidate.selector for candidate in candidates)
-    except BaseException as exc:
-        _attach(exc, "_ohbp_discovery_failure", True)
-        raise
-    finally:
-        pool.close(lambda: None)
+    def discover() -> tuple[str, ...]:
+        try:
+            return _discover_selectors()
+        except BaseException as exc:
+            _attach(exc, "_ohbp_discovery_failure", True)
+            raise
+
+    return DeadlineOperation(
+        _new_discovery_deadline(),
+        discover,
+        lambda _: None,
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    ).wait()
 
 
 def open_session(
@@ -162,22 +174,57 @@ def open_session(
     *,
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    _discovery_deadline: float | None = None,
 ) -> HidSession:
     """Open read-only or explicitly allow unverified bus I/O."""
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(unverified_bus_io, bool):
         raise ValueError("unverified_bus_io must be a boolean")
+    deadline = _new_discovery_deadline()
+    return DeadlineOperation(
+        deadline,
+        lambda: _open_session_with_deadline(
+            selector,
+            unverified_bus_io=unverified_bus_io,
+            total_wait_allowance_ms=total_wait_allowance_ms,
+            deadline=deadline,
+            retain_discovery_deadline=False,
+        ),
+        lambda session: session.close(),
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    ).wait()
+
+
+def _open_session_with_deadline(
+    selector: str | None,
+    *,
+    unverified_bus_io: bool,
+    total_wait_allowance_ms: int,
+    deadline: float,
+    retain_discovery_deadline: bool,
+) -> HidSession:
+    validate_total_wait_allowance(total_wait_allowance_ms)
+    if not isinstance(unverified_bus_io, bool):
+        raise ValueError("unverified_bus_io must be a boolean")
+    _check_discovery_deadline(deadline)
     if unverified_bus_io:
         HidSession._boottime()
-    deadline = _new_discovery_deadline() if _discovery_deadline is None else _discovery_deadline
-    _check_discovery_deadline(deadline)
+        _check_discovery_deadline(deadline)
     hid_module = _load_hid()
     _check_discovery_deadline(deadline)
     native_pool = NativeCallPool()
+    enumeration_failures: list[BaseException] = []
+
+    def enumerate_binding() -> list[Candidate]:
+        try:
+            return _enumerate(hid_module)
+        except BaseException as exc:
+            enumeration_failures.append(exc)
+            raise
+
     try:
         candidates = native_pool.management.invoke(
-            lambda: _enumerate(hid_module),
+            enumerate_binding,
             _DISCOVERY_TIMEOUT_S,
             remaining=lambda: deadline - monotonic(),
         )
@@ -189,12 +236,23 @@ def open_session(
             bus_io=unverified_bus_io,
             unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
-            retain_discovery_deadline=_discovery_deadline is not None,
+            retain_discovery_deadline=retain_discovery_deadline,
             native_pool=native_pool,
         )
     except BaseException as exc:
         _attach(exc, "_ohbp_discovery_failure", True)
-        native_pool.close(lambda: None)
+        if not native_pool.closed:
+            _cleanup_failed_open(native_pool, lambda: None, exc)
+            if enumeration_failures:
+                failure = enumeration_failures[0]
+                if failure is not exc:
+                    errors = _evidence(exc, "cleanup_errors")
+                    if not any(error is failure for error in errors):
+                        _attach(exc, "cleanup_errors", (*errors, failure))
+                elif monotonic() >= deadline:
+                    late = TransportError("HID enumeration failed after the discovery deadline")
+                    _attach(late, "cleanup_errors", (failure,))
+                    raise late from exc
         raise exc
 
 
@@ -228,6 +286,8 @@ def _open_diagnostic_handle(
         device = pool.management.invoke(new_device, _DISCOVERY_TIMEOUT_S, remaining=remaining)
     except OpenHidBusError:
         raise
+    except TimeoutError:
+        raise
     except OSError:
         return None
     try:
@@ -235,6 +295,8 @@ def _open_diagnostic_handle(
             lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
         )
     except BaseException as exc:
+        if isinstance(exc, TimeoutError):
+            raise
         # The OS may refuse a second handle; failures of our own calls propagate.
         if isinstance(exc, OSError) and not isinstance(exc, OpenHidBusError):
             pool.diagnostic.invoke(
@@ -267,6 +329,24 @@ def _create_device(
         raise TransportError(f"failed to create HID device: {exc}") from exc
 
 
+def _cleanup_failed_open(
+    pool: NativeCallPool,
+    cleanup: Callable[[], None],
+    exc: BaseException,
+) -> None:
+    pool.close(cleanup)
+    try:
+        pool.wait_closed(None)
+    except BaseException as cleanup_error:
+        _attach(exc, "cleanup_errors", (*_evidence(exc, "cleanup_errors"), cleanup_error))
+    errors = list(_evidence(exc, "cleanup_errors"))
+    for error in pool.late_errors:
+        if error is not exc and not any(existing is error for existing in errors):
+            errors.append(error)
+    if errors:
+        _attach(exc, "cleanup_errors", tuple(errors))
+
+
 def _open_candidate(
     hid_module: _HidBinding,
     candidate: Candidate,
@@ -276,21 +356,29 @@ def _open_candidate(
     unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     retain_discovery_deadline: bool = False,
-    native_pool: NativeCallPool | None = None,
+    native_pool: NativeCallPool,
 ) -> HidSession:
     _check_discovery_deadline(deadline)
-    pool = native_pool or NativeCallPool()
+    pool = native_pool
     device: HidDevice | None = None
     process_device: ProcessHidDevice | None = None
     diagnostic_device: HidDevice | None = None
+    created: list[HidDevice] = []
     module_name = hid_module.name if isinstance(hid_module, _OwnerBinding) else "hid"
 
     def new_process_device() -> ProcessHidDevice:
-        return ProcessHidDevice(module_name)
+        opened = ProcessHidDevice(module_name)
+        created.append(opened)
+        return opened
+
+    def new_binding_device() -> HidDevice:
+        assert not isinstance(hid_module, _OwnerBinding)
+        opened = hid_module.device()
+        created.append(opened)
+        return opened
 
     def close_opened() -> None:
-        devices = tuple(opened for opened in (device, diagnostic_device) if opened is not None)
-        _close_devices(devices)
+        _close_devices(tuple(created))
 
     def remaining() -> float:
         return deadline - monotonic()
@@ -300,27 +388,20 @@ def _open_candidate(
             process_device = _create_device(pool, new_process_device, remaining)
             device = process_device
         else:
-            device = _create_device(pool, hid_module.device, remaining)
+            device = _create_device(pool, new_binding_device, remaining)
         _open_candidate_path(pool, candidate.path, device, remaining)
         diagnostic_feature_reader: Callable[[int], bytes] | None = None
         if process_device is not None:
             # Some OS/HIDAPI combinations allow only one open handle per path;
             # diagnostics then read only while the main owner is idle.
             diagnostic_device = _open_diagnostic_handle(
-                pool, candidate.path, new_process_device, remaining
+                pool, candidate.path, new_process_device, remaining,
             )
             if diagnostic_device is None:
                 diagnostic_feature_reader = _idle_diagnostic_reader(process_device)
         identity = _identify_opened(pool, device, deadline, bus_io=bus_io)
     except BaseException as exc:
-        if device is not None:
-            pool.close(close_opened)
-        else:
-            pool.close(lambda: None)
-        try:
-            pool.wait_closed(max(0.0, deadline - monotonic()))
-        except BaseException as cleanup:
-            _attach(exc, "cleanup_errors", (cleanup,))
+        _cleanup_failed_open(pool, close_opened, exc)
         raise
     assert device is not None
     try:
@@ -336,8 +417,8 @@ def _open_candidate(
             diagnostic_device=diagnostic_device,
             diagnostic_feature_reader=diagnostic_feature_reader,
         )
-    except BaseException:
-        pool.close(close_opened)
+    except BaseException as exc:
+        _cleanup_failed_open(pool, close_opened, exc)
         raise
 
 

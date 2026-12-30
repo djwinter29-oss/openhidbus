@@ -56,7 +56,7 @@ public sealed class QuarantinedOwnership : IDisposable
         }
     }
 
-    internal ResetRecoverySession OpenInformation(Func<IFeatureReportReader> open)
+    internal ResetRecoverySession OpenInformation(Func<IFeatureReportReader> open, long? deadline = null)
     {
         ArgumentNullException.ThrowIfNull(open);
         lock (_gate)
@@ -73,7 +73,10 @@ public sealed class QuarantinedOwnership : IDisposable
                 catch (Exception cleanup) { throw new AggregateException("Recovery open and ownership cleanup failed", error, cleanup); }
                 throw;
             }
-            return new ResetRecoverySession(HostSession.OpenAttached(reader, ownership), ownership);
+            var session = deadline is long end
+                ? HostSession.OpenForRediscovery(reader, ownership, end)
+                : HostSession.OpenAttached(reader, ownership);
+            return new ResetRecoverySession(session, ownership);
         }
     }
 

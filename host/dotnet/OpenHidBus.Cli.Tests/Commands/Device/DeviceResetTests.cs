@@ -11,14 +11,14 @@ namespace OpenHidBus.Cli.Tests;
 
 public class DeviceResetTests
 {
-    private sealed class NotificationWriter : StringWriter
+    private sealed class NotificationWriter(string marker = "manual intervention is required") : StringWriter
     {
         internal TaskCompletionSource Notified = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override void WriteLine(string? value)
         {
             base.WriteLine(value);
-            if (value?.Contains("manual intervention is required", StringComparison.Ordinal) == true)
+            if (value?.Contains(marker, StringComparison.Ordinal) == true)
                 Notified.TrySetResult();
         }
     }
@@ -30,6 +30,7 @@ public class DeviceResetTests
         internal bool FailWrite;
         internal bool FailClose;
         internal ManualResetEventSlim? CloseGate;
+        internal TaskCompletionSource CloseStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal Backend(ushort? sessionId = null)
@@ -70,6 +71,7 @@ public class DeviceResetTests
         public bool WaitForDisconnect(TimeSpan timeout) => throw new InvalidOperationException("Unexpected disconnect wait");
         public void Dispose()
         {
+            CloseStarted.TrySetResult();
             CloseGate?.Wait();
             Closed.TrySetResult();
             if (FailClose) throw new IOException("close failed");
@@ -231,6 +233,32 @@ public class DeviceResetTests
         Assert.Contains("System Reset complete", output.ToString());
         Assert.Contains("reset was confirmed", error.ToString());
         Assert.Contains("close failed", error.ToString());
+    }
+
+    [Fact]
+    public async Task ConfirmedResetIsReportedBeforeBlockedReturningClose()
+    {
+        using var gate = new ManualResetEventSlim();
+        var old = new Backend();
+        var next = new Backend(42) { CloseGate = gate };
+        using var output = new NotificationWriter("System Reset complete");
+        using var error = new StringWriter();
+        Task<int> run = Task.Run(() => DeviceReset.Run(["-y"], TextReader.Null, output, error,
+            _ => (HostSession.Open(old), "old"),
+            (_, _, _) => (HostSession.Open(next), "new")));
+        try
+        {
+            await output.Notified.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await next.CloseStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(run.IsCompleted);
+        }
+        finally
+        {
+            gate.Set();
+            await run.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(0, await run);
+        Assert.Equal("", error.ToString());
     }
 
     [Theory]

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.session import discovery
+from openhidbus.session import connection, discovery
 from openhidbus.session.discovery import _create_device, _open_diagnostic_handle
 from openhidbus.session.native import NativeWorkerBusyError
 
@@ -61,6 +61,20 @@ def test_device_creation_maps_only_foreign_os_errors(failure, expected):
     assert (info.value is failure) == (expected is not TransportError)
 
 
+def test_diagnostic_open_timeout_does_not_close_a_device_in_use():
+    device = _Device()
+    pool = SimpleNamespace(management=_Role(), diagnostic=_Role(TimeoutError("blocked")))
+    with pytest.raises(TimeoutError, match="blocked"):
+        _open_diagnostic_handle(pool, b"path", lambda: device, lambda: 1.0)
+    assert not device.closed
+
+
+def test_diagnostic_factory_timeout_is_not_treated_as_open_refusal():
+    pool = SimpleNamespace(management=_Role(TimeoutError("blocked")), diagnostic=_Role())
+    with pytest.raises(TimeoutError, match="blocked"):
+        _open_diagnostic_handle(pool, b"path", _Device, lambda: 1.0)
+
+
 def test_owner_enumeration_failure_keeps_cleanup_error(monkeypatch):
     class _Owner:
         def __init__(self, module_name):
@@ -77,3 +91,42 @@ def test_owner_enumeration_failure_keeps_cleanup_error(monkeypatch):
     with pytest.raises(TransportError, match="enumeration failed") as info:
         discovery._enumerate_in_owner("hid")
     assert [str(error) for error in info.value.cleanup_errors] == ["close failed"]
+
+
+def test_late_enumeration_error_is_retained_when_call_returns_before_timeout_is_observed(
+    monkeypatch,
+):
+    now = [0.0]
+    failure = TransportError("late enumeration failure")
+
+    class Pool:
+        closed = False
+        management = _Role()
+        late_errors = ()
+
+        def close(self, cleanup):
+            self.closed = True
+            cleanup()
+
+        def wait_closed(self, timeout):
+            return True
+
+    def enumerate_late(_binding):
+        now[0] = 1.0
+        raise failure
+
+    monkeypatch.setattr(discovery, "monotonic", lambda: now[0])
+    monkeypatch.setattr(connection, "monotonic", lambda: now[0])
+    monkeypatch.setattr(discovery, "_load_hid", lambda: object())
+    monkeypatch.setattr(discovery, "_enumerate", enumerate_late)
+    monkeypatch.setattr(discovery, "NativeCallPool", Pool)
+    with pytest.raises(TransportError, match="after the discovery deadline") as caught:
+        discovery._open_session_with_deadline(
+            None,
+            unverified_bus_io=False,
+            total_wait_allowance_ms=connection.DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+            deadline=1.0,
+            retain_discovery_deadline=True,
+        )
+    assert caught.value.__cause__ is failure
+    assert caught.value.cleanup_errors == (failure,)

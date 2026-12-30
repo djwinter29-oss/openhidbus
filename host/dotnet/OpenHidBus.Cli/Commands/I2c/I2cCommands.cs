@@ -3,7 +3,6 @@
 
 using System.Globalization;
 using System.Text.RegularExpressions;
-using HidSharp;
 using OpenHidBus.HidSharp;
 using OpenHidBus.Host;
 using OpenHidBus.Protocol;
@@ -98,20 +97,15 @@ internal static partial class I2cCommands
             }
             if (Volatile.Read(ref interrupted) != 0) return 130;
             if (request.Device is not null) Program.ValidatePath(request.Device);
-            var candidates = HidDiscovery.Candidates(request.Device);
-            if (candidates.Count != 1)
-                throw new InvalidOperationException(request.Device is not null && candidates.Count == 0
-                    ? "Selected OHBP HID interface was not found"
-                    : "Select exactly one OHBP interface; use --device PATH when multiple candidates exist");
-            HidDevice device = candidates[0];
-            Program.ValidatePath(device.DevicePath);
-            using var session = HidSession.Open(device);
+            bool systemPathRequired = OperatingSystem.IsLinux()
+                && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true;
+            var selected = HidSession.OpenSelected(request.Device, systemPathRequired);
+            using var session = selected.Session;
+            Program.ValidatePath(selected.DevicePath);
             int[] declarations = request.NoExternalSelects?.ToArray() ?? [];
             if (declarations.Any(channel => channel >= session.Identity.SpiCount))
                 throw new ArgumentException("External-select declaration references an unadvertised SPI channel");
-            string? systemPath = OperatingSystem.IsLinux() && config?.Device?.StartsWith("/dev/", StringComparison.Ordinal) == true
-                ? device.GetFileSystemName() : null;
-            config?.ValidateAdapter(device.DevicePath, systemPath, session.Identity.I2cCount,
+            config?.ValidateAdapter(selected.DevicePath, selected.SystemPath, session.Identity.I2cCount,
                 session.Identity.SpiCount, channel => session.ReadSpiInfo(channel).CsCount, declarations);
             session.EnableUnverifiedBusIo();
             using var channel = session.I2c(request.Channel);
