@@ -3,7 +3,7 @@
 
 using System.Diagnostics;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Cli.Tests;
 
 public class CliHelpTests
 {

@@ -4,9 +4,10 @@
 using System.Text.Json;
 using OpenHidBus.Host;
 using OpenHidBus.HidSharp;
+using OpenHidBus.Protocol;
 using V1DeviceIdentity = OpenHidBus.Protocol.V1.DeviceIdentity;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class HidSessionTests
 {

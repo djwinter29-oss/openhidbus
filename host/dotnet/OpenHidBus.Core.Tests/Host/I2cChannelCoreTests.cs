@@ -6,7 +6,7 @@ using System.Text.Json;
 using OpenHidBus.Host;
 using OpenHidBus.Protocol.V1;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class I2cChannelCoreTests
 {

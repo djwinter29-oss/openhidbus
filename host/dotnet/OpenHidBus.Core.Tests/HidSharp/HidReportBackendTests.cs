@@ -6,7 +6,7 @@ using OpenHidBus.Host;
 using OpenHidBus.HidSharp;
 using V1DeviceIdentity = OpenHidBus.Protocol.V1.DeviceIdentity;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class HidReportBackendTests
 {

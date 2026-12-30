@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Ji Dong
 
+using OpenHidBus.Protocol;
 using OpenHidBus.Protocol.V1;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class V1FrameTests
 {

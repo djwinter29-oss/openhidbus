@@ -3,7 +3,7 @@
 
 using OpenHidBus.Protocol;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 /// <summary>Responses the host must reject although their framing looks plausible.</summary>
 public class ResponseValidationTests

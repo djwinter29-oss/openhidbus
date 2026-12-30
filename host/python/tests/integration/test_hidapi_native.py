@@ -225,16 +225,14 @@ def test_hidapi_process_confirms_system_reset_and_reconnect():
         "OPENHIDBUS_CONFIRM_SYSTEM_RESET",
         ("OPENHIDBUS_RESET_TIMEOUT",),
     )
-    adapter = open_adapter(_SELECTOR, unverified_bus_io=True)
-    prior_identity = adapter.identity
-    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
-    returned = adapter.wait_for_system_reset(
-        outcome,
-        timeout=float(values["OPENHIDBUS_RESET_TIMEOUT"]),
-    )
-    try:
-        assert returned.identity.session_id != prior_identity.session_id
-        assert returned.identity.i2c_count == prior_identity.i2c_count
-        assert returned.identity.spi_count == prior_identity.spi_count
-    finally:
-        returned.close()
+    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+        prior_identity = adapter.identity
+        outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+        returned = adapter.wait_for_system_reset(
+            outcome,
+            timeout=float(values["OPENHIDBUS_RESET_TIMEOUT"]),
+        )
+        with returned:
+            assert returned.identity.session_id != prior_identity.session_id
+            assert returned.identity.i2c_count == prior_identity.i2c_count
+            assert returned.identity.spi_count == prior_identity.spi_count

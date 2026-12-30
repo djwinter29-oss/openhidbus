@@ -6,8 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="OpenHidBus.Protocol.Tests" />
+    <InternalsVisibleTo Include="OpenHidBus.Core.Tests" />
     <PackageReference Include="HidSharp" Version="2.6.4" />
-    <ProjectReference Include="..\OpenHidBus.Host\OpenHidBus.Host.csproj" />
   </ItemGroup>
 </Project>

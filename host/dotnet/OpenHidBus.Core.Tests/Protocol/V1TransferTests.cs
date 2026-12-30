@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Ji Dong
 
 using System.Text.Json;
+using OpenHidBus.Protocol;
 using OpenHidBus.Protocol.V1;
 using V1I2cTransfer = OpenHidBus.Protocol.V1.I2cTransfer;
 using V1SpiExchange = OpenHidBus.Protocol.V1.SpiExchange;
 using V1I2cInfo = OpenHidBus.Protocol.V1.I2cInfo;
 using V1SpiInfo = OpenHidBus.Protocol.V1.SpiInfo;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class V1TransferTests
 {

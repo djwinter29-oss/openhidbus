@@ -76,19 +76,19 @@ observed reboot cannot authorize another reset on the old handle. These
 fake-backed tests do not establish native USB ordering, physical recovery or
 timing across suspend.
 
-.NET [management tests](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/HostSessionTests.cs)
+.NET [management tests](../../host/dotnet/OpenHidBus.Core.Tests/Host/HostSessionTests.cs)
 exercise discovery restart and reject a valid status arriving at the original
-deadline. [Public channel tests](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/PublicChannelTests.cs)
+deadline. [Public channel tests](../../host/dotnet/OpenHidBus.Core.Tests/Host/PublicChannelTests.cs)
 cover write fencing after a session change or observed reboot, isolation of
 unsolicited Input on an advertised channel, revalidation before Output after an
 injected resume, System Reset refusal, acceptance and unknown-acceptance
 outcomes, and acceptance or rejection of restart evidence. Management tests
 also cover a blocked Feature call returning at its deadline with deferred
-reader disposal. [HID report backend tests](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/HidReportBackendTests.cs)
+reader disposal. [HID report backend tests](../../host/dotnet/OpenHidBus.Core.Tests/HidSharp/HidReportBackendTests.cs)
 use a fake HID device to cover ordered Input delivery, invalid Input length,
 Output refusal before start, after failure or while an earlier write is
 unresolved, and the System Reset Feature write and removal wait.
-[HID session tests](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/HidSessionTests.cs)
+[HID session tests](../../host/dotnet/OpenHidBus.Core.Tests/HidSharp/HidSessionTests.cs)
 cover post-reset rediscovery path selection and identity confirmation. These
 tests use injected backends or devices; they do not establish native HID
 behavior, physical recovery or timing across suspend.
@@ -133,7 +133,7 @@ default also applies to newly added scenarios until explicitly assessed.
 
 | Scenario | Partial executable assignment | Remaining assignment |
 | --- | --- | --- |
-| TR-001 | Python [framing](../../host/python/tests/test_codecs_framing.py), .NET [framing](../../host/dotnet/tests/OpenHidBus.Protocol.Tests/V1FrameTests.cs) and Rust [vector tests](../../host/rust/openhidbus-protocol/tests/v1_vectors.rs) check frame counts and exact headers for 60- and 61-byte messages, then reassemble them. | Assign backend and device cases for both boards. |
+| TR-001 | Python [framing](../../host/python/tests/test_codecs_framing.py), .NET [framing](../../host/dotnet/OpenHidBus.Core.Tests/Protocol/V1FrameTests.cs) and Rust [vector tests](../../host/rust/openhidbus-protocol/tests/v1_vectors.rs) check frame counts and exact headers for 60- and 61-byte messages, then reassemble them. | Assign backend and device cases for both boards. |
 | TR-002 | The same three host codec test files exercise a received frame with nonzero unused padding. Firmware [channel-buffer tests](../../firmware/tests/protocol/test_channel_buffer.c) exercise padded request reassembly. | Assign actual backend and endpoint delivery on each claimed host platform and both boards. |
 | TR-003, TR-005 | Firmware [channel-buffer tests](../../firmware/tests/protocol/test_channel_buffer.c) exercise skipped, repeated and reversed indices, replacement START and recovery with a new START in a host-native buffer. | Assign discard accounting, full endpoint behavior and both board runs. |
 | TR-007 | Python [tracking tests](../../host/python/tests/session/test_channels_tracking.py) reject an unadvertised report ID with two pending channels and check both outcomes and admission restrictions. | Assign late Input, other bindings and each native backend. |

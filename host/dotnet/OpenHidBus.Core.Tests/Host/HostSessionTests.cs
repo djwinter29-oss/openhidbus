@@ -5,7 +5,7 @@ using System.Text.Json;
 using OpenHidBus.Host;
 using OpenHidBus.Protocol;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class HostSessionTests
 {

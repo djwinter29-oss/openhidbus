@@ -4,7 +4,7 @@
 using System.Text.Json;
 using OpenHidBus.Protocol;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 /// <summary>Runs this codec, written from the specification, against the shared vectors.</summary>
 public class ConformanceVectorTests

@@ -6,6 +6,10 @@ ordinary setting differences as normal. Applications should present actual
 faults and safety-qualified recovery options; hosts do not automatically
 retry operations or reset. The availability and limitations below still apply.
 
+The solution has a core library and a CLI, with a matching test project for
+each. The core library contains the protocol, host and HID integration under
+their existing namespaces; it depends on HidSharp.
+
 The bundled HID integration provides read-only candidate discovery and Feature
 access. The device-information CLI uses a Linux x64/arm64 hidraw reader; other
 platforms do not yet support it. Experimental I²C/SPI APIs run over the
@@ -15,7 +19,7 @@ implemented. Do not use the historical codec for the current OHBP protocol.
 
 ## Implemented
 
-- The current [protocol codec](src/OpenHidBus.Protocol/) decodes Device Identity and I²C/SPI INFO, encodes
+- The current [protocol codec](OpenHidBus.Core/Protocol/) decodes Device Identity and I²C/SPI INFO, encodes
   I²C transfers, SPI exchanges and channel controls, validates their responses,
   and fragments and reassembles channel messages. It is not a complete host.
 - `OpenHidBus.Host` owns an injected report reader and exposes sequential
@@ -107,9 +111,9 @@ backend and automatic recovery are not implemented.
 From this directory, list paths as JSON strings or inspect one adapter:
 
 ```sh
-dotnet run --project src/OpenHidBus.Cli -- device list
-dotnet run --project src/OpenHidBus.Cli -- device info
-dotnet run --project src/OpenHidBus.Cli -- device info --device 'PATH'
+dotnet run --project OpenHidBus.Cli -- device list
+dotnet run --project OpenHidBus.Cli -- device info
+dotnet run --project OpenHidBus.Cli -- device info --device 'PATH'
 ```
 
 Use `-h` or `--help` to display the available commands without opening a device.

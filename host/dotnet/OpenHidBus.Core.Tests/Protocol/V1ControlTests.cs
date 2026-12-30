@@ -2,10 +2,11 @@
 // Copyright (c) 2026 Ji Dong
 
 using System.Text.Json;
+using OpenHidBus.Protocol;
 using OpenHidBus.Protocol.V1;
 using V1SpiInfo = OpenHidBus.Protocol.V1.SpiInfo;
 
-namespace OpenHidBus.Protocol.Tests;
+namespace OpenHidBus.Core.Tests;
 
 public class V1ControlTests
 {
