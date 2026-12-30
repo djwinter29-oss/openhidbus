@@ -110,7 +110,7 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     # it as a native binding enumerate it in-process instead.
     monkeypatch.setattr(
         "openhidbus.session.discovery._enumerate_in_owner",
-        lambda names: enumerate_candidates(sys.modules[names[0]]),
+        lambda name: enumerate_candidates(sys.modules[name]),
     )
     monkeypatch.setattr(
         "openhidbus.session.connection.time",

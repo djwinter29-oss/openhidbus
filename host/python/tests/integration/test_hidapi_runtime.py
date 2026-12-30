@@ -30,7 +30,7 @@ def test_native_binding_uses_process_owner():
 def test_process_owner_runs_native_binding_and_rejects_absent_path():
     binding = _load_hid()
     assert isinstance(binding, _OwnerBinding)
-    device = ProcessHidDevice(*binding.names)
+    device = ProcessHidDevice(binding.name)
     try:
         with pytest.raises(OSError):
             device.open_path(b"openhidbus-absent-hid-path")

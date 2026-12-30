@@ -57,15 +57,17 @@ def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, 
     assert discovery._load_hid().__name__ == expected
 
 
-def test_load_hid_falls_back_without_hidraw_module(monkeypatch):
+def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
     from types import ModuleType, SimpleNamespace
 
+    from openhidbus.errors import UnsupportedOperationError
     from openhidbus.session import discovery
 
     monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
     monkeypatch.setitem(sys.modules, "hidraw", None)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
-    assert discovery._load_hid().__name__ == "hid"
+    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+        discovery._load_hid()
 
 
 def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
@@ -89,9 +91,9 @@ def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
     monkeypatch.setattr(discovery, "import_module", no_import)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
     binding = discovery._load_hid()
-    # The owner process tries each binding in order and uses the first that loads.
+    # libusb's "hid" module finds no adapters on Linux, so only "hidraw" is used.
     assert isinstance(binding, discovery._OwnerBinding)
-    assert binding.names == ("hidraw", "hid")
+    assert binding.name == "hidraw"
     assert discovery._requires_process_hidapi(binding)
     assert "hid" not in sys.modules and "hidraw" not in sys.modules
 
@@ -105,7 +107,7 @@ def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="win32"))
     binding = discovery._load_hid()
     assert isinstance(binding, discovery._OwnerBinding)
-    assert binding.names == ("hid",)
+    assert binding.name == "hid"
 
 
 def test_load_hid_reports_missing_binding(monkeypatch):

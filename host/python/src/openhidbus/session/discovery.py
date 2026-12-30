@@ -19,6 +19,7 @@ from openhidbus.backends.hidapi import (
     Candidate,
     HidDevice,
     HidModule,
+    InvalidFeatureReportError,
     enumerate_candidates,
     read_feature_report,
     read_feature_report_from,
@@ -48,6 +49,7 @@ from openhidbus.session.connection import (
 from openhidbus.session.native import NativeCallPool
 
 _Device = TypeVar("_Device")
+_T = TypeVar("_T")
 
 
 class _OwnerBinding:
@@ -334,6 +336,35 @@ def _open_candidate(
         raise
 
 
+def _adapter_report(
+    check: Callable[[], _T],
+    invalid: tuple[type[Exception], ...] = (TransportError, ValueError),
+) -> _T:
+    """Run ``check``, marking its ``invalid`` errors as a malformed adapter report."""
+    try:
+        return check()
+    except invalid as exc:
+        if isinstance(exc, TransportError):
+            _attach(exc, "_ohbp_invalid_adapter_report", True)
+            raise
+        error = TransportError(str(exc))
+        _attach(error, "_ohbp_invalid_adapter_report", True)
+        raise error from exc
+
+
+def _read_adapter_report(
+    pool: NativeCallPool, device: HidDevice, report_id: int, remaining: Callable[[], float]
+) -> bytes:
+    return _adapter_report(
+        lambda: pool.management.invoke(
+            lambda: read_feature_report(device, report_id),
+            _DISCOVERY_TIMEOUT_S,
+            remaining=remaining,
+        ),
+        (InvalidFeatureReportError,),
+    )
+
+
 def _identify_opened(
     pool: NativeCallPool,
     device: HidDevice,
@@ -354,10 +385,10 @@ def _identify_opened(
             _DISCOVERY_TIMEOUT_S,
             remaining=remaining,
         )
-        declarations = read_report_declarations(raw)
+        declarations = _adapter_report(lambda: read_report_declarations(raw))
     identity = _discover(pool, device, deadline, check_ready=not bus_io)
     if declarations is not None:
-        validate_report_declarations(declarations, identity)
+        _adapter_report(lambda: validate_report_declarations(declarations, identity))
     _check_discovery_deadline(deadline)
     return identity
 
@@ -373,21 +404,11 @@ def _discover(
         return deadline - monotonic()
 
     _check_discovery_deadline(deadline)
-    identity = DeviceIdentity.from_report(
-        pool.management.invoke(
-            lambda: read_feature_report(device, 0x01),
-            _DISCOVERY_TIMEOUT_S,
-            remaining=remaining,
-        )
-    )
+    report = _read_adapter_report(pool, device, 0x01, remaining)
+    identity = _adapter_report(lambda: DeviceIdentity.from_report(report))
     _check_discovery_deadline(deadline)
     if check_ready:
-        _validate_reset_ready(
-            pool.management.invoke(
-                lambda: read_feature_report(device, 0x02),
-                _DISCOVERY_TIMEOUT_S,
-                remaining=remaining,
-            )
-        )
+        status = _read_adapter_report(pool, device, 0x02, remaining)
+        _adapter_report(lambda: _validate_reset_ready(status), (ValueError,))
         _check_discovery_deadline(deadline)
     return identity

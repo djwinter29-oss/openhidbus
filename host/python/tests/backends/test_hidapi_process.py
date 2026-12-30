@@ -125,18 +125,15 @@ def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
         raise AssertionError("native enumeration ran in the host process")
 
     monkeypatch.setattr(module, "enumerate", host_enumerate)
-    binding = discovery._OwnerBinding(("tests.backends.process_device",))
+    binding = discovery._OwnerBinding("tests.backends.process_device")
     monkeypatch.setattr(discovery, "_load_hid", lambda: binding)
 
     assert discovery.discover_selectors() == ("ohbp",)
 
 
-def test_cli_device_list_never_imports_the_binding_in_the_host(tmp_path):
-    # A preferred binding that cannot load makes the owner fall back to "hid".
-    (tmp_path / "hidraw.py").write_text("raise ImportError('libhidapi-hidraw is missing')\n")
-    (tmp_path / "hid.py").write_text(
-        "from tests.backends.process_device import device, enumerate\n"
-    )
+def _run_device_list(tmp_path, binding):
+    for name in ("hid", "hidraw"):
+        (tmp_path / f"{name}.py").write_text(binding)
     script = (
         "import sys\n"
         "from openhidbus.cli import main\n"
@@ -148,7 +145,7 @@ def test_cli_device_list_never_imports_the_binding_in_the_host(tmp_path):
     environment["PYTHONPATH"] = os.pathsep.join(
         (str(tmp_path), os.getcwd(), os.path.join(os.getcwd(), "src"))
     )
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
@@ -156,8 +153,21 @@ def test_cli_device_list_never_imports_the_binding_in_the_host(tmp_path):
         timeout=30,
         check=False,
     )
+
+
+def test_cli_device_list_never_imports_the_binding_in_the_host(tmp_path):
+    result = _run_device_list(
+        tmp_path, "from tests.backends.process_device import device, enumerate\n"
+    )
     assert result.returncode == 0, result.stderr
     assert '"ohbp"' in result.stdout
+
+
+def test_cli_device_list_reports_why_the_binding_cannot_load(tmp_path):
+    result = _run_device_list(tmp_path, "raise ImportError('libhidapi is missing')\n")
+    assert result.returncode == 1
+    assert "requires a working hidapi binding" in result.stderr
+    assert "libhidapi is missing" in result.stderr
 
 
 def test_owner_reports_unloadable_bindings_with_install_hint():
@@ -166,14 +176,6 @@ def test_owner_reports_unloadable_bindings_with_install_hint():
         device.open_path(b"fake")
     # The owner has already exited, so closing reports no cleanup failure.
     device.close()
-
-
-def test_owner_falls_back_to_the_next_binding_that_loads():
-    device = ProcessHidDevice("tests.backends.missing_hid_module", "tests.backends.process_device")
-    try:
-        assert [entry["path"] for entry in device.enumerate()] == [b"ohbp", b"other"]
-    finally:
-        device.close()
 
 
 def test_owner_start_failure_reports_child_diagnostic(tmp_path, monkeypatch):
@@ -266,10 +268,10 @@ def test_owner_import_path_is_limited_to_package_and_hid_roots(tmp_path):
     package_root = str(Path(openhidbus.__file__).parents[1])
     tests_root = str(Path(__file__).parents[2])
 
-    assert _owner_import_path(("tests.backends.process_device",), None) == os.pathsep.join(
+    assert _owner_import_path("tests.backends.process_device", None) == os.pathsep.join(
         (package_root, tests_root)
     )
-    assert _owner_import_path(("tests.backends.missing_hid_module",), str(tmp_path)) == (
+    assert _owner_import_path("tests.backends.missing_hid_module", str(tmp_path)) == (
         os.pathsep.join((package_root, str(tmp_path)))
     )
 
@@ -283,7 +285,7 @@ def _run_owner(monkeypatch, requests, raw=b""):
     stream.write(raw)
     stream.seek(0)
     responses = io.BytesIO()
-    status = owner.serve(("tests.backends.process_device",), stream, responses)
+    status = owner.serve("tests.backends.process_device", stream, responses)
     responses.seek(0)
     decoded = []
     while (value := read_frame(responses)) is not None:

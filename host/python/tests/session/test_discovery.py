@@ -63,7 +63,7 @@ def test_device_creation_maps_only_foreign_os_errors(failure, expected):
 
 def test_owner_enumeration_failure_keeps_cleanup_error(monkeypatch):
     class _Owner:
-        def __init__(self, *module_names):
+        def __init__(self, module_name):
             pass
 
         def close(self):
@@ -75,5 +75,5 @@ def test_owner_enumeration_failure_keeps_cleanup_error(monkeypatch):
     monkeypatch.setattr(discovery, "ProcessHidDevice", _Owner)
     monkeypatch.setattr(discovery, "enumerate_candidates", fail)
     with pytest.raises(TransportError, match="enumeration failed") as info:
-        discovery._enumerate_in_owner(("hid",))
+        discovery._enumerate_in_owner("hid")
     assert [str(error) for error in info.value.cleanup_errors] == ["close failed"]

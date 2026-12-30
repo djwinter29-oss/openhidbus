@@ -140,6 +140,11 @@ _STATUS_GUIDANCE = {
 
 
 def _recovery_guidance(exc: BaseException) -> str | None:
+    if _evidence(exc, "_ohbp_invalid_adapter_report"):
+        return (
+            "no bus operation was attempted; the adapter's reports do not follow "
+            "the protocol, so check or update its firmware."
+        )
     if _evidence(exc, "_ohbp_discovery_failure") and isinstance(exc, TransportError):
         return (
             "no bus operation was attempted; check that the adapter is connected "
