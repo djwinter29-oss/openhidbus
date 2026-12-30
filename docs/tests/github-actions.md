@@ -150,11 +150,11 @@ Each job runs the Python steps first, in order:
 
 | Step | What it checks |
 |---|---|
-| Install the development environment | Installs the package in editable mode with its `hid`, `test` and `quality` extras, and the pinned `hidapi` if any |
+| Install the development environment | Installs the package in editable mode with its `test` and `quality` extras, and the pinned `hidapi` if any |
 | Lint, format and type check | Ubuntu / Python 3.14 only (see below) |
 | Run unit tests with coverage | `pytest` with at least 92% line coverage of `openhidbus`, including the real-HIDAPI runtime test |
 | Build the wheel and sdist | `python -m build` |
-| Install the sdist and the wheel into fresh virtual environments | [`install-python-dist.py`](../../tools/validation/install-python-dist.py) installs each with its `hid` extra; later steps use the wheel environment |
+| Install the sdist and the wheel into fresh virtual environments | [`install-python-dist.py`](../../tools/validation/install-python-dist.py) installs each with its runtime dependencies; later steps use the wheel environment |
 | Check the installed CLI version and help | `ohbp --version`, `ohbp --help` and the help of every command |
 | Check that the installed CLI rejects invalid arguments | Seven invalid commands must fail with the expected exit status and message before an adapter is opened |
 | Run the installed library and CLI with fake adapters | [`tests/installed_smoke.py`](../../host/python/tests/installed_smoke.py) exercises the installed API and CLI against fake adapters |

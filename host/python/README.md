@@ -17,7 +17,7 @@ unsupported calls fail explicitly instead of being emulated.
 
 * Python 3.10 or later on Linux, Windows or macOS.
 * The [`hidapi`](https://pypi.org/project/hidapi/) binding, version 0.15 or
-  later, installed by the `hid` extra.
+  later, installed automatically.
 * An adapter running OpenHIDBus firmware for the current
   [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md).
   The [reference firmware](https://github.com/djwinter29-oss/openhidbus/tree/main/firmware)
@@ -26,12 +26,10 @@ unsupported calls fail explicitly instead of being emulated.
 ## Installation
 
 ```sh
-python3 -m pip install 'openhidbus[hid]'
+python3 -m pip install openhidbus
 ```
 
-Without the `hid` extra, the package installs only the protocol codecs and
-channel interfaces. The installed version is `openhidbus.__version__` and
-`ohbp --version`.
+The installed version is `openhidbus.__version__` and `ohbp --version`.
 
 On Linux, the user needs read/write access to the adapter's `/dev/hidraw*`
 node. The project ships no udev rule; grant narrow access to the adapter

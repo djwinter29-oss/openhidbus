@@ -9,7 +9,7 @@ of this guide covers the native API and internal behavior in detail.
 Python 3.10 or later is required. From this directory:
 
 ```sh
-python3 -m pip install -e '.[hid,test,quality]'
+python3 -m pip install -e '.[test,quality]'
 python3 -m pytest --cov=openhidbus --cov-fail-under=92
 python3 -m ruff check src tests
 python3 -m ruff format --check src tests
@@ -19,8 +19,8 @@ python3 -m build
 
 These are the checks CI runs. Pytest treats warnings as errors, mypy is
 strict for `src`, and Ruff limits McCabe complexity to 12. `build`, `ruff` and
-`mypy` are development tools, not runtime dependencies; the `hid` extra
-installs the `hidapi` binding.
+`mypy` are development tools, not runtime dependencies; `hidapi` is a runtime
+dependency.
 
 Run the CLI from the source tree with:
 
@@ -143,10 +143,10 @@ python3 ../../tools/validation/install-python-dist.py wheel /tmp/ohbp-dist /tmp/
 ```
 
 `install-python-dist.py` creates a fresh virtual environment, installs the
-wheel or sdist with the `hid` extra, runs `pip check` and confirms that the
+wheel or sdist with its runtime dependencies, runs `pip check` and confirms that the
 installed version matches the built one and came from git. The smoke check
-verifies the package location, typing marker, codecs and fake-backed CLI
-calls. None of these checks exercises HID or hardware.
+verifies the package location, typing marker, HID binding availability, codecs
+and fake-backed CLI calls. None of these checks exercises HID or hardware.
 
 The version comes from the `vX.Y.Z` release tag through hatch-vcs; untagged
 builds get a development version. `openhidbus.__version__` reads the installed

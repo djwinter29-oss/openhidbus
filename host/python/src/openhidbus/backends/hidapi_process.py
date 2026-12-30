@@ -237,7 +237,7 @@ class ProcessHidDevice:
             diagnostic = self._owner_diagnostic()
             if self._process.returncode == BINDING_UNAVAILABLE_EXIT:
                 raise UnsupportedOperationError(
-                    "HID access requires a working hidapi binding; install openhidbus[hid]"
+                    "HID access requires a working hidapi binding; check openhidbus installation"
                     + diagnostic
                 ) from exc
             raise OSError("HID process owner is unavailable" + diagnostic) from exc

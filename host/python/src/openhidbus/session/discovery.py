@@ -114,7 +114,7 @@ def _load_hid() -> _HidBinding:
     if binding is not None:
         return binding
     raise UnsupportedOperationError(
-        "HID access requires the optional hidapi dependency; install openhidbus[hid]"
+        "HID access requires a working hidapi binding; check openhidbus installation"
     )
 
 

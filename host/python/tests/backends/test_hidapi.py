@@ -66,7 +66,7 @@ def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
     monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
     monkeypatch.setitem(sys.modules, "hidraw", None)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
-    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+    with pytest.raises(UnsupportedOperationError, match="check openhidbus installation"):
         discovery._load_hid()
 
 
@@ -116,7 +116,7 @@ def test_load_hid_reports_missing_binding(monkeypatch):
     for name in ("hid", "hidraw"):
         monkeypatch.delitem(sys.modules, name, raising=False)
     monkeypatch.setattr(discovery, "find_spec", lambda name: None)
-    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+    with pytest.raises(UnsupportedOperationError, match="check openhidbus installation"):
         discovery._load_hid()
 
 

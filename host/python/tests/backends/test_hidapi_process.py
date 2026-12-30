@@ -242,7 +242,9 @@ def test_cli_device_list_reports_why_the_binding_cannot_load(tmp_path):
 
 def test_owner_reports_unloadable_bindings_with_install_hint():
     device = ProcessHidDevice("tests.backends.missing_hid_module")
-    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\].*missing_hid_module"):
+    with pytest.raises(
+        UnsupportedOperationError, match="check openhidbus installation.*missing_hid_module"
+    ):
         device.open_path(b"fake")
     # The owner has already exited, so closing reports no cleanup failure.
     device.close()

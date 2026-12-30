@@ -1393,10 +1393,10 @@ def test_invalid_info_channel_is_not_admitted_for_raw_output(monkeypatch):
     assert module.handle.output == []
 
 
-def test_missing_hidapi_extra_has_an_install_hint(monkeypatch):
+def test_missing_hidapi_has_an_installation_hint(monkeypatch):
     monkeypatch.setitem(sys.modules, "hid", None)
     monkeypatch.setitem(sys.modules, "hidraw", None)
-    with pytest.raises(UnsupportedOperationError, match=r"openhidbus\[hid\]"):
+    with pytest.raises(UnsupportedOperationError, match="check openhidbus installation"):
         open_adapter()
 
 

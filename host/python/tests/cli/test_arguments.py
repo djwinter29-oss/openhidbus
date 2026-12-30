@@ -284,7 +284,7 @@ def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""
-    assert "install openhidbus[hid]" in result.err
+    assert "check openhidbus installation" in result.err
 
 
 def test_device_info_requires_selection_for_multiple_adapters(monkeypatch, capsys):
