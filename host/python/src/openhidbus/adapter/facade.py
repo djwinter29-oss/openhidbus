@@ -260,6 +260,7 @@ class _ResetRecovery:
         with self._condition:
             self._last_failure = failure
 
+
 @dataclass(eq=False)
 class _SharedAdapter:
     """A facade-shared adapter, its facade counts and the lock serializing its open."""

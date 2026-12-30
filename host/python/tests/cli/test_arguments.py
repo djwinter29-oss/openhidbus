@@ -428,6 +428,7 @@ def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage
     error = ErrorOutput()
     monkeypatch.setattr(sys, "stderr", error)
     if blocked_stage == "write":
+
         def blocked_write(data):
             module.handle.feature_output.append(bytes(data))
             entered.set()

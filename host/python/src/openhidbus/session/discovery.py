@@ -153,6 +153,7 @@ def _discover_selectors() -> tuple[str, ...]:
 
 def discover_selectors() -> tuple[str, ...]:
     """List HID interface candidates without opening them."""
+
     def discover() -> tuple[str, ...]:
         try:
             return _discover_selectors()
@@ -395,7 +396,10 @@ def _open_candidate(
             # Some OS/HIDAPI combinations allow only one open handle per path;
             # diagnostics then read only while the main owner is idle.
             diagnostic_device = _open_diagnostic_handle(
-                pool, candidate.path, new_process_device, remaining,
+                pool,
+                candidate.path,
+                new_process_device,
+                remaining,
             )
             if diagnostic_device is None:
                 diagnostic_feature_reader = _idle_diagnostic_reader(process_device)

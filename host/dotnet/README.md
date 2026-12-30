@@ -99,6 +99,34 @@ evidence requires explicit acceptance and is not verification. The library
 does not provide a platform inspector, and the bundled backend has not
 established the binding needed by a separately inspected OS device.
 
+## Opening a bus session
+
+The normal library path uses HidSharp through the bundled backend. On a
+supported Linux system, open the selected adapter and enable bus I/O:
+
+```csharp
+using OpenHidBus.HidSharp;
+
+using var session = HidSession.OpenSelected().Session;
+session.EnableUnverifiedBusIo();
+using var i2c = session.I2c(0);
+```
+
+Prevent other software from using the adapter. No earlier channel history or
+cooperative guard is required, but earlier requests or responses may still
+exist; even a successful-looking response could be stale. Opening and enabling
+the session do not reset the adapter. The library tracks operations in the
+current session and retains applicable failure and recovery restrictions.
+Unverified history does not resolve a known pending reset, old Output or
+unsafe external-select state; those require the applicable recovery evidence.
+The bundled backend also has a known response-attribution limitation described
+in the [implementation status](implementation-status.md#implementation-gaps).
+
+For applications needing stronger coordination, the optional
+[cooperative guard](#optional-cooperative-ownership) helps participating
+clients coordinate; it does not transfer channel history or prove physical
+board identity.
+
 ## I²C get, set and transfer
 
 The CLI implements a bounded subset of the shared profile for one-byte,

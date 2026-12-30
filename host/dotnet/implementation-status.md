@@ -40,9 +40,42 @@ These are known missing implementation capabilities relative to the
 
 | Area | Remaining implementation work |
 | --- | --- |
-| Fragmented Output | Provide a bundled backend that establishes the required Input/Output ordering and delivery guarantees for multi-frame Output. The Linux backend currently rejects such requests before submission; a suitable caller-supplied backend can support them. The same ordering gap also affects single-frame response attribution: a matching Input can arrive while the backend's Output write is blocked before delivery, and the session can commit that response after the write completes. |
-| Platform integration | Provide counted Feature reads on Windows and channel backends beyond Linux x64/arm64, suspend observation on platforms other than Linux, Windows and macOS, and a USB metadata inspector bound to the actual backend handles. These facilities are not supplied by the bundled backend. Suspend observation uses bracketed clock samples; Windows and macOS use a 1 ms tolerance. None guarantees detection of every sleep or USB selective suspend. |
-| Ownership and recovery | Add trusted transfer of channel history, pending checks and restrictions for same-session handover. Guarded reset rediscovery and fenced-file reacquisition support read-only inspection before caller-established recovery and board-continuity assurances. They do not transfer history or prove physical board identity. The guard coordinates participating clients only and cannot identify physical hardware or exclude nonparticipants. |
+| Fragmented Output | The bundled backend rejects requests requiring multiple Output frames before sending them. Its Input/Output ordering gap also affects single-frame response attribution; see below. |
+| Platform integration | Windows needs a Feature reader that validates the received length and report ID and binds descriptor validation to its open handle. The Windows HID Feature IOCTL can report a byte count, but its documented output leaves the report-ID byte unchanged; checking the requested ID in that buffer would not verify the received ID. Channel access beyond Linux x64/arm64 also needs a backend with the required handle binding, ordering and recovery guarantees. No bundled USB metadata inspector establishes the required binding to backend handles. Suspend observation uses bracketed clock samples on Linux, Windows and macOS; Windows and macOS use a 1 ms tolerance. None guarantees detection of every sleep or USB selective suspend; other platforms have no bundled observer. |
+
+### Output ordering
+
+The session can encode fragmented messages and wait for each frame, but the
+bundled backend schedules Output on a separate worker while another thread
+reads Input. A matching response can be observed before the Output write
+actually begins or completes. The backend currently reports successful
+delivery after the write returns without establishing whether that response
+could have followed this Output. A stale response can therefore be committed
+for a single-frame request.
+
+Supporting fragmented Output requires ordering Input observation with actual
+Output initiation and establishing exactly-once, in-order delivery before
+sending each later frame. Merely enabling the existing fragmented-output flag
+would not provide those guarantees. A caller-supplied backend can support
+fragmented requests if it establishes them.
+
+### Ownership and recovery
+
+Ordinary bus access does not require transferring history from an earlier
+owner. Open a session and explicitly enable unverified bus I/O; the caller
+must prevent competing access and accept that earlier traffic could make a
+response stale. The session still tracks its own operations and enforces
+pending checks and recovery restrictions. See the [README](README.md#opening-a-bus-session).
+
+A stronger, trusted handover within the same device session is optional and
+not implemented: it would transfer verified channel history, pending checks
+and restrictions to the next owner. The optional cooperative guard coordinates
+only clients using the same guard; it does not transfer this state, exclude
+other software or prove physical board identity. Guarded reset rediscovery and
+fenced-file reacquisition provide read-only inspection until the caller
+establishes the required recovery and board-continuity assurances. A verified
+restart is a separate path and requires the documented reset and removal
+evidence.
 
 ### Comparison with Python
 
@@ -53,8 +86,6 @@ requirements are met.
 | --- | --- |
 | External SPI selects | Python provides a [coordinator interface](../python/src/openhidbus/spi/channel.py) and invokes preparation, cleanup and lifecycle callbacks in its [SPI channel](../python/src/openhidbus/spi/host_channel.py). Those calls are synchronous, and the code does not establish the full required cross-session physical-safety and bounded-callback guarantees. |
 | Fragmented Output | Python [sends fragments and coordinates END with Input](../python/src/openhidbus/session/channels.py), but records END handoff before invoking the native worker. That is not evidence that the bundled .NET backend orders Input with actual submission initiation or supplies its required delivery evidence. Copying the flag alone would not satisfy the backend contract. |
-| Platform integration | Python uses [HIDAPI](../python/src/openhidbus/backends/hidapi_process.py) and implements clocks for Linux, Windows and macOS in its [session](../python/src/openhidbus/session/connection.py). This does not supply a .NET backend, suspend observation for other platforms, or a USB metadata inspector bound to .NET backend handles. Python's platform support is not evidence of hardware behavior. |
-| Ownership and recovery | Python's [adapter open API](../python/src/openhidbus/adapter/facade.py) exposes explicitly unverified bus I/O; no trusted transfer of channel history, pending checks and restrictions is established by that API. |
 
 ## Verification gaps
 
