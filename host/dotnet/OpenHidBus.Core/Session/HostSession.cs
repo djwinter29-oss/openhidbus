@@ -101,10 +101,12 @@ public sealed partial class HostSession : IDisposable
     private readonly TimeSpan _managementLimit;
     private readonly CooperativeOwnership? _ownership;
     private readonly AdapterInformationReader _information;
+    private readonly SpiOwnerLifecycleRegistry _spiOwners;
+    private readonly HashSet<int> _openedSpiChannels = [];
     private readonly long _openedAt;
     private readonly object _gate = new();
     private bool _closed;
-    private bool _resetOwned;
+    private int _resetOwned;
     private bool _deferReaderClose;
     private bool _trustedHistory;
     private SystemResetOutcome? _verifiedResetOutcome;
@@ -126,6 +128,8 @@ public sealed partial class HostSession : IDisposable
         _worker = worker;
         _ownership = ownership;
         _information = new AdapterInformationReader(this);
+        _spiOwners = new SpiOwnerLifecycleRegistry(this);
+        Unavailable += _ => _spiOwners.QueueUnavailable();
         _managementLimit = managementLimit;
         _openedAt = openedAt;
         Identity = identity;
@@ -136,7 +140,11 @@ public sealed partial class HostSession : IDisposable
     /// <summary>The last accepted inspection result, or null before inspection or after a failure.</summary>
     public UsbMetadataObservation? LastUsbMetadata
     {
-        get { lock (_gate) { EnsureOpen(); return _lastUsbMetadata; } }
+        get
+        {
+            SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+            lock (_gate) { EnsureOpen(); return _lastUsbMetadata; }
+        }
     }
 
     /// <summary>
@@ -147,6 +155,7 @@ public sealed partial class HostSession : IDisposable
     public UsbMetadataObservation EnableUsbMetadataInspection(
         IUsbMetadataInspector inspector, bool acceptUnavailable)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         ArgumentNullException.ThrowIfNull(inspector);
         lock (_gate)
         {
@@ -210,6 +219,7 @@ public sealed partial class HostSession : IDisposable
     /// </summary>
     public void EnableBusIoAfterSystemReset(SystemResetOutcome outcome)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         ArgumentNullException.ThrowIfNull(outcome);
         if (!outcome.Accepted)
             throw new InvalidOperationException("Reset acceptance is unknown; restart cannot be confirmed");
@@ -234,6 +244,7 @@ public sealed partial class HostSession : IDisposable
 
     private void EnableBusIo(bool trusted, Action<AdapterInformation>? verify)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         lock (_gate)
         {
             EnsureAvailable();
@@ -260,12 +271,13 @@ public sealed partial class HostSession : IDisposable
             try
             {
                 _channelStream = new TrackedChannelSession(new HostBackendAdapter(backend),
-                    channels, sequences, unavailable, Clock);
+                    channels, sequences, unavailable, Clock, _spiOwners.QueueUnavailable);
                 _trustedHistory = trusted;
             }
             catch (Exception error)
             {
                 _closed = true;
+                _spiOwners.QueueUnavailable();
                 try { CloseReader(); }
                 catch (Exception cleanup) { throw new AggregateException("Channel open and cleanup failed", error, cleanup); }
                 throw;
@@ -276,6 +288,7 @@ public sealed partial class HostSession : IDisposable
     /// <summary>Open an I²C handle sharing this session's channel state.</summary>
     public I2cChannel I2c(int channel)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         lock (_gate)
         {
             EnsureAvailable();
@@ -290,15 +303,45 @@ public sealed partial class HostSession : IDisposable
     /// </summary>
     public SpiChannel Spi(int channel, byte boardPolarityMask, bool noExternalSelects)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         lock (_gate)
         {
             EnsureAvailable();
             var stream = _channelStream ?? throw new InvalidOperationException("Channel I/O is not enabled");
-            return new SpiChannel(stream.Spi(this, channel, _trustedHistory, TimeSpan.Zero,
-                boardPolarityMask, noExternalSelects), this, channel);
+            if (noExternalSelects && _spiOwners.HasOwner(channel))
+                throw new InvalidOperationException("An external-select owner is registered for this channel");
+            var core = stream.Spi(this, channel, _trustedHistory, TimeSpan.Zero,
+                boardPolarityMask, noExternalSelects);
+            _openedSpiChannels.Add(channel);
+            return new SpiChannel(core, this, channel);
         }
     }
 
+    /// <summary>
+    /// Register the board-specific owner of an SPI channel for lifecycle
+    /// notifications and reset assessment, including for unopened channels.
+    /// Retain the same owner across sessions.
+    /// </summary>
+    /// <remarks>
+    /// Registration does not enable external-select exchanges. Register every
+    /// affected owner; unregistered boards remain the caller's responsibility
+    /// under the board-wide reset authorization.
+    /// </remarks>
+    public void RegisterExternalSelectOwner(int channel, SpiExternalSelectOwner owner)
+    {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+        ArgumentNullException.ThrowIfNull(owner);
+        _ = Identity.SpiDataReportId(channel);
+        lock (_gate)
+        {
+            EnsureAvailable();
+            if (Volatile.Read(ref _resetOwned) != 0)
+                throw new InvalidOperationException("An adapter reset is already in progress");
+            if (_openedSpiChannels.Contains(channel))
+                throw new InvalidOperationException("SPI channel was already opened without external selects");
+            _spiOwners.Register(channel, owner);
+        }
+    }
     /// <summary>
     /// Takes ownership of the reader, including on failure. The caller must prevent competing access.
     /// This read-only open does not prove that earlier requests or responses are absent.
@@ -387,20 +430,36 @@ public sealed partial class HostSession : IDisposable
         }
     }
 
-    public AdapterInformation ReadInformation() => _information.ReadInformation(null);
+    public AdapterInformation ReadInformation()
+    {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+        return _information.ReadInformation(null);
+    }
 
     private AdapterInformation ReadInformation(DiscoveryDeadline? discovery) => _information.ReadInformation(discovery);
 
     /// <summary>Read one fresh I²C INFO snapshot from this adapter session.</summary>
-    public I2cInfo ReadI2cInfo(int channel) => _information.ReadI2cInfo(channel);
+    public I2cInfo ReadI2cInfo(int channel)
+    {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+        return _information.ReadI2cInfo(channel);
+    }
 
     /// <summary>Read one fresh SPI INFO snapshot from this adapter session.</summary>
-    public SpiInfo ReadSpiInfo(int channel) => _information.ReadSpiInfo(channel);
+    public SpiInfo ReadSpiInfo(int channel)
+    {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+        return _information.ReadSpiInfo(channel);
+    }
 
     internal SpiInfo ReadSpiInfo(int channel, out long clockRevision) =>
         _information.ReadSpiInfo(channel, out clockRevision);
 
-    public SystemResetStatus ReadSystemStatus() => _information.ReadSystemStatus();
+    public SystemResetStatus ReadSystemStatus()
+    {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
+        return _information.ReadSystemStatus();
+    }
 
     internal SystemResetStatus ReadSystemStatusForRediscovery(long deadline) =>
         _information.ReadSystemStatus(new DiscoveryDeadline(TimeProvider.System,
@@ -505,6 +564,7 @@ public sealed partial class HostSession : IDisposable
     /// </summary>
     public SystemResetOutcome RequestSystemReset(SystemResetAuthorization authorization, TimeSpan detachWait)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         ArgumentNullException.ThrowIfNull(authorization);
         ArgumentOutOfRangeException.ThrowIfLessThan(detachWait, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(detachWait,
@@ -513,59 +573,95 @@ public sealed partial class HostSession : IDisposable
             throw new InvalidOperationException("Earlier System Reset writes have not been excluded");
         if (!authorization.BoardWideResetSafe)
             throw new InvalidOperationException("Board-wide reset safety has not been established");
-        lock (_gate)
+        if (Interlocked.CompareExchange(ref _resetOwned, 1, 0) != 0)
+            throw new InvalidOperationException("An adapter reset is already in progress");
+        TrackedChannelSession.ResetAssessment? barrier = null;
+        List<SpiExternalSelectOwner.LifecycleAssessment> assessments = [];
+        try
         {
-            EnsureAvailable();
-            if (_resetOwned) throw new InvalidOperationException("An adapter reset is already in progress");
-            if (_reader is not ISystemResetBackend backend)
-                throw new NotSupportedException("This backend cannot write System Reset");
-            _resetOwned = true;
-            try
+            SpiExternalSelectOwner[] owners;
+            ISystemResetBackend backend;
+            lock (_gate)
             {
+                EnsureAvailable();
+                if (_reader is not ISystemResetBackend resetBackend)
+                    throw new NotSupportedException("This backend cannot write System Reset");
+                backend = resetBackend;
                 var information = ReadInformation();
                 if (information.ResetStatus != SystemResetStatus.Ready)
                     throw new InvalidOperationException("Adapter is already rebooting");
-                _channelStream?.BeginResetBarrier();
+                barrier = _channelStream?.BeginResetAssessment();
+                owners = _spiOwners.Snapshot();
             }
-            catch
+            foreach (SpiExternalSelectOwner owner in owners)
             {
-                _resetOwned = false;
-                throw;
+                SpiExternalSelectOwner.LifecycleAssessment assessment = owner.BeginLifecycleAssessment(this);
+                assessments.Add(assessment);
+                assessment.NotifyAsync(SpiExternalSelectNotification.BeforeSystemReset)
+                    .WaitAsync(_managementLimit).GetAwaiter().GetResult();
+                if (!assessment.IsSafe)
+                    throw new InvalidOperationException("SPI owner did not establish reset safety");
             }
-            byte[] report = new byte[64];
-            report[0] = 0x02;
-            report[1] = 0x01;
-            Exception? acceptance = null;
-            try { _worker.Invoke(() => backend.WriteSystemReset(report), _managementLimit); }
-            catch (Exception error) { acceptance = error; }
-            long writeObservedAt = Environment.TickCount64;
-            long? disconnected = null;
-            Exception? detach = null;
-            if (acceptance is null && detachWait > TimeSpan.Zero)
+            if (owners.Length != 0)
+                throw new NotSupportedException(
+                    "System Reset with external-select owners requires an atomic owner-safety/reset-output handoff");
+
+            lock (_gate)
             {
-                try
+                EnsureAvailable();
+                barrier?.Commit();
+                byte[] report = new byte[64];
+                report[0] = 0x02;
+                report[1] = 0x01;
+                Exception? acceptance = null;
+                try { _worker.Invoke(() => backend.WriteSystemReset(report), _managementLimit); }
+                catch (Exception error) { acceptance = error; }
+                long writeObservedAt = Environment.TickCount64;
+                long? disconnected = null;
+                Exception? detach = null;
+                if (acceptance is null && detachWait > TimeSpan.Zero)
                 {
-                    if (_worker.Invoke(() => backend.WaitForDisconnect(detachWait), detachWait + _managementLimit))
-                        disconnected = System.Diagnostics.Stopwatch.GetTimestamp();
+                    try
+                    {
+                        if (_worker.Invoke(() => backend.WaitForDisconnect(detachWait), detachWait + _managementLimit))
+                            disconnected = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                    catch (Exception error) { detach = error; }
                 }
-                catch (Exception error) { detach = error; }
+                _rebootObserved = true;
+                _invalidated = true;
+                Unavailable?.Invoke(new SessionChangedException("System Reset requested; rediscovery is required"));
+                _deferReaderClose = detachWait == TimeSpan.Zero;
+                var outcome = new SystemResetOutcome(Identity, acceptance, disconnected, detach,
+                    writeObservedAt, _worker.CleanupCompletion);
+                try { Dispose(); }
+                catch (Exception error)
+                {
+                    outcome = new SystemResetOutcome(Identity, acceptance, disconnected,
+                    detach is null ? error : new AggregateException(detach, error), writeObservedAt,
+                    _worker.CleanupCompletion);
+                }
+                return outcome;
             }
-            _rebootObserved = true;
-            _invalidated = true;
-            Unavailable?.Invoke(new SessionChangedException("System Reset requested; rediscovery is required"));
-            _deferReaderClose = detachWait == TimeSpan.Zero;
-            var outcome = new SystemResetOutcome(Identity, acceptance, disconnected, detach,
-                writeObservedAt, _worker.CleanupCompletion);
-            try { Dispose(); }
-            catch (Exception error) { outcome = new SystemResetOutcome(Identity, acceptance, disconnected,
-                detach is null ? error : new AggregateException(detach, error), writeObservedAt,
-                _worker.CleanupCompletion); }
-            return outcome;
+        }
+        finally
+        {
+            try
+            {
+                for (int i = assessments.Count - 1; i >= 0; i--)
+                    assessments[i].Dispose();
+            }
+            finally
+            {
+                try { barrier?.Dispose(); }
+                finally { Volatile.Write(ref _resetOwned, 0); }
+            }
         }
     }
 
     public void Dispose()
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(this);
         lock (_gate)
         {
             if (_closed) return;

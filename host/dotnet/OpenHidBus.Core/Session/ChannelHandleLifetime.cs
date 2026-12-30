@@ -3,13 +3,14 @@
 
 namespace OpenHidBus.Host;
 
-internal sealed class ChannelHandleLifetime : IDisposable
+internal sealed class ChannelHandleLifetime(HostSession? session = null) : IDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _closed;
 
     internal async Task<T> RunAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken = default)
     {
+        if (session is not null) SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -21,6 +22,7 @@ internal sealed class ChannelHandleLifetime : IDisposable
 
     internal async Task RunAsync(Func<Task> operation, CancellationToken cancellationToken = default)
     {
+        if (session is not null) SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -32,6 +34,7 @@ internal sealed class ChannelHandleLifetime : IDisposable
 
     internal T Run<T>(Func<T> operation)
     {
+        if (session is not null) SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         _gate.Wait();
         try
         {
@@ -43,6 +46,7 @@ internal sealed class ChannelHandleLifetime : IDisposable
 
     public void Dispose()
     {
+        if (session is not null) SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         _gate.Wait();
         try { _closed = true; }
         finally { _gate.Release(); }

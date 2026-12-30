@@ -15,9 +15,11 @@ public sealed record SpiOperationResult(
 {
     /// <summary>The clock confirmed by the operation's final validated INFO snapshot.</summary>
     public uint? ConfirmedClockHz { get; init; }
+    /// <summary>The committed external-select outcome, when selection was externally coordinated.</summary>
+    public SpiExternalSelectOutcome? ExternalSelectOutcome { get; init; }
 }
 
-/// <summary>SPI preparation for boards explicitly declared to have no external selects.</summary>
+/// <summary>Shared SPI channel preparation and external-select coordination.</summary>
 internal sealed class SpiChannelCore
 {
     private readonly TrackedChannelSession _session;
@@ -27,6 +29,10 @@ internal sealed class SpiChannelCore
     private readonly bool _trustedHistory;
     private readonly TimeSpan _deliveryAllowance;
     private readonly byte _boardPolarityMask;
+    private readonly bool _noExternalSelects;
+    private SpiExternalSelectOwner? _externalOwner;
+    private readonly object _ownerGate = new();
+    private bool _ownerSessionUnavailable;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<OpenHidBusSpiSafety, long> _systemDeviceSafety = [];
     private uint? _confirmedCeiling;
@@ -41,7 +47,7 @@ internal sealed class SpiChannelCore
     private bool _setClockAfterInfoCheck;
 
     internal SpiChannelCore(TrackedChannelSession session, HostSession information, int channel,
-        bool trustedHistory, TimeSpan deliveryAllowance, byte boardPolarityMask)
+        bool trustedHistory, TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects = true)
     {
         _session = session;
         _information = information;
@@ -50,14 +56,58 @@ internal sealed class SpiChannelCore
         _trustedHistory = trustedHistory;
         _deliveryAllowance = deliveryAllowance;
         _boardPolarityMask = boardPolarityMask;
+        _noExternalSelects = noExternalSelects;
     }
 
     internal void CheckOwner(HostSession information, bool trustedHistory, TimeSpan deliveryAllowance,
-        byte boardPolarityMask)
+        byte boardPolarityMask, bool noExternalSelects = true)
     {
         if (!ReferenceEquals(_information, information) || _trustedHistory != trustedHistory
-            || _deliveryAllowance != deliveryAllowance || _boardPolarityMask != boardPolarityMask)
+            || _deliveryAllowance != deliveryAllowance || _boardPolarityMask != boardPolarityMask
+            || _noExternalSelects != noExternalSelects)
             throw new InvalidOperationException("Channel is already bound to different session options");
+    }
+
+    internal void SetExternalSelectOwner(SpiExternalSelectOwner owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(_information);
+        _gate.Wait();
+        try
+        {
+            if (_noExternalSelects)
+                throw new InvalidOperationException("This channel was declared to have no external selects");
+            lock (_ownerGate)
+            {
+                if (_ownerSessionUnavailable)
+                    throw new InvalidOperationException("The owning session is unavailable");
+                if (ReferenceEquals(_externalOwner, owner))
+                {
+                    if (!owner.IsSafe) throw new InvalidOperationException("The external-select owner is unsafe or busy");
+                    return;
+                }
+                using SpiExternalSelectOwner.Operation? previous = _externalOwner?.Reserve();
+                using SpiExternalSelectOwner.Operation replacement = owner.Reserve();
+                previous?.MarkUncertain();
+                _externalOwner = owner;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    internal void QueueSessionUnavailable()
+    {
+        lock (_ownerGate)
+        {
+            _ownerSessionUnavailable = true;
+            _externalOwner?.QueueSessionUnavailable(_information);
+        }
+    }
+
+    private SpiExternalSelectOwner.Operation? ReserveExternalOwner()
+    {
+        if (_noExternalSelects) return null;
+        return (_externalOwner ?? throw new InvalidOperationException("An external-select owner is required")).Reserve();
     }
 
     internal void RegisterSystemDeviceSafety(OpenHidBusSpiSafety safety)
@@ -66,7 +116,7 @@ internal sealed class SpiChannelCore
         _gate.Wait();
         try
         {
-            if (safety.TrustedBoardPolarityMask != _boardPolarityMask || !safety.NoExternalSelects)
+            if (!_noExternalSelects || safety.TrustedBoardPolarityMask != _boardPolarityMask || !safety.NoExternalSelects)
                 throw new InvalidOperationException("System.Device safety assertion differs from the SPI channel binding");
             using OpenHidBusSpiSafety.OperationLease safetyLease = safety.EnterOperation(_information);
             if (_physicalOutcomeUncertain)
@@ -91,6 +141,7 @@ internal sealed class SpiChannelCore
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
                 .ConfigureAwait(false);
+            using SpiExternalSelectOwner.Operation? externalOperation = ReserveExternalOwner();
             _session.EnsureOpen();
             if (_resetSettingsBroken)
                 throw new InvalidOperationException("SPI reset did not retain settings; channel is unusable");
@@ -111,6 +162,9 @@ internal sealed class SpiChannelCore
     internal async Task<TrackedChannelResult<ControlResult>> ResetAsync(CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        SpiExternalSelectOwner.LifecycleAssessment? assessment = null;
+        IDisposable? handoff = null;
+        bool notifyAfterReset = false;
         try
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
@@ -128,6 +182,18 @@ internal sealed class SpiChannelCore
                 throw SessionChanged("SPI clock state unexpectedly changed");
             if (before.CsPolarityMask != _boardPolarityMask)
                 throw new InvalidOperationException("SPI polarity conflicts with the trusted board mask");
+            if (!_noExternalSelects)
+            {
+                SpiExternalSelectOwner owner = _externalOwner
+                    ?? throw new InvalidOperationException("An external-select owner is required");
+                handoff = _session.BeginExternalSelect();
+                assessment = owner.BeginLifecycleAssessment(_information);
+                await assessment.NotifyAsync(SpiExternalSelectNotification.BeforeChannelReset).ConfigureAwait(false);
+                if (!assessment.IsSafe)
+                    throw new InvalidOperationException("External-select safety was not established for reset");
+                assessment.MarkUncertain();
+                notifyAfterReset = true;
+            }
             bool clockWasSet = _clockSetThisSession;
             var result = await _session.ExchangeAsync(_reportId, sequence =>
             {
@@ -150,7 +216,38 @@ internal sealed class SpiChannelCore
             _confirmedCeiling = _confirmedClock = null;
             throw;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            if (notifyAfterReset)
+                QueueChannelResetCleanup(_externalOwner!, assessment!, handoff!);
+            else
+            {
+                assessment?.Dispose();
+                handoff?.Dispose();
+                _gate.Release();
+            }
+        }
+    }
+
+    private void QueueChannelResetCleanup(SpiExternalSelectOwner owner,
+        SpiExternalSelectOwner.LifecycleAssessment assessment, IDisposable handoff)
+    {
+        Task cleanup = Task.Run(async () =>
+        {
+            try
+            {
+                await assessment.NotifyAsync(SpiExternalSelectNotification.AfterChannelReset).ConfigureAwait(false);
+                if (!assessment.IsSafe)
+                    throw new InvalidOperationException("External-select safety was not established after reset");
+            }
+            finally
+            {
+                assessment.Dispose();
+                handoff.Dispose();
+                _gate.Release();
+            }
+        });
+        owner.Retain(cleanup);
     }
 
     internal async Task<TrackedChannelResult<ControlResult>> SetClockAsync(uint ceilingHz, CancellationToken cancellationToken = default)
@@ -160,6 +257,7 @@ internal sealed class SpiChannelCore
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
                 .ConfigureAwait(false);
+            using SpiExternalSelectOwner.Operation? externalOperation = ReserveExternalOwner();
             _session.EnsureOpen();
             EnsureUsable();
             SpiInfo info = ReadInfo();
@@ -167,7 +265,11 @@ internal sealed class SpiChannelCore
             if (info.CsPolarityMask != _boardPolarityMask)
                 throw new InvalidOperationException("SPI polarity conflicts with the trusted board mask");
             _ = ControlRequest.SpiClock(1, ceilingHz, info);
-            return (await SetClockCoreAsync(info, ceilingHz).ConfigureAwait(false)).Result;
+            externalOperation?.MarkUncertain();
+            var result = (await SetClockCoreAsync(info, ceilingHz).ConfigureAwait(false)).Result;
+            if (_trustedHistory && result.InfoError is null && result.Result.Status != (byte)OhbpStatus.Internal)
+                externalOperation?.Confirm(new(true, true));
+            return result;
         }
         catch
         {
@@ -185,13 +287,18 @@ internal sealed class SpiChannelCore
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
                 .ConfigureAwait(false);
+            using SpiExternalSelectOwner.Operation? externalOperation = ReserveExternalOwner();
             _session.EnsureOpen();
             EnsureUsable();
             ValidateBoardConfiguration(configuration);
             SpiInfo info = ReadInfo();
             EnsureClockEligible(info);
             _ = ControlRequest.ConfigureSpi(1, configuration, info);
-            return (await SetConfigurationCoreAsync(info, configuration).ConfigureAwait(false)).Result;
+            externalOperation?.MarkUncertain();
+            var result = (await SetConfigurationCoreAsync(info, configuration).ConfigureAwait(false)).Result;
+            if (_trustedHistory && result.InfoError is null && result.Result.Status != (byte)OhbpStatus.Internal)
+                externalOperation?.Confirm(new(true, true));
+            return result;
         }
         catch
         {
@@ -218,10 +325,14 @@ internal sealed class SpiChannelCore
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         ControlResult? configuration = null;
         ControlResult? clock = null;
+        SpiExternalSelectOwner.Operation? externalOperation = null;
+        IDisposable? handoff = null;
+        bool cleanupOwnsGate = false;
         try
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
                 .ConfigureAwait(false);
+            externalOperation = ReserveExternalOwner();
             _session.EnsureOpen();
             EnsureUsable();
             SpiInfo info = ReadInfo();
@@ -241,24 +352,34 @@ internal sealed class SpiChannelCore
             {
                 if (systemDeviceProfile)
                     throw new InvalidOperationException("System.Device SPI settings changed before the exchange");
+                externalOperation?.MarkUncertain();
                 var (configured, verified) = await SetConfigurationCoreAsync(info, requested)
                     .ConfigureAwait(false);
                 configuration = configured.Result;
+                if (_trustedHistory && configured.InfoError is null
+                    && configured.Result.Status != (byte)OhbpStatus.Internal)
+                    externalOperation?.Confirm(new(true, true));
                 if (configuration.Status != 0 || configured.InfoError is not null)
                     return new SpiOperationResult(configuration, null, null, configured.InfoError)
                     {
                         ConfirmedClockHz = configured.InfoError is null
                             && (!systemDeviceProfile || _trustedHistory) ? verified?.ClockHz : null
                     };
+                if (!_trustedHistory && externalOperation is not null)
+                    throw new InvalidOperationException("Unverified configuration completion requires independent old-traffic evidence");
                 info = verified ?? throw new InvalidOperationException("SPI configuration INFO was not verified");
             }
 
             if (info.State == 3 || (request.ClockCeilingHz.HasValue
                 && (_confirmedCeiling != ceiling || _confirmedClock != info.ClockHz)))
             {
+                externalOperation?.MarkUncertain();
                 var (prepared, verified) = await SetClockCoreAsync(info, ceiling)
                     .ConfigureAwait(false);
                 clock = prepared.Result;
+                if (_trustedHistory && prepared.InfoError is null
+                    && prepared.Result.Status != (byte)OhbpStatus.Internal)
+                    externalOperation?.Confirm(new(true, true));
                 if (clock.Status != 0 || prepared.InfoError is not null)
                 {
                     return new SpiOperationResult(configuration, clock, null, prepared.InfoError)
@@ -267,13 +388,49 @@ internal sealed class SpiChannelCore
                             && (!systemDeviceProfile || _trustedHistory) ? verified?.ClockHz : null
                     };
                 }
+                if (!_trustedHistory && externalOperation is not null)
+                    throw new InvalidOperationException("Unverified clock completion requires independent old-traffic evidence");
                 info = verified ?? throw new InvalidOperationException("SPI clock INFO was not verified");
             }
 
             SpiInfo expected = info;
+            SpiExternalSelectExchange? externalExchange = null;
+            SpiExternalSelectOutcome? externalOutcome = null;
+            if ((expected.Settings & 1) != 0)
+            {
+                SpiExternalSelectOwner owner = _externalOwner
+                    ?? throw new InvalidOperationException("An external-select owner is required");
+                handoff = _session.BeginExternalSelect();
+                externalOperation!.MarkUncertain();
+                externalExchange = new SpiExternalSelectExchange(request with
+                {
+                    Configuration = requested,
+                    ClockCeilingHz = ceiling
+                }, write.Length, readLength);
+                try
+                {
+                    SpiExternalSelectPreparation assurance = await owner.InvokeAsync(_information, () =>
+                        owner.Coordinator.PrepareExchangeAsync(externalExchange, CancellationToken.None))
+                        .ConfigureAwait(false);
+                    if (assurance is null || !assurance.IntendedSelectionEstablished
+                        || !assurance.OtherSelectionsInactive || !assurance.SelectedThroughoutDataClocks
+                        || !assurance.FirstEdgeRequirementSatisfied)
+                        throw new InvalidOperationException("External selection or first-edge assurance is incomplete");
+                }
+                catch (Exception error)
+                {
+                    QueueExternalCleanup(owner, externalOperation, handoff, externalExchange,
+                        new SpiExternalSelectOutcome.NotExecuted(error));
+                    externalOperation = null;
+                    handoff = null;
+                    cleanupOwnsGate = true;
+                    throw;
+                }
+            }
             TrackedChannelResult<TransferResult> exchanged;
             try
             {
+                if (externalExchange is null) externalOperation?.MarkUncertain();
                 exchanged = await _session.ExchangeAsync(_reportId, sequence =>
                 {
                     var command = CreateExchange(sequence, request, write, readLength, expected);
@@ -285,6 +442,26 @@ internal sealed class SpiChannelCore
             catch (Exception error) when (error is CompletionUnknownException or TimeoutException)
             {
                 MarkPhysicalOutcomeUncertain();
+                if (externalExchange is not null)
+                {
+                    QueueExternalCleanup(_externalOwner!, externalOperation!, handoff!, externalExchange,
+                        new SpiExternalSelectOutcome.CompletionUnknown(error));
+                    externalOperation = null;
+                    handoff = null;
+                    cleanupOwnsGate = true;
+                }
+                throw;
+            }
+            catch (Exception error)
+            {
+                if (externalExchange is not null)
+                {
+                    QueueExternalCleanup(_externalOwner!, externalOperation!, handoff!, externalExchange,
+                        new SpiExternalSelectOutcome.CompletionUnknown(error));
+                    externalOperation = null;
+                    handoff = null;
+                    cleanupOwnsGate = true;
+                }
                 throw;
             }
             if (exchanged.InfoError is not null)
@@ -295,12 +472,29 @@ internal sealed class SpiChannelCore
             }
             if (exchanged.Result.Status is 0x13 or 0x15)
                 MarkPhysicalOutcomeUncertain();
+            if (externalExchange is not null)
+            {
+                externalOutcome = new SpiExternalSelectOutcome.PeerResult(exchanged.Result,
+                    _trustedHistory ? SpiResponseAttribution.Established : SpiResponseAttribution.Unverified);
+                var callbackResult = exchanged.Result with { ReadData = exchanged.Result.ReadData.ToArray() };
+                QueueExternalCleanup(_externalOwner!, externalOperation!, handoff!, externalExchange,
+                    new SpiExternalSelectOutcome.PeerResult(callbackResult,
+                        _trustedHistory ? SpiResponseAttribution.Established : SpiResponseAttribution.Unverified));
+                externalOperation = null;
+                handoff = null;
+                cleanupOwnsGate = true;
+            }
+            else if (_trustedHistory && exchanged.Result.Status != (byte)OhbpStatus.Internal)
+            {
+                externalOperation?.Confirm(new SpiExternalSelectSafetyEvidence(true, true));
+            }
             if (exchanged.InfoError is not null || exchanged.Result.Status is 0x0b or 0x13 or 0x14 or 0x15)
                 _confirmedCeiling = _confirmedClock = null;
             return new SpiOperationResult(configuration, clock, exchanged.Result, exchanged.InfoError)
             {
                 ConfirmedClockHz = exchanged.InfoError is null
-                    && (!systemDeviceProfile || _trustedHistory) ? expected.ClockHz : null
+                    && (!systemDeviceProfile || _trustedHistory) ? expected.ClockHz : null,
+                ExternalSelectOutcome = externalOutcome
             };
         }
         catch (Exception error)
@@ -310,7 +504,50 @@ internal sealed class SpiChannelCore
                 throw new ChannelPreparationException(configuration, clock, error);
             throw;
         }
-        finally { _gate.Release(); }
+        finally
+        {
+            handoff?.Dispose();
+            externalOperation?.Dispose();
+            if (!cleanupOwnsGate) _gate.Release();
+        }
+    }
+
+    private void QueueExternalCleanup(SpiExternalSelectOwner owner,
+        SpiExternalSelectOwner.Operation operation, IDisposable handoff,
+        SpiExternalSelectExchange exchange, SpiExternalSelectOutcome outcome)
+    {
+        Task cleanup = Task.Run(async () =>
+        {
+            try
+            {
+                Exception? notificationError = null;
+                if (outcome is SpiExternalSelectOutcome.CompletionUnknown
+                    || outcome is SpiExternalSelectOutcome.PeerResult { Result.Status: 0x13 or 0x14 or 0x15 })
+                {
+                    try
+                    {
+                        await owner.InvokeAsync(_information, () =>
+                            owner.Coordinator.NotifyAsync(SpiExternalSelectNotification.Abort, CancellationToken.None))
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception error) { notificationError = error; }
+                }
+                SpiExternalSelectSafetyEvidence evidence = await owner.InvokeAsync(_information, () =>
+                    owner.Coordinator.FinishExchangeAsync(exchange, outcome, CancellationToken.None))
+                    .ConfigureAwait(false);
+                if (notificationError is not null) throw notificationError;
+                operation.Confirm(evidence);
+                if (!evidence.SelectionsInactiveAndDisarmed || !evidence.EarlierWorkAndOutputExcluded)
+                    throw new InvalidOperationException("External-select cleanup did not establish safety");
+            }
+            finally
+            {
+                operation.Dispose();
+                handoff.Dispose();
+                _gate.Release();
+            }
+        });
+        owner.Retain(cleanup);
     }
 
     private async Task<(TrackedChannelResult<ControlResult> Result, SpiInfo? Verified)>
@@ -466,8 +703,8 @@ internal sealed class SpiChannelCore
     {
         if (configuration.CsPolarityMask != _boardPolarityMask)
             throw new ArgumentException("SPI polarity conflicts with the trusted board mask", nameof(configuration));
-        if ((configuration.Settings & 1) != 0)
-            throw new NotSupportedException("External SPI select coordination is not implemented");
+        if ((configuration.Settings & 1) != 0 && _noExternalSelects)
+            throw new NotSupportedException("This channel was declared to have no external selects");
     }
 
     private void EnsureClockEligible(SpiInfo info)

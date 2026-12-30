@@ -33,6 +33,7 @@ public static class OpenHidBusSpi
         OpenHidBusSpiSafety safety)
     {
         ArgumentNullException.ThrowIfNull(session);
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(safety);
         safety.EnsureAvailable();
@@ -137,6 +138,7 @@ public sealed class OpenHidBusSpiDevice : SpiDevice
 
     private SpiOperationResult Exchange(byte[] write, int readLength, bool halfDuplex)
     {
+        _channel.ThrowIfCallbackReentrant();
         lock (_operationGate)
         {
             var request = new SpiOperationRequest(
@@ -182,6 +184,7 @@ public sealed class OpenHidBusSpiDevice : SpiDevice
 
     protected override void Dispose(bool disposing)
     {
+        if (disposing) _channel.ThrowIfCallbackReentrant();
         if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
             _channel.Dispose();
         base.Dispose(disposing);

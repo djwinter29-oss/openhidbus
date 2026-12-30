@@ -37,13 +37,14 @@ public sealed class I2cChannel : IDisposable
     private readonly I2cChannelCore _core;
     private readonly HostSession _information;
     private readonly int _channel;
-    private readonly ChannelHandleLifetime _lifetime = new();
+    private readonly ChannelHandleLifetime _lifetime;
 
     internal I2cChannel(I2cChannelCore core, HostSession information, int channel)
     {
         _core = core;
         _information = information;
         _channel = channel;
+        _lifetime = new ChannelHandleLifetime(information);
     }
 
     public I2cInfo ReadInfo() => _lifetime.Run(() => _information.ReadI2cInfo(_channel));

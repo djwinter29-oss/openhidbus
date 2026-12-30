@@ -194,6 +194,7 @@ public class TrackedChannelSessionTests
             0x21, sequence => Request(sequence), TimeSpan.FromSeconds(1), _ => { }, () => { }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExchangeAsync(
             0x41, sequence => Request(sequence, 0x40), TimeSpan.FromSeconds(2), _ => { }, () => { }));
+        Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
         Assert.Single(backend.Writes);
     }
 
@@ -355,6 +356,165 @@ public class TrackedChannelSessionTests
         var result = await operation;
         Assert.Equal(0, result.Result.Status);
         Assert.IsType<InvalidOperationException>(result.InfoError);
+    }
+
+    [Fact]
+    public void ResetBarrierWinningRejectsExternalSelectHandoffs()
+    {
+        var backend = new FakeBackend();
+        using var session = Session(backend);
+
+        session.BeginResetBarrier();
+
+        Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
+        Assert.Throws<InvalidOperationException>(() => session.BeginResetBarrier());
+        Assert.Empty(backend.Writes);
+    }
+
+    [Fact]
+    public async Task RefusedResetAssessmentReleasesBarrierWithoutFencing()
+    {
+        var backend = new FakeBackend();
+        backend.Submit = frame =>
+        {
+            backend.Input(frame);
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        using var session = Session(backend);
+        using (session.BeginResetAssessment())
+        {
+            Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
+            Assert.Throws<InvalidOperationException>(() => session.BeginResetAssessment());
+        }
+
+        using (session.BeginExternalSelect()) { }
+        var result = await session.ExchangeAsync(0x21, sequence => Request(sequence),
+            TimeSpan.FromSeconds(2), _ => { }, () => { }).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0x20, result.Result[2]);
+    }
+
+    [Fact]
+    public void ResetAssessmentDoesNotCommitAfterNewStreamFailure()
+    {
+        var backend = new FakeBackend();
+        using var session = Session(backend);
+        using var barrier = session.BeginResetAssessment();
+
+        backend.Disconnect();
+
+        Assert.Throws<InvalidOperationException>(barrier.Commit);
+        barrier.Dispose();
+        using var later = session.BeginResetAssessment();
+        later.Commit();
+    }
+
+    [Fact]
+    public async Task ExternalSelectWinningRefusesResetWithoutFencingOrHoldingAdmission()
+    {
+        var backend = new FakeBackend();
+        backend.Submit = frame =>
+        {
+            backend.Input(frame);
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        using var session = Session(backend);
+        using var lease = session.BeginExternalSelect();
+
+        Assert.Throws<InvalidOperationException>(() => session.BeginResetBarrier());
+
+        var result = await session.ExchangeAsync(0x21, sequence => Request(sequence),
+            TimeSpan.FromSeconds(2), _ => { }, () => { }).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0x20, result.Result[2]);
+        Assert.Null(result.InfoError);
+        Assert.Single(backend.Writes);
+        using (session.BeginExternalSelect()) { }
+        Assert.Throws<InvalidOperationException>(() => session.BeginResetBarrier());
+
+        lease.Dispose();
+        session.BeginResetBarrier();
+        Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
+    }
+
+    [Fact]
+    public void ResetRequiresEveryExternalSelectLeaseToBeReleasedIdempotently()
+    {
+        using var session = Session(new FakeBackend());
+        using var first = session.BeginExternalSelect();
+        using var second = session.BeginExternalSelect();
+        Assert.Throws<InvalidOperationException>(() => session.BeginResetBarrier());
+
+        Parallel.For(0, 8, _ => first.Dispose());
+        Assert.Throws<InvalidOperationException>(() => session.BeginResetBarrier());
+
+        second.Dispose();
+        second.Dispose();
+        session.BeginResetBarrier();
+        Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
+    }
+
+    [Fact]
+    public void ExternalSelectLeasesCanBeReleasedAfterSessionClose()
+    {
+        var backend = new FakeBackend();
+        using var session = Session(backend);
+        using var first = session.BeginExternalSelect();
+        using var second = session.BeginExternalSelect();
+
+        session.Dispose();
+
+        Parallel.For(0, 8, _ => first.Dispose());
+        second.Dispose();
+        second.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => session.BeginExternalSelect());
+        Assert.Throws<ObjectDisposedException>(() => session.BeginResetBarrier());
+        Assert.Equal(1, backend.DisposeCount);
+    }
+
+    [Fact]
+    public void FailedStreamRejectsExternalSelectHandoffs()
+    {
+        var backend = new FakeBackend();
+        using var session = Session(backend);
+        backend.Disconnect();
+
+        Assert.Throws<InvalidOperationException>(() => session.BeginExternalSelect());
+    }
+
+    [Fact]
+    public async Task ConcurrentResetAndExternalSelectCannotBothWin()
+    {
+        for (int attempt = 0; attempt < 32; attempt++)
+        {
+            using var session = Session(new FakeBackend());
+            using var start = new SemaphoreSlim(0, 2);
+            IDisposable? lease = null;
+            var selection = Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                return Record.Exception(() => lease = session.BeginExternalSelect());
+            });
+            var reset = Task.Run(async () =>
+            {
+                await start.WaitAsync();
+                return Record.Exception(() => session.BeginResetBarrier());
+            });
+            start.Release(2);
+            var outcomes = await Task.WhenAll(selection, reset).WaitAsync(TimeSpan.FromSeconds(3));
+            using (lease)
+            {
+                if (outcomes[0] is null)
+                {
+                    Assert.NotNull(lease);
+                    Assert.IsType<InvalidOperationException>(outcomes[1]);
+                }
+                else
+                {
+                    Assert.IsType<InvalidOperationException>(outcomes[0]);
+                    Assert.Null(outcomes[1]);
+                    Assert.Null(lease);
+                }
+            }
+        }
     }
 
     [Fact]

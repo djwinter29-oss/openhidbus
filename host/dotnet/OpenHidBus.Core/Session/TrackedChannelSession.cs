@@ -44,6 +44,7 @@ internal sealed class TrackedChannelSession : IDisposable
 
     private readonly IChannelStreamBackend _backend;
     private readonly ISessionClock _clock;
+    private readonly Action? _onUnavailable;
     private long _validatedEpoch;
     private readonly ChannelInputRouter _router;
     private readonly SemaphoreSlim _admission = new(1, 1);
@@ -51,6 +52,8 @@ internal sealed class TrackedChannelSession : IDisposable
     private readonly List<Task> _lateWrites = [];
     private readonly Dictionary<byte, I2cChannelCore> _i2cChannels = [];
     private readonly Dictionary<byte, SpiChannelCore> _spiChannels = [];
+    private int _externalSelects;
+    private bool _resetAssessing;
     private bool _quarantined;
     private bool _closed;
     private HostSession? _information;
@@ -65,11 +68,12 @@ internal sealed class TrackedChannelSession : IDisposable
     internal TrackedChannelSession(IChannelStreamBackend backend,
         IEnumerable<(byte ReportId, int MaxMessageSize)> channels,
         IReadOnlyDictionary<byte, ushort> lastSequences, IEnumerable<byte>? unavailableReports = null,
-        ISessionClock? clock = null)
+        ISessionClock? clock = null, Action? onUnavailable = null)
     {
         ArgumentNullException.ThrowIfNull(backend);
         _backend = backend;
         _clock = clock ?? SystemSessionClock.Instance;
+        _onUnavailable = onUnavailable;
         _validatedEpoch = _clock.SuspendEpoch;
         _router = new ChannelInputRouter(channels, lastSequences, unavailableReports);
         try
@@ -259,7 +263,14 @@ internal sealed class TrackedChannelSession : IDisposable
                 }
             }
             if (!isolated)
-                lock (_lifetimeGate) _quarantined = true;
+                lock (_lifetimeGate)
+                {
+                    if (!_quarantined)
+                    {
+                        _quarantined = true;
+                        _onUnavailable?.Invoke();
+                    }
+                }
             bool retained = _router.TryAbandon(reportId, request.Response);
             if (retained && unresolvedWrite is not null)
                 RetainLateWrite(unresolvedWrite, request.Response, unresolvedEnd);
@@ -309,15 +320,100 @@ internal sealed class TrackedChannelSession : IDisposable
     }
 
     /// <summary>
-    /// Establish the reset barrier: reject the reset while a request is in
-    /// progress; otherwise keep admission closed and fence every channel.
+    /// Record an external-select handoff before preparation starts. Keep the
+    /// lease through cleanup; invoke coordinator callbacks outside this method.
+    /// </summary>
+    internal IDisposable BeginExternalSelect()
+    {
+        lock (_lifetimeGate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (_resetAssessing || _quarantined || _failure.Task.IsCompleted)
+                throw new InvalidOperationException("Channel stream is unavailable; external selection is refused");
+            var lease = new ExternalSelectLease(this);
+            _externalSelects++;
+            return lease;
+        }
+    }
+
+    private sealed class ExternalSelectLease(TrackedChannelSession session) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            lock (session._lifetimeGate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                session._externalSelects--;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Establish the reset barrier: reject the reset while a request or
+    /// external-select handoff is outstanding; otherwise keep admission closed
+    /// and fence every channel.
     /// </summary>
     internal void BeginResetBarrier()
     {
-        lock (_lifetimeGate) ObjectDisposedException.ThrowIf(_closed, this);
-        if (!_admission.Wait(0))
-            throw new InvalidOperationException("A channel request is in progress; reset is refused");
-        Fail(new CompletionUnknownException("Adapter reset requested; channel Output is fenced"));
+        using var barrier = BeginResetAssessment();
+        barrier.Commit();
+    }
+
+    internal ResetAssessment BeginResetAssessment()
+    {
+        lock (_lifetimeGate)
+        {
+            ObjectDisposedException.ThrowIf(_closed, this);
+            if (!_admission.Wait(0))
+                throw new InvalidOperationException("A channel request is in progress; reset is refused");
+            if (_externalSelects != 0)
+            {
+                _admission.Release();
+                throw new InvalidOperationException("An external-select handoff is outstanding; reset is refused");
+            }
+            _resetAssessing = true;
+            return new ResetAssessment(this, _failure.Task.IsCompleted, _quarantined);
+        }
+    }
+
+    internal sealed class ResetAssessment(
+        TrackedChannelSession session, bool failedAtStart, bool quarantinedAtStart) : IDisposable
+    {
+        private bool _disposed;
+        private bool _committed;
+
+        internal void Commit()
+        {
+            lock (session._lifetimeGate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                ObjectDisposedException.ThrowIf(session._closed, session);
+                if (_committed) throw new InvalidOperationException("Reset barrier is already committed");
+                if ((!failedAtStart && session._failure.Task.IsCompleted)
+                    || (!quarantinedAtStart && session._quarantined))
+                    throw new InvalidOperationException("Channel state changed during reset safety assessment");
+                session.Fail(new CompletionUnknownException("Adapter reset requested; channel Output is fenced"),
+                    notifyUnavailable: false);
+                _committed = true;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (session._lifetimeGate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                if (!_committed)
+                {
+                    session._resetAssessing = false;
+                    session._admission.Release();
+                }
+            }
+        }
     }
 
     private static void ObserveFault(Task task) =>
@@ -347,7 +443,9 @@ internal sealed class TrackedChannelSession : IDisposable
         _input.Writer.TryWrite(true);
     }
 
-    private void Fail(Exception cause)
+    private void Fail(Exception cause) => Fail(cause, notifyUnavailable: true);
+
+    private void Fail(Exception cause, bool notifyUnavailable)
     {
         lock (_lifetimeGate)
         {
@@ -355,6 +453,7 @@ internal sealed class TrackedChannelSession : IDisposable
                 ?? new CompletionUnknownException("Channel backend failed; completion is unknown", cause);
             _router.FailAll(error);
             _failure.TrySetResult(error);
+            if (notifyUnavailable) _onUnavailable?.Invoke();
             _input.Writer.TryWrite(true);
         }
     }

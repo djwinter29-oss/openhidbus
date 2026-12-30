@@ -81,6 +81,7 @@ public sealed class OpenHidBusSpiSafety
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(returningSession);
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(returningSession);
         ArgumentNullException.ThrowIfNull(assurance);
         if (!outcome.Accepted || !outcome.DisconnectObserved)
             throw new InvalidOperationException("Safe SPI recovery requires an accepted reset and observed old-interface removal");
@@ -122,6 +123,7 @@ public sealed class OpenHidBusSpiSafety
 
     internal OperationLease EnterOperation(HostSession session)
     {
+        SpiExternalSelectCallbackScope.ThrowIfReentrant(session);
         _operationGate.Wait();
         try
         {
