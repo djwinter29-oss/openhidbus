@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/python-host.yml"
       - "host/python/**"
+      - "tools/validation/test-python-host.py"
       - "docs/reference/openhidbus-protocol.md"
 
 concurrency:
@@ -28,17 +29,8 @@ jobs:
           python-version: "3.14"
       - name: Install package and quality tools
         run: python -m pip install -e ".[hid,test,quality]"
-      - name: Run lint checks
-        run: python -m ruff check src tests
-      - name: Type-check sources and tests for every supported platform and Python bound
-        shell: bash
-        run: |
-          for platform in linux win32 darwin; do
-            for version in 3.10 3.14; do
-              echo "mypy --platform $platform --python-version $version"
-              python -m mypy --platform "$platform" --python-version "$version"
-            done
-          done
+      - name: Run lint and type checks
+        run: python ../../tools/validation/test-python-host.py lint types
 
   test:
     runs-on: ${{ matrix.os }}
@@ -47,10 +39,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # The oldest and newest supported Python versions; macOS runs only the newest.
+        python-version: ["3.10", "3.14"]
         # The oldest supported HIDAPI (0.15 adds get_report_descriptor) and
         # the newest release both run on every OS and Python version.
         hidapi: ["minimum", "latest"]
+        exclude:
+          - os: macos-latest
+            python-version: "3.10"
     defaults:
       run:
         working-directory: host/python
@@ -66,72 +62,11 @@ jobs:
         run: >-
           python -m pip install -e ".[hid,test]" build
           "${{ matrix.hidapi == 'minimum' && 'hidapi==0.15.*' || 'hidapi' }}"
-      - name: Check installed dependencies
-        run: python -m pip check
-      - name: Confirm the native HIDAPI version
+      - name: Check installed dependencies and the HIDAPI version
         run: >-
-          python -c "import hid; v = hid.__version__; print('hidapi', v);
-          assert '${{ matrix.hidapi }}' != 'minimum' or v.startswith('0.15.'), v"
+          python ../../tools/validation/test-python-host.py deps
+          ${{ matrix.hidapi == 'minimum' && '--hidapi-version 0.15' || '' }}
       - name: Run tests with coverage
-        run: >-
-          python -m pytest --cov=openhidbus --cov-report=term-missing
-          --cov-fail-under=92
-      - name: Build wheel and source distribution
-        run: python -m build
-      - name: Install wheel and source distribution in isolated targets
-        shell: bash
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          import subprocess
-          import sys
-
-          distributions = Path("dist")
-          target_root = Path(os.environ["RUNNER_TEMP"])
-          for name, pattern in (("wheel", "*.whl"), ("sdist", "*.tar.gz")):
-              target = target_root / f"ohbp-{name}"
-              distribution = next(distributions.glob(pattern))
-              subprocess.run(
-                  [
-                      sys.executable,
-                      "-m",
-                      "pip",
-                      "install",
-                      "--no-deps",
-                      "--target",
-                      str(target),
-                      str(distribution),
-                  ],
-                  check=True,
-              )
-              environment = os.environ.copy()
-              environment["PYTHONPATH"] = str(target)
-              # pip --target uses the home scheme, including bin on Windows.
-              script_dir = target / "bin"
-              script_name = "ohbp.exe" if os.name == "nt" else "ohbp"
-              subprocess.run(
-                  [str(script_dir / script_name), "--help"],
-                  check=True,
-                  env=environment,
-              )
-              subprocess.run(
-                  [sys.executable, str(Path("tests") / "installed_smoke.py"), str(target)],
-                  check=True,
-                  env=environment,
-              )
-              built_version = distribution.name.removeprefix("openhidbus-").split("-")[0]
-              built_version = built_version.removesuffix(".tar.gz")
-              installed_version = subprocess.run(
-                  [sys.executable, "-c", "import openhidbus; print(openhidbus.__version__)"],
-                  check=True,
-                  env=environment,
-                  capture_output=True,
-                  text=True,
-              ).stdout.strip()
-              print(f"{name}: built {built_version}, installed {installed_version}")
-              if installed_version != built_version:
-                  raise SystemExit(f"{name} version mismatch")
-              if installed_version in ("0.0.0-debug", "0.0.0.dev0"):
-                  raise SystemExit(f"{name} version was not derived from git")
-          PY
+        run: python ../../tools/validation/test-python-host.py tests
+      - name: Build, install and run the package, including native device discovery
+        run: python ../../tools/validation/test-python-host.py package

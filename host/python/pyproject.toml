@@ -5,16 +5,36 @@ build-backend = "hatchling.build"
 [project]
 name = "openhidbus"
 dynamic = ["version"]
-description = "Python host library and HIDAPI-backed CLI for OpenHIDBus"
+description = "I²C and SPI over USB HID: Python library and CLI for OpenHIDBus adapters"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Ji Dong" }]
+keywords = ["i2c", "spi", "hid", "usb", "smbus", "spidev", "hidapi", "rp2040", "rp2350"]
 classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Hardware :: Universal Serial Bus (USB) :: Human Interface Device (HID)",
+    "Typing :: Typed",
 ]
 
 [project.urls]
-Repository = "https://github.com/djwinter29-oss/openhidbus"
+Homepage = "https://github.com/djwinter29-oss/openhidbus"
+Documentation = "https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/README.md"
+Source = "https://github.com/djwinter29-oss/openhidbus/tree/main/host/python"
+Issues = "https://github.com/djwinter29-oss/openhidbus/issues"
 
 [project.optional-dependencies]
 hid = ["hidapi>=0.15"]
@@ -37,7 +57,7 @@ git_describe_command = "git describe --dirty --tags --long --match v[0-9]*.[0-9]
 packages = ["src/openhidbus"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/LICENSE"]
+include = ["/src", "/tests", "/README.md", "/DEVELOPMENT.md", "/LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

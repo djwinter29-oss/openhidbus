@@ -9,6 +9,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from openhidbus import SystemResetAuthorization
 from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.cli.arguments import _parser
 from openhidbus.cli.configuration import (
@@ -40,7 +41,6 @@ from openhidbus.i2c import (
     read_i2c_info,
 )
 from openhidbus.i2c.channel import I2cClockResult
-from openhidbus.session.reset import SystemResetAuthorization
 from openhidbus.spi import (
     SpiDev,
     SpiInfo,

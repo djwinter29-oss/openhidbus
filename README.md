@@ -63,8 +63,9 @@ stale-traffic risks when a clean boundary is not established.
 There is no released package or claimed
 hardware conformance. Some API entry points raise an unsupported-operation
 error; the package is not a drop-in replacement for `smbus2` or `spidev`. See the
-[Python README](host/python/README.md) for the project layout, development
-commands, examples and current limitations.
+[Python README](host/python/README.md) for installation, examples and current
+limitations, and the [development guide](host/python/DEVELOPMENT.md) for the
+project layout and development commands.
 
 ## How it would work
 
@@ -106,6 +107,7 @@ or programming language defines OHBP.
 | [tests/conformance/](tests/conformance/README.md) | Historical vectors and verification limits; not evidence for the current contract |
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/](firmware/README.md) | RP2040/RP2350 reference firmware and build instructions |
+| [tools/](tools/) | Firmware build and load scripts, and firmware and Python host validation scripts |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |
 
 ## Participate

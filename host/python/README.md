@@ -1,148 +1,120 @@
-# OpenHIDBus Python host
+# OpenHIDBus for Python
 
-This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
-command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
-The optional `hidapi` dependency provides HID access. Discovery is read-only.
-CLI bus commands use unverified history by default, so old requests may execute
-and responses may be stale.
-The backend is a HIDAPI wrapper; it performs no OS-level USB reset. Recovery
-uses the firmware System Reset, after which the adapter re-enumerates.
-The package is not an `smbus2` / `spidev` drop-in replacement.
+`openhidbus` is the Python host for [OpenHIDBus](https://github.com/djwinter29-oss/openhidbus/tree/main/), a vendor-neutral
+USB HID protocol for I²C and SPI master adapters. It provides:
 
-The [OHBP specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
-defines optional count-prefixed I²C reads and read-direction probes. The Python
-SMBus facade implements `read_block_data` and `read_quick` when the supplied
-channel advertises the corresponding features and provides those operations.
-`read_quick` is an OpenHIDBus extension, not an upstream `smbus2` method.
+* an SMBus-style I²C API and a spidev-style SPI API over explicit channel
+  objects;
+* the `ohbp` command-line tool, with `i2c-tools`-style I²C commands,
+  `spidev_test`-style SPI transfers and adapter discovery, information and
+  reset commands;
+* hardware-independent protocol codecs and type information (`py.typed`).
 
-The [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md) defines the wire
-contract; the [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md)
-describes host handling.
+The APIs resemble `smbus2` and `spidev`, but the package is not a drop-in
+replacement for either.
 
-## Project outline
+## Requirements
 
-The [Python host implementation status](implementation-status.md) describes the current
-implementation, its remaining design targets and its relationship to the
-shared host architecture. Neither document claims protocol conformance.
+* Python 3.10 or later.
+* For hardware access, the optional [`hidapi`](https://pypi.org/project/hidapi/)
+  binding, version 0.15 or later.
+* An adapter running OpenHIDBus firmware that implements the current
+  [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md). The
+  [reference firmware](https://github.com/djwinter29-oss/openhidbus/tree/main/firmware) targets RP2040 and RP2350 boards.
 
-| Component | Current scope |
-| --- | --- |
-| Python library | SMBus-style I²C and spidev-style SPI facades over channel interfaces; optional I²C sentinel forms are capability-gated |
-| CLI | `device list`, `device info`, confirmed `device reset`, I²C/SPI commands and bounded `i2cdetect` |
-| Codecs | Shared stream headers, HID report framing and Device Identity; I²C and SPI codecs live with their bus APIs |
-| Host session and HID backend | HID discovery and Feature reports, session lifetime and generic channel dispatch |
-| Tests | pytest tests using fake channels; no USB device or native HID library is required |
-| Packaging | Hatchling with hatch-vcs: the version comes from the repository's `vX.Y.Z` release tag (untagged builds get a development version), and `openhidbus.__version__` reads the installed metadata (`0.0.0-debug` when not installed); `pyproject.toml` defines the package, Python requirement, test extra and `ohbp` entry point; not published on PyPI |
+Discovery, adapter information and System Reset work on Linux, Windows and
+macOS. Direct I²C and SPI bus access is currently available on Linux only.
 
-The CLI calls the library rather than implementing transactions itself. The
-shared codecs remain usable without importing the optional HIDAPI binding.
-The adapter package composes the host session with the adapter information
-component for identity and status snapshots. Bus-specific I²C and SPI wrappers
-own channel commands above the raw HID transport.
-
-The I²C and SPI packages share channel interfaces, capabilities, input
-validation and a bus-specific API facade (`SMBus` or `SpiDev`). I²C additionally has an `I2cMessage` type. Each bus package groups its pure
-INFO and capability models in `info.py`, and its command and response codecs
-in `commands.py`. Both packages own their host channel wrappers; session and
-backend modules depend on neither bus package nor CLI.
-
-The CLI composes the bus APIs with the adapter facade; it does not import the
-session or backend. `adapter/information.py` owns decoded I²C/SPI status and
-uses the shared session for Feature reports. `session/` owns connection
-lifetime, generic channel dispatch and reset authorization;
-`backends/hidapi.py` integrates HIDAPI discovery and Feature reports.
-`codecs.py` contains pure shared report and stream codecs. These boundaries do
-not mean every target in the host architecture is implemented.
-
-```text
-host/python/
-├── pyproject.toml              Package, build, test and CLI configuration
-├── src/openhidbus/
-│   ├── i2c/
-│   │   ├── channel.py
-│   │   ├── commands.py          Pure I²C clock and transfer codecs
-│   │   ├── host_channel.py      I²C commands over session channels
-│   │   ├── info.py              I²C INFO and capabilities
-│   │   ├── message.py
-│   │   ├── smbus.py            SMBus API facade
-│   │   └── validation.py
-│   ├── spi/
-│   │   ├── channel.py
-│   │   ├── commands.py          Pure SPI clock, configuration and exchange codecs
-│   │   ├── host_channel.py      SPI commands over session channels
-│   │   ├── info.py              SPI INFO and capabilities
-│   │   ├── spidev.py           spidev-style API facade
-│   │   └── validation.py
-│   ├── cli/                    CLI parsing and execution
-│   ├── adapter/
-│   │   ├── __init__.py         Full adapter imports
-│   │   ├── facade.py           Adapter facade and lifetime
-│   │   └── information.py      Identity and decoded status snapshots
-│   ├── session/
-│   │   ├── connection.py       Host session lifetime and channel access
-│   │   ├── channels.py         Exchange admission and report dispatch
-│   │   ├── tracking.py         Per-channel sequencing and recovery state
-│   │   ├── lifetime.py         Per-handle admission and close
-│   │   ├── requests.py         Request and delivery state
-│   │   ├── native.py           Reserved bounded native-call workers
-│   │   └── reset.py            Explicit reset evidence and outcomes
-│   ├── backends/
-│   │   ├── descriptor.py       HID report declaration validation
-│   │   └── hidapi.py           HIDAPI selection and Feature report access
-│   ├── codecs.py               Identity, framing and stream codecs
-│   ├── errors.py               Public error types
-│   └── py.typed                Type information marker
-└── tests/
-    ├── i2c/                    I²C facade and bus-codec tests
-    ├── spi/                    SPI facade, INFO/transfer codec tests and fake channel
-    ├── cli/                    CLI tests
-    ├── adapter/                Full adapter lifecycle and status tests
-    ├── session/                Session, reset and dispatch tests
-    ├── backends/               HIDAPI integration tests
-    ├── vectors/                Independent current-contract Identity, INFO and transfer vectors
-    ├── fixtures.py             Shared report fixtures
-    ├── test_codecs_*.py        Shared codecs.py tests
-    └── test_imports.py          Public import tests
-```
-
-Test directories mirror the source packages. Test names start with the source
-module name; cross-layer integration, distribution checks and shared vectors
-remain at the test root. A source module may have multiple focused test files.
-
-## Development
-
-Python 3.10 or later is required. From this directory:
+## Installation
 
 ```sh
-python3 -m pip install -e '.[hid,test,quality]' build
-python3 -m pytest --cov=openhidbus --cov-fail-under=92
-python3 -m ruff check src tests
-python3 -m mypy
-python3 -m build
+python3 -m pip install 'openhidbus[hid]'
 ```
 
-`build`, `ruff` and `mypy` are development tools, not runtime dependencies.
-The `hid` extra installs the `hidapi` binding. Pytest treats warnings as
-errors, and `mypy` checks both `src/openhidbus` and the tests. Pull-request CI
-runs the tests on Linux, Windows and macOS with Python 3.10 to 3.14 and both
-both the oldest supported HIDAPI (0.15) and the latest release, and type-checks every platform. Configuration is not evidence of a successful CI run. A previous
-discovery-only smoke check found a reference Pico 2 before the current
-direct-access implementation. A later
-Linux/Pico 2 check validated bus-enabled discovery after flashing, without
-issuing bus Output. No peripheral I²C/SPI transaction was tested in that check.
+Install `openhidbus` without the `hid` extra to use only the codecs and
+channel interfaces. The package version comes from the project's release tag
+and is available as `openhidbus.__version__`.
 
-To smoke-test an installed wheel or source distribution separately from the
-source tree, install it into an empty target directory, then run:
+## Quick start
+
+List adapters and show their identity and channel information. These commands
+only read from the adapter:
 
 ```sh
-PYTHONPATH=/path/to/target python3 tests/installed_smoke.py /path/to/target
+ohbp device list
+ohbp device info
 ```
 
-The check verifies the imported package location, typing marker, codecs, and
-fake-backed I²C and SPI CLI calls. The default pytest suite also builds both
-distributions in temporary targets and exercises the installed library and
-CLI with fake channels. These checks do not exercise HID or hardware. The test
-extra includes the build tools.
+Read a register over I²C channel 0 at 100 kHz:
+
+```sh
+ohbp i2cget --i2c-rate-hz 100000 0 0x50 0x10
+```
+
+The same read from Python:
+
+```python
+from openhidbus import SMBus
+from openhidbus.adapter import open_adapter
+from openhidbus.i2c import open_i2c_channel
+
+with open_adapter(unverified_bus_io=True) as adapter:
+    channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
+    with SMBus(channel) as bus:
+        value = bus.read_byte_data(0x50, 0x10)
+```
+
+`open_adapter()` without arguments opens a read-only session for discovery and
+status. Pass `--device PATH`, or a selector to `open_adapter`, when more than
+one adapter is connected.
+
+## Safety
+
+* Bus access uses *unverified history*: requests from an earlier program may
+  still execute, and a stale response can be mistaken for a new result.
+* Only one program may use an adapter at a time. The library cannot stop
+  other software, including WebHID clients, from opening it.
+* Accessing a peripheral can change its state, even for a read. Choose bus
+  rates that are safe for every attached device.
+* The library never retries or resets automatically. `ohbp device reset`
+  requests a firmware System Reset, which reboots the adapter and interrupts
+  every channel; use it only when a board-wide reset is safe. The host never
+  resets USB itself.
+
+## Limitations
+
+* **No verified handover.** A session is either read-only or uses unverified
+  history. The library cannot prove exclusive ownership or the absence of
+  earlier traffic, as the
+  [shared host architecture](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/design/host-architecture.md#session-and-adapter-information)
+  describes, and it does not coordinate access between processes.
+* **Bus access on Linux only.** Windows and macOS sessions are limited to
+  discovery, adapter information and System Reset.
+* **One Output report per request.** Requests that need more than one Output
+  report are rejected before submission, which limits each request to one
+  report's payload.
+* **Compatibility facades need channel objects.** `SMBus` and `SpiDev` wrap a
+  channel; `SMBus(bus)`, `SMBus.open()` and `SpiDev.open()` raise
+  `UnsupportedOperationError`. Resolving bus numbers through configured routes,
+  the
+  [compatibility goal](https://github.com/djwinter29-oss/openhidbus/blob/main/host/api-profiles.md#python-compatibility-goal),
+  is not implemented.
+
+## Documentation
+
+* [Protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md): the wire contract.
+* [Host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md): generic host
+  handling.
+* [Shared host policy](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/design/host-architecture.md#normal-operation-and-recovery-guidance):
+  recovery and hardware-safety boundaries.
+* [Development guide](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/DEVELOPMENT.md):
+  source layout, checks and test evidence.
+* [Issues](https://github.com/djwinter29-oss/openhidbus/issues) and
+  [security reporting](https://github.com/djwinter29-oss/openhidbus/blob/main/SECURITY.md).
+
+The rest of this document is the API and CLI reference.
+
+## Library overview
 
 Public API types are also exported from `openhidbus`. Device Identity decoding
 validates and exposes the adapter `session_id`; I²C/SPI INFO decoding rejects
@@ -204,7 +176,7 @@ whole bus even if INFO reports ready. An ACK does not identify a device, and a
 bus error or timeout does not prove that none is present. If later operations
 keep returning `BUS_BUSY`, stop probing and follow a board-specific recovery
 procedure; an adapter or USB reset is not guaranteed to free the bus. See the
-[host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
+[host guidance](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
 
 Both native bus channels offer `read_info()` for a validated snapshot. Reading
 INFO does not establish stream synchronization or clear pending recovery.
@@ -382,7 +354,7 @@ def read_id(channel: SpiChannel) -> list[int]:
 `readbytes` uses fill byte `00` and `writebytes` / `writebytes2` write only.
 This current `openhidbus.SpiDev` behavior is not a claim that `xfer` preserves
 upstream `spidev` block-select behavior. The proposed
-[compatibility profile](../api-profiles.md#python-spidev)
+[compatibility profile](https://github.com/djwinter29-oss/openhidbus/blob/main/host/api-profiles.md#python-spidev)
 rejects `xfer` rather than claiming that equivalence.
 Requests exceeding advertised limits are rejected, never split. Modes,
 bit order, and the expected fixed chip-select polarity are checked against
@@ -502,7 +474,7 @@ the CLI reports relevant next steps; it does not automatically retry or reset.
 The CLI exposes System Reset only as the confirmed `device reset` command and
 does not expose channel reset; the library operations require the evidence
 objects described below. The
-[shared host policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
+[shared host policy](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 describes the recovery and hardware-safety boundaries.
 
 `i2cget` supports a raw byte read, register byte (`b`, the default), word
@@ -729,8 +701,8 @@ administrator-managed device policy for the selected adapter rather than
 making device nodes world-writable. OS permissions or exclusive opens can help
 where supported, but the library does not guarantee that they prevent other HID
 clients from accessing the adapter. The user must ensure exclusive access.
-See the [OHBP USB session rules](../../docs/reference/openhidbus-protocol.md#usb-sessions)
-and [host reference](../../docs/reference/openhidbus-host.md).
+See the [OHBP USB session rules](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#usb-sessions)
+and [host reference](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-host.md).
 
 ## Channel implementation obligations
 
@@ -824,7 +796,7 @@ raise `UnsupportedOperationError` rather than emulate a different transaction.
 
 Tests use fakes; they do not establish HID, OS, firmware, hardware, or full protocol
 conformance. The focused
-[transfer vectors](tests/vectors/) exercise exact
+[transfer vectors](https://github.com/djwinter29-oss/openhidbus/tree/main/host/python/tests/vectors) exercise exact
 I²C/SPI request and response bytes, including malformed correlation, status,
 length and progress cases; they are vector-level codec evidence only. The
 repository's historical shared corpus targets an earlier design and
@@ -834,4 +806,4 @@ is not conformance evidence for the current protocol.
 
 Copyright 2026 Ji Dong.
 
-Licensed under [Apache-2.0](LICENSE).
+Licensed under [Apache-2.0](https://github.com/djwinter29-oss/openhidbus/blob/main/LICENSE).
