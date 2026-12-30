@@ -58,7 +58,7 @@ git_describe_command = "git describe --dirty --tags --long --match v[0-9]*.[0-9]
 packages = ["src/openhidbus"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src", "/tests", "/README.md", "/DEVELOPMENT.md", "/LICENSE"]
+include = ["/src", "/tests", "/README.md", "/DEVELOPMENT.md", "/ADVANCED.md", "/LICENSE"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

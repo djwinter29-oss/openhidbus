@@ -3,6 +3,7 @@
 
 """Errors exposed by the host API and its transport layer."""
 
+import errno
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Literal, overload
@@ -96,6 +97,18 @@ class OpenHidBusError(Exception):
     completion_error: BaseException | None = None
     write_error: BaseException | None = None
 
+    def __reduce__(self) -> tuple[object, ...]:
+        return type(self), self.args, _pickle_state(self)
+
+
+def _pickle_state(exc: BaseException) -> dict[str, object]:
+    """Return attributes for copying or pickling, without process-local markers.
+
+    ``_ohbp_*`` attributes reference live channels and locks; they only guide
+    error handling in the raising process.
+    """
+    return {name: value for name, value in vars(exc).items() if not name.startswith("_ohbp_")}
+
 
 def _cleanup_preserving_error(
     cleanup: Callable[[], None], primary: BaseException | None, *, action: str = "Cleanup"
@@ -143,9 +156,41 @@ class SMBusBlockLengthError(OpenHidBusError):
         self.data = data
         super().__init__(f"SMBus block length {count} exceeds the 32-byte API limit")
 
+    def __reduce__(self) -> tuple[object, ...]:
+        return type(self), (self.count, self.data), _pickle_state(self)
 
-class TransportError(OpenHidBusError):
-    """Communication with the adapter failed."""
+
+class _BusOSError(OpenHidBusError, OSError):
+    """A bus or transport failure that ``smbus2``/``spidev`` callers catch as ``OSError``."""
+
+    def __str__(self) -> str:
+        if self.errno is not None and self.strerror is not None:
+            return self.strerror
+        return super().__str__()
+
+
+class TransportError(_BusOSError):
+    """Communication with the adapter failed (``errno.EIO``)."""
+
+    def __init__(self, *args: object) -> None:
+        if len(args) == 1 and isinstance(args[0], str):
+            super().__init__(errno.EIO, args[0])
+        else:
+            super().__init__(*args)
+
+
+class NotFoundError(_BusOSError, FileNotFoundError):
+    """The requested adapter, channel or chip select does not exist (``errno.ENOENT``).
+
+    ``smbus2`` and ``spidev`` raise ``FileNotFoundError`` for a missing bus
+    device node; this subclass keeps that behavior.
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(errno.ENOENT, message)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return type(self), (self.strerror,), _pickle_state(self)
 
 
 class SessionMismatchError(OpenHidBusError):
@@ -166,11 +211,30 @@ class CompletionUnknownError(TransportError):
     affected_report_ids: tuple[int, ...] = ()
 
 
-class DeviceError(OpenHidBusError):
+# Linux I2C/SMBus fault codes (Documentation/i2c/fault-codes.rst), limited to
+# names that every supported platform's errno module provides.
+_STATUS_ERRNO = {
+    0x01: errno.EINVAL,
+    0x03: errno.EINVAL,
+    0x04: errno.EOPNOTSUPP,
+    0x05: errno.EINVAL,
+    0x06: errno.EINVAL,
+    0x07: errno.EBUSY,
+    0x09: errno.EBUSY,
+    0x10: errno.ENXIO,
+    0x12: errno.EAGAIN,
+    0x13: errno.ETIMEDOUT,
+    0x16: errno.EPROTO,
+}
+
+
+class DeviceError(_BusOSError):
     """A peer reported a failure, including its raw status and progress.
 
-    Status 0x15 means the adapter did not establish a safe state and the
-    operation's outcome is unknown. This is distinct from a lost response.
+    ``errno`` follows the Linux I²C fault codes, for example ``ENXIO`` for an
+    address NACK, and is ``EIO`` where no specific code applies. Status 0x15
+    means the adapter did not establish a safe state and the operation's
+    outcome is unknown. This is distinct from a lost response.
     """
 
     def __init__(self, status: int, write_count: int, read_data: bytes = b"") -> None:
@@ -180,7 +244,11 @@ class DeviceError(OpenHidBusError):
         message = f"adapter returned status 0x{status:02x}"
         if status == 0x15:
             message += " (outcome unknown; safe state not established)"
-        super().__init__(message)
+        super().__init__(_STATUS_ERRNO.get(status, errno.EIO), message)
+
+    def __reduce__(self) -> tuple[object, ...]:
+        # Rebuild from the peer fields so copies keep a consistent errno and message.
+        return type(self), (self.status, self.write_count, self.read_data), _pickle_state(self)
 
 
 def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:

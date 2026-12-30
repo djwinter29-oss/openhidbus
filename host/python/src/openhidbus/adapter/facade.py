@@ -13,6 +13,7 @@ from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
 from openhidbus.codecs import SystemStatus
 from openhidbus.errors import (
+    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -207,7 +208,7 @@ def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, boo
     if key is None:
         selectors = discover_selectors()
         if not selectors:
-            raise ValueError("no OHBP HID interfaces were found")
+            raise NotFoundError("no OHBP HID interfaces were found")
         if len(selectors) > 1:
             names = ", ".join(json.dumps(selector) for selector in selectors)
             raise ValueError(f"multiple OHBP adapters found; select one with adapter= ({names})")

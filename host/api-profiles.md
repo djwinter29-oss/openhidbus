@@ -1,14 +1,16 @@
-# Proposed language API profiles
+# Language API profiles
 
-## Proposed language API mapping
+## Language API mapping
 
-The following API profiles are proposals, not claims of implemented drop-in
-compatibility. They have not been fully reviewed against the current protocol.
-The protocol and host references govern any conflict, including recovery and
-wire behavior. MUST in these profiles describes the proposed library contract,
-not an additional wire requirement.
+Each profile describes a host library's API relative to the upstream library
+it resembles. The Python profile describes the implemented `SMBus` and
+`SpiDev` facades; the .NET and Rust profiles remain proposals until their host
+documentation states otherwise. A profile is not a claim of drop-in
+compatibility. The protocol and host references govern any conflict, including
+recovery and wire behavior. MUST in these profiles describes the library
+contract, not an additional wire requirement.
 
-Each profile distinguishes the **upstream-compatible subset**, proposed
+Each profile distinguishes the **upstream-compatible subset**,
 **OpenHIDBus extensions** and **limits or differences**. Compatibility is a
 test target, not a claim that every upstream API or behavior is supported.
 Session, history, board-safety and detailed result handling are
@@ -20,13 +22,16 @@ The facades follow the `smbus2` and `spidev` APIs under the `openhidbus`
 import name, so they coexist with the upstream packages; porting an
 application starts with changing its import. The test
 targets are `smbus2` 0.6.1 and `spidev` 3.8, not evidence of compatibility.
-Unsupported calls fail explicitly without bus activity.
+Unsupported calls fail explicitly without bus activity. Bus and transport
+failures are `OSError` subclasses with Linux I²C fault codes in `errno`, as
+upstream callers expect.
 
 Bus numbers are channel numbers of an adapter, not Linux device nodes. With
 one connected adapter, `SMBus(bus)` and `SpiDev(bus, client)` use it; with
 several, an `adapter=` selector chooses one, and an ambiguous choice fails
-before Output. Facades that open the same adapter share one session. Like the Linux tools, the facades do not track history: they
-use the channel's current I²C rate and, unless the caller supplies the board
+before Output. Facades that open the same adapter share one session. Like
+the Linux tools, the facades do not track history: they use the channel's
+current I²C rate and, unless the caller supplies the board
 wiring, the current SPI chip-select polarity, and they assume no external
 selects. The user ensures exclusive access and safe settings.
 
@@ -49,8 +54,8 @@ acknowledged the address; it is a normal result, not a channel fault.
 
 #### Python: `smbus2`
 
-**Upstream-compatible subset:** The proposed `smbus2.SMBus` and `i2c_msg`
-facade follows the
+**Upstream-compatible subset:** The `SMBus` and `i2c_msg` facade follows
+the
 [`smbus2` API reference](https://smbus2.readthedocs.io/en/latest/api.html)
 (latest documentation, not necessarily the pinned version). It covers byte,
 word and fixed-length block reads/writes, capability-gated `write_quick` and
@@ -62,8 +67,11 @@ followed by one read to the same address. Word data is little-endian.
 block exceeds 32 bytes. Neither is an upstream `smbus2` API.
 
 **Limits and differences:** Count-prefixed block reads remove Count on success.
-`force=True`, PEC, arbitrary message lists and unsupported SMBus operations
-fail rather than changing transaction semantics. Routing and board/session
+`force` is accepted and ignored. As upstream does without adapter PEC support,
+`pec` reads 0 and enabling PEC fails. `i2c_msg` has no ctypes `buf` pointer.
+Arbitrary message lists and unsupported SMBus operations fail rather than
+changing transaction semantics. A missing adapter, channel or chip select
+raises `FileNotFoundError` (`ENOENT`), as for a missing device node. Routing and board/session
 configuration are OpenHIDBus-specific.
 
 #### C# / .NET: `System.Device.I2c`
@@ -102,25 +110,26 @@ empty buffers fail without bus access.
 
 #### Python: `spidev`
 
-**Upstream-compatible subset:** The proposed `spidev.SpiDev` facade targets the
+**Upstream-compatible subset:** The `SpiDev` facade follows the
 [`spidev` 3.8 API](https://github.com/doceme/py-spidev/blob/v3.8/README.md).
 It supports advertised modes and bit order, eight-bit words and trusted
 chip-select polarity. `max_speed_hz` is a ceiling; a nonzero per-transfer
-speed overrides it for that call only. `xfer2` and in-limit `xfer3` each use
-one exchange. The target `xfer2` mutates
-and returns a list input; a tuple input yields a new tuple. `xfer3` returns a
-new tuple without mutation. These details need testing against the pinned
-version. `readbytes` and `writebytes` use one exchange.
+speed overrides it for that call only. As upstream, `xfer` and `xfer2` write
+the received bytes into a list argument and return it, return a new tuple for a
+tuple argument and a new list otherwise; `xfer3` always returns a new tuple.
+`xfer`, `xfer2`, `xfer3`, `readbytes` and `writebytes` each use one exchange.
 
 **OpenHIDBus extensions:** The `adapter=` and `cs_polarity_mask=` keywords
 select the adapter and supply board wiring; explicit channels and external-select
 coordination use the native channel API.
 
-**Limits and differences:** The target rejects `xfer`, explicitly requested
-nonzero delays and oversized transfers instead of splitting them. The current
-Python facade preserves existing channel settings, including delays, and
+**Limits and differences:** `xfer` keeps chip select asserted for the whole
+exchange, whereas upstream `spidev` releases it between blocks. Explicitly
+requested nonzero delays and oversized transfers are rejected instead of
+split. The facade preserves existing channel settings, including delays, and
 rejects an unsafe polarity or unsupported selection rather than reconfiguring
-them.
+them. `no_cs`, `threewire`, `loop`, `read0` and `mosi_idle_low` read `False`;
+enabling one fails.
 
 #### C# / .NET: `System.Device.Spi`
 

@@ -13,6 +13,7 @@ from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -66,7 +67,7 @@ def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = Fa
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid SPI channel")
     if channel >= adapter.identity.spi_count:
-        raise ValueError("SPI channel is not advertised")
+        raise NotFoundError("SPI channel is not advertised")
     read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
     return SpiInfo.from_report(adapter.identity, channel, read(0x40 + 2 * channel))
 

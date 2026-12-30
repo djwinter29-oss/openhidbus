@@ -120,6 +120,19 @@ def _reported_status(exc: BaseException) -> int | None:
     return retained_control[0] if retained_control is not None else None
 
 
+_STATUS_GUIDANCE = {
+    0x08: (
+        "an earlier operation may have executed; check its outcome before "
+        "requesting another operation."
+    ),
+    0x10: "no device acknowledged the address; check the address, wiring and target power.",
+    0x11: (
+        "the target rejected a data byte; check the register and data against "
+        "the device documentation."
+    ),
+}
+
+
 def _recovery_guidance(exc: BaseException) -> str | None:
     info = _evidence(exc, "channel_info")
     state = info.state if isinstance(info, (I2cInfo, SpiInfo)) else None
@@ -148,11 +161,8 @@ def _recovery_guidance(exc: BaseException) -> str | None:
             "the operation may have executed; assess its effects before "
             "requesting another operation."
         )
-    if status == 0x08:
-        return (
-            "an earlier operation may have executed; check its outcome before "
-            "requesting another operation."
-        )
+    if status in _STATUS_GUIDANCE:
+        return _STATUS_GUIDANCE[status]
     if status is not None and status != 0:
         return (
             "check the device status and bus documentation before deciding "

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from openhidbus.codecs import normalize_report
-from openhidbus.errors import TransportError
+from openhidbus.errors import NotFoundError, TransportError
 
 _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842
@@ -74,6 +74,8 @@ def enumerate_candidates(hid_module: HidEnumerator) -> list[Candidate]:
     candidates = []
     try:
         entries = hid_module.enumerate(0, 0)
+    except TransportError:
+        raise
     except OSError as exc:
         raise TransportError("failed to enumerate HID interfaces") from exc
     for entry in entries:
@@ -91,12 +93,12 @@ def select_candidate(candidates: list[Candidate], selector: str | None) -> Candi
         matches = [candidate for candidate in candidates if candidate.selector == selector]
         if len(matches) == 1:
             return matches[0]
-        raise ValueError("selected OHBP HID interface was not found")
+        raise NotFoundError("selected OHBP HID interface was not found")
     if len(candidates) == 1:
         _ = candidates[0].selector  # reject a path that cannot be represented
         return candidates[0]
     if not candidates:
-        raise ValueError("no OHBP HID interfaces were found")
+        raise NotFoundError("no OHBP HID interfaces were found")
     selectors = ", ".join(json.dumps(candidate.selector) for candidate in candidates)
     raise ValueError(
         f"multiple OHBP adapters found; select one with --device or adapter= ({selectors})"
@@ -110,6 +112,8 @@ def read_feature_report(device: HidFeatureDevice, report_id: int) -> bytes:
 def read_feature_report_from(reader: Callable[[int, int], Iterable[int]], report_id: int) -> bytes:
     try:
         raw = bytes(reader(report_id, _REPORT_SIZE))
+    except TransportError:
+        raise
     except OSError as exc:
         raise TransportError(f"failed to read HID Feature report 0x{report_id:02x}") from exc
     try:
@@ -121,6 +125,8 @@ def read_feature_report_from(reader: Callable[[int, int], Iterable[int]], report
 def read_report_descriptor(device: HidDevice) -> bytes:
     try:
         return bytes(device.get_report_descriptor())
+    except TransportError:
+        raise
     except AttributeError as exc:
         raise TransportError(
             "HID backend cannot read the report descriptor; hidapi 0.15 or later is required"

@@ -49,8 +49,6 @@ def main() -> None:
         result = app.main(
             [
                 "i2ctransfer",
-                "--history",
-                "unverified",
                 "--i2c-rate-hz",
                 "100000",
                 "-y",
@@ -71,8 +69,6 @@ def main() -> None:
         result = app.main(
             [
                 "i2cdetect",
-                "--history",
-                "unverified",
                 "--i2c-rate-hz",
                 "100000",
                 "-y",
@@ -98,8 +94,6 @@ def main() -> None:
             [
                 "spidev_test",
                 "-y",
-                "--history",
-                "unverified",
                 "--channel",
                 "0",
                 "--cs",

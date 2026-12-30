@@ -14,7 +14,7 @@ def test_package_exports_its_installed_version():
     try:
         installed_version = version("openhidbus")
     except PackageNotFoundError:
-        assert openhidbus.__version__ == "0.0.0-debug"
+        assert openhidbus.__version__ == "0.0.0.dev0"
     else:
         assert openhidbus.__version__ == installed_version
 
@@ -26,5 +26,5 @@ def test_package_uses_debug_version_when_distribution_is_unavailable(monkeypatch
     with monkeypatch.context() as patch:
         patch.setattr(metadata, "version", missing_distribution)
         importlib.reload(openhidbus)
-        assert openhidbus.__version__ == "0.0.0-debug"
+        assert openhidbus.__version__ == "0.0.0.dev0"
     importlib.reload(openhidbus)

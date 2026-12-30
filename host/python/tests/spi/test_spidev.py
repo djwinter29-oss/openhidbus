@@ -10,6 +10,7 @@ from openhidbus import (
     CompletionUnknownError,
     DeviceError,
     DeviceIdentity,
+    NotFoundError,
     SessionMismatchError,
     SpiCapabilities,
     SpiDev,
@@ -77,6 +78,16 @@ def test_full_duplex_read_write_and_select_settings():
         (1, 3, True, True, 500_000, b"\xaa", 0),
     ]
     assert channel.closed == 1
+
+
+def test_xfer_returns_received_bytes_like_spidev():
+    with SpiDev(FakeSpiChannel(), 0) as spi:
+        values = [0x9F, 0]
+        assert spi.xfer2(values) is values
+        assert values == [0, 1]
+        assert spi.xfer((0x9F, 0)) == (0, 1)
+        assert spi.xfer(b"\x9f\x00") == [0, 1]
+        assert spi.xfer3([0x9F, 0]) == (0, 1)
 
 
 def test_per_transfer_speed_and_clock_ceiling():
@@ -339,8 +350,10 @@ def test_capability_validation_and_invalid_chip_select():
         SpiCapabilities(8, 8, 8, 19, 100, 1000, 1, 2, 4)
     with pytest.raises(ValueError):
         SpiCapabilities(9, 8, 8, 19, 100, 1000, 1, 1)
-    with pytest.raises(ValueError):
+    with pytest.raises(NotFoundError):
         SpiDev(FakeSpiChannel(), 2)
+    with pytest.raises(ValueError):
+        SpiDev(FakeSpiChannel(), -1)
 
 
 def test_unsupported_bit_order_is_rejected_before_exchange():
@@ -365,14 +378,15 @@ def test_ceiling_above_maximum_requires_maximum_committed_clock():
 
 
 @pytest.mark.parametrize("name", ["no_cs", "threewire", "loop", "read0", "mosi_idle_low"])
-def test_unimplemented_spi_settings_fail_without_io(name):
+def test_unimplemented_spi_settings_read_false_and_reject_enabling_without_io(name):
     channel = FakeSpiChannel()
     with SpiDev(channel, 0) as spi:
+        assert getattr(spi, name) is False
+        setattr(spi, name, False)
         with pytest.raises(UnsupportedOperationError):
-            getattr(spi, name)
-        for value in (True, False):
-            with pytest.raises(UnsupportedOperationError):
-                setattr(spi, name, value)
+            setattr(spi, name, True)
+        with pytest.raises(TypeError):
+            setattr(spi, name, 0)
         assert channel.calls == []
         assert channel.closed == 0
 

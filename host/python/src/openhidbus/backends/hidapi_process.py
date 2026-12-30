@@ -17,7 +17,7 @@ from threading import Lock
 from typing import IO, Any, cast
 
 from openhidbus.backends.hidapi_frame import read_frame, write_frame
-from openhidbus.errors import TransportError
+from openhidbus.errors import TransportError, _pickle_state
 
 
 def _import_root(module_name: str) -> str | None:
@@ -51,6 +51,13 @@ class HidProcessError(TransportError):
         self.remote_type = remote_type
         self.remote_args = remote_args
         super().__init__(f"HID process operation {operation!r} failed in {remote_type}")
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (
+            type(self),
+            (self.operation, self.remote_type, self.remote_args),
+            _pickle_state(self),
+        )
 
 
 class HidProcessBusyError(TransportError):

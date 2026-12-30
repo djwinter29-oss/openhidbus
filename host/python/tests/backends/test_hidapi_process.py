@@ -278,6 +278,21 @@ def test_owner_main_serves_framed_requests(monkeypatch):
     ]
 
 
+def test_owner_serve_enumerates_only_selection_fields(monkeypatch):
+    status, decoded = _run_owner(monkeypatch, (("enumerate", (0, 0)),))
+
+    assert status == 0
+    assert decoded == [
+        (
+            "ok",
+            [
+                {"path": b"ohbp", "usage_page": 0xFF4F, "usage": 0x4842},
+                {"path": b"other", "usage_page": 1, "usage": 6},
+            ],
+        )
+    ]
+
+
 def test_owner_main_exits_cleanly_at_end_of_input(monkeypatch):
     assert _run_owner(monkeypatch, (("open_path", b"fake"),)) == (0, [("ok", None)])
 

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     SessionMismatchError,
     UnsupportedOperationError,
     _check_limit,
@@ -48,6 +49,13 @@ def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
             "SPI configuration does not match SpiDev's four-wire, automatic-select, "
             "zero-delay settings"
         )
+
+
+def _unsupported_flag(name: str, value: bool) -> None:
+    if not isinstance(value, bool):
+        raise TypeError(f"The {name} attribute must be boolean")
+    if value:
+        raise UnsupportedOperationError(f"SPI {name} is not supported")
 
 
 class SpiDev:
@@ -111,12 +119,10 @@ class SpiDev:
             self._bind(channel, chip_select)
 
     def _bind(self, channel: SpiChannel, chip_select: int | None) -> None:
-        if (
-            not isinstance(chip_select, int)
-            or isinstance(chip_select, bool)
-            or not 0 <= chip_select < channel.capabilities.cs_count
-        ):
-            raise ValueError("chip select is not advertised")
+        if not isinstance(chip_select, int) or isinstance(chip_select, bool) or chip_select < 0:
+            raise ValueError("chip select must be a nonnegative integer")
+        if chip_select >= channel.capabilities.cs_count:
+            raise NotFoundError("chip select is not advertised")
         polarity_mask = channel.board_polarity_mask
         if (
             not isinstance(polarity_mask, int)
@@ -209,48 +215,48 @@ class SpiDev:
 
     @property
     def no_cs(self) -> bool:
-        """Disabling chip select is not supported."""
-        raise UnsupportedOperationError("SPI no_cs is not supported")
+        """Return False: Disabling chip select is not supported."""
+        return False
 
     @no_cs.setter
     def no_cs(self, value: bool) -> None:
-        raise UnsupportedOperationError("SPI no_cs is not supported")
+        _unsupported_flag("no_cs", value)
 
     @property
     def threewire(self) -> bool:
-        """Three-wire SPI is not supported."""
-        raise UnsupportedOperationError("SPI threewire is not supported")
+        """Return False: Three-wire SPI is not supported."""
+        return False
 
     @threewire.setter
     def threewire(self, value: bool) -> None:
-        raise UnsupportedOperationError("SPI threewire is not supported")
+        _unsupported_flag("threewire", value)
 
     @property
     def loop(self) -> bool:
-        """SPI loopback mode is not supported."""
-        raise UnsupportedOperationError("SPI loop is not supported")
+        """Return False: SPI loopback mode is not supported."""
+        return False
 
     @loop.setter
     def loop(self, value: bool) -> None:
-        raise UnsupportedOperationError("SPI loop is not supported")
+        _unsupported_flag("loop", value)
 
     @property
     def read0(self) -> bool:
-        """SPI read0 is not supported."""
-        raise UnsupportedOperationError("SPI read0 is not supported")
+        """Return False: SPI read0 is not supported."""
+        return False
 
     @read0.setter
     def read0(self, value: bool) -> None:
-        raise UnsupportedOperationError("SPI read0 is not supported")
+        _unsupported_flag("read0", value)
 
     @property
     def mosi_idle_low(self) -> bool:
-        """SPI MOSI idle-level control is not supported."""
-        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
+        """Return False: SPI MOSI idle-level control is not supported."""
+        return False
 
     @mosi_idle_low.setter
     def mosi_idle_low(self, value: bool) -> None:
-        raise UnsupportedOperationError("SPI mosi_idle_low is not supported")
+        _unsupported_flag("mosi_idle_low", value)
 
     @property
     def mode(self) -> int:
@@ -376,8 +382,36 @@ class SpiDev:
 
     def xfer(
         self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
-    ) -> list[int]:
-        """Exchange bytes in one chip-select interval."""
+    ) -> list[int] | tuple[int, ...]:
+        """Exchange bytes in one chip-select interval.
+
+        As in ``spidev``, a list argument receives the read bytes and is
+        returned, a tuple argument returns a new tuple, and any other sequence
+        returns a new list.
+        """
+        received = self._xfer(values, speed_hz, delay_usec, bits_per_word)
+        if type(values) is list:
+            values[:] = received
+            return values
+        if isinstance(values, tuple):
+            return tuple(received)
+        return list(received)
+
+    def xfer2(
+        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
+    ) -> list[int] | tuple[int, ...]:
+        """Exchange bytes in one chip-select interval, returning them like ``xfer``."""
+        return self.xfer(values, speed_hz, delay_usec, bits_per_word)
+
+    def xfer3(
+        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
+    ) -> tuple[int, ...]:
+        """Exchange bytes without splitting an oversized request; returns a tuple."""
+        return tuple(self._xfer(values, speed_hz, delay_usec, bits_per_word))
+
+    def _xfer(
+        self, values: Sequence[int], speed_hz: int, delay_usec: int, bits_per_word: int
+    ) -> bytes:
         if not isinstance(speed_hz, int) or isinstance(speed_hz, bool) or speed_hz < 0:
             raise ValueError("invalid SPI speed")
         if delay_usec != 0:
@@ -385,19 +419,7 @@ class SpiDev:
         if bits_per_word not in (0, 8) or isinstance(bits_per_word, bool):
             raise UnsupportedOperationError("only 8-bit SPI words are supported")
         data = _data(values, self._require_channel().capabilities.max_write)
-        return list(self._exchange(data, len(data), speed_hz))
-
-    def xfer2(
-        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
-    ) -> list[int]:
-        """Exchange bytes in one chip-select interval."""
-        return self.xfer(values, speed_hz, delay_usec, bits_per_word)
-
-    def xfer3(
-        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
-    ) -> list[int]:
-        """Exchange bytes without splitting an oversized request."""
-        return self.xfer(values, speed_hz, delay_usec, bits_per_word)
+        return self._exchange(data, len(data), speed_hz)
 
     def readbytes(self, n: int) -> list[int]:
         """Read bytes using zero as the transmitted fill byte."""

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.errors import TransportError
+from openhidbus.errors import NotFoundError, TransportError
 from openhidbus.session import discovery, open_session
 from tests.backends.fakes import install_fake_hid
 
@@ -19,7 +19,7 @@ def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
         open_session()
     with open_session("hid-a") as adapter:
         assert adapter.selector == "hid-a"
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(NotFoundError, match="not found"):
         open_session("path:6869642d61")
     assert len(module.opened) == 1
 
@@ -29,7 +29,7 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": b"other", "usage_page": 1, "usage": 2}
     ]
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+    with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
         open_session()
     assert not module.opened
 
@@ -40,7 +40,7 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
     module.enumerate = lambda vendor_id=0, product_id=0: [
         {"path": path, "usage_page": 0, "usage": 0}
     ]
-    with pytest.raises(ValueError, match="no OHBP HID interfaces"):
+    with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
         open_session()
     assert not module.opened
 
@@ -134,7 +134,7 @@ def test_candidate_selection_rejects_unusable_paths_and_entries():
             ]
 
     assert enumerate_candidates(Module()) == [Candidate(b"/dev/hidraw3")]
-    with pytest.raises(ValueError, match="not found"):
+    with pytest.raises(NotFoundError, match="not found"):
         select_candidate([Candidate(b"/dev/hidraw3")], "/dev/hidraw4")
 
 

@@ -3,6 +3,7 @@
 
 import pytest
 
+import openhidbus
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
 from tests.backends.fakes import install_fake_hid
@@ -12,16 +13,22 @@ from tests.spi.fakes import FakeSpiChannel
 
 
 @pytest.mark.parametrize("command", ["i2cget", "i2cdetect", "spidev_test"])
-def test_bus_help_explains_explicit_reset(command, capsys):
+def test_bus_help_has_no_history_or_usb_reset_option(command, capsys):
     with pytest.raises(SystemExit) as exc:
         main([command, "--help"])
 
     assert exc.value.code == 0
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "Session history is unverified" in help_text
-    assert "Old requests may execute" in help_text
-    assert "responses may be stale" in help_text
+    assert "--history" not in help_text
     assert "--reset-usb-on-start" not in help_text
+
+
+def test_version_option_prints_package_version(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["--version"])
+
+    assert exc.value.code == 0
+    assert capsys.readouterr().out == f"ohbp {openhidbus.__version__}\n"
 
 
 @pytest.mark.parametrize(
@@ -96,8 +103,6 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
         main(
             [
                 "i2cget",
-                "--history",
-                "unverified",
                 "--i2c-rate-hz",
                 "100000",
                 "-y",
@@ -122,6 +127,8 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
         (0x0A, "ohbp device reset"),
         (0x13, "inspect the bus"),
         (0x15, "ohbp device reset"),
+        (0x10, "no device acknowledged the address"),
+        (0x11, "rejected a data byte"),
     ],
 )
 def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, guidance):
@@ -134,7 +141,7 @@ def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, gu
     assert main(["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 1
     error = capsys.readouterr().err
     assert guidance in error
-    if status in (0x07, 0x09):
+    if status in (0x07, 0x09, 0x10, 0x11):
         assert "reset" not in error
     assert len(channel.calls) == 1
 

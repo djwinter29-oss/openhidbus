@@ -7,12 +7,31 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+typedef enum {
+    OHBP_I2C_ABORT_NONE,
+    OHBP_I2C_ABORT_ADDRESS_NACK,
+    OHBP_I2C_ABORT_DATA_NACK,
+    OHBP_I2C_ABORT_ARBITRATION_LOST,
+    OHBP_I2C_ABORT_OTHER,
+    OHBP_I2C_ABORT_TIMEOUT,
+} ohbp_i2c_abort_t;
+
+// Outcome of one I2C message. `count` is the number of bytes acknowledged
+// (write) or received (read) before any abort. `released` is true once the
+// controller has stopped and no longer drives SDA or SCL.
+typedef struct {
+    ohbp_i2c_abort_t abort;
+    uint16_t count;
+    bool released;
+} ohbp_i2c_message_t;
+
 typedef struct {
     void *context;
-    int (*write)(void *context, uint8_t target, const uint8_t *data,
-                 uint16_t count, bool no_stop);
-    int (*read)(void *context, uint8_t target, uint8_t *data,
-                uint16_t count, bool no_stop);
+    ohbp_i2c_message_t (*write)(void *context, uint8_t target,
+                                const uint8_t *data, uint16_t count,
+                                bool no_stop);
+    ohbp_i2c_message_t (*read)(void *context, uint8_t target, uint8_t *data,
+                               uint16_t count, bool no_stop);
 } ohbp_i2c_transfer_io_t;
 
 typedef struct {

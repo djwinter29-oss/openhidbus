@@ -59,8 +59,13 @@ retains the process owner and applicable channel quarantine.
 
 The compatibility facades share one adapter session per selector through a
 reference-counted registry in `adapter/facade.py`. Each selector has its own
-open lock, so opening one adapter does not delay another, and a facade that is
-garbage-collected without `close()` releases its reference. At interpreter
+open lock, so opening one adapter does not delay another. The registry counts
+the facades holding its current adapter; if that adapter was closed elsewhere,
+the next facade opens a replacement and earlier holders release the closed
+adapter directly. Facades opened without `adapter=` enumerate on each open so
+that a newly connected second adapter is reported rather than silently ignored.
+A facade that is garbage-collected without `close()` releases its reference and
+waits at most `_FINALIZER_CLOSE_WAIT_S` for the session to close. At interpreter
 shutdown the finalizer skips close, because no close worker can start; the
 owner process exits when its pipe from the host closes.
 

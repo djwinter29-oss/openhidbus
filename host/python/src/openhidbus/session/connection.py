@@ -62,6 +62,8 @@ def _check_discovery_deadline(deadline: float | None) -> None:
 def _close_device(device: HidFeatureDevice) -> None:
     try:
         device.close()
+    except TransportError:
+        raise
     except OSError as exc:
         raise TransportError("failed to close HID interface") from exc
 

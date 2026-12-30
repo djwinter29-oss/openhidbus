@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable
 from importlib import import_module
 from time import monotonic
-from typing import cast
+from typing import TypeVar, cast
 
 from openhidbus.backends.descriptor import (
     read_report_declarations,
@@ -39,6 +39,8 @@ from openhidbus.session.connection import (
     _new_discovery_deadline,
 )
 from openhidbus.session.native import NativeCallPool
+
+_Device = TypeVar("_Device")
 
 
 def _load_hid() -> HidModule:
@@ -150,6 +152,8 @@ def _open_candidate_path(
         pool.management.invoke(
             lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
         )
+    except TransportError:
+        raise
     except OSError as exc:
         message = "failed to open HID interface"
         if sys.platform == "linux":
@@ -166,18 +170,21 @@ def _open_diagnostic_handle(
     """Open a second owner on the same path, or return None if the OS refuses it."""
     try:
         device = pool.management.invoke(new_device, _DISCOVERY_TIMEOUT_S, remaining=remaining)
+    except TransportError:
+        raise
     except OSError:
         return None
     try:
         pool.diagnostic.invoke(
             lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
         )
-    except OSError:
-        pool.diagnostic.invoke(
-            lambda: _close_devices((device,)), _DISCOVERY_TIMEOUT_S, remaining=remaining
-        )
-        return None
     except BaseException as exc:
+        # The OS may refuse a second handle; failures of our own calls propagate.
+        if isinstance(exc, OSError) and not isinstance(exc, TransportError):
+            pool.diagnostic.invoke(
+                lambda: _close_devices((device,)), _DISCOVERY_TIMEOUT_S, remaining=remaining
+            )
+            return None
         try:
             _close_devices((device,))
         except BaseException as cleanup:
@@ -191,6 +198,17 @@ def _idle_diagnostic_reader(device: ProcessHidDevice) -> Callable[[int], bytes]:
         return read_feature_report_from(device.get_feature_report_if_idle, report_id)
 
     return read_diagnostic_feature
+
+
+def _create_device(
+    pool: NativeCallPool, factory: Callable[[], _Device], remaining: Callable[[], float]
+) -> _Device:
+    try:
+        return pool.management.invoke(factory, _DISCOVERY_TIMEOUT_S, remaining=remaining)
+    except TransportError:
+        raise
+    except OSError as exc:
+        raise TransportError("failed to create HID device") from exc
 
 
 def _open_candidate(
@@ -223,18 +241,11 @@ def _open_candidate(
         return deadline - monotonic()
 
     try:
-        try:
-            if process_hidapi:
-                process_device = pool.management.invoke(
-                    new_process_device, _DISCOVERY_TIMEOUT_S, remaining=remaining
-                )
-                device = process_device
-            else:
-                device = pool.management.invoke(
-                    hid_module.device, _DISCOVERY_TIMEOUT_S, remaining=remaining
-                )
-        except OSError as exc:
-            raise TransportError("failed to create HID device") from exc
+        if process_hidapi:
+            process_device = _create_device(pool, new_process_device, remaining)
+            device = process_device
+        else:
+            device = _create_device(pool, hid_module.device, remaining)
         _open_candidate_path(pool, candidate.path, device, remaining)
         diagnostic_feature_reader: Callable[[int], bytes] | None = None
         if process_device is not None:

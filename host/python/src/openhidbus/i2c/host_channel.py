@@ -12,6 +12,7 @@ from typing import Protocol
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
+    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -55,7 +56,7 @@ def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = Fa
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid I2C channel")
     if channel >= adapter.identity.i2c_count:
-        raise ValueError("I2C channel is not advertised")
+        raise NotFoundError("I2C channel is not advertised")
     read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
     return I2cInfo.from_report(adapter.identity, channel, read(0x20 + 2 * channel))
 

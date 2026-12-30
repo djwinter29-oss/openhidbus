@@ -24,8 +24,6 @@ def command(tool, *args):
         tool,
         "--device",
         "adapter",
-        "--history",
-        "unverified",
         "--i2c-rate-hz",
         "100000",
         "-y",
@@ -292,8 +290,6 @@ def test_i2cdetect_prompts_before_read_probe_and_warns_about_stuck_bus(monkeypat
         cli.main(
             [
                 "i2cdetect",
-                "--history",
-                "unverified",
                 "--i2c-rate-hz",
                 "100000",
                 "--probe-mode",
@@ -539,8 +535,6 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
     )
     args = [
         "i2cget",
-        "--history",
-        "unverified",
         "--i2c-rate-hz",
         "100000",
         "-y",

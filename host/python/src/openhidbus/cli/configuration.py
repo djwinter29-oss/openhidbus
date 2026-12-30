@@ -21,7 +21,6 @@ class _SpiSettings:
 @dataclass(frozen=True)
 class _Settings:
     device: str | None
-    history: str | None
     i2c: dict[int, int]
     spi: dict[int, _SpiSettings]
 
@@ -71,17 +70,12 @@ def _read_settings(path: str) -> _Settings:
         data: object = json.load(
             source, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
         )
-    root = _object(data, {"version", "device", "history", "i2c", "spi"}, "configuration")
+    root = _object(data, {"version", "device", "i2c", "spi"}, "configuration")
     if type(root.get("version")) is not int or root["version"] != 1:
         raise ValueError("configuration version must be 1")
     device = root.get("device")
     if device is not None and (not isinstance(device, str) or not device or "\0" in device):
         raise ValueError("configuration device must be a nonempty path")
-    history = root.get("history")
-    if history is not None and history != "unverified":
-        raise ValueError("configuration history must be unverified")
-    if not isinstance(history, (str, type(None))):
-        raise ValueError("configuration history must be unverified")
 
     i2c: dict[int, int] = {}
     for channel, value in _channel_objects(root.get("i2c", {}), "i2c").items():
@@ -105,7 +99,7 @@ def _read_settings(path: str) -> _Settings:
         spi[channel] = _SpiSettings(mask, entry.get("external_selects") == "none")
     if (i2c or spi) and device is None:
         raise ValueError("board settings require a configuration device path")
-    return _Settings(device, history, i2c, spi)
+    return _Settings(device, i2c, spi)
 
 
 def _apply_settings(args: argparse.Namespace) -> _Settings | None:
@@ -114,8 +108,6 @@ def _apply_settings(args: argparse.Namespace) -> _Settings | None:
         return None
     if args.device is not None and settings.device is not None and args.device != settings.device:
         raise ValueError("command and configuration device paths conflict")
-    if args.history is None:
-        args.history = settings.history
 
     used_board_settings = False
     if args.family != "spidev_test":

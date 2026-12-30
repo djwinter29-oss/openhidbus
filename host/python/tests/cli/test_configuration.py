@@ -25,7 +25,6 @@ def test_saved_i2c_settings_require_board_confirmation_and_reach_channel(
         {
             "version": 1,
             "device": "adapter",
-            "history": "unverified",
             "i2c": {"0": {"rate_hz": 400000}},
         },
     )
@@ -59,7 +58,6 @@ def test_cli_rate_overrides_saved_rate_without_using_board_settings(tmp_path, mo
         {
             "version": 1,
             "device": "adapter",
-            "history": "unverified",
             "i2c": {"0": {"rate_hz": 400000}},
         },
     )
@@ -83,7 +81,6 @@ def test_saved_spi_settings_require_confirmation_and_must_match_cli(tmp_path, mo
         {
             "version": 1,
             "device": "adapter",
-            "history": "unverified",
             "spi": {"0": {"polarity_mask": 0, "external_selects": "none"}},
         },
     )
@@ -113,7 +110,7 @@ def test_saved_spi_settings_require_confirmation_and_must_match_cli(tmp_path, mo
 
 
 def test_saved_path_does_not_select_an_adapter(tmp_path, monkeypatch):
-    config = _config(tmp_path, {"version": 1, "device": "adapter", "history": "unverified"})
+    config = _config(tmp_path, {"version": 1, "device": "adapter"})
     opened = []
 
     def open_adapter(selector, **kwargs):
@@ -133,7 +130,6 @@ def test_configured_path_must_match_selected_candidate_before_output(tmp_path, m
         {
             "version": 1,
             "device": "other",
-            "history": "unverified",
             "i2c": {"0": {"rate_hz": 100000}},
         },
     )
@@ -151,7 +147,6 @@ def test_unadvertised_saved_channel_is_rejected_before_output(tmp_path, monkeypa
         {
             "version": 1,
             "device": "adapter",
-            "history": "unverified",
             "i2c": {"1": {"rate_hz": 100000}},
         },
     )
@@ -171,7 +166,7 @@ def test_unadvertised_saved_channel_is_rejected_before_output(tmp_path, monkeypa
         '{"version": 1, "version": 1}',
         '{"version": 1, "i2c": {"0": {"rate_hz": 1, "rate_hz": 2}}}',
         '{"version": true}',
-        '{"version": 1, "history": "verified"}',
+        '{"version": 1, "history": "unverified"}',
         '{"version": 1, "device": "adapter", "i2c": {"01": {"rate_hz": 100000}}}',
         '{"version": 1, "device": "adapter", "i2c": {"0": {"rate_hz": true}}}',
         '{"version": 1, "i2c": {"0": {"rate_hz": 100000}}}',
@@ -189,7 +184,6 @@ def test_invalid_configuration_is_rejected_before_open(contents, tmp_path, monke
 @pytest.mark.parametrize(
     "options",
     [
-        ["--history", "unverified", "--history", "unverified"],
         ["--i2c-rate-hz", "100000", "--i2c-rate-hz", "400000"],
         ["-y", "-y"],
     ],

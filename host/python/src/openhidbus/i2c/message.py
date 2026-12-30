@@ -58,6 +58,21 @@ class I2cMessage:
         _length(len(data))
         return cls(address, bytes(_byte(value) for value in data), reading=False)
 
+    @property
+    def addr(self) -> int:
+        """Seven-bit target address."""
+        return self._address
+
+    @property
+    def flags(self) -> int:
+        """Linux ``I2C_M_RD`` (``0x0001``) for a read phase, otherwise 0."""
+        return 0x0001 if self._reading else 0
+
+    @property
+    def len(self) -> int:
+        """Phase length in bytes."""
+        return self._length
+
     def __len__(self) -> int:
         return self._length
 

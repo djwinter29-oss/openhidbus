@@ -30,6 +30,7 @@
 #define OHBP_STATUS_RESOURCE_BUSY 0x09u
 #define OHBP_STATUS_CONTROLLER_INHIBITED 0x0au
 #define OHBP_STATUS_CLOCK_NOT_SET 0x0bu
+#define OHBP_STATUS_INTERNAL 0x15u
 
 static inline uint16_t ohbp_read_u16(const uint8_t *p)
 {

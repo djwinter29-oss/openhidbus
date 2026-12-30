@@ -3,6 +3,7 @@
 
 """Public HID adapter lifetime and fail-closed behavior."""
 
+import errno
 import gc
 import os
 import subprocess
@@ -874,7 +875,7 @@ def test_compatibility_facades_leave_a_supplied_adapter_open(monkeypatch):
         with SMBus(0, adapter=adapter), SpiDev(0, 0, adapter=adapter):
             pass
         assert not module.handle.closed
-        with pytest.raises(ValueError, match="not advertised"):
+        with pytest.raises(FileNotFoundError, match="not advertised"):
             SMBus(5, adapter=adapter)
         assert not module.handle.closed
     assert module.handle.closed
@@ -882,8 +883,9 @@ def test_compatibility_facades_leave_a_supplied_adapter_open(monkeypatch):
 
 def test_smbus_unknown_channel_closes_the_adapter_it_opened(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with pytest.raises(ValueError, match="not advertised"):
+    with pytest.raises(FileNotFoundError, match="not advertised") as caught:
         SMBus(5)
+    assert caught.value.errno == errno.ENOENT
     assert module.handle.closed
     assert module.handle.output == []
 

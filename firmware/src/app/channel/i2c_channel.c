@@ -68,8 +68,9 @@ static void transfer(ohbp_channel_work_t *work, uint8_t target,
     uint8_t rx[OHBP_I2C_MAX_READ];
     ohbp_i2c_transfer_result_t result = ohbp_i2c_bus_transfer(
         target, &work->request.data[10], write_count, rx, read_count, cutoff);
-    if (result.status != OHBP_STATUS_OK) {
-        work->faults_add = 1;
+    if (result.status != OHBP_STATUS_OK) work->faults_add = 1;
+    // Statuses 0x10 to 0x14 leave the bus released, so only INTERNAL inhibits.
+    if (result.status == OHBP_STATUS_INTERNAL) {
         work->set_state = true;
         work->state = 1u;
     }

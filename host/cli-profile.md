@@ -58,13 +58,12 @@ ohbp spidev_test [SPI-OPTIONS] [-y] --channel CHANNEL --cs SELECT
 
 ```text
 [--device PATH] [--config FILE] [--confirm-board]
-[--history unverified]
 [--no-external-selects CHANNEL]...
 ```
 
-Python implements these configuration and history options. Put options before
-positional operands, after the subcommand; `-h` displays help without bus
-access. See the [Python README](python/README.md) for current flags.
+Python implements these configuration options. Put options before
+positional operands, after the subcommand; `-h` displays help and
+`ohbp --version` the frontend version, both without bus access. See the [Python README](python/README.md) for current flags.
 
 | Syntax | Shared profile |
 | --- | --- |
@@ -143,7 +142,7 @@ one-candidate default before reset.
 
 The target accepts options, an explicitly named JSON file, or both; it does not
 search for a default file. It requires `version: 1` and uses `device`,
-`history`, `i2c[CHANNEL].rate_hz`,
+`i2c[CHANNEL].rate_hz`,
 `spi[CHANNEL].polarity_mask` and `spi[CHANNEL].external_selects`. Channel
 keys are canonical decimal `0`–`15`. Saved I²C rates, SPI masks and
 external-select declarations are board-specific settings and require a device
@@ -154,7 +153,6 @@ the string `"none"`. For example:
 {
   "version": 1,
   "device": "backend-path-1",
-  "history": "unverified",
   "i2c": {"0": {"rate_hz": 100000}},
   "spi": {"0": {"polarity_mask": 0, "external_selects": "none"}}
 }
@@ -169,7 +167,7 @@ literal backend path. For example, when the file is named `board.json`,
 settings only after the user checks the connected board. With multiple
 candidates, that command also needs `--device PATH`.
 
-CLI rate and history override file values; device paths and
+A CLI rate overrides the file value; device paths and
 SPI masks must agree. If the file supplies a path, it must match the selected
 candidate but does not identify the connected board: it may have been reused.
 Before applying saved board-specific settings, including before an
@@ -182,7 +180,7 @@ safety.
 
 Reject invalid or duplicate keys, repeated scalar
 options, unadvertised channels, and missing, conflicting or already-unverifiable
-requirements before Output or reset. Bus work defaults to unverified history.
+requirements before Output or reset. Bus work uses unverified history.
 An omitted I²C rate or SPI ceiling uses the current validated INFO clock,
 which may differ from the startup rate. Prepare it when required, including
 state 3; do not send a clock command to a ready channel solely to establish
@@ -191,9 +189,9 @@ devices.
 SPI also needs the board-wide mask and physical-safety assurance. The user
 must ensure exclusive access. Unverified history carries the risk of stale
 traffic and uncertain earlier work; it does not establish synchronization.
-CLI help and documentation must explain that earlier traffic can be mistaken
-for the current operation and that even a successful-looking result may be
-stale. Bus commands do not print a per-command history warning.
+CLI documentation must explain that earlier traffic can be mistaken for the
+current operation and that even a successful-looking result may be stale.
+Bus commands and their help do not carry a routine history warning.
 
 A reset requires explicit intent and safety assurance for every SPI channel,
 including unopened channels. A `none` declaration covers only its channel;
@@ -202,8 +200,8 @@ reset may establish a new session, but cannot by itself exclude old
 host-buffered traffic. There is no implicit reset or retry.
 
 Verified CLI history is deferred: no evidence source or backend check is
-specified for the proposed CLI. Reject `verified` in a file or option before
-Output or reset until a documented and tested provider can establish the
+specified for the proposed CLI, so the CLI has no history option or
+configuration key. Do not add one until a documented and tested provider can establish the
 boundary described in [verifying history](../docs/reference/openhidbus-host.md#sharing-and-handover),
 including exclusion of earlier requests and mistakable Input. A flag, file
 value, exclusive access, matching session ID or USB reset alone is not that
@@ -239,8 +237,8 @@ unknown write progress as `unknown`, not as a byte count. Do not invent data
 for unknown completion or print unsolicited payloads.
 
 Scan results distinguish accepted ACK, accepted NACK (`--`) and addresses
-without an accepted result (`??`). An accepted response follows the selected
-history policy; with unverified history even an ACK or NACK may be stale. On
+without an accepted result (`??`). Under unverified history
+even an accepted ACK or NACK may be stale. On
 an error or interruption, retain accepted results, mark addresses without an
 accepted ACK or NACK `??`, including unattempted addresses, and report an
 incomplete scan on stderr. An interrupted probe may have executed; do not
@@ -294,16 +292,16 @@ adapter-opening command. Replace `backend-path-1` with a path from the list:
 ```sh
 ohbp device list
 ohbp device info --device 'backend-path-1'
-ohbp i2cdetect --device 'backend-path-1' --history unverified \
+ohbp i2cdetect --device 'backend-path-1' \
   --i2c-rate-hz 100000 -y --start-address 0x50 --end-address 0x57 0
 ```
 
 These examples assume one candidate:
 
 ```sh
-ohbp i2cdetect --history unverified --i2c-rate-hz 100000 \
+ohbp i2cdetect --i2c-rate-hz 100000 \
   -y --start-address 0x50 --end-address 0x57 0
-ohbp spidev_test --history unverified -y --channel 0 --cs 0 \
+ohbp spidev_test -y --channel 0 --cs 0 \
   --spi-cs-polarity-mask 0x00 --no-external-selects 0 \
   --mode 0 -s 1000000 -p '\x9f\x00'
 ```

@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Ji Dong
 
 import asyncio
+import errno
 from concurrent.futures import CancelledError
 from dataclasses import replace
 
@@ -114,7 +115,6 @@ def test_process_call_and_block_write_reject_invalid_requests_without_io():
             (lambda: bus.write_block_data(0x50, 0x10, [0] * 33), ValueError),
             (lambda: bus.write_block_data(0x50, 0x10, [True]), ValueError),
             (lambda: bus.write_block_data(0x50, 0x10, [0] * 31), ValueError),
-            (lambda: bus.write_block_data(0x50, 0x10, [1], force=True), UnsupportedOperationError),
         ]:
             with pytest.raises(error):
                 operation()
@@ -247,7 +247,6 @@ def test_invalid_or_unsupported_requests_never_touch_bus():
             (lambda: bus.write(0x50, b""), ValueError),
             (lambda: bus.write(0x50, b"x" * 33), ValueError),
             (lambda: bus.write_byte(0x50, 256), ValueError),
-            (lambda: bus.write_byte(0x50, 1, force=True), UnsupportedOperationError),
             (lambda: bus.write_quick(0x50), UnsupportedOperationError),
             (lambda: bus.read_byte_data(0x50, 0), UnsupportedOperationError),
             (lambda: bus.write_i2c_block_data(0x50, 0, []), ValueError),
@@ -374,6 +373,22 @@ def test_unexpected_i2c_failure_invalidates_and_preserves_cause(operation, failu
     assert caught.value.__cause__ is failure
     assert channel.invalidated == 1
     assert len(channel.calls) == 1
+
+
+def test_peer_errors_are_os_errors_with_linux_i2c_fault_codes():
+    channel = FakeI2cChannel()
+    channel.response = DeviceError(0x10, 0)
+    found = []
+    with SMBus(channel) as bus:
+        try:
+            bus.read_byte(0x50)
+        except OSError as exc:
+            found.append(exc.errno)
+    assert found == [errno.ENXIO]
+    assert DeviceError(0x13, 0).errno == errno.ETIMEDOUT
+    assert DeviceError(0x15, 0).errno == errno.EIO
+    assert str(DeviceError(0x10, 0)) == "adapter returned status 0x10"
+    assert TransportError("lost").errno == errno.EIO
 
 
 @pytest.mark.parametrize(
@@ -598,6 +613,8 @@ def test_i2c_rdwr_preserves_combined_transaction_and_populates_read():
         bus.i2c_rdwr(write, read)
     assert channel.calls == [(0x50, b"\x10", 2)]
     assert list(read) == [0, 1]
+    assert (write.addr, write.flags, write.len) == (0x50, 0, 1)
+    assert (read.addr, read.flags, read.len) == (0x50, 0x0001, 2)
 
 
 @pytest.mark.parametrize(
@@ -669,7 +686,6 @@ def test_i2c_rdwr_keeps_read_buffer_on_failure():
     [
         lambda bus: bus.enable_pec(),
         lambda bus: bus.enable_pec(False),
-        lambda bus: bus.pec,
         lambda bus: setattr(bus, "pec", True),
         lambda bus: setattr(bus, "pec", False),
     ],
@@ -686,6 +702,16 @@ def test_unimplemented_smbus_entry_points_fail_without_io_or_closing(operation):
     assert len(channel.calls) == 1
 
 
+def test_pec_reads_zero_and_force_is_accepted_like_smbus2():
+    channel = FakeI2cChannel()
+    with SMBus(channel, force=True) as bus:
+        assert bus.pec == 0
+        assert bus.force is True
+        assert bus.read_byte(0x50, force=True) == 0
+        bus.write_byte(0x50, 1, force=False)
+    assert len(channel.calls) == 2
+
+
 def test_unbound_smbus_fails_explicitly_without_io():
     with SMBus() as bus, pytest.raises(ValueError, match="not open"):
         bus.read_byte(0x50)
@@ -697,8 +723,6 @@ def test_unbound_smbus_fails_explicitly_without_io():
             SMBus(selector)
         with pytest.raises(ValueError, match="channel number"):
             SMBus(bus=selector)
-    with pytest.raises(UnsupportedOperationError, match="force"):
-        SMBus(force=True)
     channel = FakeI2cChannel()
     with SMBus(channel) as bus, pytest.raises(ValueError, match="already open"):
         bus.open(1)

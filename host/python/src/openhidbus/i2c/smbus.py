@@ -24,7 +24,7 @@ from openhidbus.errors import (
 from openhidbus.i2c.channel import I2cChannel
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
-from openhidbus.i2c.validation import _address, _byte, _force, _length
+from openhidbus.i2c.validation import _address, _byte, _length
 
 if TYPE_CHECKING:
     from openhidbus.adapter.facade import HidAdapter
@@ -77,9 +77,11 @@ class SMBus:
         bus: int | str | None = None,
         adapter: "HidAdapter | str | None" = None,
     ):
-        _force(force)
         if bus is not None and channel is not None:
             raise ValueError("specify either channel or bus")
+        # The adapter has no kernel driver binding to override, so force is
+        # accepted and ignored, as with smbus2 on an address without a driver.
+        self.force = force
         self._channel: I2cChannel | None = None
         self._adapter: HidAdapter | None = None
         self._adapter_choice = adapter
@@ -147,13 +149,13 @@ class SMBus:
         return self._channel
 
     @property
-    def pec(self) -> bool:
-        """PEC state is not available until PEC is implemented."""
-        raise UnsupportedOperationError("SMBus PEC is not supported")
+    def pec(self) -> int:
+        """Return 0: PEC is never enabled."""
+        return 0
 
     @pec.setter
     def pec(self, value: bool) -> None:
-        raise UnsupportedOperationError("SMBus PEC is not supported")
+        self.enable_pec(value)
 
     @property
     def funcs(self) -> int:
@@ -186,7 +188,7 @@ class SMBus:
         return int(flags)
 
     def enable_pec(self, enable: bool = True) -> None:
-        """PEC configuration is not implemented."""
+        """Raise because the adapter does not advertise PEC, like smbus2."""
         raise UnsupportedOperationError("SMBus PEC is not supported")
 
     def _transfer(self, address: int, write: bytes, read_length: int) -> bytes:
@@ -262,7 +264,6 @@ class SMBus:
         raise error
 
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
-        _force(force)
         channel = self._require_channel()
         _address(i2c_addr)
         if not channel.capabilities.probe:
@@ -277,7 +278,6 @@ class SMBus:
 
     def read_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         """Perform the explicitly requested OHBP read-direction address probe."""
-        _force(force)
         channel = self._require_channel()
         _address(i2c_addr)
         if not channel.capabilities.read_direction_probe:
@@ -294,7 +294,6 @@ class SMBus:
         self, i2c_addr: int, register: int, value: int, force: bool | None = None
     ) -> int:
         """Write a word and read a word in one combined transaction."""
-        _force(force)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
             raise ValueError("value must be a 16-bit word")
         write = bytes([_byte(register)]) + value.to_bytes(2, "little")
@@ -302,7 +301,6 @@ class SMBus:
 
     def read_block_data(self, i2c_addr: int, register: int, force: bool | None = None) -> list[int]:
         """Read a variable-length SMBus block using the OHBP Count form."""
-        _force(force)
         return self._read_counted_block(i2c_addr, bytes([_byte(register)]))
 
     def _read_counted_block(self, address: int, write: bytes) -> list[int]:
@@ -341,7 +339,6 @@ class SMBus:
         self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
     ) -> None:
         """Write a command, byte count and data in one transaction."""
-        _force(force)
         length = _length(len(data), 32)
         write = bytes([_byte(register), length, *(_byte(value) for value in data)])
         self._transfer(i2c_addr, write, 0)
@@ -350,37 +347,30 @@ class SMBus:
         self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
     ) -> list[int]:
         """Write and read counted blocks in one combined transaction."""
-        _force(force)
         length = _length(len(data), 32)
         write = bytes([_byte(register), length, *(_byte(value) for value in data)])
         return self._read_counted_block(i2c_addr, write)
 
     def read_byte(self, i2c_addr: int, force: bool | None = None) -> int:
-        _force(force)
         return self._transfer(i2c_addr, b"", 1)[0]
 
     def write_byte(self, i2c_addr: int, value: int, force: bool | None = None) -> None:
-        _force(force)
         self._transfer(i2c_addr, bytes([_byte(value)]), 0)
 
     def read_byte_data(self, i2c_addr: int, register: int, force: bool | None = None) -> int:
-        _force(force)
         return self._transfer(i2c_addr, bytes([_byte(register)]), 1)[0]
 
     def write_byte_data(
         self, i2c_addr: int, register: int, value: int, force: bool | None = None
     ) -> None:
-        _force(force)
         self._transfer(i2c_addr, bytes([_byte(register), _byte(value)]), 0)
 
     def read_word_data(self, i2c_addr: int, register: int, force: bool | None = None) -> int:
-        _force(force)
         return int.from_bytes(self._transfer(i2c_addr, bytes([_byte(register)]), 2), "little")
 
     def write_word_data(
         self, i2c_addr: int, register: int, value: int, force: bool | None = None
     ) -> None:
-        _force(force)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
             raise ValueError("value must be a 16-bit word")
         self._transfer(i2c_addr, bytes([_byte(register)]) + value.to_bytes(2, "little"), 0)
@@ -388,13 +378,11 @@ class SMBus:
     def read_i2c_block_data(
         self, i2c_addr: int, register: int, length: int, force: bool | None = None
     ) -> list[int]:
-        _force(force)
         return list(self._transfer(i2c_addr, bytes([_byte(register)]), _length(length, 32)))
 
     def write_i2c_block_data(
         self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
     ) -> None:
-        _force(force)
         _length(len(data), 32)
         self._transfer(i2c_addr, bytes([_byte(register), *(_byte(v) for v in data)]), 0)
 

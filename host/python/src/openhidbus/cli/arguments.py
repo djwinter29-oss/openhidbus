@@ -6,6 +6,8 @@
 import argparse
 import math
 
+from openhidbus import __version__
+
 
 class _StoreOnce(argparse.Action):
     def __call__(
@@ -59,12 +61,6 @@ def _common_bus_options(parser: argparse.ArgumentParser) -> None:
         help="confirm that the connected board matches saved settings",
     )
     parser.add_argument(
-        "--history",
-        action="store",
-        choices=("unverified",),
-        help="session history policy (default: unverified)",
-    )
-    parser.add_argument(
         "--no-external-selects",
         action="append",
         type=_number,
@@ -112,14 +108,9 @@ def _spi_payload(value: str) -> bytes:
     return bytes(result)
 
 
-_BUS_DESCRIPTION = (
-    "Session history is unverified. "
-    "Old requests may execute and even successful-looking responses may be stale."
-)
-
-
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="ohbp", description="OpenHIDBus I2C and SPI tools")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     commands = parser.add_subparsers(dest="family", required=True)
     device = commands.add_parser("device", help="inspect an OHBP adapter")
     device_commands = device.add_subparsers(dest="device_command", required=True)
@@ -157,7 +148,6 @@ def _parser() -> argparse.ArgumentParser:
         tool = commands.add_parser(
             name,
             help=f"{name}-style I2C operation",
-            description=_BUS_DESCRIPTION,
         )
         _single_options(tool)
         _common_bus_options(tool)
@@ -192,7 +182,6 @@ def _parser() -> argparse.ArgumentParser:
     detect = commands.add_parser(
         "i2cdetect",
         help="scan I2C addresses with explicit probes",
-        description=_BUS_DESCRIPTION,
     )
     _single_options(detect)
     _common_bus_options(detect)
@@ -222,7 +211,6 @@ def _parser() -> argparse.ArgumentParser:
     spidev = commands.add_parser(
         "spidev_test",
         help="spidev_test-style full-duplex exchange",
-        description=_BUS_DESCRIPTION,
     )
     _single_options(spidev)
     _common_bus_options(spidev)

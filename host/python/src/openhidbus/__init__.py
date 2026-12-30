@@ -15,6 +15,7 @@ from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     OpenHidBusError,
     SessionMismatchError,
     SMBusBlockLengthError,
@@ -61,7 +62,7 @@ from openhidbus.spi import (
 try:
     __version__ = version("openhidbus")
 except PackageNotFoundError:
-    __version__ = "0.0.0-debug"
+    __version__ = "0.0.0.dev0"
 
 __all__ = [
     "__version__",
@@ -70,6 +71,7 @@ __all__ = [
     "ChannelResetAuthorization",
     "ChannelResetResult",
     "DeviceError",
+    "NotFoundError",
     "DeviceIdentity",
     "HidAdapter",
     "I2cAddress",

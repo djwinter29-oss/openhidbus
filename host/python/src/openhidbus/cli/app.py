@@ -32,6 +32,7 @@ from openhidbus.cli.reporting import (
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     OpenHidBusError,
     TransportError,
     UnsupportedOperationError,
@@ -372,7 +373,7 @@ def _run_spi(args: argparse.Namespace, settings: _Settings | None, state: _RunSt
         )
         try:
             spi = SpiDev(channel, args.cs)
-        except ValueError as exc:
+        except (ValueError, NotFoundError) as exc:
             _cleanup_preserving_error(channel.close, exc)
             raise
         with spi:

@@ -5,8 +5,6 @@
 
 from dataclasses import dataclass
 
-from openhidbus.errors import UnsupportedOperationError
-
 
 @dataclass(frozen=True)
 class I2cAddress:
@@ -54,8 +52,3 @@ def _length(value: int, maximum: int | None = None) -> int:
     if maximum is not None and value > maximum:
         raise ValueError(f"length must be between 1 and {maximum}")
     return value
-
-
-def _force(value: bool | None) -> None:
-    if value is not None and value is not False:
-        raise UnsupportedOperationError("force is not supported")
