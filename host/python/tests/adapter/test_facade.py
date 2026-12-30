@@ -139,8 +139,6 @@ def test_single_open_bus_session_uses_idle_only_diagnostics(monkeypatch):
     module.handle.get_feature_report_if_idle = get_feature_report_if_idle
     factory, owners = single_open_factory(module.handle)
     monkeypatch.setattr(connection, "ProcessHidDevice", factory)
-    # Process-owned bus I/O is admitted only on Linux.
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
 
     with open_adapter(unverified_bus_io=True) as adapter:
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
@@ -495,11 +493,14 @@ def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
     assert len(module.handle.output) == 1
 
 
-def test_bus_open_and_exchange_using_hid_only(monkeypatch):
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
     from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
+    module.__file__ = "hid.so"
+    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(connection, "ProcessHidDevice", single_open_factory(module.handle)[0])
 
     def response(size, timeout):
         frame = module.handle.output[-1]
@@ -513,27 +514,6 @@ def test_bus_open_and_exchange_using_hid_only(monkeypatch):
         assert channel.exchange(lambda seq: I2cClock(seq, 100_000)) == (0, 100_000)
     assert len(module.handle.output) == 1
     assert module.handle.closed
-
-
-@pytest.mark.parametrize("platform", ["win32", "darwin"])
-def test_bus_open_rejects_unadmitted_platform(monkeypatch, platform):
-    from openhidbus.session import connection
-
-    module = install_fake_hid(monkeypatch)
-    module.__file__ = "hid.so"
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
-    devices = []
-
-    def process_device(*_args):
-        device = FakeHidDevice()
-        devices.append(device)
-        return device
-
-    monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
-    with pytest.raises(UnsupportedOperationError, match="OS backend.*requires Linux"):
-        open_adapter(unverified_bus_io=True)
-    assert all(not device.output for device in devices)
-    assert all(device.closed for device in devices)
 
 
 def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch):

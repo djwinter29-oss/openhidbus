@@ -361,7 +361,9 @@ def test_oversized_payload_is_not_split(monkeypatch, capsys):
     args = command()
     args[args.index("-p") + 1] = "123456789"
     assert cli.main(args) == 1
-    assert "limits" in capsys.readouterr().err
+    assert "SPI write is 9 bytes, above the channel's max_write of 8 bytes" in (
+        capsys.readouterr().err
+    )
     assert not channel.calls and channel.closed == 1
 
 

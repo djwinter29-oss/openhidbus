@@ -104,12 +104,16 @@ def check_native_cli(script: Path, environment: dict[str, str]) -> None:
     """
     status, output = run_cli(script, environment, "device", "list")
     if status != 0 or "candidates" not in output:
-        raise SystemExit("ohbp device list failed with the native HID backend")
+        raise SystemExit(
+            f"ohbp device list failed with the native HID backend (exit status {status})"
+        )
     status, output = run_cli(script, environment, "device", "info")
     if status != 0 and not (
         status == 1 and any(message in output for message in NO_SINGLE_ADAPTER_ERRORS)
     ):
-        raise SystemExit("ohbp device info failed with the native HID backend")
+        raise SystemExit(
+            f"ohbp device info failed with the native HID backend (exit status {status})"
+        )
 
 
 def check_installed(name: str, distribution: Path, target: Path) -> None:

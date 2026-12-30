@@ -159,12 +159,6 @@ class HidChannels:
             self._waiters[report_id] = waiter
         try:
             try:
-                if len(frames) > 1 and not getattr(
-                    self._adapter, "_fragmented_output", False
-                ):
-                    raise UnsupportedOperationError(
-                        "the HID backend does not support evidenced fragmented Output"
-                    )
                 deadline = self._write_frames(report_id, waiter, frames, operation_ms)
             except CancelledError:
                 raise

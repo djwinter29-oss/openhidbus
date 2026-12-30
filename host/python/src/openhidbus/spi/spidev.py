@@ -11,6 +11,7 @@ from openhidbus.errors import (
     DeviceError,
     SessionMismatchError,
     UnsupportedOperationError,
+    _check_limit,
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
     _invalidate_preserving_error,
@@ -230,12 +231,11 @@ class SpiDev:
             raise UnsupportedOperationError("LSB-first is not supported")
         if not write and not read_length:
             raise ValueError("empty SPI exchange")
-        if (
-            len(write) > caps.max_write
-            or read_length > caps.max_read
-            or max(len(write), read_length) > caps.max_exchange
-        ):
-            raise ValueError("SPI exchange exceeds channel limits")
+        _check_limit("SPI write", len(write), "max_write", caps.max_write)
+        _check_limit("SPI read", read_length, "max_read", caps.max_read)
+        _check_limit(
+            "SPI exchange", max(len(write), read_length), "max_exchange", caps.max_exchange
+        )
 
     def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
         channel = self._require_channel()

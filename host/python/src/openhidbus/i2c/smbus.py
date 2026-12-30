@@ -14,6 +14,7 @@ from openhidbus.errors import (
     SessionMismatchError,
     SMBusBlockLengthError,
     UnsupportedOperationError,
+    _check_limit,
     _cleanup_preserving_error,
     _invalidate_interrupted_channel,
     _invalidate_preserving_error,
@@ -142,8 +143,8 @@ class SMBus:
         channel = self._require_channel()
         _address(address)
         limits = channel.capabilities
-        if len(write) > limits.max_write or read_length > limits.max_read:
-            raise ValueError("transfer exceeds channel limits")
+        _check_limit("I2C write", len(write), "max_write", limits.max_write)
+        _check_limit("I2C read", read_length, "max_read", limits.max_read)
         if not write and not read_length:
             raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
@@ -271,8 +272,7 @@ class SMBus:
             raise UnsupportedOperationError(
                 "combined write-read is not supported for block reads"
             )
-        if len(write) > capabilities.max_write:
-            raise ValueError("block write exceeds channel limits")
+        _check_limit("I2C block write", len(write), "max_write", capabilities.max_write)
         result = self._special_transfer(
             "transfer_counted",
             address,
@@ -363,7 +363,7 @@ class SMBus:
     def read(self, address: int, length: int) -> bytes:
         """Perform one raw read, without probing or splitting the transfer."""
         return self._transfer(
-            address, b"", _length(length, self._require_channel().capabilities.max_read)
+            address, b"", _length(length)
         )
 
     def write(self, address: int, data: bytes) -> None:
@@ -377,7 +377,7 @@ class SMBus:
         if not isinstance(data, bytes) or not data:
             raise ValueError("write data must be nonempty bytes")
         return self._transfer(
-            address, data, _length(length, self._require_channel().capabilities.max_read)
+            address, data, _length(length)
         )
 
     def i2c_rdwr(self, *messages: I2cMessage) -> None:

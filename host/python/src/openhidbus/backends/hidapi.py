@@ -41,11 +41,13 @@ class HidDevice(HidFeatureDevice, Protocol):
     def read(self, max_length: int, timeout_ms: int = 0) -> Iterable[int]: ...
 
 
-class HidModule(Protocol):
+class HidEnumerator(Protocol):
     def enumerate(
         self, vendor_id: int = 0, product_id: int = 0
     ) -> list[Mapping[str, object]]: ...
 
+
+class HidModule(HidEnumerator, Protocol):
     def device(self) -> HidDevice: ...
 
 
@@ -72,7 +74,7 @@ def _candidate_path(value: object) -> bytes | None:
     return None
 
 
-def enumerate_candidates(hid_module: HidModule) -> list[Candidate]:
+def enumerate_candidates(hid_module: HidEnumerator) -> list[Candidate]:
     candidates = []
     try:
         entries = hid_module.enumerate(0, 0)

@@ -22,8 +22,7 @@ replacement for either.
   [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md). The
   [reference firmware](https://github.com/djwinter29-oss/openhidbus/tree/main/firmware) targets RP2040 and RP2350 boards.
 
-Discovery, adapter information and System Reset work on Linux, Windows and
-macOS. Direct I²C and SPI bus access is currently available on Linux only.
+The library and CLI work the same on Linux, Windows and macOS.
 
 ## Installation
 
@@ -70,8 +69,12 @@ one adapter is connected.
 
 ## Safety
 
-* Bus access uses *unverified history*: requests from an earlier program may
-  still execute, and a stale response can be mistaken for a new result.
+* By design, like `i2c-tools` and `spidev_test`, a session does not track
+  what earlier programs did. Bus access uses this *unverified history* and
+  leaves the decision to you: make sure the adapter and bus are in the state
+  your operation needs. If an earlier program may have left a request
+  unfinished, its response could be mistaken for a new result; start a new
+  session with `ohbp device reset` or a replug first.
 * Only one program may use an adapter at a time. The library cannot stop
   other software, including WebHID clients, from opening it.
 * Accessing a peripheral can change its state, even for a read. Choose bus
@@ -83,16 +86,6 @@ one adapter is connected.
 
 ## Limitations
 
-* **No verified handover.** A session is either read-only or uses unverified
-  history. The library cannot prove exclusive ownership or the absence of
-  earlier traffic, as the
-  [shared host architecture](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/design/host-architecture.md#session-and-adapter-information)
-  describes, and it does not coordinate access between processes.
-* **Bus access on Linux only.** Windows and macOS sessions are limited to
-  discovery, adapter information and System Reset.
-* **One Output report per request.** Requests that need more than one Output
-  report are rejected before submission, which limits each request to one
-  report's payload.
 * **Compatibility facades need channel objects.** `SMBus` and `SpiDev` wrap a
   channel; `SMBus(bus)`, `SMBus.open()` and `SpiDev.open()` raise
   `UnsupportedOperationError`. Resolving bus numbers through configured routes,
@@ -157,8 +150,10 @@ and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
 reads are single combined transfers, and word data uses SMBus little-endian
-order. When constructing `I2cMessage` directly, pass nonempty `bytes` of at
-most 1012 bytes and a boolean `reading` flag; channel limits also apply.
+order. When constructing `I2cMessage` directly, pass nonempty `bytes` and a
+boolean `reading` flag. A request longer than the channel's advertised
+`max_write` or `max_read` is rejected with both lengths before anything is
+sent.
 Only explicit `write_quick` and `read_quick` calls issue address
 probes. Seven-bit addresses outside `0x08..0x77`, unsupported combined
 transfers and out-of-limit requests are rejected before submission. No
@@ -605,15 +600,13 @@ Before enabling channel Output, the backend validates a conservative
 byte-field report descriptor profile against Device Identity, reads advertised
 channel INFO, and reads reset status last. USB interface, speed and endpoint
 properties are not visible through HIDAPI, so the backend does not check them.
-Windows and macOS retain discovery, information reads and System Reset;
-direct bus access is admitted only on Linux, where it has been exercised.
-Linux's admitted profile supports single-frame Output; fragmented requests are
-rejected before submission until Output ordering and delivery evidence exists
-for the backend. Windows HIDAPI reconstructs a report descriptor that the same
-profile check validates before a System Reset write; channel Output remains
-blocked on Windows and macOS independently of report-layout parsing. In addition to fake-backed
-tests, one Linux/Pico 2 discovery
-check exercised the corrected descriptor; it did not test bus transactions.
+The same checks and bus access apply on Linux, Windows and macOS; Windows
+HIDAPI reconstructs the report descriptor, which the same profile check
+validates. A request larger than one report is sent as several Output
+reports: one process writes them in order through a single handle, each write
+completes before the next starts, and no further report follows a failed or
+uncertain write. Requests above an advertised channel limit are rejected with
+the requested size and the limit before anything is sent.
 If report declarations do not match Device Identity, the error identifies the
 first mismatched report. Install firmware whose HID descriptor conforms to the
 current protocol before retrying; INFO status alone does not establish that the
@@ -631,8 +624,9 @@ mode.
 Any `hidapi` release from 0.15 onwards is supported; there is no version gate
 or upper bound. 0.15 is the floor because it is the first release that exposes
 `get_report_descriptor`, which the report-declaration check requires; an older
-binding fails that check before any Output. One child process owns the main
-HID handle and serializes native calls. At open, a second child process tries
+binding fails that check before any Output. The host process never calls the
+native binding: a short-lived child process enumerates devices, and one child
+process owns the main HID handle and serializes native calls. At open, a second child process tries
 to open the same path as a separate diagnostic handle. If the OS or binding
 refuses that second open, the host closes it and falls back to the main
 handle: a diagnostic that finds the process owner busy fails fast as

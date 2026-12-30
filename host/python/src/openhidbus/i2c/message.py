@@ -11,8 +11,8 @@ from openhidbus.i2c.validation import _address, _byte, _length
 class I2cMessage:
     """A read or write phase for :meth:`SMBus.i2c_rdwr`.
 
-    Direct construction requires nonempty bytes of at most 1012 bytes and a
-    boolean direction. Channel-specific limits are checked before submission.
+    Direct construction requires nonempty bytes and a boolean direction. The
+    channel's advertised limits are checked before submission.
     """
 
     def __init__(self, address: int, data: bytes, *, reading: bool):
@@ -21,14 +21,14 @@ class I2cMessage:
             raise ValueError("message data must be bytes")
         if not isinstance(reading, bool):
             raise ValueError("reading must be a boolean")
-        _length(len(data), 1012)
+        _length(len(data))
         self._data = data
         self._reading = reading
 
     @classmethod
     def read(cls, address: int, length: int) -> "I2cMessage":
         """Create a read phase of the requested length."""
-        return cls(address, bytes(_length(length, 1012)), reading=True)
+        return cls(address, bytes(_length(length)), reading=True)
 
     @classmethod
     def write(
@@ -42,7 +42,7 @@ class I2cMessage:
             data = buf
         elif buf is not None:
             raise TypeError("provide exactly one of data or buf")
-        _length(len(data), 1012)
+        _length(len(data))
         return cls(address, bytes(_byte(value) for value in data), reading=False)
 
     def __iter__(self) -> Iterator[int]:

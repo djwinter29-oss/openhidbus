@@ -525,7 +525,6 @@ def test_device_selector_is_optional_for_single_discovered_adapter(monkeypatch, 
     ("i2ctransfer", ["w2@0x50", "0x10"]),
     ("i2ctransfer", ["w2@0x50", "0x10", "0+"]),
     ("i2ctransfer", ["r0@0x50"]),
-    ("i2ctransfer", ["r1013@0x50"]),
     ("i2ctransfer", ["r1@0x50", "w1", "0x10"]),
     ("i2ctransfer", ["w1@0x50", "0x10", "r1@0x51"]),
     ("i2ctransfer", ["w1@0x50", "0x10", "r1", "r1"]),
@@ -536,6 +535,22 @@ def test_invalid_or_unrepresentable_requests_never_open(monkeypatch, capsys, too
     )
     assert cli.main(command(tool, *arguments)) == 1
     assert capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("arguments", "detail"), [
+    (["r33@0x50"], "I2C read is 33 bytes, above the channel's max_read of 32 bytes"),
+    (["r70000@0x50"], "I2C read is 70000 bytes, above the channel's max_read of 32 bytes"),
+    (["w33@0x50", *["0x00"] * 33], "I2C write is 33 bytes, above the channel's max_write of 32"),
+])
+def test_i2ctransfer_beyond_channel_limits_reports_detail_and_sends_nothing(
+    monkeypatch, capsys, arguments, detail
+):
+    channel = FakeI2cChannel()
+    adapter = FakeAdapter(i2c=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    assert cli.main(command("i2ctransfer", *arguments)) == 1
+    assert detail in capsys.readouterr().err
+    assert not channel.calls and channel.closed == 1
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n", ""])
@@ -687,12 +702,3 @@ def test_unsupported_options_are_rejected(monkeypatch, tool, option, arguments):
     with pytest.raises(SystemExit) as exc:
         cli.main(args)
     assert exc.value.code == 2
-
-
-def test_i2ctransfer_advertised_limit_is_enforced(monkeypatch, capsys):
-    channel = FakeI2cChannel()
-    adapter = FakeAdapter(i2c=channel)
-    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
-    assert cli.main(command("i2ctransfer", "r33@0x50")) == 1
-    assert "limit" in capsys.readouterr().err
-    assert not channel.calls and channel.closed == 1

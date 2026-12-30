@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 
 from openhidbus.codecs import StreamHeader, _control_response
-from openhidbus.errors import TransportError, UnsupportedOperationError
+from openhidbus.errors import TransportError, UnsupportedOperationError, _check_limit
 from openhidbus.i2c.info import I2cCapabilities
 from openhidbus.i2c.validation import I2cAddress, _address
 
@@ -124,8 +124,7 @@ class I2cTransfer:
             raise ValueError("transfer mode flags must be booleans")
         if self.count_prefixed and self.read_probe:
             raise ValueError("count-prefixed reads and read probes are exclusive")
-        if len(self.write) > self.capabilities.max_write:
-            raise ValueError("transfer exceeds channel limits")
+        _check_limit("I2C write", len(self.write), "max_write", self.capabilities.max_write)
         if self.read_probe:
             if self.write or self.read_length:
                 raise ValueError("read-direction probe has no payload or data count")
@@ -142,8 +141,7 @@ class I2cTransfer:
             if self.write and not self.capabilities.write_read:
                 raise UnsupportedOperationError("combined write-read is not supported")
         else:
-            if self.read_length > self.capabilities.max_read:
-                raise ValueError("transfer exceeds channel limits")
+            _check_limit("I2C read", self.read_length, "max_read", self.capabilities.max_read)
             if self.write and self.read_length and not self.capabilities.write_read:
                 raise UnsupportedOperationError("combined write-read is not supported")
             if not self.write and not self.read_length and not self.capabilities.probe:

@@ -13,9 +13,6 @@ from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
 class ReportAdapter:
-    # Fakes model a backend with evidenced fragmented Output.
-    _fragmented_output = True
-
     def __init__(self, i2c_info=None, spi_info=None):
         self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
         self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}

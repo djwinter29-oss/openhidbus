@@ -342,7 +342,7 @@ def test_native_spi_half_duplex_checks_total_clocks_before_output():
     info = replace(info, capabilities=replace(info.capabilities, max_exchange=8))
     adapter = ReportAdapter(spi_info=info)
     channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
-    with pytest.raises(ValueError, match="exchange exceeds"):
+    with pytest.raises(ValueError, match="max_exchange"):
         channel.exchange(
             0, 0, False, False, 1_000_000, b"\x00" * 8, 1,
             half_duplex=True, settings=SpiSettings(0),

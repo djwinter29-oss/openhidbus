@@ -75,6 +75,15 @@ def _evidence(exc: BaseException, name: _EvidenceName) -> object:
     return getattr(exc, name, None)
 
 
+def _check_limit(what: str, requested: int, limit_name: str, limit: int) -> None:
+    """Reject a request above an advertised channel limit before it is sent."""
+    if requested > limit:
+        raise ValueError(
+            f"{what} is {requested} bytes, above the channel's {limit_name} of "
+            f"{limit} bytes; nothing was sent"
+        )
+
+
 class OpenHidBusError(Exception):
     """Base class for OpenHIDBus errors."""
 

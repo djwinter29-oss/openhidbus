@@ -11,7 +11,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from pathlib import Path
 from threading import Lock
@@ -92,6 +92,16 @@ class ProcessHidDevice:
         self._stdout: IO[bytes] = self._process.stdout
         self._closed = False
         self._close_started = False
+
+    def enumerate(
+        self, vendor_id: int = 0, product_id: int = 0
+    ) -> list[Mapping[str, object]]:
+        result = self._call("enumerate", (vendor_id, product_id))
+        if not isinstance(result, list) or not all(
+            isinstance(entry, dict) for entry in result
+        ):
+            raise OSError("invalid HID enumeration response")
+        return cast(list[Mapping[str, object]], result)
 
     def open_path(self, path: bytes) -> None:
         self._call("open_path", path)

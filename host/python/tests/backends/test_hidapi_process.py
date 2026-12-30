@@ -106,6 +106,33 @@ def test_owner_round_trip_and_error_mapping():
         device.write(b"")
 
 
+def test_owner_enumerates_and_returns_only_selection_fields():
+    device = ProcessHidDevice("tests.backends.process_device")
+    try:
+        assert device.enumerate() == [
+            {"path": b"ohbp", "usage_page": 0xFF4F, "usage": 0x4842},
+            {"path": b"other", "usage_page": 1, "usage": 6},
+        ]
+    finally:
+        device.close()
+
+
+def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
+    from importlib import import_module
+
+    from openhidbus.session import connection
+
+    module = import_module("tests.backends.process_device")
+
+    def host_enumerate(*args):
+        raise AssertionError("native enumeration ran in the host process")
+
+    monkeypatch.setattr(module, "enumerate", host_enumerate)
+    monkeypatch.setattr(connection, "_load_hid", lambda: module)
+
+    assert connection.discover_selectors() == ("ohbp",)
+
+
 def test_owner_start_failure_reports_child_diagnostic():
     device = ProcessHidDevice("tests.backends.missing_hid_module")
     try:
@@ -177,6 +204,7 @@ def test_owner_response_is_validated(response, error, message):
         (lambda device: device.send_feature_report(b"\x01"), "Feature write"),
         (lambda device: device.write(b"\x21"), "Output"),
         (lambda device: device.read(64, 1), "Input"),
+        (lambda device: device.enumerate(), "enumeration"),
     ],
 )
 def test_owner_result_type_is_validated_per_operation(call, message):

@@ -46,10 +46,11 @@ optional HIDAPI binding.
 ### Test layout
 
 Test directories mirror the source packages, and test names start with the
-source module name. A source module may have multiple focused test files.
-Real-HIDAPI and opt-in hardware tests live in `tests/integration/`, shared
-vectors in `tests/vectors/`, and distribution, import and version checks at the
-test root.
+source module name; a module may have several focused test files. Real-HIDAPI
+and opt-in hardware tests live in `tests/integration/`, and the shared
+current-contract vectors in `tests/vectors/`. Cross-cutting test files stay at
+the test root: shared codec, vector, distribution, import and version tests,
+plus `fixtures.py` and `installed_smoke.py`.
 
 ## Development
 
@@ -112,16 +113,18 @@ extra includes the build tools.
 
 ### Continuous integration
 
-The `Python host` workflow runs the validation script on pull requests:
+The `Python host` workflow runs the validation script on pull requests in
+5 jobs: Ubuntu and Windows with Python 3.10 and 3.14, and macOS with Python
+3.14, each with the latest `hidapi` release. Every job runs:
 
-- Ruff, and mypy for Linux, Windows and macOS at Python 3.10 and 3.14.
-- Tests with the coverage minimum on Ubuntu and Windows with Python 3.10 and
-  3.14, and on macOS with Python 3.14, each with the oldest supported HIDAPI
-  (0.15) and the latest release (10 jobs). The tests are fake-backed, except
+- tests with the coverage minimum. The tests are fake-backed, except
   `tests/integration/test_hidapi_runtime.py`, which loads the real HIDAPI
-  binding, starts the process owner and enumerates devices.
-- The `package` step on every test job, including the native `device list`
-  and `device info` check.
+  binding, starts the process owner and enumerates devices;
+- the `package` step, including the native `device list` and `device info`
+  check.
+
+The Ubuntu / Python 3.14 job also runs Ruff, and mypy for Linux, Windows and
+macOS at Python 3.10 and 3.14.
 
 Hosted runners have no adapter, so CI does not exercise hardware I/O. These
 are regression and quality checks, not native USB, OS-backend or hardware
@@ -150,40 +153,19 @@ OPENHIDBUS_I2C_RATE_HZ=100000 \
   python3 -m pytest tests/integration/test_hidapi_native.py
 ```
 
-For conformance evidence, run the applicable current-contract scenarios from
-the [conformance map](../../docs/reference/openhidbus-conformance.md)
-separately for each OS, HIDAPI version and hardware fixture. Record the exact
-code, versions, fixture, executed cases, results and omissions below.
-
-### Recorded runs
-
-On 2026-12-29, the read-only native discovery check
-(`tests/integration/test_hidapi_native.py`) passed on Linux
-`7.0.0-42-generic` x86-64 with Python 3.14.4 and HIDAPI 0.16.0. The selected
-adapter reported board `Pico 2`, MCU `RP2350`, unknown firmware version, one
-I²C channel and one SPI channel. Its 76-byte descriptor contained eight
-matching report declarations, and System Reset status was `READY`. The run
-issued no channel Output, changed no clock or configuration, and does not
-establish interrupt I/O, bus transactions, suspend, reconnect or physical
-behavior. On the same day, HIDAPI 0.15.0 also passed the same check against
-that adapter, including its single-open limitation and the full `device info`
-CLI path. The clock-change case has no recorded run. Earlier, a discovery-only
-smoke check found a reference Pico 2 before the current direct-access
-implementation, and a Linux/Pico 2 check validated bus-enabled discovery after
-flashing without issuing bus Output.
+Record each run against real hardware or a native backend in
+[docs/tests/records](../../docs/tests/records/readme.md), which lists the runs
+performed so far and the format for new records.
 
 ### Evidence gaps
 
 - Native backend evidence is limited. CI loads the real HIDAPI binding, starts
   the process owner and enumerates devices on Linux, Windows and macOS, but
   with no adapter attached. No adapter has been tested on Windows or macOS,
-  and no test establishes native report ordering, report loss, suspend or
-  reconnect behavior. This evidence is required before direct bus I/O on
-  Windows and macOS or multi-report Output can be admitted.
-- No physical System Reset has been confirmed. On 2026-12-30, one
-  `ohbp device reset` on Linux to the Pico 2 adapter was accepted, but the
-  adapter returned the same session ID, so the command did not confirm the
-  restart. Whether the adapter rebooted, and whether the firmware generates a
-  new session ID after a reboot, has not been determined.
+  and no hardware test yet covers multi-report Output, report loss, suspend or
+  reconnect behavior.
+- No physical System Reset has been confirmed with the current firmware.
+  `ohbp device reset` confirms a restart only when the returning adapter has
+  the same identity and a different session ID.
 - No physical I²C or SPI transaction, timing, competing-client or
   external-select fixture has established conformance.

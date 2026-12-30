@@ -103,7 +103,6 @@ class HidSession:
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
         discovery_deadline: float | None = None,
         native_pool: NativeCallPool | None = None,
-        fragmented_output: bool = False,
         diagnostic_device: HidDevice | None = None,
         diagnostic_feature_reader: Callable[[int], bytes] | None = None,
     ) -> None:
@@ -121,7 +120,6 @@ class HidSession:
         self._reset_lock = Lock()
         self._reset_owned = False
         self._native_pool = native_pool or NativeCallPool()
-        self._fragmented_output = fragmented_output
         self._data_report_ids = frozenset(
             data_id
             for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
@@ -497,12 +495,37 @@ def _requires_process_hidapi(hid_module: HidModule) -> bool:
     return getattr(hid_module, "__file__", None) is not None
 
 
+def _enumerate(hid_module: HidModule) -> list[Candidate]:
+    """Enumerate candidates, in an owner process for a native binding.
+
+    Native HIDAPI then never initializes on a host worker thread; on macOS
+    that can crash the host process when it exits.
+    """
+    if not _requires_process_hidapi(hid_module):
+        return enumerate_candidates(hid_module)
+    return _enumerate_in_owner(str(getattr(hid_module, "__name__", "hid")))
+
+
+def _enumerate_in_owner(module_name: str) -> list[Candidate]:
+    owner = ProcessHidDevice(module_name)
+    try:
+        candidates = enumerate_candidates(owner)
+    except BaseException as exc:
+        try:
+            owner.close()
+        except BaseException as cleanup:
+            _attach(exc, "cleanup_errors", (cleanup,))
+        raise
+    owner.close()
+    return candidates
+
+
 def discover_selectors() -> tuple[str, ...]:
     """List HID interface candidates without opening them."""
     pool = NativeCallPool()
     try:
         candidates = pool.management.invoke(
-            lambda: enumerate_candidates(_load_hid()), _NATIVE_FEATURE_TIMEOUT_S
+            lambda: _enumerate(_load_hid()), _NATIVE_FEATURE_TIMEOUT_S
         )
         return tuple(candidate.selector for candidate in candidates)
     finally:
@@ -529,7 +552,7 @@ def open_session(
     native_pool = NativeCallPool()
     try:
         candidates = native_pool.management.invoke(
-            lambda: enumerate_candidates(hid_module),
+            lambda: _enumerate(hid_module),
             _DISCOVERY_TIMEOUT_S,
             remaining=lambda: deadline - monotonic(),
         )
@@ -654,7 +677,7 @@ def _open_candidate(
             if diagnostic_device is None:
                 diagnostic_feature_reader = _idle_diagnostic_reader(process_device)
         identity = _identify_opened(
-            pool, device, deadline, bus_io=bus_io, process_hidapi=process_hidapi
+            pool, device, deadline, bus_io=bus_io
         )
     except BaseException as exc:
         if device is not None:
@@ -679,7 +702,6 @@ def _open_candidate(
             native_pool=pool,
             diagnostic_device=diagnostic_device,
             diagnostic_feature_reader=diagnostic_feature_reader,
-            fragmented_output=False,
         )
     except BaseException:
         pool.close(close_opened)
@@ -692,7 +714,6 @@ def _identify_opened(
     deadline: float,
     *,
     bus_io: bool,
-    process_hidapi: bool,
 ) -> DeviceIdentity:
     """Admit the opened interface and read its validated Device Identity."""
 
@@ -700,12 +721,6 @@ def _identify_opened(
         return deadline - monotonic()
 
     _check_discovery_deadline(deadline)
-    if bus_io and process_hidapi and sys.platform != "linux":
-        raise UnsupportedOperationError(
-            "direct bus I/O is not admitted for this OS backend; bus access "
-            "requires Linux, while discovery, information reads and System "
-            "Reset remain available"
-        )
     declarations = None
     if bus_io:
         raw = pool.management.invoke(

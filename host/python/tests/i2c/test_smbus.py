@@ -630,9 +630,16 @@ def test_direct_i2c_message_rejects_invalid_input_before_io(data, reading):
 
 
 def test_direct_i2c_message_validates_length_at_construction():
-    assert len(bytes(I2cMessage(0x50, b"\x00" * 1012, reading=True))) == 1012
+    assert len(bytes(I2cMessage.read(0x50, 70000))) == 70000
     with pytest.raises(ValueError):
-        I2cMessage(0x50, b"\x00" * 1013, reading=True)
+        I2cMessage(0x50, b"", reading=True)
+
+
+def test_i2c_rdwr_beyond_channel_limit_reports_detail_and_sends_nothing():
+    channel = FakeI2cChannel()
+    with SMBus(channel) as bus, pytest.raises(ValueError, match="above the channel's max_read"):
+        bus.i2c_rdwr(I2cMessage.read(0x50, 70000))
+    assert channel.calls == []
 
 
 def test_direct_i2c_message_supports_valid_read_and_write():

@@ -2540,36 +2540,38 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         channel.recover(lambda: None, channel.generation())
 
 
-def test_default_backend_profile_rejects_fragmented_output_before_submission():
+def test_hid_session_submits_every_report_of_a_multi_report_request():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
-    class NoOutputDevice:
+    class RecordingDevice:
+        def __init__(self):
+            self.reports = []
+
         def get_feature_report(self, report_id, _size):
             return bytes((report_id, 0)) + bytes(62)
 
         def write(self, report):
-            pytest.fail("fragmented request reached the backend")
+            self.reports.append(bytes(report))
+            if len(self.reports) == 2:
+                raise OSError("stop after the last report")
+            return len(report)
 
         def close(self):
             return None
 
-    session = HidSession(
-        NoOutputDevice(),
-        _identity(),
-        b"fake",
-        bus_io=True,
-    )
+    device = RecordingDevice()
+    session = HidSession(device, _identity(), b"fake", bus_io=True)
     session._complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 75, 100)
     capabilities = I2cCapabilities(65, 65, 75)
 
-    with pytest.raises(UnsupportedOperationError, match="fragmented"):
+    with pytest.raises(CompletionUnknownError):
         channel.exchange(
-            lambda seq: I2cTransfer(
-                seq, 0x50, bytes(65), 0, capabilities
-            )
+            lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, capabilities)
         )
     session.close()
+
+    assert [report[:3] for report in device.reports] == [b"\x21\x01\x00", b"\x21\x02\x01"]
 
 
 def test_total_wait_expiry_between_fragments_fences_unsent_end():

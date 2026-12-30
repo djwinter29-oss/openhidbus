@@ -95,7 +95,9 @@ def _prepare_transfer(args: argparse.Namespace) -> _Request:
         if match is None:
             raise ValueError("expected descriptor rLENGTH[@ADDRESS] or wLENGTH[@ADDRESS]")
         kind, length_text, target = match.groups()
-        length = _bounded(int(length_text), 1, 1012, "message length")
+        length = int(length_text)
+        if length < 1:
+            raise ValueError("message length must be at least 1")
         if target is not None:
             address = _bounded(_integer(target, "address"), 0x08, 0x77, "address")
         if address is None:

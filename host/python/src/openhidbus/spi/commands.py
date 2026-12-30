@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 
 from openhidbus.codecs import StreamHeader, _control_response
-from openhidbus.errors import TransportError, UnsupportedOperationError
+from openhidbus.errors import TransportError, UnsupportedOperationError, _check_limit
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 
 _CLOCK_STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
@@ -181,7 +181,6 @@ class SpiExchange:
             (self.seq, 1, 0xFFFF, "sequence"),
             (self.chip_select, 0, self.capabilities.cs_count - 1, "chip select"),
             (self.mode, 0, 3, "mode"),
-            (self.read_length, 0, self.capabilities.max_read, "read length"),
             (self.fill, 0, 0xFF, "fill byte"),
         )
         for value, minimum, maximum, name in integers:
@@ -191,6 +190,12 @@ class SpiExchange:
                 or not minimum <= value <= maximum
             ):
                 raise ValueError(f"invalid SPI {name}")
+        if (
+            not isinstance(self.read_length, int)
+            or isinstance(self.read_length, bool)
+            or self.read_length < 0
+        ):
+            raise ValueError("invalid SPI read length")
         if not isinstance(self.write, bytes):
             raise ValueError("SPI write data must be bytes")
         if any(
@@ -206,8 +211,8 @@ class SpiExchange:
             raise UnsupportedOperationError(
                 "chip-select polarity does not match the channel"
             )
-        if len(self.write) > self.capabilities.max_write:
-            raise ValueError("SPI write exceeds channel limits")
+        _check_limit("SPI write", len(self.write), "max_write", self.capabilities.max_write)
+        _check_limit("SPI read", self.read_length, "max_read", self.capabilities.max_read)
         if not self.write and not self.read_length:
             raise ValueError("empty SPI exchange")
 
@@ -216,8 +221,9 @@ class SpiExchange:
             if self.half_duplex and self.write and self.read_length
             else max(len(self.write), self.read_length)
         )
-        if bytes_clocked > self.capabilities.max_exchange:
-            raise ValueError("SPI exchange exceeds channel limits")
+        _check_limit(
+            "SPI exchange", bytes_clocked, "max_exchange", self.capabilities.max_exchange
+        )
 
     @property
     def target(self) -> int:

@@ -46,7 +46,16 @@ def _safe_args(exc: BaseException) -> tuple[object, ...]:
     )
 
 
-def _perform(device: Any, operation: object, argument: object) -> object:
+_ENUMERATED_FIELDS = ("path", "usage_page", "usage")
+
+
+def _perform(module: Any, device: Any, operation: object, argument: object) -> object:
+    if operation == "enumerate":
+        vendor_id, product_id = cast(tuple[int, int], argument)
+        return [
+            {field: entry.get(field) for field in _ENUMERATED_FIELDS}
+            for entry in module.enumerate(vendor_id, product_id)
+        ]
     if operation == "open_path":
         device.open_path(argument)
         return None
@@ -70,7 +79,8 @@ def _perform(device: Any, operation: object, argument: object) -> object:
 
 def main() -> int:
     module_name = sys.argv[1] if len(sys.argv) == 2 else "hid"
-    device = import_module(module_name).device()
+    module = import_module(module_name)
+    device = module.device()
     source = sys.stdin.buffer
     target = sys.stdout.buffer
     try:
@@ -80,7 +90,7 @@ def main() -> int:
                 return 0
             operation, argument = request
             try:
-                result = _perform(device, operation, argument)
+                result = _perform(module, device, operation, argument)
             except BaseException as exc:
                 _write(target, ("error", exc.__class__.__name__, _safe_args(exc)))
                 if operation == "close":
