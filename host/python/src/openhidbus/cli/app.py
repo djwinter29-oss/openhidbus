@@ -186,7 +186,6 @@ def _print_device_info(adapter: HidAdapter) -> None:
     print(f"board: {identity.board_name or 'not reported'}")
     print(f"mcu: {identity.mcu_name or 'not reported'}")
     print(f"firmware: {'.'.join(map(str, version)) if version else 'not reported'}")
-    print("protocol: 1")
     print(f"session_id: {identity.session_id}")
     print(f"I2C channels: {identity.i2c_count}")
     print(f"SPI channels: {identity.spi_count}")

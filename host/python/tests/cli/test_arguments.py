@@ -164,11 +164,22 @@ def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, gu
     assert len(channel.calls) == 1
 
 
-def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("firmware", "expected"),
+    [
+        (bytes((1, 2, 3)), "1.2.3"),
+        (bytes(3), "not reported"),
+    ],
+)
+def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys, firmware, expected):
     module = install_fake_hid(monkeypatch)
+    identity = bytearray(module.handle.features[0x01])
+    identity[24:27] = firmware
+    module.handle.features[0x01] = bytes(identity)
     assert main(["device", "info"]) == 0
     result = capsys.readouterr()
-    assert "protocol: 1" in result.out
+    assert f"firmware: {expected}" in result.out
+    assert "protocol:" not in result.out
     assert "  state: clock not set;" in result.out
     assert "I2C 0" in result.out
     assert "SPI 0" in result.out

@@ -15,7 +15,6 @@ internal static class DeviceInformation
         output.WriteLine($"board: {identity.BoardName ?? "not reported"}");
         output.WriteLine($"mcu: {identity.McuName ?? "not reported"}");
         output.WriteLine($"firmware: {identity.FirmwareVersion?.ToString() ?? "not reported"}");
-        output.WriteLine("protocol: 1");
         output.WriteLine($"session_id: {identity.SessionId}");
         output.WriteLine($"I2C channels: {identity.I2cCount}");
         output.WriteLine($"SPI channels: {identity.SpiCount}");

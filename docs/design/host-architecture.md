@@ -37,9 +37,14 @@ for current bindings and backends. This target is not conformance evidence.
 | Backend integration | Use an existing HID library or direct USB library for discovery and Feature and interrupt I/O. An optional thin wrapper normalizes report IDs and surfaces available I/O, disconnect and queue errors, without deciding bus or recovery policy. |
 
 These are logical boundaries, not a required directory layout. *Backend* means
-the selected HID or direct USB library and any thin wrapper, not a new driver;
-verify each platform separately. Both paths use control transfers for Feature
-reports and interrupt endpoints for channel traffic; neither substitutes
+the HID or direct USB library used by a host and any thin wrapper, not a new
+driver. Each language implementation may use a backend suited to its supported
+platforms. One backend is sufficient; it need not be portable across
+languages or platforms, and runtime backend selection is not required.
+Verify each supported platform separately. For example, the .NET discovery API
+and CLI use HidSharp without backend selection; `--device` selects an adapter
+path. HID and direct USB backends use control transfers for Feature reports
+and interrupt endpoints for channel traffic; neither substitutes
 control-endpoint Input or Output for that traffic. The required
 `GET_REPORT(Input)` stall departs from HID 1.11; check its effect on each
 OS/backend combination rather than claiming general HID class compliance. Bus

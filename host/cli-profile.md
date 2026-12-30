@@ -281,9 +281,11 @@ example, the populated part of a row may read `08 -- 0a ??`. Flush accepted
 cells as they become available.
 
 `device list` prints candidate paths as the JSON strings described above;
-ordering is not identity. `device info` prints the selected path, protocol and
-session, channel counts, and each channel's information or an explicit
-unavailable indication. A successful `device reset` prints a completion line,
+ordering is not identity. `device info` prints the selected path, firmware
+version if reported, session, channel counts, and each channel's information
+or an explicit unavailable indication. An unknown firmware version is
+reported as unavailable; it does not establish capabilities or identity.
+A successful `device reset` prints a completion line,
 the returning path and its session. These examples and output shapes are test targets, not
 evidence that all frontends implement them.
 

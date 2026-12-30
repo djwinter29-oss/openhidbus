@@ -84,11 +84,11 @@ unsolicited Input on an advertised channel, revalidation before Output after an
 injected resume, System Reset refusal, acceptance and unknown-acceptance
 outcomes, and acceptance or rejection of restart evidence. Management tests
 also cover a blocked Feature call returning at its deadline with deferred
-reader disposal. [HID report backend tests](../../host/dotnet/OpenHidBus.Core.Tests/Backends/HidSharp/HidReportBackendTests.cs)
+reader disposal. [HID report backend tests](../../host/dotnet/OpenHidBus.Core.Tests/Backends/HidReportBackendTests.cs)
 use a fake HID device to cover ordered Input delivery, invalid Input length,
 Output refusal before start, after failure or while an earlier write is
 unresolved, and the System Reset Feature write and removal wait.
-[HID session tests](../../host/dotnet/OpenHidBus.Core.Tests/Backends/HidSharp/HidSessionTests.cs)
+[HID session tests](../../host/dotnet/OpenHidBus.Core.Tests/Backends/HidSessionTests.cs)
 cover post-reset rediscovery path selection and identity confirmation. These
 tests use injected backends or devices; they do not establish native HID
 behavior, physical recovery or timing across suspend.

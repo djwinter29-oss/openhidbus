@@ -46,8 +46,7 @@ OpenHidBus.Core/
   Session/        host session, tracking, ownership and lifetime
   I2c/            I²C INFO and transfer codecs, channel and System.Device adapter
   Spi/            SPI INFO and exchange codecs, channel and System.Device adapter
-  Backends/       backend contracts and USB metadata
-    HidSharp/     candidate discovery and Linux HID integration
+  Backends/       backend contracts, discovery and Linux HID integration
 OpenHidBus.Cli/
   Commands/       device, I²C and SPI commands
   Configuration/  board configuration
@@ -73,7 +72,8 @@ tests remain under `Protocol/`; CLI entry-point and help tests remain at their
 project roots.
 
 The core project depends on HidSharp and `System.Device.Gpio` for its
-compatibility API. Its logical flow follows the shared architecture:
+compatibility API. Standard discovery and the CLI use HidSharp directly,
+without backend selection. Their logical flow follows the shared architecture:
 
 ```text
 CLI / application -> HostSession -> I2cChannel / SpiChannel
@@ -87,7 +87,8 @@ CLI / application -> HostSession -> I2cChannel / SpiChannel
 including on failure. `HidDiscovery.Open` opens a Feature-only session;
 `HidSession.Open` uses the Linux report backend for optional channel I/O.
 An application may supply an `IHostBackend` instead. Backend declarations are
-contracts, not proof that the implementation satisfies them; see
+low-level integration contracts, not a CLI backend option or proof that an
+implementation satisfies them; see
 [`IHostBackend`](OpenHidBus.Core/Backends/IHostBackend.cs).
 
 ## Session, I/O and recovery

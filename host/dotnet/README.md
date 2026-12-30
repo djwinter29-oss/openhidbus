@@ -8,6 +8,9 @@ Experimental native I²C and SPI APIs and bounded `System.Device.I2c` and
 `System.Device.Spi` adapters are available in the library. The bundled channel
 backend and bus commands have not been hardware-validated.
 
+The standard .NET discovery and CLI use HidSharp; there is no backend to
+select. `--device` selects an adapter path, not a backend.
+
 Current protocol codecs use the `OpenHidBus.Protocol` namespace.
 
 See the [implementation status](implementation-status.md) for what is
@@ -75,8 +78,9 @@ from finishing. `HidDiscovery.CandidatePaths` and `HidSession.OpenSelected`
 include path access in the deadline. Accessing properties directly on raw
 HidSharp devices returned by `HidDiscovery.Candidates` is outside that bound.
 USB interface and endpoint properties and physical board identity are not
-checked by the bundled backend or CLI. `device info` now prints human-readable fields instead of the earlier
-.NET JSON object; scripts consuming that object need updating.
+checked by the bundled backend or CLI. `device info` displays the firmware
+version when reported; an unknown version appears as `not reported`. Firmware
+version does not establish adapter capabilities or physical identity.
 
 For a library-raised `ManagementCallTimeoutException`, observe
 `CallCompletion` and `CleanupCompletion` to detect late failures.

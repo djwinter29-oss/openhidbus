@@ -82,7 +82,6 @@ mod linux {
         info: &AdapterInformation,
     ) -> io::Result<()> {
         writeln!(output, "path: {path}")?;
-        writeln!(output, "protocol: 1")?;
         writeln!(output, "session: {}", info.identity.session_id)?;
         for (label, name) in [
             ("board", info.identity.board_name),
@@ -255,7 +254,19 @@ mod linux {
             let text = String::from_utf8(output).unwrap();
             assert!(text.contains("path: \"/dev/example\""));
             assert!(text.contains("session: 42"));
+            assert!(text.contains("firmware: unavailable"));
+            assert!(!text.contains("protocol:"));
             assert!(text.contains("I2C 0: unavailable (invalid channel INFO)"));
+
+            let mut known = info;
+            known.identity.firmware_version = Some([1, 2, 3]);
+            let mut output = Vec::new();
+            print_information(&mut output, "\"/dev/example\"", &known).unwrap();
+            assert!(
+                String::from_utf8(output)
+                    .unwrap()
+                    .contains("firmware: 1.2.3")
+            );
         }
     }
 }
