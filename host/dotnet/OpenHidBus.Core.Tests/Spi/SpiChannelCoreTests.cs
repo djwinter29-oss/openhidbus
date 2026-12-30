@@ -19,6 +19,8 @@ public class SpiChannelCoreTests
         internal SpiExternalSelectOutcome? Outcome;
         internal Exception? PrepareFailure;
         internal Exception? FinishFailure;
+        internal SpiExternalSelectPreparation Preparation = new(true, true, true, true);
+        internal SpiExternalSelectSafetyEvidence FinishEvidence = new(true, true);
         internal Func<Task>? OnPrepare;
         internal Action<SpiExternalSelectOutcome>? OnFinish;
         internal Func<SpiExternalSelectNotification, Task<SpiExternalSelectSafetyEvidence>>? OnNotify;
@@ -29,7 +31,7 @@ public class SpiChannelCoreTests
         {
             if (OnPrepare is not null) await OnPrepare();
             if (PrepareFailure is not null) throw PrepareFailure;
-            return new(true, true, true, true);
+            return Preparation;
         }
 
         public async ValueTask<SpiExternalSelectSafetyEvidence> FinishExchangeAsync(
@@ -40,7 +42,7 @@ public class SpiChannelCoreTests
             FinishStarted.TrySetResult();
             await FinishRelease.Task;
             if (FinishFailure is not null) throw FinishFailure;
-            return new(true, true);
+            return FinishEvidence;
         }
 
         public async ValueTask<SpiExternalSelectSafetyEvidence> NotifyAsync(
@@ -371,6 +373,56 @@ public class SpiChannelCoreTests
     }
 
     [Fact]
+    public async Task MissingFirstEdgeAssurancePreventsExternalExchange()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader);
+        var (backend, _, channel) = OpenExternal(reader, information);
+        var coordinator = new SelectCoordinator { Preparation = new(true, true, true, false) };
+        var owner = SafeOwner(coordinator);
+        channel.SetExternalSelectOwner(owner);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            channel.ExchangeAsync(ExternalRequest(), new byte[] { 1 }, 0));
+        await coordinator.FinishStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(backend.Commands);
+        Assert.IsType<SpiExternalSelectOutcome.NotExecuted>(coordinator.Outcome);
+        coordinator.FinishRelease.SetResult();
+        await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task TimedOutPreparationRetainsHandoffUntilLateCleanup()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(250));
+        var (backend, session, channel) = OpenExternal(reader, information);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new SelectCoordinator { OnPrepare = () => { started.SetResult(); return release.Task; } };
+        var owner = SafeOwner(coordinator);
+        channel.SetExternalSelectOwner(owner);
+        try
+        {
+            Task<SpiOperationResult> exchange = channel.ExchangeAsync(ExternalRequest(), new byte[] { 1 }, 0);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Assert.ThrowsAsync<TimeoutException>(() => exchange.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Empty(backend.Commands);
+            Assert.False(owner.IsSafe);
+            Assert.Throws<InvalidOperationException>(() => session.BeginResetAssessment());
+            Assert.False(coordinator.FinishStarted.Task.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+            coordinator.FinishRelease.TrySetResult();
+        }
+        await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.IsType<SpiExternalSelectOutcome.NotExecuted>(coordinator.Outcome);
+        Assert.True(owner.IsSafe);
+    }
+
+    [Fact]
     public async Task CallbackCannotReenterTheSameSpiHandle()
     {
         var reader = new FeatureReader();
@@ -385,7 +437,7 @@ public class SpiChannelCoreTests
             return Task.CompletedTask;
         };
         var owner = SafeOwner(coordinator);
-        handle.SetExternalSelectOwner(owner);
+        channel.SetExternalSelectOwner(owner);
         await handle.ExchangeAsync(ExternalRequest(), new byte[] { 1 }, 0).WaitAsync(TimeSpan.FromSeconds(3));
         coordinator.FinishRelease.SetResult();
         await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
@@ -406,6 +458,23 @@ public class SpiChannelCoreTests
         await coordinator.FinishStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
         coordinator.FinishRelease.SetResult();
         await Assert.ThrowsAnyAsync<Exception>(() => Task.WhenAll(owner.CallbackCompletions));
+        Assert.False(owner.IsSafe);
+    }
+
+    [Fact]
+    public async Task CleanupWithoutOldTrafficEvidenceRemainsUnsafe()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader);
+        var (_, _, channel) = OpenExternal(reader, information);
+        var coordinator = new SelectCoordinator { FinishEvidence = new(true, false) };
+        var owner = SafeOwner(coordinator);
+        channel.SetExternalSelectOwner(owner);
+
+        var result = await channel.ExchangeAsync(ExternalRequest(), new byte[] { 1 }, 0);
+        Assert.NotNull(result.Exchange);
+        coordinator.FinishRelease.SetResult();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Task.WhenAll(owner.CallbackCompletions));
         Assert.False(owner.IsSafe);
     }
 
@@ -531,6 +600,34 @@ public class SpiChannelCoreTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => channel.ResetAsync());
         Assert.Empty(backend.Commands);
         Assert.False(owner.IsSafe);
+        using var barrier = session.BeginResetAssessment();
+    }
+
+    [Fact]
+    public async Task TimedOutChannelResetAssessmentRetainsHandoffUntilCallbackEnds()
+    {
+        var reader = new FeatureReader();
+        using var information = HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(250));
+        var (backend, session, channel) = OpenExternal(reader, information);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = new SelectCoordinator
+        {
+            OnNotify = async _ => { await release.Task; return new(true, true); }
+        };
+        var owner = SafeOwner(coordinator);
+        channel.SetExternalSelectOwner(owner);
+        try
+        {
+            Task<TrackedChannelResult<ControlResult>> reset = channel.ResetAsync();
+            await coordinator.NotifyStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Assert.ThrowsAsync<TimeoutException>(() => reset.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Empty(backend.Commands);
+            Assert.False(owner.IsSafe);
+            Assert.Throws<InvalidOperationException>(() => session.BeginResetAssessment());
+        }
+        finally { release.TrySetResult(); }
+        await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(owner.IsSafe);
         using var barrier = session.BeginResetAssessment();
     }
 
@@ -665,7 +762,7 @@ public class SpiChannelCoreTests
         var reader = new FeatureReader();
         using var information = HostSession.Open(reader);
         var (backend, session, channel) = Open(reader, information);
-        Assert.Throws<NotSupportedException>(() => session.Spi(information, 0, true, TimeSpan.Zero, 2, false));
+        Assert.Throws<InvalidOperationException>(() => session.Spi(information, 0, true, TimeSpan.Zero, 2, false));
         await Assert.ThrowsAsync<NotSupportedException>(() =>
             channel.ExchangeAsync(Request(settings: 1), new byte[] { 1 }, 0));
         await Assert.ThrowsAsync<ArgumentException>(() =>

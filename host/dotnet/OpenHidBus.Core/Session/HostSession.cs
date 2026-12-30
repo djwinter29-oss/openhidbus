@@ -26,10 +26,13 @@ public sealed record SystemResetAuthorization(bool NoPriorResetCanArrive, bool B
 public sealed class SystemResetOutcome
 {
     private readonly object _gate = new();
+    private readonly IReadOnlyList<SpiExternalSelectOwner.LifecycleAssessment> _ownerAssessments;
     private bool _used;
 
     internal SystemResetOutcome(DeviceIdentity priorIdentity, Exception? error, long? disconnectedAt,
-        Exception? detachError, long? writeObservedAt = null, Task? cleanupCompletion = null)
+        Exception? detachError, long? writeObservedAt = null, Task? cleanupCompletion = null,
+        Task? lifecycleCompletion = null,
+        IReadOnlyList<SpiExternalSelectOwner.LifecycleAssessment>? ownerAssessments = null)
     {
         PriorIdentity = priorIdentity;
         AcceptanceError = error;
@@ -37,6 +40,8 @@ public sealed class SystemResetOutcome
         DetachError = detachError;
         WriteObservedAt = writeObservedAt ?? Environment.TickCount64;
         CleanupCompletion = cleanupCompletion ?? Task.CompletedTask;
+        LifecycleCompletion = lifecycleCompletion ?? Task.CompletedTask;
+        _ownerAssessments = ownerAssessments ?? [];
     }
 
     /// <summary>Identity of the session that issued the write.</summary>
@@ -56,6 +61,40 @@ public sealed class SystemResetOutcome
 
     /// <summary>Completion of backend cleanup, including any late cleanup failure.</summary>
     public Task CleanupCompletion { get; }
+
+    /// <summary>
+    /// Completion of a late write and post-reset owner assessments. A failed
+    /// or incomplete settlement assessment leaves the owners quarantined.
+    /// </summary>
+    public Task LifecycleCompletion { get; }
+
+    /// <summary>
+    /// Release failed post-reset assessments after independent evidence covers
+    /// every retained owner. Pending session-close notifications still run.
+    /// </summary>
+    public void ConfirmExternalSelectRecovery(
+        IReadOnlyDictionary<SpiExternalSelectOwner, SpiExternalSelectSafetyEvidence> evidence)
+    {
+        ArgumentNullException.ThrowIfNull(evidence);
+        lock (_gate)
+        {
+            if (!LifecycleCompletion.IsCompleted)
+                throw new InvalidOperationException("The reset lifecycle is still pending");
+            SpiExternalSelectOwner.WithUnavailableHandoff(() =>
+            {
+                if (_ownerAssessments.Count == 0 || _ownerAssessments.Any(assessment => assessment.IsDisposed))
+                    throw new InvalidOperationException("No retained reset assessments require recovery");
+                if (evidence.Count != _ownerAssessments.Count
+                    || _ownerAssessments.Any(assessment =>
+                        !evidence.TryGetValue(assessment.Owner, out var item) || item is null
+                        || !item.SelectionsInactiveAndDisarmed || !item.EarlierWorkAndOutputExcluded
+                        || !item.SystemResetSettledAndEarlierWritesExcluded))
+                    throw new InvalidOperationException("Independent post-reset safety and settlement evidence is required for every owner");
+                for (int i = _ownerAssessments.Count - 1; i >= 0; i--)
+                    _ownerAssessments[i].Dispose();
+            });
+        }
+    }
 
     /// <summary>Time elapsed since the reset write returned or its wait expired.</summary>
     public TimeSpan ElapsedSinceWrite => TimeSpan.FromMilliseconds(
@@ -129,7 +168,7 @@ public sealed partial class HostSession : IDisposable
         _ownership = ownership;
         _information = new AdapterInformationReader(this);
         _spiOwners = new SpiOwnerLifecycleRegistry(this);
-        Unavailable += _ => _spiOwners.QueueUnavailable();
+        Unavailable += _ => QueueSpiOwnersUnavailable();
         _managementLimit = managementLimit;
         _openedAt = openedAt;
         Identity = identity;
@@ -271,13 +310,13 @@ public sealed partial class HostSession : IDisposable
             try
             {
                 _channelStream = new TrackedChannelSession(new HostBackendAdapter(backend),
-                    channels, sequences, unavailable, Clock, _spiOwners.QueueUnavailable);
+                    channels, sequences, unavailable, Clock, QueueSpiOwnersUnavailable);
                 _trustedHistory = trusted;
             }
             catch (Exception error)
             {
                 _closed = true;
-                _spiOwners.QueueUnavailable();
+                QueueSpiOwnersUnavailable();
                 try { CloseReader(); }
                 catch (Exception cleanup) { throw new AggregateException("Channel open and cleanup failed", error, cleanup); }
                 throw;
@@ -298,8 +337,8 @@ public sealed partial class HostSession : IDisposable
     }
 
     /// <summary>
-    /// Open an SPI handle using a trusted board-wide polarity mask. The caller
-    /// must explicitly declare that the channel has no external selects.
+    /// Open an SPI handle using a trusted board-wide polarity mask. Register
+    /// the owner first when external selects are present.
     /// </summary>
     public SpiChannel Spi(int channel, byte boardPolarityMask, bool noExternalSelects)
     {
@@ -308,10 +347,11 @@ public sealed partial class HostSession : IDisposable
         {
             EnsureAvailable();
             var stream = _channelStream ?? throw new InvalidOperationException("Channel I/O is not enabled");
-            if (noExternalSelects && _spiOwners.HasOwner(channel))
+            SpiExternalSelectOwner? owner = _spiOwners.GetOwner(channel);
+            if (noExternalSelects && owner is not null)
                 throw new InvalidOperationException("An external-select owner is registered for this channel");
             var core = stream.Spi(this, channel, _trustedHistory, TimeSpan.Zero,
-                boardPolarityMask, noExternalSelects);
+                boardPolarityMask, noExternalSelects, owner);
             _openedSpiChannels.Add(channel);
             return new SpiChannel(core, this, channel);
         }
@@ -323,8 +363,7 @@ public sealed partial class HostSession : IDisposable
     /// Retain the same owner across sessions.
     /// </summary>
     /// <remarks>
-    /// Registration does not enable external-select exchanges. Register every
-    /// affected owner; unregistered boards remain the caller's responsibility
+    /// Register every affected owner; unregistered boards remain the caller's responsibility
     /// under the board-wide reset authorization.
     /// </remarks>
     public void RegisterExternalSelectOwner(int channel, SpiExternalSelectOwner owner)
@@ -340,6 +379,19 @@ public sealed partial class HostSession : IDisposable
             if (_openedSpiChannels.Contains(channel))
                 throw new InvalidOperationException("SPI channel was already opened without external selects");
             _spiOwners.Register(channel, owner);
+        }
+    }
+
+    internal void ReplaceExternalSelectOwner(int channel, SpiExternalSelectOwner? previous,
+        SpiExternalSelectOwner replacement, Action apply)
+    {
+        lock (_gate)
+        {
+            EnsureAvailable();
+            if (Volatile.Read(ref _resetOwned) != 0)
+                throw new InvalidOperationException("An adapter reset is already in progress");
+            _spiOwners.Replace(channel, previous, replacement);
+            apply();
         }
     }
     /// <summary>
@@ -486,6 +538,16 @@ public sealed partial class HostSession : IDisposable
         }
     }
 
+    internal void WaitForExternalSelectCallbackDispatch()
+    {
+        lock (_gate) { }
+    }
+
+    internal TimeSpan ExternalSelectCallbackLimit => _managementLimit;
+
+    private void QueueSpiOwnersUnavailable() =>
+        SpiExternalSelectOwner.WithUnavailableHandoff(_spiOwners.QueueUnavailable);
+
     private byte[] ReadFeature(IFeatureReportReader reader, byte reportId, DiscoveryDeadline? discovery) =>
         ReadFeature(_worker, _managementLimit, reader, reportId, discovery);
 
@@ -577,6 +639,7 @@ public sealed partial class HostSession : IDisposable
             throw new InvalidOperationException("An adapter reset is already in progress");
         TrackedChannelSession.ResetAssessment? barrier = null;
         List<SpiExternalSelectOwner.LifecycleAssessment> assessments = [];
+        bool assessmentsTransferred = false;
         try
         {
             SpiExternalSelectOwner[] owners;
@@ -597,19 +660,19 @@ public sealed partial class HostSession : IDisposable
             {
                 SpiExternalSelectOwner.LifecycleAssessment assessment = owner.BeginLifecycleAssessment(this);
                 assessments.Add(assessment);
-                assessment.NotifyAsync(SpiExternalSelectNotification.BeforeSystemReset)
+                SpiExternalSelectSafetyEvidence evidence = assessment.NotifyAsync(SpiExternalSelectNotification.BeforeSystemReset)
                     .WaitAsync(_managementLimit).GetAwaiter().GetResult();
-                if (!assessment.IsSafe)
+                if (!assessment.IsSafe || !evidence.SafeThroughoutSystemReset)
                     throw new InvalidOperationException("SPI owner did not establish reset safety");
             }
-            if (owners.Length != 0)
-                throw new NotSupportedException(
-                    "System Reset with external-select owners requires an atomic owner-safety/reset-output handoff");
 
             lock (_gate)
             {
                 EnsureAvailable();
-                barrier?.Commit();
+                if (barrier is null)
+                    SpiExternalSelectOwner.WithSystemResetHandoff(assessments, () => { });
+                else
+                    barrier.Commit(commit => SpiExternalSelectOwner.WithSystemResetHandoff(assessments, commit));
                 byte[] report = new byte[64];
                 report[0] = 0x02;
                 report[1] = 0x01;
@@ -631,15 +694,20 @@ public sealed partial class HostSession : IDisposable
                 _rebootObserved = true;
                 _invalidated = true;
                 Unavailable?.Invoke(new SessionChangedException("System Reset requested; rediscovery is required"));
+                Task? lateWrite = (acceptance as ManagementCallTimeoutException)?.CallCompletion;
+                Task lifecycle = assessments.Count == 0 ? Task.CompletedTask
+                    : Task.Run(() => FinishSystemResetLifecycleAsync(assessments, lateWrite));
+                foreach (SpiExternalSelectOwner owner in owners) owner.Retain(lifecycle);
+                assessmentsTransferred = true;
                 _deferReaderClose = detachWait == TimeSpan.Zero;
                 var outcome = new SystemResetOutcome(Identity, acceptance, disconnected, detach,
-                    writeObservedAt, _worker.CleanupCompletion);
+                    writeObservedAt, _worker.CleanupCompletion, lifecycle, assessments);
                 try { Dispose(); }
                 catch (Exception error)
                 {
                     outcome = new SystemResetOutcome(Identity, acceptance, disconnected,
                     detach is null ? error : new AggregateException(detach, error), writeObservedAt,
-                    _worker.CleanupCompletion);
+                    _worker.CleanupCompletion, lifecycle, assessments);
                 }
                 return outcome;
             }
@@ -648,8 +716,9 @@ public sealed partial class HostSession : IDisposable
         {
             try
             {
-                for (int i = assessments.Count - 1; i >= 0; i--)
-                    assessments[i].Dispose();
+                if (!assessmentsTransferred)
+                    for (int i = assessments.Count - 1; i >= 0; i--)
+                        assessments[i].Dispose();
             }
             finally
             {
@@ -657,6 +726,56 @@ public sealed partial class HostSession : IDisposable
                 finally { Volatile.Write(ref _resetOwned, 0); }
             }
         }
+    }
+
+    private static async Task FinishSystemResetLifecycleAsync(
+        List<SpiExternalSelectOwner.LifecycleAssessment> assessments, Task? lateWrite)
+    {
+        List<Exception> errors = [];
+        bool allSettled = true;
+        var generations = new List<long>();
+        try
+        {
+            if (lateWrite is not null)
+            {
+                try { await lateWrite.ConfigureAwait(false); }
+                catch (Exception error) { errors.Add(error); }
+            }
+            foreach (SpiExternalSelectOwner.LifecycleAssessment assessment in assessments)
+            {
+                long generation = assessment.Generation;
+                generations.Add(generation);
+                try
+                {
+                    SpiExternalSelectSafetyEvidence evidence = await assessment
+                        .NotifyAsync(SpiExternalSelectNotification.AfterSystemReset).ConfigureAwait(false);
+                    if (!evidence.SelectionsInactiveAndDisarmed || !evidence.EarlierWorkAndOutputExcluded
+                        || !evidence.SystemResetSettledAndEarlierWritesExcluded)
+                    {
+                        allSettled = false;
+                        errors.Add(new InvalidOperationException("SPI owner did not establish post-reset safety and settlement"));
+                    }
+                }
+                catch (Exception error) { allSettled = false; errors.Add(error); }
+            }
+        }
+        finally
+        {
+            if (allSettled)
+            {
+                SpiExternalSelectOwner.WithUnavailableHandoff(() =>
+                {
+                    if (assessments.Where((assessment, index) => assessment.Generation != generations[index]).Any())
+                    {
+                        allSettled = false;
+                        errors.Add(new InvalidOperationException("SPI owner safety changed during post-reset assessment"));
+                        return;
+                    }
+                    for (int i = assessments.Count - 1; i >= 0; i--) assessments[i].Dispose();
+                });
+            }
+        }
+        if (errors.Count != 0) throw new AggregateException("System Reset lifecycle failed", errors);
     }
 
     public void Dispose()

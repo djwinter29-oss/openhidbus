@@ -59,6 +59,7 @@ public class HostSessionChannelTests
         internal void SetI2cState(byte state) => _reports[0x20][1] = state;
         internal void InvalidateSecondI2cInfo() => _reports[0x22][63] = 1;
         internal void SetSpiState(byte state) => _reports[0x40][1] = state;
+        internal void SetSpiExternal() { _reports[0x40][1] = 0; _reports[0x40][30] = 1; }
         internal void AddSecondSpi()
         {
             _reports[1][28] = 2;
@@ -181,6 +182,86 @@ public class HostSessionChannelTests
     }
 
     [Fact]
+    public void BoundedClockSamplesDetectShortSleepWithoutConfusingSamplingDelay()
+    {
+        TimeSpan boot = TimeSpan.FromSeconds(100);
+        TimeSpan awake = TimeSpan.FromSeconds(90);
+        bool delay = false;
+        var clock = new SystemSessionClock(() => boot, () =>
+        {
+            if (delay)
+            {
+                boot += TimeSpan.FromMilliseconds(20);
+                awake += TimeSpan.FromMilliseconds(20);
+                delay = false;
+            }
+            return awake;
+        });
+
+        delay = true;
+        Assert.Equal(0, clock.SuspendEpoch);
+        boot += TimeSpan.FromMilliseconds(1);
+        Assert.Equal(1, clock.SuspendEpoch);
+        Assert.Equal(1, clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void BoundedClockSamplesDetectSleepDuringSamplingOnNextObservation()
+    {
+        TimeSpan boot = TimeSpan.FromSeconds(100);
+        TimeSpan awake = TimeSpan.FromSeconds(90);
+        bool sleep = false;
+        var clock = new SystemSessionClock(() => boot, () =>
+        {
+            if (sleep)
+            {
+                boot += TimeSpan.FromMilliseconds(1);
+                sleep = false;
+            }
+            return awake;
+        });
+
+        sleep = true;
+        Assert.Equal(0, clock.SuspendEpoch);
+        Assert.Equal(1, clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void BoundedClockSamplesRejectBackwardsBootClock()
+    {
+        int reads = 0;
+        var clock = new SystemSessionClock(
+            () => TimeSpan.FromSeconds(++reads == 4 ? 99 : 100),
+            () => TimeSpan.FromSeconds(90));
+        Assert.Throws<IOException>(() => clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void ClockToleranceAccumulatesSmallSleepsUntilObservable()
+    {
+        TimeSpan boot = TimeSpan.FromSeconds(100);
+        TimeSpan awake = TimeSpan.FromSeconds(90);
+        var clock = new SystemSessionClock(() => boot, () => awake, TimeSpan.FromMilliseconds(1));
+        boot += TimeSpan.FromMilliseconds(0.75);
+        Assert.Equal(0, clock.SuspendEpoch);
+        boot += TimeSpan.FromMilliseconds(0.75);
+        Assert.Equal(1, clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void NativeSessionClockCanBeReadOnSupportedPlatforms()
+    {
+        if (!(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            || (OperatingSystem.IsLinux() && IntPtr.Size == 8))) return;
+        var clock = SystemSessionClock.Instance;
+        Assert.True(clock.ObservesSuspend);
+        TimeSpan start = clock.Now;
+        long epoch = clock.SuspendEpoch;
+        Assert.True(clock.Now >= start);
+        Assert.True(clock.SuspendEpoch >= epoch);
+    }
+
+    [Fact]
     public void SessionClockSurfacesAClockReadFailure()
     {
         bool fail = false;
@@ -208,17 +289,22 @@ public class HostSessionChannelTests
         internal readonly List<SpiExternalSelectNotification> Notifications = [];
         internal bool Block;
         internal bool Safe = true;
+        internal bool SafeThroughReset = true;
+        internal bool ResetSettled = true;
         internal Exception? Failure;
+        internal Exception? AfterResetFailure;
+        internal TaskCompletionSource? AfterResetRelease;
+        internal readonly TaskCompletionSource AfterResetEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal ManualResetEventSlim? Blocking;
         internal Action? OnNotification;
 
         public ValueTask<SpiExternalSelectPreparation> PrepareExchangeAsync(
             SpiExternalSelectExchange exchange, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+            ValueTask.FromResult(new SpiExternalSelectPreparation(true, true, true, true));
 
         public ValueTask<SpiExternalSelectSafetyEvidence> FinishExchangeAsync(
             SpiExternalSelectExchange exchange, SpiExternalSelectOutcome outcome, CancellationToken cancellationToken) =>
-            throw new NotSupportedException();
+            ValueTask.FromResult(new SpiExternalSelectSafetyEvidence(true, true));
 
         public async ValueTask<SpiExternalSelectSafetyEvidence> NotifyAsync(
             SpiExternalSelectNotification notification, CancellationToken cancellationToken)
@@ -228,8 +314,18 @@ public class HostSessionChannelTests
             Entered.TrySetResult();
             Blocking?.Wait();
             if (Block) await Release.Task;
+            if (notification == SpiExternalSelectNotification.AfterSystemReset)
+            {
+                AfterResetEntered.TrySetResult();
+                if (AfterResetRelease is not null) await AfterResetRelease.Task;
+                if (AfterResetFailure is not null) throw AfterResetFailure;
+            }
             if (Failure is not null) throw Failure;
-            return new(Safe, Safe);
+            return new(Safe, Safe)
+            {
+                SafeThroughoutSystemReset = SafeThroughReset,
+                SystemResetSettledAndEarlierWritesExcluded = ResetSettled
+            };
         }
     }
 
@@ -460,7 +556,7 @@ public class HostSessionChannelTests
     }
 
     [Fact]
-    public async Task UnopenedSpiOwnerIsAssessedButResetIsRefusedWithoutAtomicHandoff()
+    public async Task UnopenedSpiOwnerIsAssessedAndNotifiedAroundReset()
     {
         var backend = new Backend();
         using var session = HostSession.Open(backend);
@@ -469,13 +565,13 @@ public class HostSessionChannelTests
         session.RegisterExternalSelectOwner(0, owner);
         session.RegisterExternalSelectOwner(0, owner);
 
-        var error = Assert.Throws<NotSupportedException>(() => session.RequestSystemReset(Authorized));
-        Assert.Contains("atomic", error.Message);
-        Assert.Equal(0, backend.ResetWrites);
-        Assert.Equal(SystemResetStatus.Ready, session.ReadSystemStatus());
-        Assert.Equal([SpiExternalSelectNotification.BeforeSystemReset], coordinator.Notifications);
-        Assert.True(owner.IsSafe);
+        SystemResetOutcome outcome = session.RequestSystemReset(Authorized);
+        Assert.True(outcome.Accepted);
+        Assert.Equal(1, backend.ResetWrites);
+        await outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3));
         await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal([SpiExternalSelectNotification.BeforeSystemReset, SpiExternalSelectNotification.AfterSystemReset,
+            SpiExternalSelectNotification.SessionClosed], coordinator.Notifications);
     }
 
     [Fact]
@@ -513,10 +609,250 @@ public class HostSessionChannelTests
             Assert.False(second.IsSafe);
         }
         finally { secondCoordinator.Release.TrySetResult(); }
-        await Assert.ThrowsAsync<NotSupportedException>(() => reset.WaitAsync(TimeSpan.FromSeconds(3)));
+        SystemResetOutcome outcome = await reset.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.True(outcome.Accepted);
+        await outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.WhenAll(first.CallbackCompletions.Concat(second.CallbackCompletions)).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.True(first.IsSafe);
         Assert.True(second.IsSafe);
+        Assert.Equal(1, backend.ResetWrites);
+    }
+
+    [Fact]
+    public void ResetRequiresIndependentEvidenceThatSafetyPersistsThroughReset()
+    {
+        var backend = new Backend();
+        using var session = HostSession.Open(backend);
+        var owner = Owner(new LifecycleCoordinator { SafeThroughReset = false });
+        session.RegisterExternalSelectOwner(0, owner);
+        Assert.Throws<InvalidOperationException>(() => session.RequestSystemReset(Authorized));
         Assert.Equal(0, backend.ResetWrites);
+        Assert.True(owner.IsSafe);
+    }
+
+    [Fact]
+    public async Task LateResetWriteRetainsOwnerUntilWriteAndPostResetNotificationFinish()
+    {
+        var backend = new Backend { ResetWriteRelease = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        var coordinator = new LifecycleCoordinator
+        {
+            AfterResetRelease = new(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var owner = Owner(coordinator);
+        using var session = HostSession.Open(backend, TimeProvider.System, TimeSpan.FromMilliseconds(250));
+        using var other = HostSession.Open(new Backend());
+        session.RegisterExternalSelectOwner(0, owner);
+        other.RegisterExternalSelectOwner(0, owner);
+        try
+        {
+            SystemResetOutcome outcome = await Task.Run(() => session.RequestSystemReset(Authorized, TimeSpan.Zero))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.IsType<ManagementCallTimeoutException>(outcome.AcceptanceError);
+            Assert.False(outcome.LifecycleCompletion.IsCompleted);
+            Assert.False(owner.IsSafe);
+            Assert.Throws<InvalidOperationException>(() => other.RequestSystemReset(Authorized));
+            Assert.False(coordinator.AfterResetEntered.Task.IsCompleted);
+            backend.ResetWriteRelease.SetResult();
+            await coordinator.AfterResetEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(outcome.LifecycleCompletion.IsCompleted);
+            Assert.False(owner.IsSafe);
+            Assert.Throws<InvalidOperationException>(() => other.RequestSystemReset(Authorized));
+            coordinator.AfterResetRelease.SetResult();
+            await outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.False(outcome.Accepted);
+            Assert.Equal(1, backend.ResetWrites);
+        }
+        finally
+        {
+            backend.ResetWriteRelease.TrySetResult();
+            coordinator.AfterResetRelease.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task PostResetCallbackFailureIsReportedWithoutChangingAcceptedResult()
+    {
+        var backend = new Backend();
+        var coordinator = new LifecycleCoordinator { AfterResetFailure = new IOException("post-reset failure") };
+        var owner = Owner(coordinator);
+        using var session = HostSession.Open(backend);
+        session.RegisterExternalSelectOwner(0, owner);
+        SystemResetOutcome outcome = session.RequestSystemReset(Authorized);
+        Assert.True(outcome.Accepted);
+        await Assert.ThrowsAsync<AggregateException>(() => outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(owner.IsSafe);
+        Assert.Contains(owner.CallbackCompletions, task => !task.IsCompleted);
+        Assert.Throws<InvalidOperationException>(() => owner.ConfirmSafety(new(true, true)));
+        Assert.Equal(1, backend.ResetWrites);
+    }
+
+    [Fact]
+    public async Task MissingPostResetSettlementKeepsOwnerQuarantined()
+    {
+        var backend = new Backend();
+        var coordinator = new LifecycleCoordinator { ResetSettled = false };
+        var owner = Owner(coordinator);
+        using var session = HostSession.Open(backend);
+        session.RegisterExternalSelectOwner(0, owner);
+        SystemResetOutcome outcome = session.RequestSystemReset(Authorized);
+        Assert.True(outcome.Accepted);
+        await Assert.ThrowsAsync<AggregateException>(() => outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(owner.IsSafe);
+        Assert.Throws<InvalidOperationException>(() => owner.ConfirmSafety(new(true, true)));
+        Assert.Equal(1, backend.ResetWrites);
+    }
+
+    [Fact]
+    public async Task FailedPostResetAssessmentRetainsAllOwners()
+    {
+        var backend = new Backend();
+        backend.AddSecondSpi();
+        using var session = HostSession.Open(backend);
+        var first = Owner(new LifecycleCoordinator());
+        var second = Owner(new LifecycleCoordinator { ResetSettled = false });
+        session.RegisterExternalSelectOwner(0, first);
+        session.RegisterExternalSelectOwner(1, second);
+        SystemResetOutcome outcome = session.RequestSystemReset(Authorized);
+        await Assert.ThrowsAsync<AggregateException>(() => outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.False(first.IsSafe);
+        Assert.False(second.IsSafe);
+        Assert.Throws<InvalidOperationException>(() => first.ConfirmSafety(new(true, true)));
+        Assert.Throws<InvalidOperationException>(() => second.ConfirmSafety(new(true, true)));
+        var settled = new SpiExternalSelectSafetyEvidence(true, true)
+        {
+            SystemResetSettledAndEarlierWritesExcluded = true
+        };
+        Assert.Throws<InvalidOperationException>(() => outcome.ConfirmExternalSelectRecovery(
+            new Dictionary<SpiExternalSelectOwner, SpiExternalSelectSafetyEvidence> { [first] = settled }));
+        Assert.Throws<InvalidOperationException>(() => outcome.ConfirmExternalSelectRecovery(
+            new Dictionary<SpiExternalSelectOwner, SpiExternalSelectSafetyEvidence>
+            {
+                [first] = settled, [second] = new(true, true)
+            }));
+        outcome.ConfirmExternalSelectRecovery(
+            new Dictionary<SpiExternalSelectOwner, SpiExternalSelectSafetyEvidence>
+            {
+                [first] = settled, [second] = settled
+            });
+        await Assert.ThrowsAsync<AggregateException>(() =>
+            Task.WhenAll(first.CallbackCompletions.Concat(second.CallbackCompletions))
+                .WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.True(first.IsSafe);
+        Assert.True(second.IsSafe);
+    }
+
+    [Fact]
+    public async Task OtherSessionLossDuringPostResetAssessmentKeepsOwnerQuarantined()
+    {
+        var lostBackend = new Backend();
+        using var lost = HostSession.Open(lostBackend);
+        lost.EnableUnverifiedBusIo();
+        using var session = HostSession.Open(new Backend());
+        var coordinator = new LifecycleCoordinator
+        {
+            AfterResetRelease = new(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var owner = Owner(coordinator);
+        lost.RegisterExternalSelectOwner(0, owner);
+        session.RegisterExternalSelectOwner(0, owner);
+        try
+        {
+            SystemResetOutcome outcome = session.RequestSystemReset(Authorized);
+            await coordinator.AfterResetEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.Run(() => lostBackend.FailChannel(new IOException("other session lost")))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            coordinator.AfterResetRelease.SetResult();
+            await Assert.ThrowsAsync<AggregateException>(() => outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(owner.IsSafe);
+            Assert.Throws<InvalidOperationException>(() => owner.ConfirmSafety(new(true, true)));
+        }
+        finally { coordinator.AfterResetRelease.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task LateResetWriteFailureIsRetainedAndDoesNotSkipPostResetNotification()
+    {
+        var backend = new Backend
+        {
+            ResetWriteRelease = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            FailResetWrite = true
+        };
+        var coordinator = new LifecycleCoordinator();
+        var owner = Owner(coordinator);
+        using var session = HostSession.Open(backend, TimeProvider.System, TimeSpan.FromMilliseconds(250));
+        session.RegisterExternalSelectOwner(0, owner);
+        try
+        {
+            SystemResetOutcome outcome = await Task.Run(() => session.RequestSystemReset(Authorized, TimeSpan.Zero))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.IsType<ManagementCallTimeoutException>(outcome.AcceptanceError);
+            backend.ResetWriteRelease.SetResult();
+            AggregateException error = await Assert.ThrowsAsync<AggregateException>(
+                () => outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.Contains(error.InnerExceptions, item => item is IOException);
+            await coordinator.AfterResetEntered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Assert.ThrowsAsync<IOException>(() => outcome.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(3)));
+            Assert.False(outcome.Accepted);
+            Assert.Equal(1, backend.ResetWrites);
+        }
+        finally { backend.ResetWriteRelease.TrySetResult(); }
+    }
+
+    [Fact]
+    public async Task OtherSessionLossBeforeHandoffRefusesReset()
+    {
+        var lostBackend = new Backend();
+        using var lost = HostSession.Open(lostBackend);
+        lost.EnableUnverifiedBusIo();
+        var backend = new Backend();
+        using var session = HostSession.Open(backend, TimeProvider.System, TimeSpan.FromSeconds(2));
+        var coordinator = new LifecycleCoordinator { Block = true };
+        var owner = Owner(coordinator);
+        lost.RegisterExternalSelectOwner(0, owner);
+        session.RegisterExternalSelectOwner(0, owner);
+        Task<SystemResetOutcome> reset = Task.Run(() => session.RequestSystemReset(Authorized));
+        try
+        {
+            await coordinator.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.Run(() => lostBackend.FailChannel(new IOException("other session lost")))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally { coordinator.Release.TrySetResult(); }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => reset.WaitAsync(TimeSpan.FromSeconds(3)));
+        await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, backend.ResetWrites);
+    }
+
+    [Fact]
+    public async Task OtherSessionLossAfterHandoffCannotReleaseSafetyBeforeLateWrite()
+    {
+        var lostBackend = new Backend();
+        using var lost = HostSession.Open(lostBackend);
+        lost.EnableUnverifiedBusIo();
+        var backend = new Backend { ResetWriteRelease = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var session = HostSession.Open(backend, TimeProvider.System, TimeSpan.FromMilliseconds(250));
+        var coordinator = new LifecycleCoordinator();
+        var owner = Owner(coordinator);
+        lost.RegisterExternalSelectOwner(0, owner);
+        session.RegisterExternalSelectOwner(0, owner);
+        try
+        {
+            Task<SystemResetOutcome> reset = Task.Run(() => session.RequestSystemReset(Authorized, TimeSpan.Zero));
+            await backend.ResetWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.Run(() => lostBackend.FailChannel(new IOException("other session lost")))
+                .WaitAsync(TimeSpan.FromSeconds(3));
+            SystemResetOutcome outcome = await reset.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.IsType<ManagementCallTimeoutException>(outcome.AcceptanceError);
+            Assert.False(owner.IsSafe);
+            Assert.False(outcome.LifecycleCompletion.IsCompleted);
+            Assert.False(coordinator.AfterResetEntered.Task.IsCompleted);
+            backend.ResetWriteRelease.SetResult();
+            await outcome.LifecycleCompletion.WaitAsync(TimeSpan.FromSeconds(3));
+            await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(1, backend.ResetWrites);
+        }
+        finally { backend.ResetWriteRelease.TrySetResult(); }
     }
 
     [Fact]
@@ -530,7 +866,7 @@ public class HostSessionChannelTests
         Assert.Throws<InvalidOperationException>(() =>
             session.RegisterExternalSelectOwner(0, Owner(new LifecycleCoordinator())));
         session.EnableUnverifiedBusIo();
-        Assert.Throws<NotSupportedException>(() => session.Spi(0, 2, false));
+        using var channel = session.Spi(0, 2, false);
         Assert.Throws<InvalidOperationException>(() => session.Spi(0, 2, true));
     }
 
@@ -543,6 +879,35 @@ public class HostSessionChannelTests
         using var channel = session.Spi(0, 2, true);
         Assert.Throws<InvalidOperationException>(() =>
             session.RegisterExternalSelectOwner(0, Owner(new LifecycleCoordinator())));
+    }
+
+    [Fact]
+    public async Task RegisteredExternalOwnerIsSharedAndReplacementReceivesSessionLoss()
+    {
+        var backend = new Backend();
+        backend.SetSpiExternal();
+        using var session = HostSession.Open(backend);
+        session.EnableUnverifiedBusIo();
+        var first = Owner(new LifecycleCoordinator());
+        var replacementCoordinator = new LifecycleCoordinator();
+        var replacement = Owner(replacementCoordinator);
+        session.RegisterExternalSelectOwner(0, first);
+        using var firstHandle = session.Spi(0, 2, false);
+        using var secondHandle = session.Spi(0, 2, false);
+        firstHandle.SetExternalSelectOwner(replacement);
+        Assert.False(first.IsSafe);
+
+        var request = new SpiOperationRequest(null, null, 1, 0, false, true, true, 0);
+        var result = await secondHandle.ExchangeAsync(request, new byte[] { 1 }, 0)
+            .WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(SpiResponseAttribution.Unverified,
+            Assert.IsType<SpiExternalSelectOutcome.PeerResult>(result.ExternalSelectOutcome).Attribution);
+        await Task.WhenAll(replacement.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        backend.FailChannel(new IOException("disconnected"));
+        await replacementCoordinator.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.WhenAll(replacement.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Contains(SpiExternalSelectNotification.SessionClosed, replacementCoordinator.Notifications);
+        Assert.Empty(((LifecycleCoordinator)first.Coordinator).Notifications);
     }
 
     [Fact]
@@ -683,6 +1048,25 @@ public class HostSessionChannelTests
         await Task.Run(session.Dispose).WaitAsync(TimeSpan.FromSeconds(3));
         Assert.Equal(1, backend.DisposeCount);
         Assert.Equal([SpiExternalSelectNotification.SessionClosed], coordinator.Notifications);
+        coordinator.Release.SetResult();
+        await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
+    }
+
+    [Fact]
+    public async Task OwnerQuarantineSurvivesUseByAnotherSession()
+    {
+        var firstBackend = new Backend();
+        using var first = HostSession.Open(firstBackend);
+        first.EnableUnverifiedBusIo();
+        using var second = HostSession.Open(new Backend());
+        var coordinator = new LifecycleCoordinator { Block = true };
+        var owner = Owner(coordinator);
+        first.RegisterExternalSelectOwner(0, owner);
+        second.RegisterExternalSelectOwner(0, owner);
+        firstBackend.FailChannel(new IOException("disconnected"));
+        await coordinator.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.False(owner.IsSafe);
+        Assert.Throws<InvalidOperationException>(() => second.RequestSystemReset(Authorized));
         coordinator.Release.SetResult();
         await Task.WhenAll(owner.CallbackCompletions).WaitAsync(TimeSpan.FromSeconds(3));
     }
@@ -984,7 +1368,7 @@ public class HostSessionChannelTests
         var backend = new Backend();
         using var session = HostSession.Open(backend);
         session.EnableUnverifiedBusIo();
-        Assert.Throws<NotSupportedException>(() => session.Spi(0, 2, false));
+        Assert.Throws<InvalidOperationException>(() => session.Spi(0, 2, false));
         using var channel = session.Spi(0, 2, true);
         var request = new SpiOperationRequest(new SpiConfiguration(2, 0, 10, 5),
             1_000_000, 1, 0, false, true, true, 0);

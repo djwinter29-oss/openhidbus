@@ -126,14 +126,15 @@ internal sealed class TrackedChannelSession : IDisposable
     }
 
     internal SpiChannelCore Spi(HostSession information, int channel, bool trustedHistory,
-        TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects)
+        TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects,
+        SpiExternalSelectOwner? externalOwner = null)
     {
         EnsureOpen();
         ArgumentNullException.ThrowIfNull(information);
         if (deliveryAllowance < TimeSpan.Zero || deliveryAllowance > TimeSpan.FromDays(1))
             throw new ArgumentOutOfRangeException(nameof(deliveryAllowance));
-        if (!noExternalSelects)
-            throw new NotSupportedException("External SPI select coordination is not implemented");
+        if (!noExternalSelects && externalOwner is null)
+            throw new InvalidOperationException("An external-select owner must be registered before opening the channel");
         byte reportId = information.Identity.SpiDataReportId(channel);
         _ = _router.InfoCheckRequired(reportId);
         BindInformation(information);
@@ -141,11 +142,11 @@ internal sealed class TrackedChannelSession : IDisposable
         {
             if (_spiChannels.TryGetValue(reportId, out var existing))
             {
-                existing.CheckOwner(information, trustedHistory, deliveryAllowance, boardPolarityMask);
+                existing.CheckOwner(information, trustedHistory, deliveryAllowance, boardPolarityMask, noExternalSelects);
                 return existing;
             }
             var created = new SpiChannelCore(this, information, channel, trustedHistory,
-                deliveryAllowance, boardPolarityMask);
+                deliveryAllowance, boardPolarityMask, noExternalSelects, externalOwner);
             _spiChannels.Add(reportId, created);
             return created;
         }
@@ -267,8 +268,8 @@ internal sealed class TrackedChannelSession : IDisposable
                 {
                     if (!_quarantined)
                     {
-                        _quarantined = true;
                         _onUnavailable?.Invoke();
+                        _quarantined = true;
                     }
                 }
             bool retained = _router.TryAbandon(reportId, request.Response);
@@ -385,7 +386,9 @@ internal sealed class TrackedChannelSession : IDisposable
         private bool _disposed;
         private bool _committed;
 
-        internal void Commit()
+        internal void Commit() => Commit(commit => commit());
+
+        internal void Commit(Action<Action> handoff)
         {
             lock (session._lifetimeGate)
             {
@@ -395,9 +398,12 @@ internal sealed class TrackedChannelSession : IDisposable
                 if ((!failedAtStart && session._failure.Task.IsCompleted)
                     || (!quarantinedAtStart && session._quarantined))
                     throw new InvalidOperationException("Channel state changed during reset safety assessment");
-                session.Fail(new CompletionUnknownException("Adapter reset requested; channel Output is fenced"),
-                    notifyUnavailable: false);
-                _committed = true;
+                handoff(() =>
+                {
+                    session.Fail(new CompletionUnknownException("Adapter reset requested; channel Output is fenced"),
+                        notifyUnavailable: false);
+                    _committed = true;
+                });
             }
         }
 
@@ -451,9 +457,9 @@ internal sealed class TrackedChannelSession : IDisposable
         {
             var error = cause as CompletionUnknownException
                 ?? new CompletionUnknownException("Channel backend failed; completion is unknown", cause);
+            if (notifyUnavailable) _onUnavailable?.Invoke();
             _router.FailAll(error);
             _failure.TrySetResult(error);
-            if (notifyUnavailable) _onUnavailable?.Invoke();
             _input.Writer.TryWrite(true);
         }
     }

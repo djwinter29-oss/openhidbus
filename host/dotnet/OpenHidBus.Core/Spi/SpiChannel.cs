@@ -39,7 +39,7 @@ public sealed class SpiChannel : IDisposable
         ThrowIfCallbackReentrant();
         _lifetime.Run(() =>
         {
-            _core.SetExternalSelectOwner(owner);
+            _core.SetExternalSelectOwner(owner, updateRegistration: true);
             return true;
         });
     }

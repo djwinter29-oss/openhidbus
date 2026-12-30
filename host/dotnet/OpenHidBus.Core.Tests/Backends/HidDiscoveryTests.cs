@@ -321,7 +321,7 @@ public class HidDiscoveryTests
     [Fact]
     public void CountedFeatureReadRequestsAndValidatesCanonicalReport()
     {
-        var report = LinuxFeatureReader.ReadCounted(0x20, buffer =>
+        var report = FeatureReportReader.ReadCounted(0x20, buffer =>
         {
             Assert.Equal(0x20, buffer[0]);
             buffer[1] = 0x7f;
@@ -337,20 +337,71 @@ public class HidDiscoveryTests
     [InlineData(65)]
     public void CountedFeatureReadRejectsWrongLength(int length)
     {
-        Assert.Throws<OhbpFormatException>(() => LinuxFeatureReader.ReadCounted(1, _ => length));
+        Assert.Throws<OhbpFormatException>(() => FeatureReportReader.ReadCounted(1, _ => length));
     }
 
     [Fact]
     public void CountedFeatureReadRejectsWrongIdAndPropagatesIoFailure()
     {
-        Assert.Throws<OhbpFormatException>(() => LinuxFeatureReader.ReadCounted(1, buffer =>
+        Assert.Throws<OhbpFormatException>(() => FeatureReportReader.ReadCounted(1, buffer =>
         {
             buffer[0] = 2;
             return 64;
         }));
         var error = Assert.Throws<IOException>(() =>
-            LinuxFeatureReader.ReadCounted(1, _ => throw new IOException("native read failed")));
+            FeatureReportReader.ReadCounted(1, _ => throw new IOException("native read failed")));
         Assert.Equal("native read failed", error.Message);
+    }
+
+    [Fact]
+    public void MacFeatureReaderValidatesActualLengthAndOwnsItsHandle()
+    {
+        int length = 64;
+        int closes = 0;
+        var descriptor = new ReportDescriptor(Convert.FromHexString(Descriptor));
+        var reader = new MacFeatureReader(descriptor, report =>
+        {
+            Assert.Equal(0x20, report[0]);
+            report[1] = 0x7f;
+            return length;
+        }, () => closes++);
+
+        Assert.Equal(0x7f, reader.ReadFeatureReport(0x20)[1]);
+        length = 63;
+        Assert.Throws<OhbpFormatException>(() => reader.ReadFeatureReport(0x20));
+        reader.Dispose();
+        reader.Dispose();
+        Assert.Equal(1, closes);
+        Assert.Throws<ObjectDisposedException>(() => reader.ReadFeatureReport(0x20));
+    }
+
+    [Fact]
+    public void MacFeatureReaderRejectsMissingNativeRegistryEntry()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        var device = new FakeHidDevice("IOService:/openhidbus-nonexistent-entry", "");
+        Assert.Throws<IOException>(() => MacFeatureReader.Open(device));
+    }
+
+    [Fact]
+    public void MacFeatureReaderPropagatesNativeReadAndCleanupFailures()
+    {
+        int closes = 0;
+        var reader = new MacFeatureReader(new ReportDescriptor(Convert.FromHexString(Descriptor)),
+            _ => throw new IOException("Feature read failed"),
+            () => { closes++; throw new IOException("Feature close failed"); });
+        Assert.Equal("Feature read failed", Assert.Throws<IOException>(() => reader.ReadFeatureReport(1)).Message);
+        Assert.Equal("Feature close failed", Assert.Throws<IOException>(() => reader.Dispose()).Message);
+        reader.Dispose();
+        Assert.Equal(1, closes);
+    }
+
+    [Fact]
+    public void WindowsFeatureDiscoveryDoesNotAssumeAnUnreportedLength()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var device = new FakeHidDevice("candidate", "");
+        Assert.Throws<PlatformNotSupportedException>(() => FeatureReportReader.Open(device));
     }
 
     [Fact]

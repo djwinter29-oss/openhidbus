@@ -157,6 +157,8 @@ sessions; it is not cross-process coordination. `ActualClockFrequencyHz`
 reports the most recently confirmed rate, or null with unverified history.
 `OpenHidBusSpiException.Result` preserves known operation and INFO outcomes.
 See the [.NET README](dotnet/README.md) for recovery requirements.
+Native external-select coordination is a separate OpenHIDBus channel API;
+it does not extend the `System.Device.Spi` subset.
 
 Snapshot the supplied `SpiConnectionSettings` when opening; later mutations do
 not change the device, and `ConnectionSettings` returns a copy. Resolve `BusId`

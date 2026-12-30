@@ -24,7 +24,7 @@ dotnet publish OpenHidBus.Cli/OpenHidBus.Cli.csproj -c Release -r linux-x64 --se
 ```
 
 CI builds and tests the solution on Linux, Windows and macOS with .NET 10;
-this is not evidence that the bundled Linux backend works on other platforms.
+this is not evidence of physical HID behavior on those platforms.
 See the [workflow](../../.github/workflows/host-validation.yml) and
 [CI guide](../../docs/tests/github-actions.md).
 
@@ -46,7 +46,7 @@ OpenHidBus.Core/
   Session/        host session, tracking, ownership and lifetime
   I2c/            I²C INFO and transfer codecs, channel and System.Device adapter
   Spi/            SPI INFO and exchange codecs, channel and System.Device adapter
-  Backends/       backend contracts, discovery and Linux HID integration
+  Backends/       backend contracts, discovery and platform HID integration
 OpenHidBus.Cli/
   Commands/       device, I²C and SPI commands
   Configuration/  board configuration
@@ -116,7 +116,8 @@ implementation satisfies them; see
   including unopened SPI channels and external-select owners. It refuses
   while a channel request is active or reboot is already observed, fences
   channel Output, writes once and closes the old session whether acceptance is
-  confirmed or unknown. The outcome records acceptance, removal and any
+  confirmed or unknown. Registered SPI owners assess safety before reset and
+  retain post-reset cleanup and late writes in `LifecycleCompletion`. The outcome records acceptance, removal and any
   removal-observation error. Never automatically repeat an uncertain write.
   A zero removal wait skips observation and defers backend cleanup; the
   outcome exposes its cleanup task and time elapsed since the write settled.
@@ -136,7 +137,9 @@ implementation satisfies them; see
   channel is initially clock-not-set. SPI with null configuration or ceiling
   uses validated current settings; an explicit ceiling is reused only while a
   confirmed command for it still describes the current clock. SPI rejects
-  settings inconsistent with the board mask or requiring external selection.
+  settings inconsistent with the board mask. Native external selection
+  requires a registered board owner and independent safety evidence; the
+  `System.Device.Spi` adapter remains automatic-select only.
   `ChannelPreparationException` preserves known committed settings and the
   subsequent failure.
 - Channel async calls accept a cancellation token while waiting for handle or
@@ -185,13 +188,16 @@ its cleanup. Candidate enumeration has separate bounded worker capacity.
 Channel waits include unmeasured allowances of
 10 ms per request and response frame, 100 ms scheduling and 30 seconds. On
 Linux, `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` differences observe resume.
-Windows compares uptime with unbiased interrupt time; macOS compares continuous
-and awake-only Mach time. The observer uses a 50 ms threshold and does not
-guarantee detection of shorter sleeps. Output not yet handed off waits for
-fresh Identity, INFO and status after an observed resume. Other platforms use
-a stopwatch without suspend observation. The Windows and macOS paths have not
-been exercised on those platforms. These allowances are not measured latency
-guarantees.
+Windows compares precise interrupt time with precise unbiased interrupt time;
+macOS compares continuous and awake-only Mach time. All three bracket the
+awake-clock reading with boot-clock readings to account for sampling delay.
+Windows and macOS also use an unmeasured 1 ms tolerance; shorter sleeps can
+accumulate. Detection depends on clock resolution and sampling and cannot
+guarantee observation of every sleep or USB selective suspend. Output not yet
+handed off waits for fresh Identity, INFO and status after an observed resume.
+Other platforms use a stopwatch without suspend observation. The Windows and
+macOS paths have not been exercised on those platforms. These allowances are
+not measured latency guarantees.
 
 ## HID backend
 
@@ -202,6 +208,17 @@ against the discovered candidate. It checks declared 64-byte Input, Output
 and Feature reports, but cannot check USB interface or endpoint properties.
 It does not use usbfs, read sysfs directly, detach drivers, clear halts or
 issue USB resets.
+
+For Feature-only discovery on macOS, an IOKit reader opens the selected
+registry service, compares its report descriptor with the discovered
+candidate and uses `IOHIDDeviceGetReport`'s returned byte count. Native calls
+remain subject to the discovery worker's deadline and retained cleanup. This
+path has fake-backed tests but no macOS hardware evidence; the bundled channel
+backend remains Linux-only. Windows counted Feature access is not implemented.
+Apple documents the returned count for
+[`IOHIDDeviceGetReport`](https://developer.apple.com/documentation/iokit/1588659-iohiddevicegetreport);
+Windows [`HidD_GetFeature`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidsdi/nf-hidsdi-hidd_getfeature)
+reports success or failure but not a returned byte count.
 
 The channel backend uses interrupt Output writes and Input reads and Feature
 access for management and explicit System Reset. One reader delivers Input in

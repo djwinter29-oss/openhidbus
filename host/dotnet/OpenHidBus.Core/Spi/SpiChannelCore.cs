@@ -47,7 +47,8 @@ internal sealed class SpiChannelCore
     private bool _setClockAfterInfoCheck;
 
     internal SpiChannelCore(TrackedChannelSession session, HostSession information, int channel,
-        bool trustedHistory, TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects = true)
+        bool trustedHistory, TimeSpan deliveryAllowance, byte boardPolarityMask, bool noExternalSelects = true,
+        SpiExternalSelectOwner? externalOwner = null)
     {
         _session = session;
         _information = information;
@@ -57,6 +58,7 @@ internal sealed class SpiChannelCore
         _deliveryAllowance = deliveryAllowance;
         _boardPolarityMask = boardPolarityMask;
         _noExternalSelects = noExternalSelects;
+        _externalOwner = externalOwner;
     }
 
     internal void CheckOwner(HostSession information, bool trustedHistory, TimeSpan deliveryAllowance,
@@ -68,7 +70,7 @@ internal sealed class SpiChannelCore
             throw new InvalidOperationException("Channel is already bound to different session options");
     }
 
-    internal void SetExternalSelectOwner(SpiExternalSelectOwner owner)
+    internal void SetExternalSelectOwner(SpiExternalSelectOwner owner, bool updateRegistration = false)
     {
         ArgumentNullException.ThrowIfNull(owner);
         SpiExternalSelectCallbackScope.ThrowIfReentrant(_information);
@@ -88,8 +90,15 @@ internal sealed class SpiChannelCore
                 }
                 using SpiExternalSelectOwner.Operation? previous = _externalOwner?.Reserve();
                 using SpiExternalSelectOwner.Operation replacement = owner.Reserve();
-                previous?.MarkUncertain();
-                _externalOwner = owner;
+                void Replace()
+                {
+                    previous?.MarkUncertain();
+                    _externalOwner = owner;
+                }
+                if (updateRegistration)
+                    _information.ReplaceExternalSelectOwner(_channel, _externalOwner, owner, Replace);
+                else
+                    Replace();
             }
         }
         finally { _gate.Release(); }
@@ -165,6 +174,7 @@ internal sealed class SpiChannelCore
         SpiExternalSelectOwner.LifecycleAssessment? assessment = null;
         IDisposable? handoff = null;
         bool notifyAfterReset = false;
+        bool cleanupOwnsGate = false;
         try
         {
             using IDisposable safetyLease = await EnterSystemDeviceSafetyAsync(cancellationToken)
@@ -188,7 +198,20 @@ internal sealed class SpiChannelCore
                     ?? throw new InvalidOperationException("An external-select owner is required");
                 handoff = _session.BeginExternalSelect();
                 assessment = owner.BeginLifecycleAssessment(_information);
-                await assessment.NotifyAsync(SpiExternalSelectNotification.BeforeChannelReset).ConfigureAwait(false);
+                Task<SpiExternalSelectSafetyEvidence> beforeReset =
+                    assessment.NotifyAsync(SpiExternalSelectNotification.BeforeChannelReset);
+                try
+                {
+                    await beforeReset.WaitAsync(_information.ExternalSelectCallbackLimit).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    QueueAbandonedResetAssessment(owner, assessment, handoff, beforeReset);
+                    assessment = null;
+                    handoff = null;
+                    cleanupOwnsGate = true;
+                    throw;
+                }
                 if (!assessment.IsSafe)
                     throw new InvalidOperationException("External-select safety was not established for reset");
                 assessment.MarkUncertain();
@@ -220,13 +243,29 @@ internal sealed class SpiChannelCore
         {
             if (notifyAfterReset)
                 QueueChannelResetCleanup(_externalOwner!, assessment!, handoff!);
-            else
+            else if (!cleanupOwnsGate)
             {
                 assessment?.Dispose();
                 handoff?.Dispose();
                 _gate.Release();
             }
         }
+    }
+
+    private void QueueAbandonedResetAssessment(SpiExternalSelectOwner owner,
+        SpiExternalSelectOwner.LifecycleAssessment assessment, IDisposable handoff, Task before)
+    {
+        Task cleanup = Task.Run(async () =>
+        {
+            try { await before.ConfigureAwait(false); }
+            finally
+            {
+                assessment.Dispose();
+                handoff.Dispose();
+                _gate.Release();
+            }
+        });
+        owner.Retain(cleanup);
     }
 
     private void QueueChannelResetCleanup(SpiExternalSelectOwner owner,
@@ -407,11 +446,12 @@ internal sealed class SpiChannelCore
                     Configuration = requested,
                     ClockCeilingHz = ceiling
                 }, write.Length, readLength);
+                Task<SpiExternalSelectPreparation> preparation = owner.InvokeAsync(_information, () =>
+                    owner.Coordinator.PrepareExchangeAsync(externalExchange, CancellationToken.None));
                 try
                 {
-                    SpiExternalSelectPreparation assurance = await owner.InvokeAsync(_information, () =>
-                        owner.Coordinator.PrepareExchangeAsync(externalExchange, CancellationToken.None))
-                        .ConfigureAwait(false);
+                    SpiExternalSelectPreparation assurance = await preparation
+                        .WaitAsync(_information.ExternalSelectCallbackLimit).ConfigureAwait(false);
                     if (assurance is null || !assurance.IntendedSelectionEstablished
                         || !assurance.OtherSelectionsInactive || !assurance.SelectedThroughoutDataClocks
                         || !assurance.FirstEdgeRequirementSatisfied)
@@ -420,7 +460,7 @@ internal sealed class SpiChannelCore
                 catch (Exception error)
                 {
                     QueueExternalCleanup(owner, externalOperation, handoff, externalExchange,
-                        new SpiExternalSelectOutcome.NotExecuted(error));
+                        new SpiExternalSelectOutcome.NotExecuted(error), preparation);
                     externalOperation = null;
                     handoff = null;
                     cleanupOwnsGate = true;
@@ -514,12 +554,17 @@ internal sealed class SpiChannelCore
 
     private void QueueExternalCleanup(SpiExternalSelectOwner owner,
         SpiExternalSelectOwner.Operation operation, IDisposable handoff,
-        SpiExternalSelectExchange exchange, SpiExternalSelectOutcome outcome)
+        SpiExternalSelectExchange exchange, SpiExternalSelectOutcome outcome, Task? preparation = null)
     {
         Task cleanup = Task.Run(async () =>
         {
             try
             {
+                if (preparation is not null)
+                {
+                    try { await preparation.ConfigureAwait(false); }
+                    catch { /* The preparation completion retains the failure. */ }
+                }
                 Exception? notificationError = null;
                 if (outcome is SpiExternalSelectOutcome.CompletionUnknown
                     || outcome is SpiExternalSelectOutcome.PeerResult { Result.Status: 0x13 or 0x14 or 0x15 })

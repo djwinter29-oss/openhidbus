@@ -20,10 +20,11 @@ implemented, missing and unverified.
 
 - .NET 10 SDK to build from source, or the .NET 10 runtime to run the
   framework-dependent published CLI.
-- For the bundled device-information and channel backends, Linux x64 or arm64
-  with access to the adapter's `/dev/hidraw*` node. No udev rule is supplied;
-  grant narrow access to the adapter rather than making all HID nodes
-  world-writable.
+- The bundled channel backend, reset and bus commands require Linux x64 or
+  arm64 and access to the adapter's `/dev/hidraw*` node. No udev rule is
+  supplied; grant narrow access rather than making all HID nodes world-writable.
+  A Feature-only macOS reader is implemented for `device info` and library
+  discovery, but has not yet been validated on macOS or with hardware.
 - An adapter using the current
   [protocol](../../docs/reference/openhidbus-protocol.md). The bundled backend
   uses HidSharp; its platform and verification limits are described in the
@@ -248,6 +249,34 @@ different session with matching identity. Recovery is refused while the
 returning channel stream has an operation in progress or has failed.
 Recovery is never automatic.
 
+## Native external SPI selection
+
+For a channel with external selects, register a `SpiExternalSelectOwner` with
+`HostSession.RegisterExternalSelectOwner` before opening `session.Spi` with
+`noExternalSelects: false`. Supply a board-specific
+`ISpiExternalSelectCoordinator` and independently confirm that selects are
+inactive and disarmed and that earlier work and buffered Output cannot clock
+the channel. Retain the same owner across participating handles and sessions;
+it cannot coordinate other processes or survive process loss by itself.
+Register owners for unopened channels as well when requesting a system reset.
+
+The coordinator prepares selection after configuration and clock checks and
+receives the exchange outcome for cleanup. Unverified attribution, `INTERNAL`
+and unknown completion do not prove that clocks have stopped. The owner must
+use a board-specific safe procedure, not force deselection or retry. A timed-out
+preparation can still finish later; its handoff and cleanup remain retained.
+Observe `CallbackCompletions` for pending work and failures. Cleanup does not
+delay a committed exchange result, but can keep the channel unavailable
+indefinitely. Callback code must not re-enter its owning session.
+
+System Reset additionally requires the caller's board-wide authorization and
+each registered owner to establish safety throughout reset. Observe
+`SystemResetOutcome.LifecycleCompletion` separately from the reset result.
+If post-reset assessment fails, `ConfirmExternalSelectRecovery` requires
+independent physical safety, old-traffic exclusion and reset-settlement
+evidence for every retained owner; it does not retry the reset. The
+`System.Device.Spi` adapter and CLI remain automatic-select only.
+
 ## Optional cooperative ownership
 
 Applications can acquire a `CooperativeOwnership` guard before opening the
@@ -325,14 +354,18 @@ other platforms and filesystems need independent validation.
 - A new session, matching session ID or successful discovery does not prove
   earlier requests or responses are absent. With unverified history, even a
   successful-looking response may be stale.
+- The bundled backend does not establish Input ordering against actual Output
+  initiation. A controlled fake has demonstrated that a matching early Input
+  can be committed after a blocked single-frame write completes, even when the
+  fake had not delivered that Output when it produced the Input. Do not treat
+  the result as proof that the current operation produced it.
 - Bus operations are not automatically retried, split or reset. If completion
   is unknown, check the peripheral before deciding what to do. Follow the
   [shared operating and recovery guidance](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance);
   reset is appropriate only with the required board-wide safety evidence.
 - The bundled backend admits only single-frame Output requests. SPI requires a
-  trusted board-wide polarity mask and an explicit declaration that no
-  external select drivers are present. External-select coordination is not
-  implemented.
+  trusted board-wide polarity mask and either a no-external-selects declaration
+  or the native owner coordination described above.
 
 ## More documentation
 

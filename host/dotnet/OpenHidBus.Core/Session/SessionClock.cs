@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Ji Dong
 
 using System.Diagnostics;
-using System.ComponentModel;
 using System.Runtime.InteropServices;
 
 namespace OpenHidBus.Host;
@@ -27,7 +26,6 @@ internal sealed class SystemSessionClock : ISessionClock
 {
     private const int ClockMonotonic = 1;
     private const int ClockBoottime = 7;
-    private static readonly TimeSpan SuspendThreshold = TimeSpan.FromMilliseconds(50);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct TimeSpec
@@ -46,6 +44,7 @@ internal sealed class SystemSessionClock : ISessionClock
     private readonly object _gate = new();
     private readonly Func<TimeSpan>? _bootTime;
     private readonly Func<TimeSpan>? _awakeTime;
+    private readonly TimeSpan _sampleTolerance;
     private TimeSpan _offset;
     private long _epoch;
 
@@ -63,6 +62,7 @@ internal sealed class SystemSessionClock : ISessionClock
         {
             _bootTime = WindowsBootTime;
             _awakeTime = WindowsAwakeTime;
+            _sampleTolerance = TimeSpan.FromMilliseconds(1);
         }
         else if (OperatingSystem.IsMacOS())
         {
@@ -71,15 +71,19 @@ internal sealed class SystemSessionClock : ISessionClock
                 throw new IOException("Unable to read the macOS Mach timebase");
             _bootTime = () => ConvertMachTime(MachContinuousTime(), timebase.Numerator, timebase.Denominator);
             _awakeTime = () => ConvertMachTime(MachAbsoluteTime(), timebase.Numerator, timebase.Denominator);
+            _sampleTolerance = TimeSpan.FromMilliseconds(1);
         }
-        if (_bootTime is not null) _offset = Offset();
+        if (_bootTime is not null) _offset = OffsetBounds().Upper;
     }
 
-    internal SystemSessionClock(Func<TimeSpan> bootTime, Func<TimeSpan> awakeTime)
+    internal SystemSessionClock(Func<TimeSpan> bootTime, Func<TimeSpan> awakeTime,
+        TimeSpan sampleTolerance = default)
     {
         _bootTime = bootTime ?? throw new ArgumentNullException(nameof(bootTime));
         _awakeTime = awakeTime ?? throw new ArgumentNullException(nameof(awakeTime));
-        _offset = Offset();
+        ArgumentOutOfRangeException.ThrowIfLessThan(sampleTolerance, TimeSpan.Zero);
+        _sampleTolerance = sampleTolerance;
+        _offset = OffsetBounds().Upper;
     }
 
     internal bool ObservesSuspend => _bootTime is not null;
@@ -93,30 +97,44 @@ internal sealed class SystemSessionClock : ISessionClock
             if (_bootTime is null) return 0;
             lock (_gate)
             {
-                TimeSpan offset = Offset();
-                if (offset - _offset >= SuspendThreshold)
+                var bounds = OffsetBounds();
+                if (bounds.Lower - _offset > _sampleTolerance)
                 {
-                    _offset = offset;
+                    _offset = bounds.Upper;
                     _epoch++;
+                }
+                else if (bounds.Upper < _offset)
+                {
+                    // Retain the tightest bound if sleep overlaps a sample.
+                    _offset = bounds.Upper;
                 }
                 return _epoch;
             }
         }
     }
 
-    private TimeSpan Offset() => _bootTime!() - _awakeTime!();
+    private (TimeSpan Lower, TimeSpan Upper) OffsetBounds()
+    {
+        TimeSpan before = _bootTime!();
+        TimeSpan awake = _awakeTime!();
+        TimeSpan after = _bootTime();
+        if (after < before) throw new IOException("Session clock moved backwards");
+        TimeSpan precision = TimeSpan.FromTicks(1);
+        return (before - awake - precision, after - awake + precision);
+    }
 
     private static TimeSpan ReadLinux(int clock) => TryRead(clock, out var value)
         ? value : throw new IOException("Unable to read the Linux session clock");
 
-    private static TimeSpan WindowsBootTime() =>
-        TimeSpan.FromTicks(checked((long)GetTickCount64() * TimeSpan.TicksPerMillisecond));
+    private static TimeSpan WindowsBootTime()
+    {
+        QueryInterruptTimePrecise(out ulong ticks);
+        return TimeSpan.FromTicks(checked((long)ticks));
+    }
 
     private static TimeSpan WindowsAwakeTime()
     {
-        if (!QueryUnbiasedInterruptTime(out ulong ticks))
-            throw new IOException("Unable to read Windows unbiased interrupt time",
-                new Win32Exception(Marshal.GetLastPInvokeError()));
+        QueryUnbiasedInterruptTimePrecise(out ulong ticks);
         return TimeSpan.FromTicks(checked((long)ticks));
     }
 
@@ -142,11 +160,10 @@ internal sealed class SystemSessionClock : ISessionClock
     private static extern int ClockGetTime(int clock, out TimeSpec spec);
 
     [DllImport("kernel32.dll")]
-    private static extern ulong GetTickCount64();
+    private static extern void QueryInterruptTimePrecise(out ulong interruptTime);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool QueryUnbiasedInterruptTime(out ulong unbiasedTime);
+    [DllImport("kernel32.dll")]
+    private static extern void QueryUnbiasedInterruptTimePrecise(out ulong unbiasedTime);
 
     [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "mach_timebase_info")]
     private static extern int MachTimebaseInfo(out MachTimebase info);

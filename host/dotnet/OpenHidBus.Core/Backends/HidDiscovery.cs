@@ -101,7 +101,7 @@ public static class HidDiscovery
             string path = device.DevicePath;
             CheckDeadline(deadline);
             ValidatePath(path);
-            var reader = LinuxFeatureReader.Open(device, () => CheckDeadline(deadline));
+            var reader = FeatureReportReader.Open(device, () => CheckDeadline(deadline));
             var session = HostSession.OpenForRediscovery(reader, null, deadline);
             return new OpenedHidSession(session, path, null);
         }, result => result.Session.DisposeForRediscovery());
@@ -278,13 +278,13 @@ public static class HidDiscovery
         return false;
     }
 
-    /// <summary>Open a Feature-only session on supported Linux systems.</summary>
+    /// <summary>Open a Feature-only session on supported Linux and macOS systems.</summary>
     public static HostSession Open(HidDevice device)
     {
         ArgumentNullException.ThrowIfNull(device);
         return RunOpen(deadline =>
         {
-            var reader = LinuxFeatureReader.Open(device, () => CheckDeadline(deadline));
+            var reader = FeatureReportReader.Open(device, () => CheckDeadline(deadline));
             return HostSession.OpenForRediscovery(reader, null, deadline);
         }, session => session.DisposeForRediscovery());
     }
@@ -295,7 +295,7 @@ public static class HidDiscovery
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(ownership);
         return RunOpen(deadline => ownership.OpenInformation(
-            () => LinuxFeatureReader.Open(device, () => CheckDeadline(deadline)), deadline),
+            () => FeatureReportReader.Open(device, () => CheckDeadline(deadline)), deadline),
             session => session.DisposeForRediscovery());
     }
 }

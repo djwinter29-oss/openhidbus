@@ -33,9 +33,20 @@ internal sealed class SpiOwnerLifecycleRegistry(HostSession session)
         }
     }
 
-    internal bool HasOwner(int channel)
+    internal SpiExternalSelectOwner? GetOwner(int channel)
     {
-        lock (_gate) return _owners.ContainsKey(channel);
+        lock (_gate) return _owners.GetValueOrDefault(channel);
+    }
+
+    internal void Replace(int channel, SpiExternalSelectOwner? previous, SpiExternalSelectOwner owner)
+    {
+        lock (_gate)
+        {
+            if (_unavailable || !_owners.TryGetValue(channel, out var current)
+                || !ReferenceEquals(current, previous))
+                throw new InvalidOperationException("The registered external-select owner changed or the session is unavailable");
+            _owners[channel] = owner;
+        }
     }
 
     internal void QueueUnavailable()

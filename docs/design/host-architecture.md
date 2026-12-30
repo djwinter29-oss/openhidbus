@@ -301,8 +301,9 @@ traffic is absent.
 Invalidate the session and its handles on session change or disconnect;
 closing one channel handle leaves the others open. Opening does not necessarily
 start a new USB session or exclude earlier traffic, and a matching session ID
-does not prove synchronization. The caller must explicitly decide how to handle
-unknown history. See [discovery](../reference/openhidbus-host.md#opening-an-adapter),
+does not prove synchronization. The user is responsible for deciding whether
+to operate with unknown prior history or establish a stronger handover. See
+[discovery](../reference/openhidbus-host.md#opening-an-adapter),
 [recovery](../reference/openhidbus-host.md#recovery) and
 [USB sessions](../reference/openhidbus-protocol.md#usb-sessions).
 
@@ -396,6 +397,20 @@ This project-wide policy applies to host libraries, applications and CLI
 frontends. It is a design target; the language-specific documents identify
 what is currently implemented.
 
+- Verified prior channel history is not a general prerequisite for ordinary
+  bus access. A library or application may operate with unverified history,
+  subject to the user's acceptance of its risks and any explicit authorization
+  required by that API. The Python compatibility facades and CLI follow this
+  model, like the Linux I²C and SPI tools. A verified handover is an optional stronger
+  guarantee, not a requirement for every caller; it requires evidence, not
+  just the user's assertion.
+- This choice concerns traffic and state before ownership, not tracking
+  operations within the current session. Continue to correlate requests and
+  responses, preserve known outcomes and pending checks, and enforce
+  restrictions and recovery boundaries. Some recovery actions require specific
+  evidence even when the user accepts unverified history. Unknown prior history
+  can make an accepted response stale or leave earlier work unresolved; current
+  INFO, exclusive access and matching session IDs do not rule this out.
 - Use validated current INFO, state, capabilities and settings for each
   operation. If the caller does not request a change, retain the current I²C
   clock and SPI clock and configuration rather than restoring a remembered or
@@ -499,7 +514,7 @@ distinguishes compatibility surfaces from OpenHIDBus extensions.
 
 ```text
 discover()                                    -> AdapterCandidates
-open(candidate, history | management_only)    -> HostSession
+open(candidate, options)                      -> HostSession
 session.information()                         -> AdapterInformation
 session.i2c(channel)                          -> I2cChannel
 session.spi(channel, board_polarity_mask, selection_safety) -> SpiChannel
@@ -512,9 +527,12 @@ information.read_i2c_info(channel)             -> I2cInfo
 information.read_spi_info(channel)             -> SpiInfo
 ```
 
-`history` selects the handling of earlier session traffic; the user is
-responsible for [exclusive access](#opening-and-ownership). A `management_only`
-open permits information reads and an explicitly requested adapter-wide reset,
+Open options may select verified handover when supported, but need not require
+verified history for ordinary bus access. Bindings may require explicit
+authorization for unverified access; see their documentation for actual
+defaults. The user is responsible for
+[exclusive access](#opening-and-ownership). A `management_only` open permits
+information reads and an explicitly requested adapter-wide reset,
 but no channel Output. It is not a guarantee that the session cannot change
 device state: a reset affects the adapter. Information calls themselves do not
 reset it. Before any protocol write, including a System Reset Feature write,
@@ -527,7 +545,7 @@ ambiguously ordered observation cannot overwrite a newer confirmed state or
 satisfy a post-command check. Submit each such check after the command response
 without blocking the shared Input reader.
 
-For verified handover, `history` carries evidence for the same adapter and
+For verified handover, the caller provides evidence for the same adapter and
 session: exclusive ownership, exclusion of earlier writes and mistakable
 Input, and channel eligibility. For each channel to be used, require
 evidence that it has had no transport failure in that session. An otherwise

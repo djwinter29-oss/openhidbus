@@ -47,7 +47,21 @@ public sealed record SpiExternalSelectPreparation(
 /// <param name="EarlierWorkAndOutputExcluded">Earlier work and old host-buffered Output cannot produce clocks.</param>
 public sealed record SpiExternalSelectSafetyEvidence(
     bool SelectionsInactiveAndDisarmed,
-    bool EarlierWorkAndOutputExcluded);
+    bool EarlierWorkAndOutputExcluded)
+{
+    /// <summary>
+    /// The board-specific safety measures remain effective through System
+    /// Reset, including pin changes and delayed writes, even if notification
+    /// fails or the session closes, until reset settlement is established.
+    /// </summary>
+    public bool SafeThroughoutSystemReset { get; init; }
+
+    /// <summary>
+    /// The reset has settled and no earlier reset write can still arrive.
+    /// This must be independently established after reset handoff.
+    /// </summary>
+    public bool SystemResetSettledAndEarlierWritesExcluded { get; init; }
+}
 
 /// <summary>Events for which the owner must reassess the physical board.</summary>
 public enum SpiExternalSelectNotification
@@ -84,7 +98,10 @@ public interface ISpiExternalSelectCoordinator
 /// </summary>
 public sealed class SpiExternalSelectOwner
 {
+    private static long _nextLockOrder;
+    private static readonly object UnavailableHandoffGate = new();
     private readonly object _gate = new();
+    private readonly long _lockOrder = Interlocked.Increment(ref _nextLockOrder);
     private readonly List<Task> _callbacks = [];
     private bool _callbackPending;
     private bool _reserved;
@@ -164,6 +181,12 @@ public sealed class SpiExternalSelectOwner
 
         internal void MarkUncertain() => operation.MarkUncertain();
         internal bool IsSafe => operation.IsSafe;
+        internal SpiExternalSelectOwner Owner => owner;
+        internal bool IsDisposed { get { lock (_gate) return _disposed; } }
+        internal long Generation
+        {
+            get { lock (owner._gate) return owner._generation; }
+        }
 
         internal Task<SpiExternalSelectSafetyEvidence> NotifyAsync(SpiExternalSelectNotification notification)
         {
@@ -210,6 +233,30 @@ public sealed class SpiExternalSelectOwner
             catch { /* The callback completion retains the failure. */ }
             finally { operation.Dispose(); }
         }
+    }
+
+    internal static void WithSystemResetHandoff(
+        IReadOnlyList<LifecycleAssessment> assessments, Action handoff)
+    {
+        LifecycleAssessment[] ordered = assessments.OrderBy(assessment => assessment.Owner._lockOrder).ToArray();
+        void Enter(int index)
+        {
+            if (index < ordered.Length)
+            {
+                lock (ordered[index].Owner._gate) Enter(index + 1);
+                return;
+            }
+            if (ordered.Any(assessment => !assessment.IsSafe))
+                throw new InvalidOperationException("SPI owner safety changed before System Reset handoff");
+            foreach (LifecycleAssessment assessment in ordered) assessment.MarkUncertain();
+            handoff();
+        }
+        lock (UnavailableHandoffGate) Enter(0);
+    }
+
+    internal static void WithUnavailableHandoff(Action invalidate)
+    {
+        lock (UnavailableHandoffGate) invalidate();
     }
 
     internal sealed class Operation : IDisposable
@@ -305,6 +352,7 @@ public sealed class SpiExternalSelectOwner
             {
                 try
                 {
+                    session.WaitForExternalSelectCallbackDispatch();
                     using IDisposable scope = SpiExternalSelectCallbackScope.Enter(session);
                     return await callback().ConfigureAwait(false);
                 }
@@ -334,6 +382,7 @@ public sealed class SpiExternalSelectOwner
             {
                 try
                 {
+                    session.WaitForExternalSelectCallbackDispatch();
                     using IDisposable scope = SpiExternalSelectCallbackScope.Enter(session);
                     SpiExternalSelectSafetyEvidence evidence =
                         await Coordinator.NotifyAsync(notification, CancellationToken.None).ConfigureAwait(false)

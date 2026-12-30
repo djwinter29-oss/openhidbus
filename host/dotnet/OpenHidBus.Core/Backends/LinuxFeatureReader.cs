@@ -63,7 +63,7 @@ internal sealed unsafe class LinuxFeatureReader(SafeFileHandle handle, ReportDes
     }
 
     public byte[] ReadFeatureReport(byte reportId) =>
-        ReadCounted(reportId, report => Invoke(_handle, GetFeature, report));
+        FeatureReportReader.ReadCounted(reportId, report => Invoke(_handle, GetFeature, report));
 
     public void ValidateDeclaredReports(DeviceIdentity identity) =>
         HidDiscovery.ValidateDescriptor(_descriptor, identity);
@@ -98,16 +98,6 @@ internal sealed unsafe class LinuxFeatureReader(SafeFileHandle handle, ReportDes
         {
             if (added) _handle.DangerousRelease();
         }
-    }
-
-    internal static byte[] ReadCounted(byte reportId, Func<byte[], int> getFeature)
-    {
-        byte[] report = new byte[64];
-        report[0] = reportId;
-        int length = getFeature(report);
-        if (length != report.Length || report[0] != reportId)
-            throw new OhbpFormatException("Invalid HID Feature report length or ID");
-        return report;
     }
 
     private static int Invoke(SafeFileHandle handle, uint request, byte[] buffer)
