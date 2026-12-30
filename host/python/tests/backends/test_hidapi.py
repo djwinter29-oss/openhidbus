@@ -45,12 +45,8 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
     assert not module.opened
 
 
-@pytest.mark.parametrize(
-    ("platform", "expected"), [("linux", "hidraw"), ("win32", "hid")]
-)
-def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(
-    monkeypatch, platform, expected
-):
+@pytest.mark.parametrize(("platform", "expected"), [("linux", "hidraw"), ("win32", "hid")])
+def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
     from types import ModuleType, SimpleNamespace
 
     from openhidbus.session import connection
@@ -116,7 +112,7 @@ def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
     with pytest.raises(TransportError, match=message) as caught:
         open_session()
     assert caught.value.__cause__ is failure
-    close_error, = caught.value.cleanup_errors
+    (close_error,) = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
     assert close_error.__cause__ is cleanup
 

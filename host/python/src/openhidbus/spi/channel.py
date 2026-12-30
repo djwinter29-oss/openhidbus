@@ -32,9 +32,8 @@ class SpiSettings:
         ):
             if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= maximum:
                 raise ValueError("invalid SPI setting")
-        if (
-            not isinstance(self.automatic_select_disabled, bool)
-            or not isinstance(self.three_wire, bool)
+        if not isinstance(self.automatic_select_disabled, bool) or not isinstance(
+            self.three_wire, bool
         ):
             raise ValueError("SPI setting flags must be booleans")
 
@@ -146,9 +145,17 @@ class SpiChannel(Protocol):
     def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
     def exchange(
-        self, chip_select: int, mode: int, lsb_first: bool, cs_high: bool,
-        speed_hz: int | None, write: bytes, read_length: int,
-        *, half_duplex: bool = False, fill: int = 0,
+        self,
+        chip_select: int,
+        mode: int,
+        lsb_first: bool,
+        cs_high: bool,
+        speed_hz: int | None,
+        write: bytes,
+        read_length: int,
+        *,
+        half_duplex: bool = False,
+        fill: int = 0,
         settings: SpiSettings | None = None,
     ) -> SpiExchangeResult: ...
 

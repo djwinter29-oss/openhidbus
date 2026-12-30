@@ -4,6 +4,7 @@
 """I²C message phases for SMBus-style operations."""
 
 from collections.abc import Iterator, Sequence
+from itertools import repeat
 
 from openhidbus.i2c.validation import _address, _byte, _length
 
@@ -21,18 +22,30 @@ class I2cMessage:
             raise ValueError("message data must be bytes")
         if not isinstance(reading, bool):
             raise ValueError("reading must be a boolean")
-        _length(len(data))
-        self._data = data
+        self._length = _length(len(data))
+        self._data: bytes | None = data
         self._reading = reading
 
     @classmethod
     def read(cls, address: int, length: int) -> "I2cMessage":
-        """Create a read phase of the requested length."""
-        return cls(address, bytes(_length(length)), reading=True)
+        """Create a read phase of the requested length.
+
+        The receive buffer is allocated only when data arrives, so a length
+        above the channel limit is rejected without allocating it.
+        """
+        message = cls.__new__(cls)
+        message._address = _address(address)
+        message._length = _length(length)
+        message._data = None
+        message._reading = True
+        return message
 
     @classmethod
     def write(
-        cls, address: int, data: Sequence[int] | None = None, *,
+        cls,
+        address: int,
+        data: Sequence[int] | None = None,
+        *,
         buf: Sequence[int] | None = None,
     ) -> "I2cMessage":
         """Create a write phase from a nonempty sequence of bytes."""
@@ -45,8 +58,11 @@ class I2cMessage:
         _length(len(data))
         return cls(address, bytes(_byte(value) for value in data), reading=False)
 
+    def __len__(self) -> int:
+        return self._length
+
     def __iter__(self) -> Iterator[int]:
-        return iter(self._data)
+        return iter(self._data) if self._data is not None else repeat(0, self._length)
 
     def __bytes__(self) -> bytes:
-        return self._data
+        return self._data if self._data is not None else bytes(self._length)

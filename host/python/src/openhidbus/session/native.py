@@ -60,8 +60,7 @@ class NativeCallWorker:
                 raise TransportError(f"{self._name} worker is closed")
             if self._busy:
                 raise NativeWorkerBusyError(
-                    f"an earlier {self._name} call is still blocked; "
-                    "the HID handle is retained"
+                    f"an earlier {self._name} call is still blocked; the HID handle is retained"
                 )
             self._busy = True
             self._idle.clear()
@@ -70,8 +69,7 @@ class NativeCallWorker:
             wait = remaining() if remaining is not None else deadline - monotonic()
             if wait <= 0:
                 raise TimeoutError(
-                    f"{self._name} call exceeded its deadline; "
-                    "the call and HID handle are retained"
+                    f"{self._name} call exceeded its deadline; the call and HID handle are retained"
                 )
             call.completed.wait(min(0.1, wait))
         if call.error is not None:

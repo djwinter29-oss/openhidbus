@@ -49,9 +49,7 @@ class _RequestTracker:
         for report_id, (maximum, sequence) in (channels or {}).items():
             self.register(report_id, maximum, sequence)
 
-    def register(
-        self, report_id: int, maximum: int, sequence: int = 0
-    ) -> None:
+    def register(self, report_id: int, maximum: int, sequence: int = 0) -> None:
         with self._lock:
             ResponseReassembler(report_id, maximum)
             if (
@@ -96,8 +94,12 @@ class _RequestTracker:
                 raise ValueError("request has an invalid sequence or status")
             frames = fragment_message(report_id, message, channel.maximum)
             channel.pending = _Pending(
-                request, header, ResponseReassembler(report_id, channel.maximum),
-                channel.last_sequence, channel.failed, channel.recovery_status,
+                request,
+                header,
+                ResponseReassembler(report_id, channel.maximum),
+                channel.last_sequence,
+                channel.failed,
+                channel.recovery_status,
             )
             channel.last_sequence = sequence
             channel.failed = False
@@ -145,14 +147,12 @@ class _RequestTracker:
                 channel.failure_generation += 1
                 if not isinstance(exc, Exception):
                     raise
-                raise CompletionUnknownError(
-                    "invalid response; completion is unknown"
-                ) from exc
+                raise CompletionUnknownError("invalid response; completion is unknown") from exc
             channel.pending = None
             if header.status in (0x0A, 0x15):
                 channel.recovery_status = header.status
-            channel.info_check_pending = (
-                header.status == 0 and getattr(pending.request, "requires_info", False)
+            channel.info_check_pending = header.status == 0 and getattr(
+                pending.request, "requires_info", False
             )
             channel.info_result = result if channel.info_check_pending else None
             return report_id, result

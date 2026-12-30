@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import pickle
 import subprocess
 import sys
 import tempfile
@@ -17,6 +16,7 @@ from pathlib import Path
 from threading import Lock
 from typing import IO, Any, cast
 
+from openhidbus.backends.hidapi_frame import read_frame, write_frame
 from openhidbus.errors import TransportError
 
 
@@ -46,15 +46,11 @@ def _owner_import_path(module_name: str, inherited: str | None) -> str:
 class HidProcessError(TransportError):
     """An unexpected error reported by the isolated HIDAPI owner."""
 
-    def __init__(
-        self, operation: str, remote_type: str, remote_args: object
-    ) -> None:
+    def __init__(self, operation: str, remote_type: str, remote_args: object) -> None:
         self.operation = operation
         self.remote_type = remote_type
         self.remote_args = remote_args
-        super().__init__(
-            f"HID process operation {operation!r} failed in {remote_type}"
-        )
+        super().__init__(f"HID process operation {operation!r} failed in {remote_type}")
 
 
 class HidProcessBusyError(TransportError):
@@ -67,11 +63,16 @@ class ProcessHidDevice:
     def __init__(self, module_name: str = "hid") -> None:
         self._request_lock = Lock()
         environment = os.environ.copy()
-        environment["PYTHONPATH"] = _owner_import_path(
-            module_name, environment.get("PYTHONPATH")
-        )
+        environment["PYTHONPATH"] = _owner_import_path(module_name, environment.get("PYTHONPATH"))
         # Lives as long as the owner process; closed in close().
         self._stderr = tempfile.TemporaryFile()  # noqa: SIM115
+        # A separate session or process group keeps a terminal Ctrl-C away
+        # from the owner, so the host can still close the HID handle.
+        isolation: dict[str, Any]
+        if sys.platform == "win32":
+            isolation = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        else:
+            isolation = {"start_new_session": True}
         self._process = subprocess.Popen(
             [
                 sys.executable,
@@ -83,6 +84,7 @@ class ProcessHidDevice:
             stdout=subprocess.PIPE,
             stderr=self._stderr,
             env=environment,
+            **isolation,
         )
         if self._process.stdin is None or self._process.stdout is None:
             self._process.kill()
@@ -93,13 +95,9 @@ class ProcessHidDevice:
         self._closed = False
         self._close_started = False
 
-    def enumerate(
-        self, vendor_id: int = 0, product_id: int = 0
-    ) -> list[Mapping[str, object]]:
+    def enumerate(self, vendor_id: int = 0, product_id: int = 0) -> list[Mapping[str, object]]:
         result = self._call("enumerate", (vendor_id, product_id))
-        if not isinstance(result, list) or not all(
-            isinstance(entry, dict) for entry in result
-        ):
+        if not isinstance(result, list) or not all(isinstance(entry, dict) for entry in result):
             raise OSError("invalid HID enumeration response")
         return cast(list[Mapping[str, object]], result)
 
@@ -112,24 +110,18 @@ class ProcessHidDevice:
             raise OSError("invalid HID report-descriptor response")
         return result
 
-    def get_feature_report(
-        self, report_num: int, max_length: int
-    ) -> Iterable[int]:
+    def get_feature_report(self, report_num: int, max_length: int) -> Iterable[int]:
         result = self._call("get_feature_report", (report_num, max_length))
         return self._feature_report_result(result)
 
-    def get_feature_report_if_idle(
-        self, report_num: int, max_length: int
-    ) -> Iterable[int]:
+    def get_feature_report_if_idle(self, report_num: int, max_length: int) -> Iterable[int]:
         if not self._request_lock.acquire(blocking=False):
             raise HidProcessBusyError(
                 "diagnostic INFO was not attempted because an earlier "
                 "HIDAPI call still owns the process channel"
             )
         try:
-            result = self._call_locked(
-                "get_feature_report", (report_num, max_length)
-            )
+            result = self._call_locked("get_feature_report", (report_num, max_length))
         finally:
             self._request_lock.release()
         return self._feature_report_result(result)
@@ -189,23 +181,14 @@ class ProcessHidDevice:
             return self._call_locked(operation, argument)
 
     def _call_locked(self, operation: str, argument: object) -> Any:
-        if (
-            operation != "close"
-            and (self._closed or self._close_started)
-        ):
+        if operation != "close" and (self._closed or self._close_started):
             raise OSError("HID process owner is closed")
         try:
             self._write_request(operation, argument)
             response = self._read_response()
         except (BrokenPipeError, EOFError, OSError) as exc:
-            raise OSError(
-                "HID process owner is unavailable" + self._owner_diagnostic()
-            ) from exc
-        if (
-            not isinstance(response, tuple)
-            or not response
-            or response[0] not in {"ok", "error"}
-        ):
+            raise OSError("HID process owner is unavailable" + self._owner_diagnostic()) from exc
+        if not isinstance(response, tuple) or not response or response[0] not in {"ok", "error"}:
             raise OSError("invalid HID process response")
         status = response[0]
         if status == "ok":
@@ -241,25 +224,12 @@ class ProcessHidDevice:
         return f": {last[:200]}" if last else ""
 
     def _write_request(self, operation: str, argument: object) -> None:
-        stream = self._stdin
-        payload = pickle.dumps((operation, argument), protocol=5)
-        stream.write(len(payload).to_bytes(4, "little"))
-        stream.write(payload)
-        stream.flush()
+        write_frame(self._stdin, (operation, argument))
 
     def _read_response(self) -> tuple[object, ...]:
-        stream = self._stdout
-        size = stream.read(4)
-        if len(size) != 4:
+        value = read_frame(self._stdout)
+        if value is None:
             raise OSError("HID process ended without a response")
-        length = int.from_bytes(size, "little")
-        payload = stream.read(length)
-        if len(payload) != length:
-            raise OSError("HID process ended during a response")
-        try:
-            value = pickle.loads(payload)
-        except (pickle.UnpicklingError, ValueError, EOFError) as exc:
-            raise OSError("invalid HID process response") from exc
         if not isinstance(value, tuple):
             raise OSError("invalid HID process response")
         return value

@@ -36,9 +36,7 @@ def main() -> None:
     if i2c_clock.encode().hex() != "01002100000000000000a0860100":
         raise AssertionError("incorrect installed I2C clock encoding")
     spi_clock = SpiClock(1, 6_000_000, 1_000_000, 8_000_000, 4_000_000)
-    if spi_clock.parse_response(bytes.fromhex("0100410000000000000000093d00")) != (
-        0, 4_000_000
-    ):
+    if spi_clock.parse_response(bytes.fromhex("0100410000000000000000093d00")) != (0, 4_000_000):
         raise AssertionError("incorrect installed SPI clock response")
     SpiSettings(0)
 
@@ -49,8 +47,18 @@ def main() -> None:
     output = io.StringIO()
     with contextlib.redirect_stdout(output):
         result = app.main(
-            ["i2ctransfer", "--history", "unverified", "--i2c-rate-hz", "100000",
-             "-y", "0", "w1@0x50", "0x10", "r2"],
+            [
+                "i2ctransfer",
+                "--history",
+                "unverified",
+                "--i2c-rate-hz",
+                "100000",
+                "-y",
+                "0",
+                "w1@0x50",
+                "0x10",
+                "r2",
+            ],
         )
     if result != 0 or output.getvalue() != "0x00 0x01\n":
         raise AssertionError("installed I2C CLI failed")
@@ -61,8 +69,19 @@ def main() -> None:
     adapter = FakeAdapter(i2c=i2c)
     with contextlib.redirect_stdout(io.StringIO()):
         result = app.main(
-            ["i2cdetect", "--history", "unverified", "--i2c-rate-hz", "100000",
-             "-y", "0", "--start-address", "0x08", "--end-address", "0x09"],
+            [
+                "i2cdetect",
+                "--history",
+                "unverified",
+                "--i2c-rate-hz",
+                "100000",
+                "-y",
+                "0",
+                "--start-address",
+                "0x08",
+                "--end-address",
+                "0x09",
+            ],
         )
     if result != 0 or i2c.calls != [("write_probe", 0x08), ("write_probe", 0x09)]:
         raise AssertionError("installed I2C scanner did not use explicit probes")
@@ -70,18 +89,29 @@ def main() -> None:
     spi = FakeSpiChannel()
     adapter = FakeAdapter(spi=spi)
     app.open_adapter = lambda selector, **kwargs: adapter
-    app.open_spi_channel = (
-        lambda selected, channel, mask, *, no_external_selects: selected.spi_channel(channel)
+    app.open_spi_channel = lambda selected, channel, mask, *, no_external_selects: (
+        selected.spi_channel(channel)
     )
     output, errors = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         result = app.main(
             [
-                "spidev_test", "-y",
-                "--history", "unverified",
-                "--channel", "0", "--cs", "0", "-s", "500000",
-                "--spi-cs-polarity-mask", "0", "--no-external-selects", "0",
-                "-p", r"\x9f\x00",
+                "spidev_test",
+                "-y",
+                "--history",
+                "unverified",
+                "--channel",
+                "0",
+                "--cs",
+                "0",
+                "-s",
+                "500000",
+                "--spi-cs-polarity-mask",
+                "0",
+                "--no-external-selects",
+                "0",
+                "-p",
+                r"\x9f\x00",
             ]
         )
     if result != 0 or output.getvalue() != "0001\n" or "clock_hz: 500000" not in errors.getvalue():

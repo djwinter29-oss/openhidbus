@@ -46,8 +46,8 @@ for protocol preparation, uncertainty and recovery boundaries.
 The [Python project](host/python/README.md) in `host/python/` is a
 PyPI-style package with two interfaces:
 
-* An SMBus-style I²C library and a spidev-style SPI library, using explicit
-  channel objects.
+* An SMBus-style I²C library and a spidev-style SPI library that open bus
+  numbers on the connected adapter or wrap explicit channel objects.
 * The `ohbp` command-line frontend, including i2c-tools-style I²C commands
   and spidev_test-style SPI transfers.
 

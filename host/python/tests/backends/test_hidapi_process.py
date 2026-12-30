@@ -5,13 +5,13 @@
 
 import io
 import os
-import pickle
 import subprocess
 import sys
 from time import monotonic
 
 import pytest
 
+from openhidbus.backends.hidapi_frame import MAX_FRAME, read_frame, write_frame
 from openhidbus.backends.hidapi_process import (
     HidProcessBusyError,
     HidProcessError,
@@ -44,9 +44,7 @@ def test_busy_process_owner_reports_diagnostic_as_not_attempted():
             worker.invoke(lambda: device.read(64, 100), 0.05)
 
         started = monotonic()
-        with pytest.raises(
-            HidProcessBusyError, match="diagnostic INFO was not attempted"
-        ):
+        with pytest.raises(HidProcessBusyError, match="diagnostic INFO was not attempted"):
             device.get_feature_report_if_idle(0x20, 64)
         assert monotonic() - started < 0.05
     finally:
@@ -74,9 +72,7 @@ def test_process_close_reports_pending_owner_for_retry(monkeypatch):
     monkeypatch.setattr(
         device._process,
         "wait",
-        lambda timeout: (_ for _ in ()).throw(
-            subprocess.TimeoutExpired("hid-owner", timeout)
-        ),
+        lambda timeout: (_ for _ in ()).throw(subprocess.TimeoutExpired("hid-owner", timeout)),
     )
 
     with pytest.raises(OSError, match="cleanup is still pending"):
@@ -143,7 +139,7 @@ def test_owner_start_failure_reports_child_diagnostic():
             device.close()
 
 
-@pytest.mark.parametrize("payload", [b"\x80\x05garbage", b"short"])
+@pytest.mark.parametrize("payload", [b"\x80\x05garbage", b"short", b'{"x":1}'])
 def test_malformed_owner_response_is_a_transport_failure(payload):
     device = ProcessHidDevice("tests.backends.process_device")
     stdout = device._stdout
@@ -165,8 +161,9 @@ def _call_with_owner_response(response, call):
     device = ProcessHidDevice("tests.backends.process_device")
     stdout = device._stdout
     try:
-        payload = pickle.dumps(response)
-        device._stdout = io.BytesIO(len(payload).to_bytes(4, "little") + payload)
+        frame = io.BytesIO()
+        write_frame(frame, response)
+        device._stdout = io.BytesIO(frame.getvalue())
         return call(device)
     finally:
         device._stdout = stdout
@@ -238,14 +235,11 @@ def _run_owner(monkeypatch, requests, raw=b""):
     stream.write(raw)
     stream.seek(0)
     responses = io.BytesIO()
-    monkeypatch.setattr(sys, "argv", ["owner", "tests.backends.process_device"])
-    monkeypatch.setattr(sys, "stdin", type("In", (), {"buffer": stream})())
-    monkeypatch.setattr(sys, "stdout", type("Out", (), {"buffer": responses})())
-    status = owner.main()
+    status = owner.serve("tests.backends.process_device", stream, responses)
     responses.seek(0)
     decoded = []
-    while size := responses.read(4):
-        decoded.append(pickle.loads(responses.read(int.from_bytes(size, "little"))))
+    while (value := read_frame(responses)) is not None:
+        decoded.append(value)
     return status, decoded
 
 
@@ -297,27 +291,62 @@ def test_owner_main_reports_close_failure(monkeypatch):
     monkeypatch.setattr(process_device.Device, "close", failing_close)
 
     assert _run_owner(monkeypatch, (("close", None),)) == (
-        1, [("error", "OSError", ("close failed",))]
+        1,
+        [("error", "OSError", ("close failed",))],
     )
+
+
+def _raw_frame(value):
+    frame = io.BytesIO()
+    write_frame(frame, value)
+    return frame.getvalue()
 
 
 @pytest.mark.parametrize(
     ("raw", "error", "message"),
     [
-        (b"\x01\x00", OSError, "truncated HID owner request"),
-        (b"\x08\x00\x00\x00\x00", OSError, "truncated HID owner request"),
-        (
-            len(pickle.dumps(("a", 1, 2))).to_bytes(4, "little") + pickle.dumps(("a", 1, 2)),
-            ValueError,
-            "invalid HID owner request",
-        ),
-        (
-            len(pickle.dumps((1, 2))).to_bytes(4, "little") + pickle.dumps((1, 2)),
-            ValueError,
-            "invalid HID owner operation",
-        ),
+        (b"\x01\x00", OSError, "truncated frame length"),
+        (b"\x08\x00\x00\x00\x00", OSError, "truncated frame"),
+        ((MAX_FRAME + 1).to_bytes(4, "little"), OSError, "exceeds"),
+        (_raw_frame(("a", 1, 2)), ValueError, "invalid HID owner request"),
+        (_raw_frame((1, 2)), ValueError, "invalid HID owner operation"),
     ],
 )
 def test_owner_main_rejects_malformed_requests(monkeypatch, raw, error, message):
     with pytest.raises(error, match=message):
         _run_owner(monkeypatch, (), raw)
+
+
+def test_frames_round_trip_tagged_values_and_reject_oversize():
+    value = ("ok", [{"path": b"\x00p", "usage": 1}], (None, 1.5, True, "s"))
+    assert read_frame(io.BytesIO(_raw_frame(value))) == value
+    with pytest.raises(OSError, match="exceeds"):
+        write_frame(io.BytesIO(), b"x" * MAX_FRAME)
+    with pytest.raises(TypeError):
+        write_frame(io.BytesIO(), object())
+    for bad in (b'{"b":"zz"}', b'{"q":1}', b'{"b":1,"t":2}', b"\xff"):
+        with pytest.raises(OSError, match="invalid frame"):
+            read_frame(io.BytesIO(len(bad).to_bytes(4, "little") + bad))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
+def test_owner_runs_outside_the_terminal_process_group():
+    device = ProcessHidDevice("tests.backends.process_device")
+    try:
+        assert os.getpgid(device._process.pid) != os.getpgid(0)
+    finally:
+        device.close()
+
+
+def test_owner_stdout_text_does_not_corrupt_frames(tmp_path, monkeypatch):
+    module = tmp_path / "noisy_hid.py"
+    module.write_text(
+        "print('noise from the HID binding')\n"
+        "from tests.backends.process_device import Device, device, enumerate\n"
+    )
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(tmp_path), os.getcwd())))
+    device = ProcessHidDevice("noisy_hid")
+    try:
+        assert device.get_report_descriptor() == [1]
+    finally:
+        device.close()

@@ -50,7 +50,17 @@ Read a register over I²C channel 0 at 100 kHz:
 ohbp i2cget --i2c-rate-hz 100000 0 0x50 0x10
 ```
 
-The same read from Python:
+The same read from Python, as with `smbus2`. The bus number is the adapter's
+I²C channel number, and the channel keeps its current rate:
+
+```python
+from openhidbus import SMBus
+
+with SMBus(0) as bus:
+    value = bus.read_byte_data(0x50, 0x10)
+```
+
+To set the rate, open the channel explicitly and wrap it:
 
 ```python
 from openhidbus import SMBus
@@ -64,8 +74,8 @@ with open_adapter(unverified_bus_io=True) as adapter:
 ```
 
 `open_adapter()` without arguments opens a read-only session for discovery and
-status. Pass `--device PATH`, or a selector to `open_adapter`, when more than
-one adapter is connected.
+status. When more than one adapter is connected, pass `--device PATH` to the
+CLI, a selector to `open_adapter`, or `adapter=` to `SMBus` and `SpiDev`.
 
 ## Safety
 
@@ -86,12 +96,10 @@ one adapter is connected.
 
 ## Limitations
 
-* **Compatibility facades need channel objects.** `SMBus` and `SpiDev` wrap a
-  channel; `SMBus(bus)`, `SMBus.open()` and `SpiDev.open()` raise
-  `UnsupportedOperationError`. Resolving bus numbers through configured routes,
-  the
-  [compatibility goal](https://github.com/djwinter29-oss/openhidbus/blob/main/host/api-profiles.md#python-compatibility-goal),
-  is not implemented.
+* **No `smbus2` or `spidev` import names.** Programs import `SMBus` and
+  `SpiDev` from `openhidbus` rather than from `smbus2` or `spidev`. Providing
+  the upstream module names alongside the upstream packages is not designed
+  yet.
 
 ## Documentation
 
@@ -144,8 +152,14 @@ requires rediscovery; reading `READY` does not undo that restriction.
 
 ## I²C library
 
-`SMBus` accepts an already-open `I2cChannel`; it owns that channel and closes
-it on context exit. It provides byte, word, SMBus process call and block write,
+`SMBus(bus)`, `SMBus(bus=N)` and `open(bus)` open I²C channel `bus` of the only
+connected adapter; `/dev/i2c-N` is accepted as channel N. With several
+adapters, pass `adapter=` with a selector from `discover_adapters()` or an
+open `HidAdapter`; otherwise opening fails before any bus I/O. The facade
+opens the adapter for bus I/O without history checks, like `smbus2` on Linux,
+and uses the channel's current rate. `SMBus` can also wrap an already-open
+`I2cChannel`. It owns the channel, and any adapter it opened itself, and
+closes them on context exit; a supplied adapter stays open. It provides byte, word, SMBus process call and block write,
 and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
@@ -221,9 +235,6 @@ It preserves successful responses longer than 32 bytes in
 The following entry points exist for API shape but raise
 `UnsupportedOperationError` without bus activity:
 
-* `open`, and `SMBus` construction with an integer or path selector: logical
-  bus routing is not implemented. `SMBus()` creates an unbound instance;
-  operations requiring a channel fail until routing exists.
 * `enable_pec` and reading or setting `pec`.
 
 The `i2c_msg` name aliases this project's `I2cMessage`; it does not provide
@@ -328,7 +339,14 @@ settings and that INFO snapshot. It is separate from any later control result
 or error. Under unverified history, neither the response nor snapshot excludes
 stale traffic; the snapshot is not a reservation or proof of current settings.
 
-`SpiDev` owns an already-open `SpiChannel` and an explicit chip-select number.
+`SpiDev(bus, client)`, `open(bus, client)` and `open_path("/dev/spidevB.C")`
+open SPI channel `bus` of the only connected adapter and use chip select
+`client`; pass `adapter=` when several adapters are connected. As with Linux
+spidev, the facade assumes no other device drives the channel's selects, and
+it uses the adapter's current chip-select polarity unless `cs_polarity_mask=`
+gives the board wiring. `cshigh` starts from that polarity. `SpiDev` can also
+wrap an already-open `SpiChannel` and chip-select number. It owns the channel,
+and any adapter it opened itself.
 Without an explicit speed, it uses the current validated INFO clock. The channel
 implementation prepares and verifies the clock when required as part of the
 serialized exchange. A ready channel with no requested speed needs no clock
@@ -365,10 +383,9 @@ to `True` for an advertised active-high select. Unsupported settings such as
 per-transfer speed overrides it for that exchange only. The property reads
 the last committed rate after a successful exchange, or the requested
 ceiling before one. `committed_speed_hz` is `None` until an exchange succeeds.
-`SpiDev()` creates an unbound instance, and `open` and `open_path` are
-placeholders that raise `UnsupportedOperationError` without touching an
-injected channel. There is no logical routing or `spidev` import; this is a
-similar API, not source compatibility with upstream.
+`SpiDev()` creates an unbound instance; `open` or `open_path` binds it. There
+is no `spidev` import name; this is a similar API, not source compatibility
+with upstream.
 
 ## CLI
 

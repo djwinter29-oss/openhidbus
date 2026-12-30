@@ -23,192 +23,36 @@ from openhidbus.cli.i2c_tools import (
     _scan_addresses,
     _ScanState,
 )
+from openhidbus.cli.reporting import (
+    _DEVICE_STATUS_NAMES,
+    _control_response,
+    _control_response_text,
+    _report_error,
+)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
     OpenHidBusError,
-    SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _cleanup_preserving_error,
     _evidence,
 )
 from openhidbus.i2c import (
-    I2cInfo,
     I2cTransferResult,
     SMBus,
     open_i2c_channel,
     read_i2c_info,
 )
-from openhidbus.i2c.channel import I2cClockResult
 from openhidbus.spi import (
     SpiDev,
-    SpiInfo,
     SpiTransferResult,
     open_spi_channel,
     read_spi_info,
 )
-from openhidbus.spi.channel import SpiChannel, SpiClockResult, SpiConfigResult
-
-_DEVICE_STATUS_NAMES = {
-    0x00: "OK",
-    0x01: "MALFORMED",
-    0x03: "UNKNOWN_COMMAND",
-    0x04: "UNSUPPORTED",
-    0x05: "INVALID",
-    0x06: "LIMIT",
-    0x07: "BUS_BUSY",
-    0x08: "DUPLICATE",
-    0x09: "RESOURCE_BUSY",
-    0x0A: "CONTROLLER_INHIBITED",
-    0x0B: "CLOCK_NOT_SET",
-    0x10: "ADDRESS_NACK",
-    0x11: "DATA_NACK",
-    0x12: "ARBITRATION_LOST",
-    0x13: "BUS_TIMEOUT",
-    0x14: "BUS_ERROR",
-    0x15: "INTERNAL",
-    0x16: "COUNT_ERROR",
-}
-
+from openhidbus.spi.channel import SpiChannel
 
 _BUS_COMMANDS = ("i2cget", "i2cset", "i2ctransfer", "i2cdetect", "spidev_test")
-
-def _control_response(result: object) -> tuple[int, int | None] | None:
-    if isinstance(result, int) and not isinstance(result, bool) and 0 <= result <= 0xFF:
-        return result, None
-    if (
-        isinstance(result, tuple) and len(result) == 2
-        and isinstance(result[0], int) and not isinstance(result[0], bool)
-        and 0 <= result[0] <= 0xFF
-        and (
-            (result[0] == 0 and isinstance(result[1], int) and not isinstance(result[1], bool))
-            or (result[0] != 0 and result[1] is None)
-        )
-    ):
-        return result[0], result[1]
-    return None
-
-
-def _control_response_text(result: tuple[int, int | None]) -> str:
-    status, rate = result
-    name = _DEVICE_STATUS_NAMES.get(status)
-    detail = f" ({name})" if name else ""
-    clock = f", accepted clock {rate} Hz" if rate is not None else ""
-    return f"status 0x{status:02x}{detail}{clock}"
-
-
-def _report_error(message: str, exc: BaseException) -> None:
-    print(f"ohbp: {message}", file=sys.stderr)
-    _report_evidence(exc)
-    guidance = _recovery_guidance(exc)
-    if guidance is not None:
-        print(f"ohbp: {guidance}", file=sys.stderr)
-
-
-def _report_evidence(exc: BaseException) -> None:
-    lines: list[str] = []
-    control = _control_response(_evidence(exc, "control_result"))
-    if control is not None:
-        lines.append(
-            f"control response: {_control_response_text(control)}; "
-            "INFO confirmation incomplete"
-        )
-    clock = _evidence(exc, "confirmed_clock_result")
-    if isinstance(clock, (I2cClockResult, SpiClockResult)):
-        bus = "I2C" if isinstance(clock, I2cClockResult) else "SPI"
-        lines.append(
-            f"earlier {bus} clock response accepted {clock.accepted_rate_hz} Hz "
-            "and INFO confirmed it"
-        )
-    if isinstance(_evidence(exc, "spi_configuration_result"), SpiConfigResult):
-        lines.append("earlier SPI configuration response was accepted and INFO confirmed")
-    if _evidence(exc, "bus_operation_not_submitted"):
-        lines.append("requested bus operation was not submitted")
-    write_error = _evidence(exc, "write_error")
-    if isinstance(write_error, Exception):
-        lines.append(f"Output submission failed ({type(write_error).__name__})")
-    completion_error = _evidence(exc, "completion_error")
-    if isinstance(completion_error, Exception):
-        lines.append(f"response reconciliation failed ({type(completion_error).__name__})")
-    info = _evidence(exc, "channel_info")
-    if isinstance(info, (I2cInfo, SpiInfo)):
-        states = {0: "ready", 1: "inhibited", 2: "resetting", 3: "clock not set"}
-        lines.append(f"channel state: {states.get(info.state, 'invalid')}")
-    elif info is not None:
-        lines.append("status check returned an invalid snapshot")
-    for error in _evidence(exc, "cleanup_errors"):
-        action = "status check" if _evidence(error, "_ohbp_status_check_failure") else "cleanup"
-        lines.append(f"{action} failed ({type(error).__name__})")
-    for line in lines:
-        print(f"ohbp: {line}", file=sys.stderr)
-
-
-def _reported_status(exc: BaseException) -> int | None:
-    if isinstance(exc, DeviceError):
-        return exc.status
-    result = _evidence(exc, "request_result")
-    if isinstance(result, (I2cTransferResult, SpiTransferResult)):
-        return result.status
-    retained_control = _control_response(result)
-    return retained_control[0] if retained_control is not None else None
-
-
-def _recovery_guidance(exc: BaseException) -> str | None:
-    info = _evidence(exc, "channel_info")
-    state = info.state if isinstance(info, (I2cInfo, SpiInfo)) else None
-    status = _reported_status(exc)
-    if state == 1 or status in (0x0A, 0x15):
-        return (
-            "stop using the channel. After assessing hardware safety and "
-            "outstanding traffic, recover with `ohbp device reset` or reconnect "
-            "the adapter."
-        )
-    if state == 2:
-        return (
-            "the channel is resetting; wait and check its status before deciding "
-            "how to proceed."
-        )
-    if isinstance(exc, SessionMismatchError) or status == 0x0B:
-        return (
-            "the session may have changed; rediscover the adapter and assess any "
-            "previous operation before continuing."
-        )
-    if status == 0x09:
-        return (
-            "shared hardware is busy; check other activity before requesting "
-            "another operation."
-        )
-    if status in (0x07, 0x13, 0x14):
-        return (
-            "inspect the bus and attached devices; assess whether another "
-            "operation is safe."
-        )
-    if isinstance(exc, CompletionUnknownError):
-        if _evidence(exc, "bus_operation_not_submitted"):
-            return (
-                "assess preparation and earlier work before requesting another operation."
-            )
-        return (
-            "the operation may have executed; assess its effects before "
-            "requesting another operation."
-        )
-    if status == 0x08:
-        return (
-            "an earlier operation may have executed; check its outcome before "
-            "requesting another operation."
-        )
-    if status is not None and status != 0:
-        return (
-            "check the device status and bus documentation before deciding "
-            "whether another operation is safe."
-        )
-    if isinstance(exc, TransportError):
-        return (
-            "check the connection and adapter state, and assess any prior "
-            "operation before continuing."
-        )
-    return None
 
 
 class _ScanOutput:
@@ -275,8 +119,7 @@ def _confirm_i2c(args: argparse.Namespace) -> bool:
         )
         warning = (
             "WARNING: scanning sends one address probe to each selected I2C "
-            "address; targets may react, and ACK does not identify a device."
-            + mode_warning
+            "address; targets may react, and ACK does not identify a device." + mode_warning
         )
     else:
         warning = "WARNING: this I2C operation may alter the selected device."
@@ -348,11 +191,15 @@ def _print_device_info(adapter: HidAdapter) -> None:
         caps = info.capabilities
         print(f"I2C {channel}: INFO 0x{info_id:02x}, data 0x{data_id:02x}")
         print(f"  state: {info.state}; clock_hz: {info.clock_hz}; topology: 1")
-        print(f"  max_write: {caps.max_write}; max_read: {caps.max_read}; "
-              f"max_message_size: {caps.max_message_size}")
-        print(f"  write_read: {caps.write_read}; ten_bit: {info.ten_bit}; "
-              f"probe: {caps.probe}; count_prefixed_read: {caps.count_prefixed_read}; "
-              f"read_direction_probe: {caps.read_direction_probe}")
+        print(
+            f"  max_write: {caps.max_write}; max_read: {caps.max_read}; "
+            f"max_message_size: {caps.max_message_size}"
+        )
+        print(
+            f"  write_read: {caps.write_read}; ten_bit: {info.ten_bit}; "
+            f"probe: {caps.probe}; count_prefixed_read: {caps.count_prefixed_read}; "
+            f"read_direction_probe: {caps.read_direction_probe}"
+        )
         print(f"  stretch_ms: {info.stretch_ms}; operation_ms: {info.operation_ms}")
     for channel, (info_id, data_id) in enumerate(identity.spi_report_ids()):
         try:
@@ -362,18 +209,26 @@ def _print_device_info(adapter: HidAdapter) -> None:
             continue
         spi_caps = spi_info.capabilities
         print(f"SPI {channel}: INFO 0x{info_id:02x}, data 0x{data_id:02x}")
-        print(f"  state: {spi_info.state}; clock_hz: {spi_info.clock_hz}; "
-              f"min_hz: {spi_caps.min_hz}; max_hz: {spi_caps.max_hz}")
-        print(f"  max_write: {spi_caps.max_write}; max_read: {spi_caps.max_read}; "
-              f"max_exchange: {spi_caps.max_exchange}; "
-              f"max_message_size: {spi_caps.max_message_size}")
-        print(f"  modes_mask: 0x{spi_caps.modes:x}; lsb_first: {spi_caps.lsb_first}; "
-              f"cs_count: {spi_caps.cs_count}; cs_polarity_mask: 0x{spi_caps.cs_high:02x}")
-        print(f"  settings: 0x{spi_info.settings:02x}; "
-              f"config_features: 0x{spi_info.config_features:02x}; "
-              f"word_delay_us: {spi_info.word_delay_us}; "
-              f"post_transfer_delay_us: {spi_info.post_transfer_delay_us}; "
-              f"operation_ms: {spi_info.operation_ms}")
+        print(
+            f"  state: {spi_info.state}; clock_hz: {spi_info.clock_hz}; "
+            f"min_hz: {spi_caps.min_hz}; max_hz: {spi_caps.max_hz}"
+        )
+        print(
+            f"  max_write: {spi_caps.max_write}; max_read: {spi_caps.max_read}; "
+            f"max_exchange: {spi_caps.max_exchange}; "
+            f"max_message_size: {spi_caps.max_message_size}"
+        )
+        print(
+            f"  modes_mask: 0x{spi_caps.modes:x}; lsb_first: {spi_caps.lsb_first}; "
+            f"cs_count: {spi_caps.cs_count}; cs_polarity_mask: 0x{spi_caps.cs_high:02x}"
+        )
+        print(
+            f"  settings: 0x{spi_info.settings:02x}; "
+            f"config_features: 0x{spi_info.config_features:02x}; "
+            f"word_delay_us: {spi_info.word_delay_us}; "
+            f"post_transfer_delay_us: {spi_info.post_transfer_delay_us}; "
+            f"operation_ms: {spi_info.operation_ms}"
+        )
 
 
 def _confirm_system_reset(args: argparse.Namespace) -> bool:
@@ -449,9 +304,7 @@ def _run_device(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_i2cdetect(
-    args: argparse.Namespace, settings: _Settings | None, state: _RunState
-) -> int:
+def _run_i2cdetect(args: argparse.Namespace, settings: _Settings | None, state: _RunState) -> int:
     if not 0x08 <= args.start_address <= 0x77:
         raise ValueError("start address must be between 0x08 and 0x77")
     if not 0x08 <= args.end_address <= 0x77:
@@ -462,9 +315,7 @@ def _run_i2cdetect(
         return 1
     with _open_bus_adapter(args) as adapter:
         _validate_settings_adapter(settings, adapter, args.no_external_selects)
-        i2c_channel = open_i2c_channel(
-            adapter, args.channel, rate_hz=_i2c_rate(adapter, args)
-        )
+        i2c_channel = open_i2c_channel(adapter, args.channel, rate_hz=_i2c_rate(adapter, args))
         with SMBus(i2c_channel) as bus:
             supported = (
                 i2c_channel.capabilities.probe
@@ -484,16 +335,14 @@ def _run_i2cdetect(
     return 0
 
 
-def _run_i2c(
-    args: argparse.Namespace, settings: _Settings | None, state: _RunState
-) -> int:
+def _run_i2c(args: argparse.Namespace, settings: _Settings | None, state: _RunState) -> int:
     request = _prepare(args)
     if request.command == "get":
         state.requested_read = (
             request.length if request.mode == "i" else 2 if request.mode == "w" else 1
         )
     elif request.command == "transfer" and request.mode.endswith("r"):
-        state.requested_read = len(bytes(request.messages[-1]))
+        state.requested_read = len(request.messages[-1])
     if not _confirm_i2c(args):
         return 1
     with _open_bus_adapter(args) as adapter:
@@ -507,9 +356,7 @@ def _run_i2c(
     return 0
 
 
-def _run_spi(
-    args: argparse.Namespace, settings: _Settings | None, state: _RunState
-) -> int:
+def _run_spi(args: argparse.Namespace, settings: _Settings | None, state: _RunState) -> int:
     _validate_spi_options(args)
     state.requested_read = len(args.tx)
     if not _confirm_spi(args):
@@ -518,7 +365,9 @@ def _run_spi(
         _validate_settings_adapter(settings, adapter, args.no_external_selects)
         speed = _spi_rate(adapter, args)
         channel: SpiChannel = open_spi_channel(
-            adapter, args.channel, args.spi_cs_polarity_mask,
+            adapter,
+            args.channel,
+            args.spi_cs_polarity_mask,
             no_external_selects=True,
         )
         try:

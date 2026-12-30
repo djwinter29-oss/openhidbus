@@ -18,7 +18,8 @@ def test_installed_wheel_and_sdist(tmp_path):
         shutil.copy2(root / name, source / name)
     for name in ("src", "tests"):
         shutil.copytree(
-            root / name, source / name,
+            root / name,
+            source / name,
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info"),
         )
     dist = tmp_path / "dist"
@@ -34,8 +35,15 @@ def test_installed_wheel_and_sdist(tmp_path):
         target = tmp_path / kind
         subprocess.run(
             [
-                sys.executable, "-m", "pip", "install", "--no-index",
-                "--no-deps", "--no-build-isolation", "--target", str(target),
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--no-deps",
+                "--no-build-isolation",
+                "--target",
+                str(target),
                 str(distributions[0]),
             ],
             check=True,

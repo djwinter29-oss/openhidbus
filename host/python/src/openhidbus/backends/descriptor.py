@@ -24,7 +24,7 @@ def read_report_declarations(raw: bytes) -> dict[tuple[int, int], int]:  # noqa:
         length = (0, 1, 2, 4)[prefix & 3]
         if offset + length > len(raw):
             raise TransportError("truncated HID descriptor item")
-        value = int.from_bytes(raw[offset:offset + length], "little")
+        value = int.from_bytes(raw[offset : offset + length], "little")
         offset += length
         kind, tag = (prefix >> 2) & 3, prefix >> 4
         if kind == 1:
@@ -77,10 +77,7 @@ def read_report_declarations(raw: bytes) -> dict[tuple[int, int], int]:  # noqa:
             usage = None
         else:
             raise TransportError("unsupported HID descriptor item")
-    if (
-        depth or global_stack or applications != 1 or usage is not None
-        or reports.get((11, 1)) != 4
-    ):
+    if depth or global_stack or applications != 1 or usage is not None or reports.get((11, 1)) != 4:
         raise TransportError("incomplete HID report descriptor")
     return reports
 
@@ -114,7 +111,6 @@ def validate_report_declarations(
             detail = f"unexpected {report_name}"
         else:
             detail = (
-                f"{report_name} has usage 0x{actual_usage:02x}; "
-                f"expected 0x{expected_usage:02x}"
+                f"{report_name} has usage 0x{actual_usage:02x}; expected 0x{expected_usage:02x}"
             )
         raise TransportError(f"HID report declarations do not match Device Identity: {detail}")

@@ -77,7 +77,7 @@ def test_session_mismatch_and_close_failure_are_both_preserved(monkeypatch):
     monkeypatch.setattr(module.handle, "close", fail_close)
     with pytest.raises(SessionMismatchError, match="session") as caught:
         open_adapter()
-    close_error, = caught.value.cleanup_errors
+    (close_error,) = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
     assert close_error.__cause__ is cleanup
 
@@ -260,6 +260,7 @@ def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, r
 
             def operation():
                 return peer_spi.exchange(0, 0, False, False, None, b"\x10", 0)
+
         info[1] = 3
         module.handle.features[report_id] = bytes(info)
 
@@ -270,10 +271,13 @@ def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, r
         assert module.handle.output == []
 
 
-@pytest.mark.parametrize(("report_id", "offset", "mask"), [
-    (0x20, 2, 0x04),
-    (0x40, 3, 0x01),
-])
+@pytest.mark.parametrize(
+    ("report_id", "offset", "mask"),
+    [
+        (0x20, 2, 0x04),
+        (0x40, 3, 0x01),
+    ],
+)
 def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
     monkeypatch, report_id, offset, mask
 ):
@@ -324,6 +328,7 @@ def test_unusable_public_info_blocks_subsequent_bus_output(monkeypatch, report_i
 
             def operation():
                 return spi.exchange(0, 0, False, False, 1_000_000, b"\x10", 0)
+
         changed = bytearray(module.handle.features[report_id])
         changed[1] = state
         module.handle.features[report_id] = bytes(changed)
@@ -343,7 +348,7 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         if request.cmd == 0x21:
             payload = bytes(report[14:18])
@@ -351,10 +356,17 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
             info[1] = 0
             info[8:12] = payload
             module.handle.features[0x20] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 42))
         return len(report)
 
@@ -391,7 +403,7 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         if request.cmd == 0x21:
             payload = bytes(report[14:18])
@@ -399,10 +411,17 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
             info[1] = 0
             info[8:12] = payload
             module.handle.features[0x20] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 42))
         return len(report)
 
@@ -439,7 +458,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         info = bytearray(module.handle.features[0x40])
         if request.cmd == 0x43:
@@ -450,10 +469,17 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
             info[1] = 0
             info[8:12] = payload
         module.handle.features[0x40] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 64))
         return len(report)
 
@@ -487,15 +513,13 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
 
 @pytest.mark.parametrize("restore_before_operation", [False, True])
-def test_public_spi_settings_drift_requires_repreparation(
-    monkeypatch, restore_before_operation
-):
+def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_before_operation):
     module = install_fake_hid(monkeypatch)
     responses = deque()
 
     def write(report):
         module.handle.output.append(bytes(report))
-        request = StreamHeader.decode(report[4:4 + report[3]])
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
         payload = b""
         info = bytearray(module.handle.features[0x40])
         if request.cmd == 0x43:
@@ -506,10 +530,17 @@ def test_public_spi_settings_drift_requires_repreparation(
             info[1] = 0
             info[8:12] = payload
         module.handle.features[0x40] = bytes(info)
-        response = StreamHeader(
-            request.seq, request.cmd, 0,
-            request.write_count, request.read_count, request.target,
-        ).encode() + payload
+        response = (
+            StreamHeader(
+                request.seq,
+                request.cmd,
+                0,
+                request.write_count,
+                request.read_count,
+                request.target,
+            ).encode()
+            + payload
+        )
         responses.extend(fragment_message(report[0], response, 64))
         return len(report)
 
@@ -550,6 +581,7 @@ def test_untracked_reset_keeps_channel_blocked_after_ready(
         module.handle.features[report_id] = bytes(resetting)
 
     with open_adapter(unverified_bus_io=True) as adapter:
+
         def make_channel():
             if report_id == 0x20:
                 return HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)

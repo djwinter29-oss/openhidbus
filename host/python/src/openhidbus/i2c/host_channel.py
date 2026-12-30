@@ -45,25 +45,19 @@ class I2cHidAdapter(Protocol):
 
     def feature_report(self, report_id: int) -> bytes: ...
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> HidChannel: ...
+    def diagnostic_feature_report(self, report_id: int) -> bytes: ...
+
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
 
-def read_i2c_info(
-    adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False
-) -> I2cInfo:
+def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False) -> I2cInfo:
     """Decode the current I²C INFO Feature report."""
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid I2C channel")
     if channel >= adapter.identity.i2c_count:
         raise ValueError("I2C channel is not advertised")
-    read = getattr(
-        adapter, "diagnostic_feature_report", adapter.feature_report
-    ) if diagnostic else adapter.feature_report
-    return I2cInfo.from_report(
-        adapter.identity, channel, read(0x20 + 2 * channel)
-    )
+    read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
+    return I2cInfo.from_report(adapter.identity, channel, read(0x20 + 2 * channel))
 
 
 def open_i2c_channel(
@@ -77,11 +71,7 @@ def open_i2c_channel(
 
 
 def _validate_rate(rate_hz: int) -> None:
-    if (
-        not isinstance(rate_hz, int)
-        or isinstance(rate_hz, bool)
-        or not 1 <= rate_hz <= 1_000_000
-    ):
+    if not isinstance(rate_hz, int) or isinstance(rate_hz, bool) or not 1 <= rate_hz <= 1_000_000:
         raise ValueError("I2C rate must be between 1 Hz and 1 MHz")
 
 
@@ -96,9 +86,7 @@ class _I2cState:
 class HidI2cChannel:
     """Apply I²C clock, transaction, and recovery rules over HID."""
 
-    def __init__(
-        self, adapter: I2cHidAdapter, info: I2cInfo, *, rate_hz: int | None
-    ) -> None:
+    def __init__(self, adapter: I2cHidAdapter, info: I2cInfo, *, rate_hz: int | None) -> None:
         if rate_hz is not None:
             _validate_rate(rate_hz)
         if info.state not in (0, 1, 3):
@@ -187,9 +175,7 @@ class HidI2cChannel:
                 or before.state == 3
                 and authorization.clock_was_set
             ):
-                raise ValueError(
-                    "reset clock history contradicts the current I2C state"
-                )
+                raise ValueError("reset clock history contradicts the current I2C state")
             result = self._transport.exchange(
                 I2cReset,
                 verify_info=lambda value: self._confirm_reset(
@@ -214,14 +200,22 @@ class HidI2cChannel:
             return ChannelResetResult(0, self._info)
 
     def transfer(
-        self, address: int | I2cAddress, write: bytes, read_length: int,
-        *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        write: bytes,
+        read_length: int,
+        *,
+        rate_hz: int | None = None,
     ) -> bytes:
         return self.transfer_result(address, write, read_length, rate_hz=rate_hz).read_data
 
     def transfer_result(
-        self, address: int | I2cAddress, write: bytes, read_length: int,
-        *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        write: bytes,
+        read_length: int,
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult:
         """Perform one native transaction and retain its successful progress."""
         if write == b"" and read_length == 0:
@@ -232,17 +226,27 @@ class HidI2cChannel:
         )
 
     def read_counted(
-        self, address: int | I2cAddress, write: bytes = b"",
-        *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        write: bytes = b"",
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult:
         """Perform one count-prefixed read using the advertised capacity."""
         return self.transfer_counted(
-            address, write, min(256, self.capabilities.max_read), rate_hz=rate_hz,
+            address,
+            write,
+            min(256, self.capabilities.max_read),
+            rate_hz=rate_hz,
         )
 
     def transfer_counted(
-        self, address: int | I2cAddress, write: bytes, max_read_count: int,
-        *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        write: bytes,
+        max_read_count: int,
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult:
         return self._transfer(
             lambda seq: I2cTransfer(
@@ -257,7 +261,10 @@ class HidI2cChannel:
         )
 
     def probe_write(
-        self, address: int | I2cAddress, *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult:
         return self._transfer(
             lambda seq: I2cTransfer(seq, address, b"", 0, self.capabilities),
@@ -265,7 +272,10 @@ class HidI2cChannel:
         )
 
     def probe_read(
-        self, address: int | I2cAddress, *, rate_hz: int | None = None,
+        self,
+        address: int | I2cAddress,
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult:
         return self._transfer(
             lambda seq: I2cTransfer(seq, address, b"", 0, self.capabilities, read_probe=True),
@@ -273,7 +283,10 @@ class HidI2cChannel:
         )
 
     def _transfer(
-        self, make_request: Callable[[int], I2cTransfer], *, rate_hz: int | None,
+        self,
+        make_request: Callable[[int], I2cTransfer],
+        *,
+        rate_hz: int | None,
     ) -> I2cTransferResult:
         with self._operation():
             if rate_hz is not None:
@@ -330,9 +343,7 @@ class HidI2cChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_i2c_info(
-                self._adapter, self._info.channel, diagnostic=True
-            )
+            info = read_i2c_info(self._adapter, self._info.channel, diagnostic=True)
         except Exception as exc:
             _attach(exc, "_ohbp_status_check_failure", True)
             if isinstance(exc, SessionMismatchError):
@@ -399,8 +410,10 @@ class HidI2cChannel:
             self._state.clock_confirmed = False
             result = _evidence(exc, "request_result")
             execution_failed = (
-                isinstance(result, tuple) and len(result) == 2
-                and result[1] is None and _control_execution_failed(result[0])
+                isinstance(result, tuple)
+                and len(result) == 2
+                and result[1] is None
+                and _control_execution_failed(result[0])
             )
             if execution_failed:
                 self._state.failed_control_info = self._info
@@ -409,8 +422,10 @@ class HidI2cChannel:
                 and result != (0, rate)
                 and not execution_failed
                 and not (
-                    isinstance(result, tuple) and len(result) == 2
-                    and result[1] is None and _control_rejected_before_execution(result[0])
+                    isinstance(result, tuple)
+                    and len(result) == 2
+                    and result[1] is None
+                    and _control_rejected_before_execution(result[0])
                 )
             )
             raise
@@ -449,9 +464,7 @@ class HidI2cChannel:
         self._info = info
         self._state.clock_confirmed = True
 
-    def _confirm_reset(
-        self, result: object, before: I2cInfo, expected_state: int
-    ) -> None:
+    def _confirm_reset(self, result: object, before: I2cInfo, expected_state: int) -> None:
         if result != 0:
             raise TransportError("I2C reset command was not confirmed")
         info = self._transport.checked_info_read(

@@ -43,7 +43,7 @@ def test_native_i2c_explicit_address_mode_changes_wire_target():
         targets = []
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == 0x20:
                 self.targets.append(request.target)
             return super()._write_report(report)
@@ -144,9 +144,7 @@ def test_i2c_authorized_reset_verifies_post_reset_info():
     adapter = ReportAdapter(i2c_info=info)
     channel = open_i2c_channel(adapter, 0)
 
-    result = channel.reset(
-        ChannelResetAuthorization(True, True, clock_was_set=True)
-    )
+    result = channel.reset(ChannelResetAuthorization(True, True, clock_was_set=True))
 
     assert result.status == 0
     assert result.channel_info.state == 0
@@ -257,16 +255,20 @@ def test_counted_api_uses_counted_wire_request(native):
 
         def _write_report(self, report):
             self.reports.append(report)
-            request = StreamHeader.decode(report[4:4 + report[3]])
-            response = StreamHeader(
-                request.seq, request.cmd, 0, request.write_count, 3, request.target
-            ).encode() + b"\x02\x34\x56"
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            response = (
+                StreamHeader(
+                    request.seq, request.cmd, 0, request.write_count, 3, request.target
+                ).encode()
+                + b"\x02\x34\x56"
+            )
             self.responses.extend(fragment_message(report[0], response, 64))
             return len(report)
 
     original = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     info = replace(
-        original, state=0,
+        original,
+        state=0,
         capabilities=replace(original.capabilities, count_prefixed_read=True),
     )
     adapter = CountedAdapter(info)
@@ -279,9 +281,12 @@ def test_counted_api_uses_counted_wire_request(native):
             assert bus.block_process_call(0x50, 0x10, [0xAA, 0xBB]) == [0x34, 0x56]
     assert len(adapter.reports) == 1
     report = adapter.reports[0]
-    request = StreamHeader.decode(report[4:4 + report[3]])
+    request = StreamHeader.decode(report[4 : 4 + report[3]])
     assert (request.cmd, request.write_count, request.read_count, request.target) == (
-        0x20, 4, 0xFFFF, 0x50
+        0x20,
+        4,
+        0xFFFF,
+        0x50,
     )
     assert report[14:18] == b"\x10\x02\xaa\xbb"
 
@@ -373,9 +378,7 @@ def test_conflicting_i2c_session_snapshot_fails_the_shared_session():
     adapter = ReportAdapter(i2c_info=info)
     first = HidI2cChannel(adapter, info, rate_hz=100_000)
     with pytest.raises(SessionMismatchError):
-        HidI2cChannel(
-            adapter, replace(info, session_id=info.session_id + 1), rate_hz=100_000
-        )
+        HidI2cChannel(adapter, replace(info, session_id=info.session_id + 1), rate_hz=100_000)
     with pytest.raises(SessionMismatchError):
         first.transfer(0x50, b"\x10", 0)
     assert adapter.commands == []

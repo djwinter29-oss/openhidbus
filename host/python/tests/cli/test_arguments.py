@@ -24,31 +24,49 @@ def test_bus_help_explains_explicit_reset(command, capsys):
     assert "--reset-usb-on-start" not in help_text
 
 
-@pytest.mark.parametrize("arguments", [
-    ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
-    ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
-    ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
+@pytest.mark.parametrize(
+    "arguments",
     [
-        "i2cdetect",
-        "--i2c-rate-hz",
-        "100000",
-        "-y",
-        "0",
-        "--start-address",
-        "0x08",
-        "--end-address",
-        "0x08",
+        ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
+        ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
+        ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
+        [
+            "i2cdetect",
+            "--i2c-rate-hz",
+            "100000",
+            "-y",
+            "0",
+            "--start-address",
+            "0x08",
+            "--end-address",
+            "0x08",
+        ],
+        [
+            "spidev_test",
+            "-y",
+            "--channel",
+            "0",
+            "--cs",
+            "0",
+            "--spi-cs-polarity-mask",
+            "0",
+            "--no-external-selects",
+            "0",
+            "-s",
+            "100000",
+            "-p",
+            "x",
+        ],
     ],
-    ["spidev_test", "-y", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
-     "--no-external-selects", "0", "-s", "100000", "-p", "x"],
-])
+)
 def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     from openhidbus.cli import app
 
     adapter = FakeAdapter(i2c=FakeI2cChannel(), spi=FakeSpiChannel())
     opened = []
     monkeypatch.setattr(
-        app, "open_adapter",
+        app,
+        "open_adapter",
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
     assert main(arguments) == 0
@@ -59,11 +77,14 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
     assert adapter.closed == 1
 
 
-@pytest.mark.parametrize(("status", "name"), [
-    (0x07, "BUS_BUSY"),
-    (0x08, "DUPLICATE"),
-    (0x13, "BUS_TIMEOUT"),
-])
+@pytest.mark.parametrize(
+    ("status", "name"),
+    [
+        (0x07, "BUS_BUSY"),
+        (0x08, "DUPLICATE"),
+        (0x13, "BUS_TIMEOUT"),
+    ],
+)
 def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, status, name):
     from openhidbus.cli import app
 
@@ -71,10 +92,21 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     channel.response = DeviceError(status, 0)
     adapter = FakeAdapter(i2c=channel)
     monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
-    assert main([
-        "i2cget", "--history", "unverified", "--i2c-rate-hz", "100000",
-        "-y", "0", "0x50",
-    ]) == 1
+    assert (
+        main(
+            [
+                "i2cget",
+                "--history",
+                "unverified",
+                "--i2c-rate-hz",
+                "100000",
+                "-y",
+                "0",
+                "0x50",
+            ]
+        )
+        == 1
+    )
     error = capsys.readouterr().err
     assert "ohbp: device error:" in error
     assert f"status 0x{status:02x}" in error
@@ -82,13 +114,16 @@ def test_unverified_command_reports_errors_without_retry(monkeypatch, capsys, st
     assert len(channel.calls) == 1
 
 
-@pytest.mark.parametrize(("status", "guidance"), [
-    (0x07, "inspect the bus"),
-    (0x09, "shared hardware"),
-    (0x0A, "ohbp device reset"),
-    (0x13, "inspect the bus"),
-    (0x15, "ohbp device reset"),
-])
+@pytest.mark.parametrize(
+    ("status", "guidance"),
+    [
+        (0x07, "inspect the bus"),
+        (0x09, "shared hardware"),
+        (0x0A, "ohbp device reset"),
+        (0x13, "inspect the bus"),
+        (0x15, "ohbp device reset"),
+    ],
+)
 def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, guidance):
     from openhidbus.cli import app
 

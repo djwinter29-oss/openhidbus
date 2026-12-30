@@ -22,9 +22,7 @@ class InvalidFeatureReportError(TransportError):
 
 
 class HidFeatureDevice(Protocol):
-    def get_feature_report(
-        self, report_num: int, max_length: int
-    ) -> Iterable[int]: ...
+    def get_feature_report(self, report_num: int, max_length: int) -> Iterable[int]: ...
 
     def close(self) -> None: ...
 
@@ -42,9 +40,7 @@ class HidDevice(HidFeatureDevice, Protocol):
 
 
 class HidEnumerator(Protocol):
-    def enumerate(
-        self, vendor_id: int = 0, product_id: int = 0
-    ) -> list[Mapping[str, object]]: ...
+    def enumerate(self, vendor_id: int = 0, product_id: int = 0) -> list[Mapping[str, object]]: ...
 
 
 class HidModule(HidEnumerator, Protocol):
@@ -90,9 +86,7 @@ def enumerate_candidates(hid_module: HidEnumerator) -> list[Candidate]:
     return candidates
 
 
-def select_candidate(
-    candidates: list[Candidate], selector: str | None
-) -> Candidate:
+def select_candidate(candidates: list[Candidate], selector: str | None) -> Candidate:
     if selector is not None:
         matches = [candidate for candidate in candidates if candidate.selector == selector]
         if len(matches) == 1:
@@ -105,7 +99,7 @@ def select_candidate(
         raise ValueError("no OHBP HID interfaces were found")
     selectors = ", ".join(json.dumps(candidate.selector) for candidate in candidates)
     raise ValueError(
-        f"multiple OHBP adapters found; select one with --device ({selectors})"
+        f"multiple OHBP adapters found; select one with --device or adapter= ({selectors})"
     )
 
 
@@ -113,21 +107,15 @@ def read_feature_report(device: HidFeatureDevice, report_id: int) -> bytes:
     return read_feature_report_from(device.get_feature_report, report_id)
 
 
-def read_feature_report_from(
-    reader: Callable[[int, int], Iterable[int]], report_id: int
-) -> bytes:
+def read_feature_report_from(reader: Callable[[int, int], Iterable[int]], report_id: int) -> bytes:
     try:
         raw = bytes(reader(report_id, _REPORT_SIZE))
     except OSError as exc:
-        raise TransportError(
-            f"failed to read HID Feature report 0x{report_id:02x}"
-        ) from exc
+        raise TransportError(f"failed to read HID Feature report 0x{report_id:02x}") from exc
     try:
         return normalize_report(raw, report_id)
     except TransportError as exc:
-        raise InvalidFeatureReportError(
-            f"invalid HID Feature report 0x{report_id:02x}"
-        ) from exc
+        raise InvalidFeatureReportError(f"invalid HID Feature report 0x{report_id:02x}") from exc
 
 
 def read_report_descriptor(device: HidDevice) -> bytes:

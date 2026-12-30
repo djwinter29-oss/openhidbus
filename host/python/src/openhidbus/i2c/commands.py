@@ -62,9 +62,7 @@ class I2cReset:
         return StreamHeader(self.seq, 0x22, 0, 0, 0, 0).encode()
 
     def parse_response(self, message: bytes) -> int:
-        status, _ = _control_response(
-            message, self.seq, 0x22, 0, _RESET_STATUSES
-        )
+        status, _ = _control_response(message, self.seq, 0x22, 0, _RESET_STATUSES)
         return status
 
 
@@ -132,10 +130,7 @@ class I2cTransfer:
                 raise UnsupportedOperationError("read-direction probe is not supported")
         elif self.count_prefixed:
             if self.read_length != min(256, self.capabilities.max_read):
-                raise ValueError(
-                    "count-prefixed response capacity must equal "
-                    "min(256, max_read)"
-                )
+                raise ValueError("count-prefixed response capacity must equal min(256, max_read)")
             if not self.capabilities.count_prefixed_read:
                 raise UnsupportedOperationError("count-prefixed read is not supported")
             if self.write and not self.capabilities.write_read:
@@ -157,9 +152,10 @@ class I2cTransfer:
         """Return the unframed request message."""
         write_count = 0xFFFF if self.read_probe else len(self.write)
         read_count = 0xFFFF if self.count_prefixed else self.read_length
-        return StreamHeader(
-            self.seq, 0x20, 0, write_count, read_count, self._target
-        ).encode() + self.write
+        return (
+            StreamHeader(self.seq, 0x20, 0, write_count, read_count, self._target).encode()
+            + self.write
+        )
 
     def parse_response(self, message: bytes) -> I2cTransferResult:  # noqa: C901 - mirrors protocol field rules
         """Validate a response, retaining its raw status and partial progress.
@@ -168,11 +164,7 @@ class I2cTransfer:
         The caller must handle status-specific recovery and unknown completion.
         """
         header = StreamHeader.decode(message)
-        if (
-            header.seq != self.seq
-            or header.cmd != 0x20
-            or header.target != self._target
-        ):
+        if header.seq != self.seq or header.cmd != 0x20 or header.target != self._target:
             raise TransportError("I2C transfer response does not match request")
         status = header.status
         written = header.write_count
@@ -185,21 +177,15 @@ class I2cTransfer:
         if status not in valid_statuses:
             raise TransportError("invalid I2C transfer status")
         requested = len(self.write)
-        if (
-            written > requested
-            and not (written == 0xFFFF and requested and status in _EXECUTION_ERRORS)
+        if written > requested and not (
+            written == 0xFFFF and requested and status in _EXECUTION_ERRORS
         ):
             raise TransportError("invalid I2C response write count")
         if self.read_probe and (written or read):
             raise TransportError("read-direction probe reported data progress")
         if status == 0:
             if self.count_prefixed:
-                if (
-                    written != requested
-                    or read < 2
-                    or message[10] == 0
-                    or read != message[10] + 1
-                ):
+                if written != requested or read < 2 or message[10] == 0 or read != message[10] + 1:
                     raise TransportError("invalid successful count-prefixed read")
             elif written != requested or read != self.read_length:
                 raise TransportError("incomplete successful I2C response")
@@ -212,13 +198,13 @@ class I2cTransfer:
                 not self.count_prefixed
                 or written != requested
                 or count is None
-                or count != 0 and count + 1 <= self.capabilities.max_read
+                or count != 0
+                and count + 1 <= self.capabilities.max_read
             ):
                 raise TransportError("invalid count-error response")
         elif status == 0x10:
-            if (
-                read
-                or (written != 0 and not (requested and self.read_length and written == requested))
+            if read or (
+                written != 0 and not (requested and self.read_length and written == requested)
             ):
                 raise TransportError("invalid address NACK progress")
         elif status == 0x11 and (

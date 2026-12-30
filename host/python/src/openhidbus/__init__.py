@@ -5,6 +5,12 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from openhidbus.adapter.facade import (
+    AdapterStatus,
+    HidAdapter,
+    discover_adapters,
+    open_adapter,
+)
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -59,11 +65,13 @@ except PackageNotFoundError:
 
 __all__ = [
     "__version__",
+    "AdapterStatus",
     "CompletionUnknownError",
     "ChannelResetAuthorization",
     "ChannelResetResult",
     "DeviceError",
     "DeviceIdentity",
+    "HidAdapter",
     "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
@@ -97,5 +105,7 @@ __all__ = [
     "SystemResetOutcome",
     "TransportError",
     "UnsupportedOperationError",
+    "discover_adapters",
     "i2c_msg",
+    "open_adapter",
 ]

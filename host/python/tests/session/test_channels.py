@@ -44,6 +44,7 @@ def test_native_channel_read_info_retains_observed_inhibition(bus):
         adapter = ReportAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
         infos = adapter.i2c_infos
+
         def invoke():
             return channel.set_clock(100_000)
     else:
@@ -51,6 +52,7 @@ def test_native_channel_read_info_retains_observed_inhibition(bus):
         adapter = ReportAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
         infos = adapter.spi_infos
+
         def invoke():
             return channel.set_clock(1_000_000)
 
@@ -102,7 +104,7 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
 
         def _write_report(self, report):
             self.checks_at_write.append(
-                (StreamHeader.decode(report[4:4 + report[3]]).cmd, len(self.feature_reads))
+                (StreamHeader.decode(report[4 : 4 + report[3]]).cmd, len(self.feature_reads))
             )
             return super()._write_report(report)
 
@@ -110,16 +112,19 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
         info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
         adapter = FailedInfoAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
         def invoke():
             return channel.set_clock(100_000)
 
         def finish():
             return channel.transfer(0x50, b"\x10", 0)
+
         clock_command = 0x21
     else:
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = FailedInfoAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             return channel.set_clock(1_000_000)
 
@@ -127,6 +132,7 @@ def test_native_channel_read_info_does_not_clear_pending_control_check(bus):
             return channel.exchange(
                 0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
             )
+
         clock_command = 0x41
 
     with pytest.raises(OSError, match="INFO unavailable"):
@@ -161,66 +167,6 @@ def test_native_channel_read_info_fails_session_on_identity_change(bus):
     assert adapter.commands == []
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
 @pytest.mark.parametrize("interrupted", [False, True])
 @pytest.mark.parametrize("status", [0x0A, 0x15])
@@ -232,7 +178,7 @@ def test_inhibited_or_internal_status_blocks_reuse_even_if_info_reports_ready(
 
         def _write_report(self, report):
             written = super()._write_report(report)
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd in (0x20, 0x40):
                 self.responses.clear()
                 response = StreamHeader(
@@ -331,10 +277,13 @@ def test_deadline_clock_failure_before_output_reports_unsubmitted_request():
     assert adapter.commands == [0x20]
 
 
-@pytest.mark.parametrize(("failure", "attempts"), [
-    (UnsupportedOperationError, 65534),
-    (KeyboardInterrupt, 1),
-])
+@pytest.mark.parametrize(
+    ("failure", "attempts"),
+    [
+        (UnsupportedOperationError, 65534),
+        (KeyboardInterrupt, 1),
+    ],
+)
 def test_unsubmitted_requests_do_not_reuse_last_answered_sequence(failure, attempts):
     class ClockFailureAdapter(ReportAdapter):
         def __init__(self, i2c_info):
@@ -348,7 +297,7 @@ def test_unsubmitted_requests_do_not_reuse_last_answered_sequence(failure, attem
             return 0.0
 
         def _write_report(self, report):
-            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
+            self.sequences.append(StreamHeader.decode(report[4 : 4 + report[3]]).seq)
             return super()._write_report(report)
 
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
@@ -392,9 +341,9 @@ def test_pre_output_clock_failure_does_not_fail_another_pending_channel():
 
     def spi_work():
         try:
-            results.append(spi.exchange(
-                lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000)
-            ))
+            results.append(
+                spi.exchange(lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000))
+            )
         except Exception as exc:
             failures.append(exc)
 
@@ -562,9 +511,7 @@ def test_uncertain_write_does_not_stop_independent_channel():
     worker.start()
     try:
         assert adapter.paused.wait(timeout=2)
-        result = spi.exchange(
-            lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000)
-        )
+        result = spi.exchange(lambda seq: SpiClock(seq, 1_000_000, 250_000, 1_000_000, 1_000_000))
         assert result == (0, 1_000_000)
         assert not adapter._channels._session_failed
     finally:
@@ -605,7 +552,7 @@ def test_user_can_issue_another_i2c_operation_after_transport_failure():
             self.sequences = []
 
         def _write_report(self, report):
-            self.sequences.append(StreamHeader.decode(report[4:4 + report[3]]).seq)
+            self.sequences.append(StreamHeader.decode(report[4 : 4 + report[3]]).seq)
             written = super()._write_report(report)
             if self.commands == [0x20]:
                 malformed = bytearray(self.responses[0])
@@ -668,7 +615,7 @@ def test_device_error_reports_status_and_does_not_retry():
         def _write_report(self, report):
             written = super()._write_report(report)
             if self.commands == [0x20]:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 message = StreamHeader(
                     request.seq, request.cmd, 0x10, 0, 0, request.target
                 ).encode()
@@ -711,8 +658,7 @@ def test_failed_status_read_preserves_error_and_next_call_checks_again():
 
         def diagnostic_feature_report(self, _report_id):
             raise HidProcessBusyError(
-                "diagnostic INFO was not attempted because the HIDAPI "
-                "process owner is busy"
+                "diagnostic INFO was not attempted because the HIDAPI process owner is busy"
             )
 
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
@@ -872,7 +818,7 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         def _write_report(self, report):
             written = super()._write_report(report)
             if self.commands[-1] == command:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 response = StreamHeader(request.seq, command, 0x15, 0, 0, 0).encode()
                 self.responses.clear()
                 self.responses.extend(fragment_message(report[0], response, 64))
@@ -882,12 +828,14 @@ def test_failed_preparation_with_unknown_outcome_blocks_reuse(command):
         info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
         adapter = FailedPreparationAdapter(i2c_info=info)
         channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
         def invoke():
             return channel.transfer(0x50, b"\x10", 0)
     else:
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = FailedPreparationAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             return channel.exchange(
                 0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
@@ -913,7 +861,7 @@ def test_execution_failure_allows_later_call_only_after_retained_info(
         interrupt_pending = interrupted
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
@@ -967,7 +915,7 @@ def test_execution_failure_allows_later_call_only_after_retained_info(
 def test_execution_failure_inhibited_info_blocks_later_call(command):
     class InhibitedAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             self.commands.append(request.cmd)
             response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
             self.responses.extend(fragment_message(report[0], response, 64))
@@ -986,10 +934,12 @@ def test_execution_failure_inhibited_info_blocks_later_call(command):
         info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
         adapter = InhibitedAdapter(spi_info=info)
         channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
         def invoke():
             if command == 0x41:
                 return channel.set_clock(1_000_000)
             return channel.set_config(SpiSettings(0))
+
     with pytest.raises(DeviceError):
         invoke()
     with pytest.raises((UnsupportedOperationError, TransportError)):
@@ -1001,7 +951,7 @@ def test_execution_failure_inhibited_info_blocks_later_call(command):
 def test_execution_failure_does_not_repeat_control_for_later_current_settings(command):
     class FailedControlAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, 0x14, 0, 0, 0).encode()
@@ -1037,7 +987,7 @@ def test_execution_failure_does_not_repeat_control_for_later_current_settings(co
 def test_spi_control_failure_requires_previous_configuration(command):
     class FailedControlAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and command not in self.commands:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, 0x13, 0, 0, 0).encode()
@@ -1074,7 +1024,7 @@ def test_control_failure_requires_fresh_info_even_through_another_handle(bus):
             return super().feature_report(report_id)
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if not self.commands:
                 self.commands.append(request.cmd)
                 self.fail_info = True
@@ -1129,7 +1079,7 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(  # noqa:
         fail_info = False
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd in (0x20, 0x40):
                 self.commands.append(request.cmd)
                 self.fail_info = True
@@ -1165,7 +1115,9 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(  # noqa:
     else:
         info = SpiInfo.from_report(_identity(), 0, spi_info_report())
         info = replace(
-            info, state=3 if prepared else 0, settings=0,
+            info,
+            state=3 if prepared else 0,
+            settings=0,
             capabilities=replace(info.capabilities, cs_high=0),
         )
         adapter = FailedTransferAdapter(spi_info=info)
@@ -1214,7 +1166,7 @@ def test_facade_retains_only_actually_confirmed_clock_on_later_failure(  # noqa:
 def test_spi_failure_retains_both_confirmed_preparations():
     class FailedTransferAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == 0x40:
                 self.commands.append(request.cmd)
                 response = StreamHeader(
@@ -1262,9 +1214,14 @@ def test_post_command_info_budget_starts_at_response_commit(monkeypatch):
     assert adapter.commands == [0x21, 0x20]
 
 
-@pytest.mark.parametrize(("command", "control_result"), [
-    (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
-])
+@pytest.mark.parametrize(
+    ("command", "control_result"),
+    [
+        (0x21, (0, 100_000)),
+        (0x41, (0, 1_000_000)),
+        (0x43, 0),
+    ],
+)
 @pytest.mark.parametrize("late", [False, True])
 def test_failed_info_check_preserves_successful_control_result(command, control_result, late):
     class FailedInfoAdapter(ReportAdapter):
@@ -1295,9 +1252,7 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
         spi = HidSpiChannel(adapter, spi_info, 0, no_external_selects=True)
 
         def invoke():
-            return spi.exchange(
-                0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0)
-            )
+            return spi.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
 
     info_error = TransportError if late else OSError
     pattern = "verification deadline expired" if late else "INFO unavailable"
@@ -1310,9 +1265,14 @@ def test_failed_info_check_preserves_successful_control_result(command, control_
     assert adapter.commands.count(command) == 1
 
 
-@pytest.mark.parametrize(("command", "control_result"), [
-    (0x21, (0, 100_000)), (0x41, (0, 1_000_000)), (0x43, 0),
-])
+@pytest.mark.parametrize(
+    ("command", "control_result"),
+    [
+        (0x21, (0, 100_000)),
+        (0x41, (0, 1_000_000)),
+        (0x43, 0),
+    ],
+)
 def test_facade_retains_control_result_when_info_check_fails(command, control_result):
     class FailedInfoAdapter(ReportAdapter):
         def feature_report(self, report_id):
@@ -1360,7 +1320,7 @@ def test_interrupted_rejected_control_preserves_outcome(command, status):
         interrupted = False
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == command and not self.interrupted:
                 self.commands.append(command)
                 response = StreamHeader(request.seq, command, status, 0, 0, 0).encode()
@@ -1711,9 +1671,11 @@ def test_session_close_waits_for_active_native_io(operation):  # noqa: C901 - th
 
         def read(self, size, timeout_ms):
             if operation == "read_iterator":
+
                 def values():
                     self._block()
                     yield from bytes(size)
+
                 return values()
             self._block()
             return bytes(size)
@@ -2179,9 +2141,10 @@ def test_interrupted_spi_info_check_can_be_completed_on_next_call(monkeypatch, c
         channel.exchange(0, 0, False, False, 1_000_000, b"\x9f", 1, settings=SpiSettings(0))
     assert adapter.commands.count(command) == 1
     monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
-    assert channel.exchange(
-        0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0)
-    ).data == b"\xa5"
+    assert (
+        channel.exchange(0, 0, False, False, 1_000_000, b"\x00", 1, settings=SpiSettings(0)).data
+        == b"\xa5"
+    )
     assert adapter.commands.count(command) == 1
 
 
@@ -2199,14 +2162,16 @@ def test_pending_info_must_be_verified_before_reuse():
 
     with pytest.raises(TransportError):
         transport.confirm_info(verify)
+
     def read_status():
         adapter.feature_report(0x20)
 
     transport.recover(read_status, transport.generation())
     assert len(checks) == 2
-    assert HidI2cChannel(adapter, adapter.i2c_infos[0], rate_hz=100_000).transfer(
-        0x50, b"\x10", 0
-    ) == b""
+    assert (
+        HidI2cChannel(adapter, adapter.i2c_infos[0], rate_hz=100_000).transfer(0x50, b"\x10", 0)
+        == b""
+    )
 
 
 @pytest.mark.parametrize("invalid_input", [None, b"\xff", b"\x21"])
@@ -2406,10 +2371,13 @@ def test_waiter_times_out_when_shared_reader_remains_blocked():
         worker.join(timeout=2)
 
 
-@pytest.mark.parametrize("ticks", [
-    (0.0, 0.0, 0.0, 40.0),
-    (0.0, 0.0, 0.0, 0.0, 40.0),
-])
+@pytest.mark.parametrize(
+    "ticks",
+    [
+        (0.0, 0.0, 0.0, 40.0),
+        (0.0, 0.0, 0.0, 0.0, 40.0),
+    ],
+)
 def test_response_not_committed_after_total_wait(ticks):
     class LateReadAdapter(ReportAdapter):
         def __init__(self, info):
@@ -2521,7 +2489,7 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         def _write_report(self, report):
             self.commands.append(report)
             if len(self.commands) == 1:
-                request = StreamHeader.decode(report[4:4 + report[3]])
+                request = StreamHeader.decode(report[4 : 4 + report[3]])
                 message = StreamHeader(
                     request.seq, request.cmd, 0, request.write_count, 0, request.target
                 ).encode()
@@ -2566,9 +2534,7 @@ def test_hid_session_submits_every_report_of_a_multi_report_request():
     capabilities = I2cCapabilities(65, 65, 75)
 
     with pytest.raises(CompletionUnknownError):
-        channel.exchange(
-            lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, capabilities)
-        )
+        channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, capabilities))
     session.close()
 
     assert [report[:3] for report in device.reports] == [b"\x21\x01\x00", b"\x21\x02\x01"]
@@ -2601,11 +2567,10 @@ def test_total_wait_expiry_between_fragments_fences_unsent_end():
 def test_response_during_end_write_is_provisional_until_write_finishes(short_write):
     class ProvisionalAdapter(ReportAdapter):
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
-            message = (
-                StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode()
-                + (100_000).to_bytes(4, "little")
-            )
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            message = StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode() + (
+                100_000
+            ).to_bytes(4, "little")
             self._channels._dispatch_input(fragment_message(0x21, message, 64)[0])
             assert not self._channels._waiters[0x21].event.is_set()
             return len(report) - int(short_write)
@@ -2629,11 +2594,10 @@ def test_provisional_response_is_not_committed_after_write_exceeds_total_wait():
             return self.now
 
         def _write_report(self, report):
-            request = StreamHeader.decode(report[4:4 + report[3]])
-            message = (
-                StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode()
-                + (100_000).to_bytes(4, "little")
-            )
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            message = StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode() + (
+                100_000
+            ).to_bytes(4, "little")
             self._channels._dispatch_input(fragment_message(0x21, message, 64)[0])
             self.now = 40.0
             return len(report)
@@ -2786,7 +2750,7 @@ def test_different_channels_can_have_concurrent_requests():
 
         def _write_report(self, report):
             written = super()._write_report(report)
-            request = StreamHeader.decode(report[4:4 + report[3]])
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
             if request.cmd == 0x20:
                 self.transfer_write_count += 1
                 if self.transfer_write_count == 2:
@@ -2824,9 +2788,7 @@ def test_different_channels_can_have_concurrent_requests():
 
     def transfer(channel_id):
         try:
-            results[channel_id] = channels[channel_id].transfer(
-                0x50, b"\x10", 0
-            )
+            results[channel_id] = channels[channel_id].transfer(0x50, b"\x10", 0)
         except Exception as exc:
             failures.append(exc)
 

@@ -56,25 +56,19 @@ class SpiHidAdapter(Protocol):
 
     def feature_report(self, report_id: int) -> bytes: ...
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> HidChannel: ...
+    def diagnostic_feature_report(self, report_id: int) -> bytes: ...
+
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
 
-def read_spi_info(
-    adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False
-) -> SpiInfo:
+def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False) -> SpiInfo:
     """Decode the current SPI INFO Feature report."""
     if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
         raise ValueError("invalid SPI channel")
     if channel >= adapter.identity.spi_count:
         raise ValueError("SPI channel is not advertised")
-    read = getattr(
-        adapter, "diagnostic_feature_report", adapter.feature_report
-    ) if diagnostic else adapter.feature_report
-    return SpiInfo.from_report(
-        adapter.identity, channel, read(0x40 + 2 * channel)
-    )
+    read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
+    return SpiInfo.from_report(adapter.identity, channel, read(0x40 + 2 * channel))
 
 
 def open_spi_channel(
@@ -244,15 +238,11 @@ class HidSpiChannel:
                 or before.state == 3
                 and authorization.clock_was_set
             ):
-                raise ValueError(
-                    "reset clock history contradicts the current SPI state"
-                )
+                raise ValueError("reset clock history contradicts the current SPI state")
             self._notify_coordinator_event(SpiSelectEvent.CHANNEL_RESET)
             result = self._transport.exchange(
                 SpiReset,
-                verify_info=lambda value: self._confirm_reset(
-                    value, before, expected_state
-                ),
+                verify_info=lambda value: self._confirm_reset(value, before, expected_state),
                 recovery_reset=True,
             )
             if not isinstance(result, int) or isinstance(result, bool):
@@ -287,8 +277,16 @@ class HidSpiChannel:
         with self._operation():
             self._recover()
             return self._exchange(
-                chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length,
-                half_duplex, fill, settings,
+                chip_select,
+                mode,
+                lsb_first,
+                cs_high,
+                speed_hz,
+                write,
+                read_length,
+                half_duplex,
+                fill,
+                settings,
             )
 
     @contextmanager
@@ -313,9 +311,7 @@ class HidSpiChannel:
                     partial(self._record_error_status, exc), exc, action="SPI status read"
                 )
                 _cleanup_preserving_error(
-                    lambda: self._notify_coordinator_event(
-                        SpiSelectEvent.EXCHANGE_ABORT
-                    ),
+                    lambda: self._notify_coordinator_event(SpiSelectEvent.EXCHANGE_ABORT),
                     exc,
                     action="SPI external-select lifecycle notification",
                 )
@@ -332,8 +328,7 @@ class HidSpiChannel:
     def _require_known_preparation(self) -> None:
         if self._state.preparation_unknown is not None:
             raise UnsupportedOperationError(
-                f"{self._state.preparation_unknown} outcome is unknown; "
-                "channel cannot be reused"
+                f"{self._state.preparation_unknown} outcome is unknown; channel cannot be reused"
             )
 
     def _configuration(self, settings: SpiSettings) -> SpiConfiguration:
@@ -341,17 +336,16 @@ class HidSpiChannel:
             raise ValueError("validated SPI settings are required")
         if settings.cs_polarity_mask != self._expected_cs_high:
             raise ValueError("SPI polarity conflicts with board wiring")
-        if (
-            settings.automatic_select_disabled
-            and self._external_select_coordinator is None
-        ):
-            raise UnsupportedOperationError(
-                "external SPI selection requires a coordinator"
-            )
+        if settings.automatic_select_disabled and self._external_select_coordinator is None:
+            raise UnsupportedOperationError("external SPI selection requires a coordinator")
         settings_bits = int(settings.automatic_select_disabled) | (int(settings.three_wire) << 1)
         return SpiConfiguration(
-            1, self._info, settings.cs_polarity_mask, settings_bits,
-            settings.post_transfer_delay_us, settings.word_delay_us,
+            1,
+            self._info,
+            settings.cs_polarity_mask,
+            settings_bits,
+            settings.post_transfer_delay_us,
+            settings.word_delay_us,
         )
 
     def _current_settings(self) -> SpiSettings:
@@ -389,12 +383,22 @@ class HidSpiChannel:
         if settings.three_wire and write and read_length and not half_duplex:
             _reject_three_wire_full_duplex(use_current_settings)
         SpiExchange(
-            1, chip_select, mode, lsb_first, cs_high, half_duplex, write, read_length,
+            1,
+            chip_select,
+            mode,
+            lsb_first,
+            cs_high,
+            half_duplex,
+            write,
+            read_length,
             replace(self.capabilities, cs_high=self._expected_cs_high),
             fill=fill,
         )
         SpiClock(
-            1, speed_hz, self.capabilities.min_hz, self.capabilities.max_hz,
+            1,
+            speed_hz,
+            self.capabilities.min_hz,
+            self.capabilities.max_hz,
             self._info.clock_hz,
         )
         configuration_result, committed_hz, clock_result = self._prepare_exchange(
@@ -407,9 +411,7 @@ class HidSpiChannel:
             try:
                 if settings.automatic_select_disabled:
                     prepared = True
-                    self._call_coordinator(
-                        "prepare_exchange", selection
-                    )
+                    self._call_coordinator("prepare_exchange", selection)
                 exchange_started = True
                 result = self._transport.exchange(
                     lambda seq: SpiExchange(
@@ -434,8 +436,7 @@ class HidSpiChannel:
                         selection,
                         _evidence(exc, "request_result"),
                         exc,
-                        not exchange_started
-                        or bool(_evidence(exc, "request_not_submitted")),
+                        not exchange_started or bool(_evidence(exc, "request_not_submitted")),
                         isinstance(exc, CompletionUnknownError),
                         "unverified",
                     )
@@ -474,9 +475,7 @@ class HidSpiChannel:
         try:
             if self._prepare_settings(configuration):
                 configuration_result = SpiConfigResult(0, settings, self._info)
-            committed_hz, clock_result = self._prepare_clock(
-                speed_hz, use_current=use_current
-            )
+            committed_hz, clock_result = self._prepare_clock(speed_hz, use_current=use_current)
         except BaseException as exc:
             _attach(exc, "bus_operation_not_submitted", True)
             if configuration_result is not None:
@@ -487,9 +486,7 @@ class HidSpiChannel:
     def _call_coordinator(self, method: str, argument: object) -> object:
         coordinator = self._external_select_coordinator
         if coordinator is None:
-            raise UnsupportedOperationError(
-                "external SPI selection requires a coordinator"
-            )
+            raise UnsupportedOperationError("external SPI selection requires a coordinator")
         if self._coordinator_callback_active:
             raise UnsupportedOperationError(
                 "external-select coordinator re-entered the SPI channel"
@@ -534,11 +531,7 @@ class HidSpiChannel:
             info.capabilities.max_hz,
             info.clock_hz,
         )
-        if (
-            not force
-            and info.state == 0
-            and (use_current or self._state.clock_ceiling == speed_hz)
-        ):
+        if not force and info.state == 0 and (use_current or self._state.clock_ceiling == speed_hz):
             committed_hz = info.clock_hz
             clock_result = None
         else:
@@ -551,17 +544,29 @@ class HidSpiChannel:
                 self._state.clock_ceiling = None
                 result = _evidence(exc, "request_result")
                 execution_failed = (
-                    isinstance(result, tuple) and len(result) == 2
-                    and result[1] is None and _control_execution_failed(result[0])
+                    isinstance(result, tuple)
+                    and len(result) == 2
+                    and result[1] is None
+                    and _control_execution_failed(result[0])
                 )
                 if execution_failed:
                     self._state.failed_control_info = self._info
-                if not _evidence(exc, "request_not_submitted") and not (
-                    isinstance(result, tuple) and len(result) == 2 and result[0] == 0
-                    and isinstance(result[1], int) and not isinstance(result[1], bool)
-                ) and not execution_failed and not (
-                    isinstance(result, tuple) and len(result) == 2
-                    and result[1] is None and _control_rejected_before_execution(result[0])
+                if (
+                    not _evidence(exc, "request_not_submitted")
+                    and not (
+                        isinstance(result, tuple)
+                        and len(result) == 2
+                        and result[0] == 0
+                        and isinstance(result[1], int)
+                        and not isinstance(result[1], bool)
+                    )
+                    and not execution_failed
+                    and not (
+                        isinstance(result, tuple)
+                        and len(result) == 2
+                        and result[1] is None
+                        and _control_rejected_before_execution(result[0])
+                    )
                 ):
                     self._state.preparation_unknown = "SPI clock"
                 raise
@@ -577,9 +582,7 @@ class HidSpiChannel:
                 raise TransportError("invalid SPI clock response")
             committed_hz = clock[1]
             try:
-                self._transport.confirm_info(
-                    lambda: self._confirm_clock_result(clock, speed_hz)
-                )
+                self._transport.confirm_info(lambda: self._confirm_clock_result(clock, speed_hz))
             except BaseException as exc:
                 _attach(exc, "control_result", clock)
                 raise
@@ -599,9 +602,7 @@ class HidSpiChannel:
         self._check_clock_info(result[1])
         self._state.clock_ceiling = ceiling
 
-    def _confirm_reset(
-        self, result: object, before: SpiInfo, expected_state: int
-    ) -> None:
+    def _confirm_reset(self, result: object, before: SpiInfo, expected_state: int) -> None:
         if result != 0:
             raise TransportError("SPI reset command was not confirmed")
         info = self._transport.checked_info_read(
@@ -622,9 +623,7 @@ class HidSpiChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_spi_info(
-                self._adapter, self._info.channel, diagnostic=True
-            )
+            info = read_spi_info(self._adapter, self._info.channel, diagnostic=True)
         except Exception as exc:
             _attach(exc, "_ohbp_status_check_failure", True)
             if isinstance(exc, SessionMismatchError):
@@ -681,13 +680,9 @@ class HidSpiChannel:
             self._state.clock_ceiling = None
         self._info = info
 
-    def _prepare_settings(
-        self, configuration: SpiConfiguration, *, force: bool = False
-    ) -> bool:
+    def _prepare_settings(self, configuration: SpiConfiguration, *, force: bool = False) -> bool:
         info = self._info
-        expected_word_delay = (
-            configuration.word_delay_us if info.config_features & 0x10 else 0xFF
-        )
+        expected_word_delay = configuration.word_delay_us if info.config_features & 0x10 else 0xFF
         if (
             force
             or info.capabilities.cs_high != configuration.cs_polarity_mask
@@ -698,9 +693,7 @@ class HidSpiChannel:
             try:
                 response = self._transport.exchange(
                     lambda seq: replace(configuration, seq=seq),
-                    verify_info=lambda result: self._confirm_configuration(
-                        result, configuration
-                    ),
+                    verify_info=lambda result: self._confirm_configuration(result, configuration),
                 )
             except BaseException as exc:
                 result = _evidence(exc, "request_result")
@@ -732,18 +725,14 @@ class HidSpiChannel:
             return True
         return False
 
-    def _confirm_configuration(
-        self, result: object, configuration: SpiConfiguration
-    ) -> None:
+    def _confirm_configuration(self, result: object, configuration: SpiConfiguration) -> None:
         if result != 0:
             raise TransportError("SPI configuration command was not confirmed")
         previous = configuration.info
         info = self._transport.checked_info_read(
             lambda: read_spi_info(self._adapter, previous.channel)
         )
-        expected_word_delay = (
-            configuration.word_delay_us if info.config_features & 0x10 else 0xFF
-        )
+        expected_word_delay = configuration.word_delay_us if info.config_features & 0x10 else 0xFF
         if (
             info.session_id != previous.session_id
             or info.state != previous.state

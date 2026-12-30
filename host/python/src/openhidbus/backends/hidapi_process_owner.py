@@ -5,24 +5,19 @@
 
 from __future__ import annotations
 
-import pickle
+import os
 import sys
 from contextlib import suppress
 from importlib import import_module
 from typing import Any, BinaryIO, cast
 
+from openhidbus.backends.hidapi_frame import read_frame, write_frame
+
 
 def _read(stream: BinaryIO) -> tuple[str, object] | None:
-    size = stream.read(4)
-    if not size:
+    value = read_frame(stream)
+    if value is None:
         return None
-    if len(size) != 4:
-        raise OSError("truncated HID owner request")
-    length = int.from_bytes(size, "little")
-    payload = stream.read(length)
-    if len(payload) != length:
-        raise OSError("truncated HID owner request")
-    value = pickle.loads(payload)
     if not isinstance(value, tuple) or len(value) != 2:
         raise ValueError("invalid HID owner request")
     operation, argument = value
@@ -32,10 +27,7 @@ def _read(stream: BinaryIO) -> tuple[str, object] | None:
 
 
 def _write(stream: BinaryIO, value: tuple[object, ...]) -> None:
-    payload = pickle.dumps(value, protocol=5)
-    stream.write(len(payload).to_bytes(4, "little"))
-    stream.write(payload)
-    stream.flush()
+    write_frame(stream, value)
 
 
 def _safe_args(exc: BaseException) -> tuple[object, ...]:
@@ -77,12 +69,9 @@ def _perform(module: Any, device: Any, operation: object, argument: object) -> o
     raise ValueError(f"unsupported HID process operation: {operation}")
 
 
-def main() -> int:
-    module_name = sys.argv[1] if len(sys.argv) == 2 else "hid"
+def serve(module_name: str, source: BinaryIO, target: BinaryIO) -> int:
     module = import_module(module_name)
     device = module.device()
-    source = sys.stdin.buffer
-    target = sys.stdout.buffer
     try:
         while True:
             request = _read(source)
@@ -102,6 +91,17 @@ def main() -> int:
     finally:
         with suppress(OSError):
             target.flush()
+
+
+def main() -> int:
+    module_name = sys.argv[1] if len(sys.argv) == 2 else "hid"
+    # Keep the protocol on a private descriptor so text that the HID module
+    # writes to standard output goes to the diagnostic log instead.
+    sys.stdout.flush()
+    target = os.fdopen(os.dup(1), "wb")
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return serve(module_name, sys.stdin.buffer, target)
 
 
 if __name__ == "__main__":

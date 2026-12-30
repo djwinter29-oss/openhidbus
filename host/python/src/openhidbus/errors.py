@@ -33,9 +33,7 @@ _EvidenceValue = Literal[
     "write_error",
     "_ohbp_invalidated_channel",
 ]
-_EvidenceName = Literal[
-    _EvidenceFlag, _EvidenceValue, "cleanup_errors", "affected_report_ids"
-]
+_EvidenceName = Literal[_EvidenceFlag, _EvidenceValue, "cleanup_errors", "affected_report_ids"]
 
 
 def _attach(exc: BaseException, name: _EvidenceName, value: object) -> None:
@@ -51,9 +49,7 @@ def _evidence(exc: BaseException, name: _EvidenceFlag) -> bool: ...
 
 
 @overload
-def _evidence(
-    exc: BaseException, name: Literal["cleanup_errors"]
-) -> tuple[BaseException, ...]: ...
+def _evidence(exc: BaseException, name: Literal["cleanup_errors"]) -> tuple[BaseException, ...]: ...
 
 
 @overload
@@ -69,8 +65,11 @@ def _evidence(exc: BaseException, name: _EvidenceValue) -> object: ...
 def _evidence(exc: BaseException, name: _EvidenceName) -> object:
     if name == "cleanup_errors":
         return tuple(getattr(exc, name, ()))
-    if name in ("bus_operation_not_submitted", "request_not_submitted",
-                "_ohbp_status_check_failure"):
+    if name in (
+        "bus_operation_not_submitted",
+        "request_not_submitted",
+        "_ohbp_status_check_failure",
+    ):
         return bool(getattr(exc, name, False))
     return getattr(exc, name, None)
 
@@ -126,9 +125,7 @@ def _invalidate_interrupted_channel(
         _logger.warning("Channel operation interrupted; completion is unknown")
 
 
-def _invalidate_preserving_error(
-    invalidate: Callable[[], None], primary: BaseException
-) -> None:
+def _invalidate_preserving_error(invalidate: Callable[[], None], primary: BaseException) -> None:
     channel = _evidence(primary, "_ohbp_invalidated_channel")
     if channel is None or channel is not getattr(invalidate, "__self__", None):
         _cleanup_preserving_error(invalidate, primary, action="Channel invalidation")
@@ -144,9 +141,7 @@ class SMBusBlockLengthError(OpenHidBusError):
     def __init__(self, count: int, data: bytes) -> None:
         self.count = count
         self.data = data
-        super().__init__(
-            f"SMBus block length {count} exceeds the 32-byte API limit"
-        )
+        super().__init__(f"SMBus block length {count} exceeds the 32-byte API limit")
 
 
 class TransportError(OpenHidBusError):
@@ -178,9 +173,7 @@ class DeviceError(OpenHidBusError):
     operation's outcome is unknown. This is distinct from a lost response.
     """
 
-    def __init__(
-        self, status: int, write_count: int, read_data: bytes = b""
-    ) -> None:
+    def __init__(self, status: int, write_count: int, read_data: bytes = b"") -> None:
         self.status = status
         self.write_count = write_count
         self.read_data = read_data
@@ -194,9 +187,13 @@ def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:
     error = CompletionUnknownError("channel I/O failed; completion is unknown")
     _attach(error, "cleanup_errors", _evidence(cause, "cleanup_errors"))
     names: tuple[_EvidenceName, ...] = (
-        "channel_info", "control_result", "confirmed_clock_result",
-        "spi_configuration_result", "request_not_submitted",
-        "bus_operation_not_submitted", "_ohbp_invalidated_channel",
+        "channel_info",
+        "control_result",
+        "confirmed_clock_result",
+        "spi_configuration_result",
+        "request_not_submitted",
+        "bus_operation_not_submitted",
+        "_ohbp_invalidated_channel",
     )
     for name in names:
         if _has_evidence(cause, name):

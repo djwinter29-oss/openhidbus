@@ -45,12 +45,7 @@ def test_hidapi_process_discovers_exclusive_adapter():
 
 
 @pytest.mark.skipif(
-    not (
-        _SELECTOR
-        and _CLOCK_CONFIRMED
-        and _CLOCK_CHANNEL is not None
-        and _CLOCK_RATE is not None
-    ),
+    not (_SELECTOR and _CLOCK_CONFIRMED and _CLOCK_CHANNEL is not None and _CLOCK_RATE is not None),
     reason=(
         "set OPENHIDBUS_HID_PATH, OPENHIDBUS_CONFIRM_CLOCK_CHANGE=1, "
         "OPENHIDBUS_I2C_CHANNEL and OPENHIDBUS_I2C_RATE_HZ"

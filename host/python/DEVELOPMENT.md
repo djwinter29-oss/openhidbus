@@ -60,6 +60,7 @@ Python 3.10 or later is required. From this directory:
 python3 -m pip install -e '.[hid,test,quality]' build
 python3 -m pytest --cov=openhidbus --cov-fail-under=92
 python3 -m ruff check src tests
+python3 -m ruff format --check src tests
 python3 -m mypy
 python3 -m build
 ```
@@ -75,7 +76,7 @@ python3 tools/validation/test-python-host.py deps --hidapi-version 0.15
 python3 tools/validation/test-python-host.py package --no-build-isolation
 ```
 
-Without arguments it runs every step in order: `lint` (ruff), `types` (mypy for
+Without arguments it runs every step in order: `lint` (ruff check and format), `types` (mypy for
 Linux, Windows and macOS at Python 3.10 and 3.14), `deps` (`pip check` and the
 installed HIDAPI version), `tests` (pytest with the coverage minimum) and
 `package`. The `package` step builds both distributions in a temporary

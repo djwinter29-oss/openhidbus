@@ -132,6 +132,15 @@ class ReportAdapter:
         assert timeout_ms > 0
         return self.responses.popleft()
 
+    def _write_report_with_deadline(self, report, deadline):
+        return self._write_report(report)
+
+    def _read_report_with_deadline(self, size, timeout_ms, deadline):
+        return self._read_report(size, timeout_ms)
+
+    def diagnostic_feature_report(self, report_id):
+        return self.feature_report(report_id)
+
     def _boottime(self):
         return 0.0
 

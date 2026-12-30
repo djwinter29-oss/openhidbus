@@ -29,7 +29,10 @@ from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 def _i2c(seq):
     return I2cTransfer(
-        seq, 0x50, b"\x10", 65,
+        seq,
+        0x50,
+        b"\x10",
+        65,
         I2cCapabilities(65, 65, 75, write_read=True),
     )
 
@@ -174,6 +177,7 @@ def test_failed_channel_cannot_be_released_by_in_flight_info_check():
     tracker.start(0x21, lambda seq: I2cClock(seq, 100_000))
     message = StreamHeader(1, 0x21, 0, 0, 0, 0).encode() + (100_000).to_bytes(4, "little")
     tracker.feed(fragment_message(0x21, message, 64)[0])
+
     def fail_during_verification():
         tracker.fail_channel(0x21)
 
@@ -230,9 +234,7 @@ def test_spi_clock_info_and_board_settings_are_checked_before_exchange():
     tracker.confirm_info(0x41, lambda: verify(2))
     frames = tracker.start(
         0x41,
-        lambda seq: SpiExchange(
-            seq, 0, 0, False, False, False, b"\x9f", 1, info.capabilities
-        ),
+        lambda seq: SpiExchange(seq, 0, 0, False, False, False, b"\x9f", 1, info.capabilities),
     )
     assert StreamHeader.decode(frames[0][4:]).cmd == 0x40
 

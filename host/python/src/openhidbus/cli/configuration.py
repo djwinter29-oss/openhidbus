@@ -49,11 +49,7 @@ def _object(value: object, allowed: set[str], name: str) -> dict[str, object]:
 
 
 def _integer(value: object, minimum: int, maximum: int, name: str) -> int:
-    if (
-        not isinstance(value, int)
-        or isinstance(value, bool)
-        or not minimum <= value <= maximum
-    ):
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= maximum:
         raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
     return value
 
@@ -101,7 +97,8 @@ def _read_settings(path: str) -> _Settings:
             raise ValueError("SPI channel has no settings")
         mask = (
             _integer(entry["polarity_mask"], 0, 255, "SPI polarity mask")
-            if "polarity_mask" in entry else None
+            if "polarity_mask" in entry
+            else None
         )
         if "external_selects" in entry and entry["external_selects"] != "none":
             raise ValueError("SPI external_selects must be none")

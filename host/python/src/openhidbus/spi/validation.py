@@ -22,9 +22,7 @@ def _data(values: Sequence[int], maximum: int) -> bytes:
         raise ValueError("SPI data must not be empty")
     _check_limit("SPI write", len(values), "max_write", maximum)
     if any(
-        not isinstance(value, int)
-        or isinstance(value, bool)
-        or not 0 <= value <= 255
+        not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 255
         for value in values
     ):
         raise ValueError("SPI values must be bytes")

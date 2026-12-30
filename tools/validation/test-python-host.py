@@ -42,6 +42,7 @@ def python(*arguments: str, env: dict[str, str] | None = None) -> None:
 
 def check_lint(_args: argparse.Namespace) -> None:
     python("-m", "ruff", "check", "src", "tests")
+    python("-m", "ruff", "format", "--check", "src", "tests")
 
 
 def check_types(_args: argparse.Namespace) -> None:

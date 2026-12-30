@@ -70,9 +70,7 @@ class SpiReset:
         return StreamHeader(self.seq, 0x42, 0, 0, 0, 0).encode()
 
     def parse_response(self, message: bytes) -> int:
-        status, _ = _control_response(
-            message, self.seq, 0x42, 0, _RESET_STATUSES
-        )
+        status, _ = _control_response(message, self.seq, 0x42, 0, _RESET_STATUSES)
         return status
 
 
@@ -96,8 +94,10 @@ class SpiConfiguration:
         if not isinstance(self.info, SpiInfo):
             raise ValueError("validated SPI INFO is required")
         values = (
-            self.cs_polarity_mask, self.settings,
-            self.post_transfer_delay_us, self.word_delay_us,
+            self.cs_polarity_mask,
+            self.settings,
+            self.post_transfer_delay_us,
+            self.word_delay_us,
         )
         if any(not isinstance(value, int) or isinstance(value, bool) for value in values):
             raise ValueError("SPI configuration fields must be integers")
@@ -121,8 +121,7 @@ class SpiConfiguration:
         max_bytes = min(caps.max_exchange, caps.max_write + caps.max_read)
         required_time = (
             8_000_000 * max_bytes
-            + (self.post_transfer_delay_us + (max_bytes - 1) * self.word_delay_us)
-            * caps.min_hz
+            + (self.post_transfer_delay_us + (max_bytes - 1) * self.word_delay_us) * caps.min_hz
         )
         if self.info.operation_ms * 1000 * caps.min_hz < required_time:
             raise ValueError("SPI configuration exceeds channel timing limit")
@@ -208,9 +207,7 @@ class SpiExchange:
         if self.lsb_first and not self.capabilities.lsb_first:
             raise UnsupportedOperationError("LSB-first is not supported")
         if self.cs_high != bool(self.capabilities.cs_high & (1 << self.chip_select)):
-            raise UnsupportedOperationError(
-                "chip-select polarity does not match the channel"
-            )
+            raise UnsupportedOperationError("chip-select polarity does not match the channel")
         _check_limit("SPI write", len(self.write), "max_write", self.capabilities.max_write)
         _check_limit("SPI read", self.read_length, "max_read", self.capabilities.max_read)
         if not self.write and not self.read_length:
@@ -221,9 +218,7 @@ class SpiExchange:
             if self.half_duplex and self.write and self.read_length
             else max(len(self.write), self.read_length)
         )
-        _check_limit(
-            "SPI exchange", bytes_clocked, "max_exchange", self.capabilities.max_exchange
-        )
+        _check_limit("SPI exchange", bytes_clocked, "max_exchange", self.capabilities.max_exchange)
 
     @property
     def target(self) -> int:
@@ -251,16 +246,9 @@ class SpiExchange:
     def parse_response(self, message: bytes) -> SpiTransferResult:
         """Validate a response, retaining peer status and reliable progress."""
         header = StreamHeader.decode(message)
-        if (
-            header.seq != self.seq
-            or header.cmd != 0x40
-            or header.target != self.target
-        ):
+        if header.seq != self.seq or header.cmd != 0x40 or header.target != self.target:
             raise TransportError("SPI exchange response does not match request")
-        if (
-            header.read_count > self.read_length
-            or len(message) != 10 + header.read_count
-        ):
+        if header.read_count > self.read_length or len(message) != 10 + header.read_count:
             raise TransportError("invalid SPI response length or read count")
 
         status = header.status

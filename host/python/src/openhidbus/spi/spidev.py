@@ -5,6 +5,7 @@
 
 from collections.abc import Sequence
 from concurrent.futures import CancelledError
+from typing import TYPE_CHECKING
 
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -20,6 +21,9 @@ from openhidbus.errors import (
 from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 from openhidbus.spi.validation import _data, _speed
+
+if TYPE_CHECKING:
+    from openhidbus.adapter.facade import HidAdapter
 
 
 def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
@@ -46,74 +50,151 @@ def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
 
 
 class SpiDev:
-    """SPI device on an explicitly supplied channel and chip select.
+    """spidev-style SPI device on a channel of an OpenHIDBus adapter.
 
-    This is not a drop-in ``spidev`` replacement. The instance owns the
-    supplied channel. Without a speed, an exchange uses the reported clock.
-    An unbound instance can be created, but routing is not implemented.
+    ``SpiDev(bus, client)`` or :meth:`open` opens SPI channel ``bus`` of the
+    only adapter on the system and uses chip select ``client``; pass
+    ``adapter=`` (a selector or an open
+    :class:`~openhidbus.adapter.HidAdapter`) when several are present. Like
+    Linux spidev, the channel is assumed to have no external selects, and the
+    adapter's current chip-select polarity is used unless
+    ``cs_polarity_mask=`` gives the board wiring. An explicitly supplied
+    channel can also be wrapped. The instance owns the channel, and any
+    adapter it opened. Without a speed, an exchange uses the reported clock.
     """
 
     __slots__ = (
-        "_channel", "_chip_select", "_closed", "_speed_hz",
-        "_committed_speed_hz", "_mode", "_lsbfirst", "_cshigh", "_polarity_mask",
+        "_channel",
+        "_chip_select",
+        "_closed",
+        "_speed_hz",
+        "_committed_speed_hz",
+        "_mode",
+        "_lsbfirst",
+        "_cshigh",
+        "_polarity_mask",
+        "_adapter",
+        "_adapter_choice",
+        "_polarity_choice",
     )
 
-    def __init__(self, channel: SpiChannel | None = None, chip_select: int | None = None):
-        if channel is None:
-            if chip_select is not None:
-                raise ValueError("chip select requires an SPI channel")
-        elif (
-            not isinstance(chip_select, int)
-            or isinstance(chip_select, bool)
-            or not 0 <= chip_select < channel.capabilities.cs_count
-        ):
-            raise ValueError("chip select is not advertised")
-        polarity_mask = channel.board_polarity_mask if channel is not None else 0
-        if (
-            not isinstance(polarity_mask, int)
-            or isinstance(polarity_mask, bool)
-            or (channel is not None and not 0 <= polarity_mask < 1 << channel.capabilities.cs_count)
-        ):
-            raise ValueError("invalid board-wide SPI polarity mask")
-        self._channel = channel
-        self._chip_select = chip_select if chip_select is not None else 0
-        self._polarity_mask = polarity_mask
+    def __init__(
+        self,
+        channel: SpiChannel | int | None = None,
+        chip_select: int | None = None,
+        *,
+        adapter: "HidAdapter | str | None" = None,
+        cs_polarity_mask: int | None = None,
+    ):
+        self._channel: SpiChannel | None = None
+        self._adapter: HidAdapter | None = None
+        self._adapter_choice = adapter
+        self._polarity_choice = cs_polarity_mask
+        self._chip_select = 0
+        self._polarity_mask = 0
         self._closed = False
         self._speed_hz = 0
         self._committed_speed_hz: int | None = None
         self._mode = 0
         self._lsbfirst = False
         self._cshigh = False
+        if channel is None:
+            if chip_select is not None:
+                raise ValueError("chip select requires an SPI channel")
+        elif isinstance(channel, int):
+            if chip_select is None:
+                raise ValueError("SPI client (chip select) is required with a bus")
+            self.open(channel, chip_select)
+        else:
+            self._bind(channel, chip_select)
+
+    def _bind(self, channel: SpiChannel, chip_select: int | None) -> None:
+        if (
+            not isinstance(chip_select, int)
+            or isinstance(chip_select, bool)
+            or not 0 <= chip_select < channel.capabilities.cs_count
+        ):
+            raise ValueError("chip select is not advertised")
+        polarity_mask = channel.board_polarity_mask
+        if (
+            not isinstance(polarity_mask, int)
+            or isinstance(polarity_mask, bool)
+            or not 0 <= polarity_mask < 1 << channel.capabilities.cs_count
+        ):
+            raise ValueError("invalid board-wide SPI polarity mask")
+        self._channel = channel
+        self._chip_select = chip_select
+        self._polarity_mask = polarity_mask
+        self._cshigh = bool(polarity_mask & (1 << chip_select))
 
     def __enter__(self) -> "SpiDev":
         if self._closed:
             raise ValueError("SPI device is closed")
         return self
 
-    def __exit__(
-        self, exc_type: object, exc: BaseException | None, traceback: object
-    ) -> None:
+    def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
         if not self._closed:
             self._closed = True
-            if self._channel is not None:
-                self._channel.close()
+            channel, adapter = self._channel, self._adapter
+            self._channel = self._adapter = None
+            try:
+                if channel is not None:
+                    channel.close()
+            finally:
+                if adapter is not None:
+                    from openhidbus.adapter.facade import _release_facade_adapter
+
+                    _release_facade_adapter(adapter)
 
     def open(self, bus: int, device: int) -> None:
-        """Open a logical route; route configuration is not implemented."""
-        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+        """Open SPI channel ``bus`` of the selected adapter with chip select ``device``."""
+        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
+        from openhidbus.spi.host_channel import open_spi_channel, read_spi_info
+
+        for value, name in ((bus, "bus"), (device, "device")):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ValueError(f"SPI {name} must be a nonnegative integer")
+        if self._channel is not None:
+            raise ValueError("SPI device is already open")
+        adapter, owned = _facade_adapter(self._adapter_choice)
+        try:
+            mask = self._polarity_choice
+            if mask is None:
+                mask = read_spi_info(adapter, bus).capabilities.cs_high
+            channel = open_spi_channel(adapter, bus, mask, no_external_selects=True)
+            try:
+                self._bind(channel, device)
+            except BaseException as exc:
+                _cleanup_preserving_error(channel.close, exc)
+                raise
+        except BaseException as exc:
+            if owned:
+                _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
+            raise
+        self._adapter = adapter if owned else None
+        self._closed = False
+        self._speed_hz = 0
+        self._committed_speed_hz = None
+        self._mode = 0
+        self._lsbfirst = False
 
     def open_path(self, path: str) -> None:
-        """Open a configured logical path; route configuration is not implemented."""
-        raise UnsupportedOperationError("SPI logical route selection is not implemented")
+        """Open ``/dev/spidevB.C`` as SPI channel B with chip select C."""
+        prefix = "/dev/spidev"
+        text = path[len(prefix) :] if isinstance(path, str) and path.startswith(prefix) else ""
+        bus, dot, device = text.partition(".")
+        if not dot or not bus.isdecimal() or not device.isdecimal():
+            raise ValueError("SPI path must be /dev/spidevB.C")
+        self.open(int(bus), int(device))
 
     def _require_channel(self) -> SpiChannel:
         if self._closed:
             raise ValueError("SPI device is closed")
         if self._channel is None:
-            raise UnsupportedOperationError("SPI logical route selection is not implemented")
+            raise ValueError("SPI device is not open")
         return self._channel
 
     @property
@@ -245,8 +326,13 @@ class SpiDev:
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
             result = channel.exchange(
-                self._chip_select, self._mode, self._lsbfirst, self._cshigh,
-                speed, write, read_length,
+                self._chip_select,
+                self._mode,
+                self._lsbfirst,
+                self._cshigh,
+                speed,
+                write,
+                read_length,
             )
         except (CompletionUnknownError, SessionMismatchError) as exc:
             self._committed_speed_hz = None

@@ -21,12 +21,15 @@ names so supported applications can run without source changes. The test
 targets are `smbus2` 0.6.1 and `spidev` 3.8, not evidence of compatibility.
 Unsupported calls fail explicitly without bus activity.
 
-Constructor arguments are logical selectors resolved by a configured route,
-not necessarily Linux device nodes. Routes supply the adapter and channel,
-I²C rate or SPI board polarity and physical-safety evidence, plus history
-policy. The user ensures exclusive access. Ambiguous or incomplete routes fail
-before Output.
-Package coexistence and the route format remain to be designed.
+Bus numbers are channel numbers of an adapter, not Linux device nodes. With
+one connected adapter, `SMBus(bus)` and `SpiDev(bus, client)` use it; with
+several, an `adapter=` selector chooses one, and an ambiguous choice fails
+before Output. Like the Linux tools, the facades do not track history: they
+use the channel's current I²C rate and, unless the caller supplies the board
+wiring, the current SPI chip-select polarity, and they assume no external
+selects. The user ensures exclusive access and safe settings.
+Package coexistence and the `smbus2`/`spidev` import names remain to be
+designed.
 
 ### I²C API
 
@@ -110,8 +113,9 @@ and returns a list input; a tuple input yields a new tuple. `xfer3` returns a
 new tuple without mutation. These details need testing against the pinned
 version. `readbytes` and `writebytes` use one exchange.
 
-**OpenHIDBus extensions:** Routing and board-wide polarity and safety
-configuration are supplied separately from the `spidev` API.
+**OpenHIDBus extensions:** The `adapter=` and `cs_polarity_mask=` keywords
+select the adapter and supply board wiring; explicit channels and external-select
+coordination use the native channel API.
 
 **Limits and differences:** The target rejects `xfer`, explicitly requested
 nonzero delays and oversized transfers instead of splitting them. The current

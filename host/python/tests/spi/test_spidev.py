@@ -31,13 +31,16 @@ def _spidev_info():
     return report
 
 
-@pytest.mark.parametrize(("offset", "value"), [
-    (29, 1),  # polarity differs from the trusted board mask
-    (30, 1),  # automatic select disabled
-    (30, 2),  # three-wire enabled
-    (31, 1),  # word delay
-    (32, 1),  # post-transfer delay
-])
+@pytest.mark.parametrize(
+    ("offset", "value"),
+    [
+        (29, 1),  # polarity differs from the trusted board mask
+        (30, 1),  # automatic select disabled
+        (30, 2),  # three-wire enabled
+        (31, 1),  # word delay
+        (32, 1),  # post-transfer delay
+    ],
+)
 def test_spidev_settings_reject_changes_from_compatible_info(offset, value):
     identity = DeviceIdentity.from_report(identity_report())
     report = _spidev_info()
@@ -113,10 +116,12 @@ def test_unsupported_and_invalid_requests_do_not_touch_bus():
     assert channel.calls == []
 
 
-def test_active_high_must_match_board_wiring():
+def test_active_high_starts_from_and_must_match_board_wiring():
     channel = FakeSpiChannel()
-    with SpiDev(channel, 1) as spi, pytest.raises(UnsupportedOperationError):
-        spi.xfer([1])
+    with SpiDev(channel, 1) as spi:
+        assert spi.cshigh is True
+        with pytest.raises(UnsupportedOperationError):
+            spi.cshigh = False
     assert not channel.calls
 
 
@@ -137,12 +142,17 @@ def test_spidev_rejects_invalid_board_polarity_before_use():
     assert channel.calls == []
 
 
-@pytest.mark.parametrize("response", [
-    b"bad", SpiExchangeResult(b"", 500_000),
-    SpiExchangeResult(b"\x00", 500_001),
-    SpiExchangeResult(b"\x00", 99_999),
-    OSError("disconnected"), CompletionUnknownError("timeout"),
-])
+@pytest.mark.parametrize(
+    "response",
+    [
+        b"bad",
+        SpiExchangeResult(b"", 500_000),
+        SpiExchangeResult(b"\x00", 500_001),
+        SpiExchangeResult(b"\x00", 99_999),
+        OSError("disconnected"),
+        CompletionUnknownError("timeout"),
+    ],
+)
 def test_invalid_or_uncertain_completion_invalidates_without_retry(response):
     channel = FakeSpiChannel()
     channel.response = response
@@ -247,10 +257,13 @@ def test_peer_error_preserves_status_and_progress():
     assert len(channel.calls) == 1
 
 
-@pytest.mark.parametrize("failure", [
-    CompletionUnknownError("timeout"),
-    DeviceError(0x14, 1, b"\xff"),
-])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        CompletionUnknownError("timeout"),
+        DeviceError(0x14, 1, b"\xff"),
+    ],
+)
 def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
     channel = FakeSpiChannel()
     channel.response = failure
@@ -269,10 +282,14 @@ def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
 
 
 @pytest.mark.parametrize(
-    "failure", [
-        OSError("lost"), RuntimeError("unexpected"), CompletionUnknownError("timeout"),
-        SessionMismatchError("session changed"), b"",
-    ]
+    "failure",
+    [
+        OSError("lost"),
+        RuntimeError("unexpected"),
+        CompletionUnknownError("timeout"),
+        SessionMismatchError("session changed"),
+        b"",
+    ],
 )
 def test_invalidation_failure_preserves_spi_error(monkeypatch, failure):
     channel = FakeSpiChannel()
@@ -287,9 +304,11 @@ def test_invalidation_failure_preserves_spi_error(monkeypatch, failure):
     monkeypatch.setattr(channel, "invalidate", fail_invalidate)
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 500_000
-        expected = SessionMismatchError if isinstance(
-            failure, SessionMismatchError
-        ) else CompletionUnknownError
+        expected = (
+            SessionMismatchError
+            if isinstance(failure, SessionMismatchError)
+            else CompletionUnknownError
+        )
         with pytest.raises(expected) as caught:
             spi.xfer([1])
     assert caught.value.cleanup_errors == (invalidate_error,)
@@ -358,13 +377,13 @@ def test_unimplemented_spi_settings_fail_without_io(name):
         assert channel.closed == 0
 
 
-def test_unimplemented_spi_routing_preserves_injected_channel():
+def test_spi_open_on_bound_device_preserves_injected_channel():
     channel = FakeSpiChannel()
     with SpiDev(channel, 0) as spi:
-        with pytest.raises(UnsupportedOperationError, match="route"):
+        with pytest.raises(ValueError, match="already open"):
             spi.open(0, 0)
-        with pytest.raises(UnsupportedOperationError, match="route"):
-            spi.open_path("/logical/spi")
+        with pytest.raises(ValueError, match="already open"):
+            spi.open_path("/dev/spidev0.0")
         assert channel.calls == []
         assert channel.closed == 0
         spi.max_speed_hz = 500_000
@@ -372,15 +391,16 @@ def test_unimplemented_spi_routing_preserves_injected_channel():
     assert len(channel.calls) == 1
 
 
-def test_unbound_spi_fails_explicitly_without_a_route():
+def test_unbound_spi_fails_explicitly_without_io():
     with SpiDev() as spi:
-        with pytest.raises(UnsupportedOperationError, match="route"):
-            spi.open(0, 0)
-        with pytest.raises(UnsupportedOperationError, match="route"):
-            spi.open_path("/logical/spi")
-        with pytest.raises(UnsupportedOperationError, match="route"):
+        with pytest.raises(ValueError, match="nonnegative"):
+            spi.open(-1, 0)
+        for path in ("/logical/spi", "/dev/spidev0", "/dev/spidevx.0"):
+            with pytest.raises(ValueError, match="spidevB.C"):
+                spi.open_path(path)
+        with pytest.raises(ValueError, match="not open"):
             spi.xfer([1])
-        with pytest.raises(UnsupportedOperationError, match="route"):
+        with pytest.raises(ValueError, match="not open"):
             spi.max_speed_hz = 500_000
     spi.close()
     with pytest.raises(ValueError, match="closed"):

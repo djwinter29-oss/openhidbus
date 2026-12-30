@@ -8,8 +8,13 @@ from openhidbus import I2cCapabilities, I2cTransferResult
 
 class FakeI2cChannel:
     def __init__(
-        self, *, write_read=True, probe=True, count_prefixed_read=False,
-        read_direction_probe=False, max_read=32,
+        self,
+        *,
+        write_read=True,
+        probe=True,
+        count_prefixed_read=False,
+        read_direction_probe=False,
+        max_read=32,
     ):
         self.capabilities = I2cCapabilities(
             32,

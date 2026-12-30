@@ -14,9 +14,7 @@ from tests.fixtures import identity_report, spi_info_report
 
 
 def _info():
-    return SpiInfo.from_report(
-        DeviceIdentity.from_report(identity_report()), 0, spi_info_report()
-    )
+    return SpiInfo.from_report(DeviceIdentity.from_report(identity_report()), 0, spi_info_report())
 
 
 def test_spi_configuration_wire_request_and_echo():
@@ -27,25 +25,31 @@ def test_spi_configuration_wire_request_and_echo():
     assert config.parse_response(bytes.fromhex("01004315000000000000")) == 0x15
 
 
-@pytest.mark.parametrize("response", [
-    "010043000000000000000000000000",  # incorrect successful echo
-    "0100430000000000000002000000",  # short successful payload
-    "010043080000000000000200000000",  # error with payload
-    "0100430b000000000000",  # status cannot apply
-    "010043000000000100000200000000",  # nonzero count
-])
+@pytest.mark.parametrize(
+    "response",
+    [
+        "010043000000000000000000000000",  # incorrect successful echo
+        "0100430000000000000002000000",  # short successful payload
+        "010043080000000000000200000000",  # error with payload
+        "0100430b000000000000",  # status cannot apply
+        "010043000000000100000200000000",  # nonzero count
+    ],
+)
 def test_spi_configuration_rejects_bad_response(response):
     with pytest.raises(TransportError):
         SpiConfiguration(1, _info(), 2, 0, 0, 0).parse_response(bytes.fromhex(response))
 
 
-@pytest.mark.parametrize("values", [
-    (4, 0, 0, 0),
-    (2, 4, 0, 0),
-    (2, 0, 65536, 0),
-    (2, 0, 0, 255),
-    (True, 0, 0, 0),
-])
+@pytest.mark.parametrize(
+    "values",
+    [
+        (4, 0, 0, 0),
+        (2, 4, 0, 0),
+        (2, 0, 65536, 0),
+        (2, 0, 0, 255),
+        (True, 0, 0, 0),
+    ],
+)
 def test_spi_configuration_rejects_invalid_fields(values):
     with pytest.raises(ValueError):
         SpiConfiguration(1, _info(), *values)
@@ -67,5 +71,3 @@ def test_spi_configuration_rejects_unsupported_settings():
         with pytest.raises(UnsupportedOperationError):
             SpiConfiguration(1, info, *fields)
     assert SpiConfiguration(1, info, 2, 0, 0, 0).encode().endswith(b"\x02\x00\x00\x00\x00")
-
-

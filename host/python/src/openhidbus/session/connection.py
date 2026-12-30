@@ -138,9 +138,7 @@ class HidSession:
             raise ValueError("adapter is closed")
         return self
 
-    def __exit__(
-        self, exc_type: object, exc: BaseException | None, traceback: object
-    ) -> None:
+    def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
 
     @property
@@ -177,9 +175,7 @@ class HidSession:
             raise ValueError("invalid Feature report ID")
         return self._read_feature(report_id, diagnostic=True)
 
-    def request_system_reset(
-        self, authorization: SystemResetAuthorization
-    ) -> SystemResetOutcome:
+    def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized System Reset Feature write, without replay."""
         if not isinstance(authorization, SystemResetAuthorization):
             raise ValueError("validated System Reset authorization is required")
@@ -234,9 +230,7 @@ class HidSession:
             lambda: read_report_descriptor(self._device),
             _NATIVE_FEATURE_TIMEOUT_S,
         )
-        validate_report_declarations(
-            read_report_declarations(raw), self.identity
-        )
+        validate_report_declarations(read_report_declarations(raw), self.identity)
         self._write_discovery_done = True
 
     def _send_feature_report(self, report: bytes) -> int:
@@ -246,9 +240,7 @@ class HidSession:
                 self._device.send_feature_report,
             )
         except AttributeError as exc:
-            raise UnsupportedOperationError(
-                "HID backend cannot write Feature reports"
-            ) from exc
+            raise UnsupportedOperationError("HID backend cannot write Feature reports") from exc
         return send(report)
 
     @contextmanager
@@ -265,9 +257,7 @@ class HidSession:
         else:
             yield
 
-    def channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> HidChannel:
+    def channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
         """Return a generic serialized data stream in a live session."""
         if self._closed:
             raise TransportError("HID session is closed")
@@ -333,9 +323,7 @@ class HidSession:
             size, timeout_ms, self._boottime() + _NATIVE_READ_TIMEOUT_S
         )
 
-    def _read_report_with_deadline(
-        self, size: int, timeout_ms: int, deadline: float
-    ) -> bytes:
+    def _read_report_with_deadline(self, size: int, timeout_ms: int, deadline: float) -> bytes:
         if self._closed:
             raise OSError("HID interface is closed")
         return self._native_pool.input.invoke(
@@ -356,11 +344,7 @@ class HidSession:
             def discovery_remaining() -> float:
                 return discovery_deadline - monotonic()
 
-        worker = (
-            self._native_pool.diagnostic
-            if diagnostic
-            else self._native_pool.management
-        )
+        worker = self._native_pool.diagnostic if diagnostic else self._native_pool.management
         device = self._diagnostic_device if diagnostic else self._device
 
         def read() -> bytes:
@@ -401,9 +385,7 @@ class HidSession:
         clock = getattr(time, clock_name, None)
         clock_gettime = cast(Callable[[int], float] | None, getattr(time, "clock_gettime", None))
         if clock is None or clock_gettime is None:
-            raise UnsupportedOperationError(
-                "bus I/O requires a suspend-inclusive monotonic clock"
-            )
+            raise UnsupportedOperationError("bus I/O requires a suspend-inclusive monotonic clock")
         try:
             return clock_gettime(clock)
         except (OSError, ValueError) as exc:
@@ -438,6 +420,7 @@ class HidSession:
                     self._channels.close()
                 except BaseException as exc:
                     channel_error = exc
+
             def close_devices() -> None:
                 _close_devices((self._device, self._diagnostic_device))
 
@@ -462,9 +445,7 @@ class HidSession:
                 if self._native_pool.wait_closed(_ZERO_CLOSE_CLEANUP_GRACE_S):
                     return
                 raise TimeoutError(active)
-            if self._native_pool.wait_closed(
-                0.05 if remaining is None else min(0.05, remaining)
-            ):
+            if self._native_pool.wait_closed(0.05 if remaining is None else min(0.05, remaining)):
                 return
             if deadline is not None and monotonic() >= deadline:
                 raise TimeoutError(active)
@@ -484,8 +465,7 @@ def _load_hid() -> HidModule:
         return cast(HidModule, import_module("hid"))
     except ImportError as exc:
         raise UnsupportedOperationError(
-            "HID access requires the optional hidapi dependency; "
-            "install openhidbus[hid]"
+            "HID access requires the optional hidapi dependency; install openhidbus[hid]"
         ) from exc
 
 
@@ -558,10 +538,13 @@ def open_session(
         )
         candidate = select_candidate(candidates, selector)
         return _open_candidate(
-        hid_module, candidate, deadline,
-        bus_io=unverified_bus_io, unverified_bus_io=unverified_bus_io,
-        total_wait_allowance_ms=total_wait_allowance_ms,
-        retain_discovery_deadline=_discovery_deadline is not None,
+            hid_module,
+            candidate,
+            deadline,
+            bus_io=unverified_bus_io,
+            unverified_bus_io=unverified_bus_io,
+            total_wait_allowance_ms=total_wait_allowance_ms,
+            retain_discovery_deadline=_discovery_deadline is not None,
             native_pool=native_pool,
         )
     except BaseException as exc:
@@ -645,9 +628,7 @@ def _open_candidate(
         return ProcessHidDevice(module_name)
 
     def close_opened() -> None:
-        devices = tuple(
-            opened for opened in (device, diagnostic_device) if opened is not None
-        )
+        devices = tuple(opened for opened in (device, diagnostic_device) if opened is not None)
         _close_devices(devices)
 
     def remaining() -> float:
@@ -676,9 +657,7 @@ def _open_candidate(
             )
             if diagnostic_device is None:
                 diagnostic_feature_reader = _idle_diagnostic_reader(process_device)
-        identity = _identify_opened(
-            pool, device, deadline, bus_io=bus_io
-        )
+        identity = _identify_opened(pool, device, deadline, bus_io=bus_io)
     except BaseException as exc:
         if device is not None:
             pool.close(close_opened)

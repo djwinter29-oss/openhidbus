@@ -4,7 +4,9 @@
 """Full device adapter composed from transport, I²C, and SPI."""
 
 from math import isfinite
+from threading import Lock
 from time import monotonic, sleep
+from typing import Any
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
@@ -40,10 +42,16 @@ class HidAdapter:
             + [0x41 + 2 * channel for channel in status.spi_infos]
         )
         unresolved_resets = frozenset(
-            [0x21 + 2 * channel for channel, info in status.i2c_infos.items()
-             if info.state in (1, 2)]
-            + [0x41 + 2 * channel for channel, info in status.spi_infos.items()
-               if info.state in (1, 2)]
+            [
+                0x21 + 2 * channel
+                for channel, info in status.i2c_infos.items()
+                if info.state in (1, 2)
+            ]
+            + [
+                0x41 + 2 * channel
+                for channel, info in status.spi_infos.items()
+                if info.state in (1, 2)
+            ]
         )
         session._complete_discovery(eligible, unresolved_resets)
 
@@ -60,9 +68,7 @@ class HidAdapter:
             raise ValueError("adapter is closed")
         return self
 
-    def __exit__(
-        self, exc_type: object, exc: BaseException | None, traceback: object
-    ) -> None:
+    def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
 
     def i2c_info(self, channel: int) -> I2cInfo:
@@ -75,9 +81,7 @@ class HidAdapter:
         """Read the adapter's current System Reset status without writing."""
         return self._information.read_system_status()
 
-    def request_system_reset(
-        self, authorization: SystemResetAuthorization
-    ) -> SystemResetOutcome:
+    def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized reboot and keep Output fenced."""
         return self._session.request_system_reset(authorization)
 
@@ -115,8 +119,7 @@ class HidAdapter:
                     selector = selectors[0]
                 elif selectors:
                     raise TransportError(
-                        "several adapters are present; the returning adapter "
-                        "cannot be identified"
+                        "several adapters are present; the returning adapter cannot be identified"
                     )
                 else:
                     raise TransportError("the adapter has not returned")
@@ -164,9 +167,7 @@ class HidAdapter:
     def diagnostic_feature_report(self, report_id: int) -> bytes:
         return self._session.diagnostic_feature_report(report_id)
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> HidChannel:
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
         return self._session.channel(report_id, max_message_size, operation_ms)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
@@ -175,6 +176,47 @@ class HidAdapter:
             self._session.close()
         else:
             self._session.close(native_wait_timeout=native_wait_timeout)
+
+
+_shared_lock = Lock()
+_shared: dict[str, list[Any]] = {}
+
+
+def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, bool]:
+    """Return the adapter for a compatibility facade and whether it is shared.
+
+    Without a selector, the only adapter on the system is used. Facades that
+    name the same adapter share one session; release it with
+    ``_release_facade_adapter``.
+    """
+    if isinstance(adapter, HidAdapter):
+        return adapter, False
+    if adapter is not None and not isinstance(adapter, str):
+        raise ValueError("adapter must be a selector or an open adapter")
+    with _shared_lock:
+        key = adapter
+        if key is None:
+            selectors = discover_selectors()
+            key = selectors[0] if len(selectors) == 1 else None
+        entry = _shared.get(key) if key is not None else None
+        if entry is not None and not entry[0]._session.closed:
+            entry[1] += 1
+            return entry[0], True
+        opened = open_adapter(key, unverified_bus_io=True)
+        _shared[opened.selector] = [opened, 1]
+        return opened, True
+
+
+def _release_facade_adapter(adapter: HidAdapter) -> None:
+    """Close a shared facade adapter when its last facade releases it."""
+    with _shared_lock:
+        entry = _shared.get(adapter.selector)
+        if entry is not None and entry[0] is adapter:
+            entry[1] -= 1
+            if entry[1]:
+                return
+            del _shared[adapter.selector]
+    adapter.close()
 
 
 def discover_adapters() -> tuple[str, ...]:

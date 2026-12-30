@@ -9,8 +9,11 @@ import math
 
 class _StoreOnce(argparse.Action):
     def __call__(
-        self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
-        values: object, option_string: str | None = None,
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
     ) -> None:
         if option_string is not None:
             used = vars(namespace).setdefault("_used_options", set())
@@ -22,16 +25,23 @@ class _StoreOnce(argparse.Action):
 
 class _StoreTrueOnce(_StoreOnce):
     def __init__(
-        self, option_strings: list[str], dest: str, default: bool = False,
-        required: bool = False, help: str | None = None,
+        self,
+        option_strings: list[str],
+        dest: str,
+        default: bool = False,
+        required: bool = False,
+        help: str | None = None,
     ) -> None:
         super().__init__(
             option_strings, dest, nargs=0, default=default, required=required, help=help
         )
 
     def __call__(
-        self, parser: argparse.ArgumentParser, namespace: argparse.Namespace,
-        values: object, option_string: str | None = None,
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: object,
+        option_string: str | None = None,
     ) -> None:
         super().__call__(parser, namespace, True, option_string)
 
@@ -44,16 +54,23 @@ def _single_options(parser: argparse.ArgumentParser) -> None:
 def _common_bus_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--config", help="explicit JSON configuration file")
     parser.add_argument(
-        "--confirm-board", action="store_true",
+        "--confirm-board",
+        action="store_true",
         help="confirm that the connected board matches saved settings",
     )
     parser.add_argument(
-        "--history", action="store", choices=("unverified",),
+        "--history",
+        action="store",
+        choices=("unverified",),
         help="session history policy (default: unverified)",
     )
     parser.add_argument(
-        "--no-external-selects", action="append", type=_number, default=[],
-        metavar="CHANNEL", help="declare that CHANNEL has no external selects",
+        "--no-external-selects",
+        action="append",
+        type=_number,
+        default=[],
+        metavar="CHANNEL",
+        help="declare that CHANNEL has no external selects",
     )
 
 
@@ -78,8 +95,8 @@ def _spi_payload(value: str) -> bytes:
     result = bytearray()
     index = 0
     while index < len(value):
-        if value[index:index + 2] == "\\x":
-            digits = value[index + 2:index + 4]
+        if value[index : index + 2] == "\\x":
+            digits = value[index + 2 : index + 4]
             if len(digits) != 2 or any(char not in "0123456789abcdefABCDEF" for char in digits):
                 raise argparse.ArgumentTypeError("invalid SPI hexadecimal escape")
             result.append(int(digits, 16))
@@ -125,11 +142,15 @@ def _parser() -> argparse.ArgumentParser:
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     reset.add_argument(
-        "--timeout", type=_seconds, default=5.0,
+        "--timeout",
+        type=_seconds,
+        default=5.0,
         help="seconds to wait for the adapter to return (default: 5)",
     )
     reset.add_argument(
-        "-y", "--yes", action="store_true",
+        "-y",
+        "--yes",
+        action="store_true",
         help="confirm that the board-wide reset is safe and no earlier reset is pending",
     )
     for name in ("i2cget", "i2cset", "i2ctransfer"):
@@ -144,7 +165,9 @@ def _parser() -> argparse.ArgumentParser:
             "--device", help="HID path selector; omit only when one OHBP adapter is present"
         )
         tool.add_argument(
-            "--i2c-rate-hz", action="store", type=_number,
+            "--i2c-rate-hz",
+            action="store",
+            type=_number,
             help="intended I2C clock in Hz (default: current INFO clock)",
         )
         tool.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
@@ -159,7 +182,13 @@ def _parser() -> argparse.ArgumentParser:
                 tool.add_argument("register", type=_number, metavar="DATA-ADDRESS")
                 tool.add_argument("values", nargs="*", metavar="VALUE|MODE")
         else:
-            tool.add_argument("descriptors", nargs="+", metavar="DESC|DATA")
+            tool.add_argument(
+                "descriptors",
+                nargs="+",
+                metavar="DESC|DATA",
+                help="one message, or a write then a read to the same address; "
+                "each OHBP request is one I2C transaction",
+            )
     detect = commands.add_parser(
         "i2cdetect",
         help="scan I2C addresses with explicit probes",
@@ -171,7 +200,9 @@ def _parser() -> argparse.ArgumentParser:
         "--device", help="HID path selector; omit only when one OHBP adapter is present"
     )
     detect.add_argument(
-        "--i2c-rate-hz", action="store", type=_number,
+        "--i2c-rate-hz",
+        action="store",
+        type=_number,
         help="intended I2C clock in Hz (default: current INFO clock)",
     )
     detect.add_argument("-y", dest="yes", action="store_true", help="skip confirmation")
@@ -206,7 +237,11 @@ def _parser() -> argparse.ArgumentParser:
     spidev.add_argument("--channel", type=_number, required=True, help="OHBP SPI channel number")
     spidev.add_argument("--cs", type=_number, required=True, help="chip-select number")
     spidev.add_argument(
-        "-s", "--speed", dest="max_speed", action="store", type=_number,
+        "-s",
+        "--speed",
+        dest="max_speed",
+        action="store",
+        type=_number,
         help="clock ceiling in Hz (default: current INFO clock)",
     )
     spidev.add_argument(
