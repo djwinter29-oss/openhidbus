@@ -14,6 +14,7 @@ import pytest
 from openhidbus.backends.hidapi_frame import MAX_FRAME, read_frame, write_frame
 from openhidbus.backends.hidapi_process import (
     HidProcessBusyError,
+    HidProcessCleanupError,
     HidProcessError,
     ProcessHidDevice,
 )
@@ -76,11 +77,80 @@ def test_process_close_reports_pending_owner_for_retry(monkeypatch):
         lambda timeout: (_ for _ in ()).throw(subprocess.TimeoutExpired("hid-owner", timeout)),
     )
 
-    with pytest.raises(OSError, match="cleanup is still pending"):
+    with pytest.raises(HidProcessCleanupError, match="close\\(\\) may be retried") as caught:
         device.close()
 
+    assert caught.value.process_id == device._process.pid
+    assert caught.value.retryable
+    assert device.close_pending
+    assert not device.closed
     monkeypatch.setattr(device._process, "wait", original)
     device.close()
+    assert device.closed
+    assert not device.close_pending
+
+
+def test_process_close_preserves_owner_error_across_pending_retry(monkeypatch):
+    device = ProcessHidDevice("tests.backends.process_device")
+    device.open_path(b"fake")
+    original_wait = device._process.wait
+    original_call = device._call_locked
+    close_error = OSError("owner close failed")
+
+    def fail_close(operation, argument):
+        if operation == "close":
+            original_call(operation, argument)
+            raise close_error
+        return original_call(operation, argument)
+
+    monkeypatch.setattr(device, "_call_locked", fail_close)
+    monkeypatch.setattr(
+        device._process,
+        "wait",
+        lambda timeout: (_ for _ in ()).throw(subprocess.TimeoutExpired("hid-owner", timeout)),
+    )
+
+    with pytest.raises(HidProcessCleanupError) as caught:
+        device.close()
+    assert caught.value.close_error is close_error
+
+    monkeypatch.setattr(device._process, "wait", original_wait)
+    with pytest.raises(OSError, match="owner close failed"):
+        device.close()
+    assert device.closed
+    with pytest.raises(OSError, match="owner close failed"):
+        device.close()
+
+
+def test_process_close_retries_an_unwritten_close_request(monkeypatch):
+    device = ProcessHidDevice("tests.backends.process_device")
+    device.open_path(b"fake")
+    original_call = device._call_locked
+    close_error = OSError("close request was not written")
+    calls = 0
+
+    def fail_before_write(operation, argument):
+        nonlocal calls
+        if operation == "close":
+            calls += 1
+            raise close_error
+        return original_call(operation, argument)
+
+    monkeypatch.setattr(device, "_call_locked", fail_before_write)
+    with pytest.raises(HidProcessCleanupError) as caught, monkeypatch.context() as wait_patch:
+        wait_patch.setattr(
+            device._process,
+            "wait",
+            lambda timeout: (_ for _ in ()).throw(subprocess.TimeoutExpired("hid-owner", timeout)),
+        )
+        device.close()
+    assert caught.value.close_error is close_error
+
+    monkeypatch.setattr(device, "_call_locked", original_call)
+    device.close()
+    assert calls == 1
+    assert device.closed
+    assert device._close_requested
 
 
 def test_owner_round_trip_and_error_mapping():

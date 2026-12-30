@@ -180,7 +180,8 @@ evidence.
 
 Hardware tests are opt-in and need one exclusively selected adapter. The
 read-only check opens the adapter, validates its descriptor and reads its
-information:
+information. It also closes and reopens the selected path to verify that one
+session can be recreated without bus I/O:
 
 ```sh
 OPENHIDBUS_HID_PATH=/dev/hidrawN python3 -m pytest tests/integration/test_hidapi_native.py
@@ -189,17 +190,82 @@ OPENHIDBUS_HID_PATH=/dev/hidrawN python3 -m pytest tests/integration/test_hidapi
 Setting `OPENHIDBUS_CONFIRM_CLOCK_CHANGE=1`, `OPENHIDBUS_I2C_CHANNEL=0` and
 `OPENHIDBUS_I2C_RATE_HZ=100000` also runs a case that changes that channel's
 clock and checks one full Output, Input and INFO cycle without a bus
-transaction. Record hardware runs in
+transaction.
+
+Bus activity is separately guarded because a transfer can change peripheral
+state. Prepare a fixture with known command, response and safe board wiring,
+then set every value shown here:
+
+```sh
+export OPENHIDBUS_HID_PATH=/dev/hidrawN
+export OPENHIDBUS_CONFIRM_I2C_TRANSFER=1
+export OPENHIDBUS_I2C_CHANNEL=0
+export OPENHIDBUS_I2C_ADDRESS=0x50
+export OPENHIDBUS_I2C_RATE_HZ=100000
+export OPENHIDBUS_I2C_WRITE_HEX=00
+export OPENHIDBUS_I2C_READ_LENGTH=1
+export OPENHIDBUS_I2C_EXPECTED_HEX=ab
+python3 -m pytest tests/integration/test_hidapi_native.py -k confirmed_i2c_transfer
+```
+
+For a full-duplex SPI fixture, provide the trusted board-wide polarity mask
+and known exchange response. The mask bit for the selected chip select must
+match physical wiring:
+
+```sh
+export OPENHIDBUS_CONFIRM_SPI_TRANSFER=1
+export OPENHIDBUS_SPI_CHANNEL=0
+export OPENHIDBUS_SPI_CS=0
+export OPENHIDBUS_SPI_POLARITY_MASK=0
+export OPENHIDBUS_SPI_SPEED_HZ=1000000
+export OPENHIDBUS_SPI_WRITE_HEX="9f 00 00 00"
+export OPENHIDBUS_SPI_EXPECTED_HEX="ef 40 18 00"
+python3 -m pytest tests/integration/test_hidapi_native.py -k confirmed_spi_exchange
+```
+
+Channel recovery is opt-in independently for each bus:
+
+```sh
+export OPENHIDBUS_CONFIRM_I2C_RESET=1
+export OPENHIDBUS_I2C_CHANNEL=0
+export OPENHIDBUS_I2C_RATE_HZ=100000
+python3 -m pytest tests/integration/test_hidapi_native.py -k confirmed_channel_reset
+
+export OPENHIDBUS_CONFIRM_SPI_RESET=1
+export OPENHIDBUS_SPI_CHANNEL=0
+export OPENHIDBUS_SPI_POLARITY_MASK=0
+export OPENHIDBUS_SPI_SPEED_HZ=1000000
+python3 -m pytest tests/integration/test_hidapi_native.py -k confirmed_channel_reset
+```
+
+A System Reset interrupts every channel and can change the OS device path.
+Run it only while all attached peripherals tolerate a board-wide reset and no
+other program owns the adapter:
+
+```sh
+export OPENHIDBUS_CONFIRM_SYSTEM_RESET=1
+export OPENHIDBUS_RESET_TIMEOUT=15
+python3 -m pytest tests/integration/test_hidapi_native.py -k system_reset_and_reconnect
+```
+
+Run the same selected scenarios on Linux, Windows and macOS. A self-hosted
+hardware CI job should set `OPENHIDBUS_HID_PATH` from an exclusively attached
+fixture and should upload the resulting test record. Hosted GitHub runners
+must continue to run only the read-only, no-adapter checks. Record hardware
+runs in
 [docs/tests/records](../../docs/tests/records/README.md).
 
 ### Evidence gaps
 
-- CI loads the real HIDAPI binding on Linux, Windows and macOS, but without
-  an adapter. No adapter has been tested on Windows or macOS, and no hardware
-  test covers multi-report Output, report loss, suspend or reconnect.
-- No physical System Reset has been confirmed with the current firmware.
-- No physical I²C or SPI transaction, timing, competing-client or
-  external-select fixture has established conformance.
+- CI loads the real HIDAPI binding on Linux, Windows and macOS, but hosted
+  runners have no adapter. Test definitions now cover read-only reopen, known
+  I²C/SPI exchanges, channel reset, System Reset and reconnect when explicitly
+  enabled on a prepared fixture. No resulting cross-platform evidence is
+  committed yet.
+- No repository hardware run has established multi-report Output, report
+  loss, suspend, timing, competing-client or external-select conformance.
+- Passing an opt-in test is evidence only for the recorded fixture, firmware,
+  backend and operating system.
 - Unit tests use fakes. The [transfer vectors](tests/vectors) check exact I²C
   and SPI request and response bytes, including malformed correlation,
   status, length and progress cases, but only at codec level. The
@@ -340,6 +406,11 @@ logged by type only, without payloads.
   until a later `close()`. Do not reopen the interface while old I/O is still
   active. Ending the owner process does not cancel USB I/O or prove that
   earlier Output did not execute.
+* If the isolated HID owner itself has not finished cleanup,
+  `HidProcessCleanupError` reports its process ID, `retryable=True`, and any
+  close error already retained from the owner. A retry preserves that evidence
+  rather than turning a failed owner close into an unqualified success. The
+  backend also exposes read-only `closed` and `close_pending` state.
 
 ### HIDAPI backend
 

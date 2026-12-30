@@ -65,6 +65,30 @@ class HidProcessBusyError(TransportError):
     """A diagnostic was not sent because another owner call is still active."""
 
 
+class HidProcessCleanupError(TransportError):
+    """The HID owner has not finished cleanup and the host may retry close."""
+
+    def __init__(
+        self,
+        process_id: int,
+        close_error: BaseException | None = None,
+    ) -> None:
+        self.process_id = process_id
+        self.close_error = close_error
+        self.retryable = True
+        super().__init__(
+            f"HID process cleanup is still pending (owner PID {process_id}); "
+            "close() may be retried, but the handle's final state is not confirmed"
+        )
+
+    def __reduce__(self) -> tuple[object, ...]:
+        return (
+            type(self),
+            (self.process_id, self.close_error),
+            _pickle_state(self),
+        )
+
+
 class ProcessHidDevice:
     """HIDAPI-compatible proxy whose native calls cannot hold the host GIL."""
 
@@ -102,6 +126,18 @@ class ProcessHidDevice:
         self._stdout: IO[bytes] = self._process.stdout
         self._closed = False
         self._close_started = False
+        self._close_requested = False
+        self._close_error: BaseException | None = None
+
+    @property
+    def closed(self) -> bool:
+        """Whether the owner exited and its local resources were released."""
+        return self._closed
+
+    @property
+    def close_pending(self) -> bool:
+        """Whether cleanup was started without a confirmed completed close."""
+        return self._close_started and not self._closed
 
     def enumerate(self, vendor_id: int = 0, product_id: int = 0) -> list[Mapping[str, object]]:
         result = self._call("enumerate", (vendor_id, product_id))
@@ -161,29 +197,31 @@ class ProcessHidDevice:
     def close(self) -> None:
         with self._request_lock:
             if self._closed:
+                if self._close_error is not None:
+                    raise self._close_error
                 return
-            first_close = not self._close_started
             self._close_started = True
-            close_error: BaseException | None = None
             # An owner that has already exited has no handle left to close.
-            if first_close and self._process.poll() is None:
+            if not self._close_requested and self._process.poll() is None:
                 try:
                     self._call_locked("close", None)
                 except BaseException as exc:
-                    close_error = exc
+                    self._close_error = exc
+                else:
+                    self._close_error = None
             try:
                 self._process.wait(timeout=1)
             except subprocess.TimeoutExpired as exc:
-                raise OSError("HID process cleanup is still pending") from (
-                    close_error if close_error is not None else exc
-                )
+                error = HidProcessCleanupError(self._process.pid, self._close_error)
+                cause = self._close_error if self._close_error is not None else exc
+                raise error from cause
             self._closed = True
             with suppress(OSError):
                 self._stdin.close()
             self._stdout.close()
             self._stderr.close()
-            if close_error is not None:
-                raise close_error
+            if self._close_error is not None:
+                raise self._close_error
 
     def _call(self, operation: str, argument: object) -> Any:
         with self._request_lock:
@@ -240,6 +278,8 @@ class ProcessHidDevice:
 
     def _write_request(self, operation: str, argument: object) -> None:
         write_frame(self._stdin, (operation, argument))
+        if operation == "close":
+            self._close_requested = True
 
     def _read_response(self) -> tuple[object, ...]:
         value = read_frame(self._stdout)
