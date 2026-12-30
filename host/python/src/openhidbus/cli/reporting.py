@@ -8,6 +8,7 @@ import sys
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     SessionMismatchError,
     TransportError,
     _evidence,
@@ -145,6 +146,11 @@ def _open_guidance(exc: BaseException) -> str | None:
         return (
             "no bus operation was attempted; the adapter's reports do not follow "
             "the protocol, so check or update its firmware."
+        )
+    if _evidence(exc, "_ohbp_discovery_failure") and isinstance(exc, NotFoundError):
+        return (
+            "check that the adapter is connected and accessible; "
+            "`ohbp device list` shows the available selectors."
         )
     if _evidence(exc, "_ohbp_discovery_failure") and isinstance(exc, TransportError):
         return (

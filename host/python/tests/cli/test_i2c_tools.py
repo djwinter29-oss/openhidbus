@@ -94,6 +94,36 @@ def test_i2c_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
     assert adapter.closed == 1
 
 
+class _ClosedAfterHeader(io.StringIO):
+    """Standard output whose reader leaves after the scan header."""
+
+    def write(self, text):
+        if "\n" in self.getvalue():
+            raise BrokenPipeError(32, "Broken pipe")
+        return super().write(text)
+
+
+def test_i2cdetect_stops_quietly_when_output_reader_leaves(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        raise DeviceError(0x10, 0)
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    output = _ClosedAfterHeader()
+    monkeypatch.setattr("sys.stdout", output)
+
+    assert cli.main(command("i2cdetect")) == 1
+    assert output.getvalue().count("\n") == 1
+    # No probe follows the failed write.
+    assert probes == []
+    assert capsys.readouterr().err == ""
+    assert adapter.closed == 1
+
+
 @pytest.mark.parametrize("state", [0, 3])
 def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
     class Adapter(ReportAdapter):

@@ -77,6 +77,12 @@ def _number(value: str) -> int:
         raise argparse.ArgumentTypeError("expected an integer, e.g. 0x50") from exc
 
 
+def _selector(value: str) -> str:
+    if not value or "\0" in value:
+        raise argparse.ArgumentTypeError("expected a nonempty HID path")
+    return value
+
+
 def _seconds(value: str) -> float:
     try:
         seconds = float(value)
@@ -118,7 +124,9 @@ def _parser() -> argparse.ArgumentParser:
     info = device_commands.add_parser("info", help="read adapter identity and channel INFO")
     _single_options(info)
     info.add_argument(
-        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        "--device",
+        type=_selector,
+        help="HID path selector; omit only when one OHBP adapter is present",
     )
     reset = device_commands.add_parser(
         "reset",
@@ -130,7 +138,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     _single_options(reset)
     reset.add_argument(
-        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        "--device",
+        type=_selector,
+        help="HID path selector; omit only when one OHBP adapter is present",
     )
     reset.add_argument(
         "--timeout",
@@ -152,7 +162,9 @@ def _parser() -> argparse.ArgumentParser:
         _single_options(tool)
         _common_bus_options(tool)
         tool.add_argument(
-            "--device", help="HID path selector; omit only when one OHBP adapter is present"
+            "--device",
+            type=_selector,
+            help="HID path selector; omit only when one OHBP adapter is present",
         )
         tool.add_argument(
             "--i2c-rate-hz",
@@ -186,7 +198,9 @@ def _parser() -> argparse.ArgumentParser:
     _single_options(detect)
     _common_bus_options(detect)
     detect.add_argument(
-        "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        "--device",
+        type=_selector,
+        help="HID path selector; omit only when one OHBP adapter is present",
     )
     detect.add_argument(
         "--i2c-rate-hz",
@@ -215,7 +229,10 @@ def _parser() -> argparse.ArgumentParser:
     _single_options(spidev)
     _common_bus_options(spidev)
     spidev.add_argument(
-        "-D", "--device", help="HID path selector; omit only when one OHBP adapter is present"
+        "-D",
+        "--device",
+        type=_selector,
+        help="HID path selector; omit only when one OHBP adapter is present",
     )
     spidev.add_argument(
         "--spi-cs-polarity-mask",

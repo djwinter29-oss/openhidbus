@@ -148,10 +148,11 @@ metadata and falls back to `0.0.0.dev0` when the package is not installed.
 
 ### Continuous integration
 
-The `Python host` workflow runs on pull requests on Ubuntu and Windows with
-Python 3.10 and 3.14, and on macOS with Python 3.14. A second macOS /
-Python 3.14 job pins `hidapi==0.15.*`, the oldest supported binding, in every
-environment it creates. Every job:
+The `Python host` workflow runs on every branch push, and on pull requests
+from forks. It tests Ubuntu and Windows with Python 3.10 and 3.14, Ubuntu with
+Python 3.11, 3.12 and 3.13, and runs one macOS job with Python 3.14. A second
+Ubuntu / Python 3.10 job pins `hidapi==0.15.*`, the oldest supported binding,
+in every environment it creates. Every job:
 
 1. runs the tests with the coverage minimum, including
    `tests/integration/test_hidapi_runtime.py`, which loads the real binding,

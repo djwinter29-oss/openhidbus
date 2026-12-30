@@ -4,10 +4,13 @@
 """Command-line frontend; all bus operations use the host library."""
 
 import argparse
+import errno
 import json
+import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any, TextIO, TypeVar, cast
 
 from openhidbus import SystemResetAuthorization
 from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
@@ -440,7 +443,78 @@ def _validate_bus_arguments(args: argparse.Namespace) -> str | None:
     return None
 
 
+_T = TypeVar("_T")
+
+
+def _output_call(call: Callable[[], _T]) -> _T:
+    try:
+        return call()
+    except OSError as exc:
+        # Windows reports a write to a closed pipe as EINVAL rather than EPIPE.
+        if sys.platform == "win32" and exc.errno == errno.EINVAL:
+            raise BrokenPipeError(errno.EPIPE, "output reader closed") from exc
+        raise
+
+
+class _Output:
+    """Standard output that reports a departed reader as BrokenPipeError."""
+
+    def __init__(self, stream: TextIO) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        return _output_call(lambda: self._stream.write(text))
+
+    def flush(self) -> None:
+        _output_call(self._stream.flush)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    stdout = sys.stdout
+    sys.stdout = cast(TextIO, _Output(stdout))
+    try:
+        status = _main(argv)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        _discard_output(stdout)
+        return 1
+    except OSError as exc:
+        # Only the final flush reaches here; _main reports its own errors.
+        print(f"ohbp: cannot write output: {exc}", file=sys.stderr)
+        _discard_output(stdout)
+        return 1
+    finally:
+        sys.stdout = stdout
+    return status
+
+
+def _discard_output(stdout: TextIO) -> None:
+    # The reader closed standard output; stop writing and avoid a second failure at exit.
+    try:
+        descriptor = stdout.fileno()
+    except (AttributeError, OSError, ValueError):
+        return
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull, descriptor)
+    finally:
+        os.close(devnull)
+
+
+def _run_command(args: argparse.Namespace, settings: _Settings | None, state: _RunState) -> int:
+    if args.family == "device":
+        return _run_device(args)
+    if args.family == "i2cdetect":
+        return _run_i2cdetect(args, settings, state)
+    if args.family in ("i2cget", "i2cset", "i2ctransfer"):
+        return _run_i2c(args, settings, state)
+    return _run_spi(args, settings, state)
+
+
+def _main(argv: Sequence[str] | None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     settings = None
@@ -455,13 +529,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
     state = _RunState()
     try:
-        if args.family == "device":
-            return _run_device(args)
-        if args.family == "i2cdetect":
-            return _run_i2cdetect(args, settings, state)
-        if args.family in ("i2cget", "i2cset", "i2ctransfer"):
-            return _run_i2c(args, settings, state)
-        return _run_spi(args, settings, state)
+        return _run_command(args, settings, state)
+    except BrokenPipeError:
+        raise
     except KeyboardInterrupt as exc:
         state.finish_scan()
         _report_error(_interruption_message(exc, state.requested_read), exc)

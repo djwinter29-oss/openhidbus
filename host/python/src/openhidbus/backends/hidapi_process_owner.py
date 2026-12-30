@@ -79,6 +79,14 @@ def serve(module_name: str, source: BinaryIO, target: BinaryIO) -> int:
     except ImportError as exc:
         print(f"cannot load the {module_name} HID binding: {exc}", file=sys.stderr)
         return BINDING_UNAVAILABLE_EXIT
+    if not all(callable(getattr(module, name, None)) for name in ("device", "enumerate")):
+        # For example, the unrelated "hid" package on PyPI uses the same module name.
+        print(
+            f"the {module_name} module is not the hidapi binding; "
+            "uninstall the package that provides it",
+            file=sys.stderr,
+        )
+        return BINDING_UNAVAILABLE_EXIT
     device = module.device()
     try:
         while True:

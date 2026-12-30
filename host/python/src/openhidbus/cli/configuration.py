@@ -11,6 +11,8 @@ from typing import NoReturn
 
 from openhidbus.adapter import HidAdapter
 
+_MAX_CONFIGURATION_BYTES = 64 * 1024
+
 
 @dataclass(frozen=True)
 class _SpiSettings:
@@ -66,10 +68,18 @@ def _channel_objects(value: object, name: str) -> dict[int, object]:
 
 
 def _read_settings(path: str) -> _Settings:
-    with Path(path).open(encoding="utf-8") as source:
-        data: object = json.load(
-            source, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+    with Path(path).open("rb") as source:
+        content = source.read(_MAX_CONFIGURATION_BYTES + 1)
+    if len(content) > _MAX_CONFIGURATION_BYTES:
+        raise ValueError("configuration file is larger than 64 KiB")
+    try:
+        data: object = json.loads(
+            content.decode("utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_invalid_constant,
         )
+    except RecursionError as exc:
+        raise ValueError("configuration is nested too deeply") from exc
     root = _object(data, {"version", "device", "i2c", "spi"}, "configuration")
     if type(root.get("version")) is not int or root["version"] != 1:
         raise ValueError("configuration version must be 1")

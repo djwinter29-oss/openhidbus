@@ -190,7 +190,7 @@ its message without an `[Errno N]` prefix.
 | `DeviceError` | The adapter reported a bus fault. `errno` follows the Linux I²C codes: `ENXIO` for an address NACK, `EAGAIN` for lost arbitration, `ETIMEDOUT` for a bus timeout, `EBUSY` for a busy bus, `EINVAL` or `EOPNOTSUPP` for a rejected request, `EPROTO` for a count error and `EIO` otherwise. It carries any reliable partial read data. |
 | `UnsupportedOperationError` | The adapter or facade does not support the request; nothing was sent. `errno` is `EOPNOTSUPP`; it is also a `NotImplementedError`. |
 | `NotFoundError` | The adapter, channel or chip select does not exist. A `FileNotFoundError` with `ENOENT`. |
-| `TransportError` | USB communication failed (`EIO`). |
+| `TransportError` | USB communication failed, or the adapter sent a malformed report while opening (`EIO`). |
 | `CompletionUnknownError` | The operation may or may not have executed (`EIO`). |
 
 A `TransportError`, a `CompletionUnknownError` or an interruption invalidates
@@ -311,12 +311,16 @@ ohbp i2cdetect --config board.json --confirm-board -y 0
 `--confirm-board` is required to confirm that the board matches the file; `-y`
 does not confirm it. With several adapters, `--device PATH` is still required.
 Command-line rates override the file; device paths and SPI masks must agree.
-Update `device` if the path changes after a reset or replug.
+Update `device` if the path changes after a reset or replug. The file must be
+UTF-8 JSON of at most 64 KiB.
 
 ### Exit status
 
 `0` on success, `1` for device, transport, capability, validation and declined
 confirmation errors, `2` for invalid arguments and `130` when interrupted.
+If the reader of standard output closes it, for example `| head -1`, `ohbp`
+stops writing and exits with `1`; an `i2cdetect` scan stops at the first
+write that fails.
 Error messages suggest next steps for common failures.
 
 ## Platform notes

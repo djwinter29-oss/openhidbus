@@ -178,8 +178,19 @@ def test_owner_reports_unloadable_bindings_with_install_hint():
     device.close()
 
 
+def test_owner_rejects_a_module_that_is_not_the_hidapi_binding(tmp_path, monkeypatch):
+    # The unrelated "hid" package on PyPI provides hid.Device instead of hid.device.
+    (tmp_path / "other_hid.py").write_text("class Device:\n    pass\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    device = ProcessHidDevice("other_hid")
+    with pytest.raises(UnsupportedOperationError, match="other_hid module is not the hidapi"):
+        device.enumerate()
+    device.close()
+
+
 def test_owner_start_failure_reports_child_diagnostic(tmp_path, monkeypatch):
     (tmp_path / "failing_hid.py").write_text(
+        "def enumerate(*args):\n    return []\n\n"
         "def device():\n    raise RuntimeError('no HID backend')\n"
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
+import errno
+import io
 import sys
 
 import pytest
@@ -275,7 +277,60 @@ def test_device_info_reports_invalid_channel_and_closes(monkeypatch, capsys):
 def test_device_info_reports_missing_adapter(monkeypatch, capsys):
     install_fake_hid(monkeypatch, ())
     assert main(["device", "info"]) == 1
-    assert "no OHBP HID interfaces" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "no OHBP HID interfaces" in error
+    assert "`ohbp device list` shows the available selectors" in error
+
+
+@pytest.mark.parametrize("selector", ["", "hid\0a"])
+def test_device_selector_must_be_a_nonempty_path(monkeypatch, capsys, selector):
+    module = install_fake_hid(monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        main(["device", "info", "--device", selector])
+    assert exc.value.code == 2
+    assert "expected a nonempty HID path" in capsys.readouterr().err
+    assert module.opened == []
+
+
+@pytest.mark.parametrize(
+    ("platform", "error"),
+    [
+        ("linux", BrokenPipeError(errno.EPIPE, "Broken pipe")),
+        ("win32", OSError(errno.EINVAL, "Invalid argument")),
+    ],
+)
+def test_device_list_exits_quietly_when_output_reader_leaves(monkeypatch, capsys, platform, error):
+    class Closed(io.StringIO):
+        def flush(self):
+            raise error
+
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(sys, "platform", platform)
+    output = Closed()
+    monkeypatch.setattr(sys, "stdout", output)
+    assert main(["device", "list"]) == 1
+    assert capsys.readouterr().err == ""
+    assert sys.stdout is output
+
+
+def test_output_einval_outside_windows_is_reported(monkeypatch, capsys):
+    class Invalid(io.StringIO):
+        def flush(self):
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    install_fake_hid(monkeypatch)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "stdout", Invalid())
+    assert main(["device", "list"]) == 1
+    assert "ohbp: cannot write output: [Errno 22] Invalid argument" in capsys.readouterr().err
+
+
+def test_device_info_reports_unknown_selector_with_next_step(monkeypatch, capsys):
+    install_fake_hid(monkeypatch)
+    assert main(["device", "info", "--device", "/dev/absent"]) == 1
+    error = capsys.readouterr().err
+    assert "selected OHBP HID interface was not found" in error
+    assert "`ohbp device list` shows the available selectors" in error
 
 
 _RESET_WRITE = bytes((0x02, 0x01)) + bytes(62)

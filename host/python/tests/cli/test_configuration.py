@@ -181,6 +181,39 @@ def test_invalid_configuration_is_rejected_before_open(contents, tmp_path, monke
     assert app.main(["i2cget", "--config", config, "-y", "0", "0x50"]) == 1
 
 
+_MINIMAL = b'{"version": 1}'
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    [
+        (_MINIMAL.ljust(64 * 1024 + 1), "larger than 64 KiB"),
+        (b"[" * 60_000, "nested too deeply"),
+        (b"\xff\xfe", "can't decode byte 0xff"),
+    ],
+    ids=["oversized", "deeply-nested", "not-utf8"],
+)
+def test_unreadable_configuration_is_a_configuration_error(
+    contents, message, tmp_path, monkeypatch, capsys
+):
+    config = tmp_path / "board.json"
+    config.write_bytes(contents)
+    monkeypatch.setattr(app, "open_adapter", lambda *args, **kwargs: pytest.fail("opened HID"))
+    assert app.main(["i2cget", "--config", str(config), "-y", "0", "0x50"]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("ohbp: configuration error:")
+    assert message in error
+
+
+def test_configuration_at_the_size_limit_is_read(tmp_path, monkeypatch):
+    config = tmp_path / "board.json"
+    config.write_bytes(_MINIMAL.ljust(64 * 1024))
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
+    args = ["i2cget", "--config", str(config), "--i2c-rate-hz", "100000", "-y", "0", "0x50"]
+    assert app.main(args) == 0
+
+
 @pytest.mark.parametrize(
     "options",
     [
