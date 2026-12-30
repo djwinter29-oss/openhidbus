@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Ji Dong
 
-using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using OpenHidBus.Protocol;
 
@@ -10,8 +9,6 @@ namespace OpenHidBus.Host;
 public enum SystemResetStatus : byte { Ready = 0, Rebooting = 1 }
 
 public sealed class SessionChangedException(string message) : IOException(message);
-
-public sealed record UnavailableChannel(int Channel, string Reason);
 
 /// <summary>Caller assertions required before an adapter-wide System Reset.</summary>
 /// <param name="NoPriorResetCanArrive">No earlier System Reset write can still arrive.</param>
@@ -66,17 +63,8 @@ public sealed class SystemResetOutcome
     }
 }
 
-/// <summary>Feature snapshots collected sequentially, not one atomic adapter snapshot.</summary>
-public sealed record AdapterInformation(
-    DeviceIdentity Identity,
-    IReadOnlyList<I2cInfo> I2cChannels,
-    IReadOnlyList<SpiInfo> SpiChannels,
-    IReadOnlyList<UnavailableChannel> UnavailableI2c,
-    IReadOnlyList<UnavailableChannel> UnavailableSpi,
-    SystemResetStatus ResetStatus);
-
 /// <summary>A host session with optional explicitly unverified channel I/O.</summary>
-public sealed class HostSession : IDisposable
+public sealed partial class HostSession : IDisposable
 {
     private readonly record struct DiscoveryDeadline(TimeProvider Clock, long Started)
     {
@@ -90,6 +78,7 @@ public sealed class HostSession : IDisposable
     private readonly ManagementWorker _worker;
     private readonly TimeSpan _managementLimit;
     private readonly CooperativeOwnership? _ownership;
+    private readonly AdapterInformationReader _information;
     private readonly long _openedAt;
     private readonly object _gate = new();
     private bool _closed;
@@ -103,8 +92,6 @@ public sealed class HostSession : IDisposable
     internal ISessionClock Clock { get; set; } = SystemSessionClock.Instance;
     private bool _invalidated;
     private bool _rebootObserved;
-    private readonly bool[] _readyClockObserved = new bool[32];
-    private readonly (uint? Clock, long Revision)[] _spiClockObservations = new (uint?, long)[16];
     private TrackedChannelSession? _channelStream;
 
     internal event Action<Exception>? Unavailable;
@@ -115,6 +102,7 @@ public sealed class HostSession : IDisposable
         _reader = reader;
         _worker = worker;
         _ownership = ownership;
+        _information = new AdapterInformationReader(this);
         _managementLimit = managementLimit;
         _openedAt = openedAt;
         Identity = identity;
@@ -369,139 +357,20 @@ public sealed class HostSession : IDisposable
         }
     }
 
-    public AdapterInformation ReadInformation() => ReadInformation(null);
+    public AdapterInformation ReadInformation() => _information.ReadInformation(null);
 
-    private AdapterInformation ReadInformation(DiscoveryDeadline? discovery)
-    {
-        lock (_gate)
-        {
-            EnsureOpen();
-            var identity = DeviceIdentity.Parse(ReadFeature(_reader, 0x01, discovery));
-            EnsureSession(identity.SessionId);
-            if (identity.I2cCount != Identity.I2cCount || identity.SpiCount != Identity.SpiCount)
-                throw InvalidateSession("Adapter channel declarations changed; rediscovery is required");
-            CheckDiscoveryDeadline(discovery);
-            _reader.ValidateDeclaredReports(identity);
-            CheckDiscoveryDeadline(discovery);
-            var i2c = new List<I2cInfo>();
-            var spi = new List<SpiInfo>();
-            var badI2c = new List<UnavailableChannel>();
-            var badSpi = new List<UnavailableChannel>();
-            for (int channel = 0; channel < identity.I2cCount; channel++)
-            {
-                I2cInfo info;
-                try { info = ReadI2cInfoCore(identity, channel, discovery); }
-                catch (OhbpFormatException error)
-                {
-                    badI2c.Add(new UnavailableChannel(channel, error.Message));
-                    continue;
-                }
-                i2c.Add(info);
-            }
-            for (int channel = 0; channel < identity.SpiCount; channel++)
-            {
-                SpiInfo info;
-                try { info = ReadSpiInfoCore(identity, channel, discovery); }
-                catch (OhbpFormatException error)
-                {
-                    badSpi.Add(new UnavailableChannel(channel, error.Message));
-                    continue;
-                }
-                spi.Add(info);
-            }
-            SystemResetStatus status = ReadStatus(discovery);
-            return new AdapterInformation(identity, ReadOnly(i2c), ReadOnly(spi),
-                ReadOnly(badI2c), ReadOnly(badSpi), status);
-        }
-    }
+    private AdapterInformation ReadInformation(DiscoveryDeadline? discovery) => _information.ReadInformation(discovery);
 
     /// <summary>Read one fresh I²C INFO snapshot from this adapter session.</summary>
-    public I2cInfo ReadI2cInfo(int channel)
-    {
-        lock (_gate)
-        {
-            EnsureOpen();
-            return ReadI2cInfoCore(Identity, channel);
-        }
-    }
+    public I2cInfo ReadI2cInfo(int channel) => _information.ReadI2cInfo(channel);
 
     /// <summary>Read one fresh SPI INFO snapshot from this adapter session.</summary>
-    public SpiInfo ReadSpiInfo(int channel)
-    {
-        lock (_gate)
-        {
-            EnsureOpen();
-            return ReadSpiInfoCore(Identity, channel);
-        }
-    }
+    public SpiInfo ReadSpiInfo(int channel) => _information.ReadSpiInfo(channel);
 
-    internal SpiInfo ReadSpiInfo(int channel, out long clockRevision)
-    {
-        lock (_gate)
-        {
-            EnsureOpen();
-            var info = ReadSpiInfoCore(Identity, channel);
-            clockRevision = _spiClockObservations[channel].Revision;
-            return info;
-        }
-    }
+    internal SpiInfo ReadSpiInfo(int channel, out long clockRevision) =>
+        _information.ReadSpiInfo(channel, out clockRevision);
 
-    private I2cInfo ReadI2cInfoCore(DeviceIdentity identity, int channel, DiscoveryDeadline? discovery = null)
-    {
-        var info = I2cInfo.Parse(ReadFeature(_reader, identity.I2cInfoReportId(channel), discovery), channel);
-        EnsureSession(info.SessionId);
-        ObserveClockState(channel, info.State);
-        return info;
-    }
-
-    private SpiInfo ReadSpiInfoCore(DeviceIdentity identity, int channel, DiscoveryDeadline? discovery = null)
-    {
-        var info = SpiInfo.Parse(ReadFeature(_reader, identity.SpiInfoReportId(channel), discovery), channel);
-        EnsureSession(info.SessionId);
-        ObserveClockState(16 + channel, info.State);
-        uint? readyClock = info.State == 0 ? info.ClockHz : null;
-        ref var observation = ref _spiClockObservations[channel];
-        if (observation.Clock != readyClock)
-            observation = (readyClock, observation.Revision + 1);
-        return info;
-    }
-
-    public SystemResetStatus ReadSystemStatus()
-    {
-        lock (_gate)
-        {
-            EnsureOpen();
-            return ReadStatus();
-        }
-    }
-
-    private SystemResetStatus ReadStatus(DiscoveryDeadline? discovery = null)
-    {
-        byte[] report = ReadFeature(_reader, 0x02, discovery);
-        if (report.Length != 64 || report[0] != 0x02 || report[1] > 1
-            || report.AsSpan(2).IndexOfAnyExcept((byte)0) >= 0)
-            throw new OhbpFormatException("Invalid System Reset status report");
-        var status = (SystemResetStatus)report[1];
-        if (status == SystemResetStatus.Rebooting && !_rebootObserved)
-        {
-            _rebootObserved = true;
-            Unavailable?.Invoke(new SessionChangedException("Adapter is rebooting; rediscovery is required"));
-        }
-        return status;
-    }
-
-    private void EnsureSession(ushort sessionId)
-    {
-        if (sessionId != Identity.SessionId)
-            throw InvalidateSession("Adapter session changed; rediscovery is required");
-    }
-
-    private void ObserveClockState(int channelIndex, byte state)
-    {
-        if (state == 3 && _readyClockObserved[channelIndex])
-            throw InvalidateSession("Adapter clock state unexpectedly changed; rediscovery is required");
-        if (state == 0) _readyClockObserved[channelIndex] = true;
-    }
+    public SystemResetStatus ReadSystemStatus() => _information.ReadSystemStatus();
 
     internal SessionChangedException InvalidateSession(string message)
     {
@@ -549,8 +418,6 @@ public sealed class HostSession : IDisposable
         if (_invalidated)
             throw new InvalidOperationException("Session was invalidated; rediscovery is required");
     }
-
-    private static ReadOnlyCollection<T> ReadOnly<T>(List<T> items) => items.AsReadOnly();
 
     /// <summary>
     /// Re-read Identity, every channel INFO and System Reset status after an

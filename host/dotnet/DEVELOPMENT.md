@@ -41,16 +41,18 @@ not a substitute for the governing contract.
 
 ```text
 OpenHidBus.Core/
-  Protocol/       current wire codecs and shared primitives
+  Adapter/        adapter information reads, observation state and snapshots
+  Protocol/       shared identity, framing and message codecs
   Session/        host session, tracking, ownership and lifetime
-  I2c/            native I²C channel and System.Device adapter
-  Spi/            native SPI channel and System.Device adapter
+  I2c/            I²C INFO and transfer codecs, channel and System.Device adapter
+  Spi/            SPI INFO and exchange codecs, channel and System.Device adapter
   Backends/       backend contracts and USB metadata
     HidSharp/     candidate discovery and Linux HID integration
 OpenHidBus.Cli/
   Commands/       device, I²C and SPI commands
   Configuration/  board configuration
 OpenHidBus.Core.Tests/
+  Adapter/        adapter information and validation tests
   Protocol/       current codec and vector tests
   Session/        fake-backed session, ownership and tracking tests
   I2c/ and Spi/   native channel and System.Device adapter tests
@@ -60,9 +62,15 @@ OpenHidBus.Cli.Tests/
   Configuration/  board configuration tests
 ```
 
-The directories group responsibilities. Current protocol codecs use the
-`OpenHidBus.Protocol` namespace. CLI entry-point and help tests remain at
-their project roots.
+The directories group responsibilities as in the Python host: bus-specific
+codecs and adapters live with their bus, while framing and identity are shared.
+The session delegates adapter-information reads to its `Adapter/` component.
+Unlike Python's cached information facade, the .NET public read methods
+still obtain fresh snapshots. The shared `Protocol/` folder replaces Python's
+`codecs.py` with multiple C# files.
+Bus codec types retain the `OpenHidBus.Protocol` namespace. Cross-bus codec
+tests remain under `Protocol/`; CLI entry-point and help tests remain at their
+project roots.
 
 The core project depends on HidSharp and `System.Device.Gpio` for its
 compatibility API. Its logical flow follows the shared architecture:
