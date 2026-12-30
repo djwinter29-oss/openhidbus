@@ -10,8 +10,10 @@ USB HID protocol for I²C and SPI master adapters. It provides:
   reset commands;
 * hardware-independent protocol codecs and type information (`py.typed`).
 
-The APIs resemble `smbus2` and `spidev`, but the package is not a drop-in
-replacement for either.
+The APIs resemble `smbus2` and `spidev`. By design, programs import `SMBus`
+and `SpiDev` from `openhidbus`, so the package can be installed alongside the
+upstream `smbus2` and `spidev` packages without replacing them. It is not a
+drop-in replacement: unsupported calls fail explicitly.
 
 ## Requirements
 
@@ -63,8 +65,7 @@ with SMBus(0) as bus:
 To set the rate, open the channel explicitly and wrap it:
 
 ```python
-from openhidbus import SMBus
-from openhidbus.adapter import open_adapter
+from openhidbus import SMBus, open_adapter
 from openhidbus.i2c import open_i2c_channel
 
 with open_adapter(unverified_bus_io=True) as adapter:
@@ -93,13 +94,6 @@ CLI, a selector to `open_adapter`, or `adapter=` to `SMBus` and `SpiDev`.
   requests a firmware System Reset, which reboots the adapter and interrupts
   every channel; use it only when a board-wide reset is safe. The host never
   resets USB itself.
-
-## Limitations
-
-* **No `smbus2` or `spidev` import names.** Programs import `SMBus` and
-  `SpiDev` from `openhidbus` rather than from `smbus2` or `spidev`. Providing
-  the upstream module names alongside the upstream packages is not designed
-  yet.
 
 ## Documentation
 
@@ -158,8 +152,10 @@ adapters, pass `adapter=` with a selector from `discover_adapters()` or an
 open `HidAdapter`; otherwise opening fails before any bus I/O. The facade
 opens the adapter for bus I/O without history checks, like `smbus2` on Linux,
 and uses the channel's current rate. `SMBus` can also wrap an already-open
-`I2cChannel`. It owns the channel, and any adapter it opened itself, and
-closes them on context exit; a supplied adapter stays open. It provides byte, word, SMBus process call and block write,
+`I2cChannel`. It owns the channel and closes it on context exit. `SMBus` and
+`SpiDev` objects that open the same adapter themselves share one session,
+which closes when the last of them closes or is garbage-collected; a
+supplied adapter stays open. It provides byte, word, SMBus process call and block write,
 and fixed-length I²C block methods, plus raw `read`, `write`, and `write_read`
 methods. `I2cMessage` (also exported as `i2c_msg`) and `i2c_rdwr` support
 one read, one write, or one same-address write followed by a read. Register
@@ -238,8 +234,7 @@ The following entry points exist for API shape but raise
 * `enable_pec` and reading or setting `pec`.
 
 The `i2c_msg` name aliases this project's `I2cMessage`; it does not provide
-the upstream type's full interface. The facade does not provide the
-`smbus2` import name, ten-bit addresses, or host-notify semantics. `force=True`
+the upstream type's full interface. The facade does not provide ten-bit addresses, or host-notify semantics. `force=True`
 is unsupported. Fixed block lengths are limited to
 1–32 bytes and to the channel's advertised limits.
 `funcs` provides a conservative Linux-compatible SMBus functionality bitmask
@@ -345,8 +340,8 @@ open SPI channel `bus` of the only connected adapter and use chip select
 spidev, the facade assumes no other device drives the channel's selects, and
 it uses the adapter's current chip-select polarity unless `cs_polarity_mask=`
 gives the board wiring. `cshigh` starts from that polarity. `SpiDev` can also
-wrap an already-open `SpiChannel` and chip-select number. It owns the channel,
-and any adapter it opened itself.
+wrap an already-open `SpiChannel` and chip-select number. It owns the channel
+and shares the adapter session as `SMBus` does.
 Without an explicit speed, it uses the current validated INFO clock. The channel
 implementation prepares and verifies the clock when required as part of the
 serialized exchange. A ready channel with no requested speed needs no clock
@@ -573,9 +568,8 @@ channel INFO only; it does not reset or probe the adapter. `device reset` exits
 The Python API can keep one unverified session open across multiple operations:
 
 ```python
-from openhidbus import SMBus
+from openhidbus import SMBus, open_adapter
 from openhidbus.i2c import open_i2c_channel
-from openhidbus.adapter import open_adapter
 
 with open_adapter(unverified_bus_io=True) as adapter:
     with SMBus(open_i2c_channel(adapter, 0, rate_hz=100_000)) as bus:
@@ -641,19 +635,13 @@ mode.
 Any `hidapi` release from 0.15 onwards is supported; there is no version gate
 or upper bound. 0.15 is the floor because it is the first release that exposes
 `get_report_descriptor`, which the report-declaration check requires; an older
-binding fails that check before any Output. The host process never calls the
-native binding: a short-lived child process enumerates devices, and one child
-process owns the main HID handle and serializes native calls. At open, a second child process tries
-to open the same path as a separate diagnostic handle. If the OS or binding
-refuses that second open, the host closes it and falls back to the main
-handle: a diagnostic that finds the process owner busy fails fast as
-explicitly not attempted, and its reason is preserved with the original
-operation error. Open, close,
-Output, Input and Feature calls can
-therefore block without holding the host interpreter's runtime lock. Reserved
-Output, Input, management and diagnostic caller workers provide independent
-waits; an occupied role rejects later work rather than queueing it, and a late
-call retains the process owner and applicable channel quarantine. Terminating
+binding fails that check before any Output. Native HID calls run in a child process, so
+they can block without holding the host interpreter's runtime lock, and a
+terminal Ctrl-C interrupts the host program rather than the HID owner. If a
+separate diagnostic handle is unavailable, a diagnostic that finds the main
+handle busy fails as explicitly not attempted, and its reason is preserved with
+the original operation error. A second call of the same kind while one is
+still waiting is rejected rather than queued. Terminating
 an owner on shutdown does not cancel a USB operation or prove that earlier
 Output did not execute. The generic
 adapter serializes access to the shared HID stream; bus wrappers read INFO

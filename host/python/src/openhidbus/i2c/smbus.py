@@ -3,6 +3,7 @@
 
 """SMBus-style operations over a prepared I²C channel."""
 
+import sys
 from collections.abc import Callable, Sequence
 from concurrent.futures import CancelledError
 from enum import IntFlag
@@ -63,6 +64,11 @@ class SMBus:
     channel, and any adapter it opened, and closes them on exit.
     """
 
+    # Defaults keep close() and finalization safe if __init__ fails early.
+    _closed = True
+    _channel: "I2cChannel | None" = None
+    _adapter: "HidAdapter | None" = None
+
     def __init__(
         self,
         channel: I2cChannel | int | str | None = None,
@@ -84,6 +90,12 @@ class SMBus:
         else:
             self._channel = selector
 
+    def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
+        # At interpreter shutdown no close worker can start; the HID owner
+        # process exits when this process does.
+        if not _finalizing():
+            self._close(finalizing=True)
+
     def __enter__(self) -> "SMBus":
         if self._closed:
             raise ValueError("bus is closed")
@@ -93,6 +105,9 @@ class SMBus:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
+        self._close(finalizing=False)
+
+    def _close(self, *, finalizing: bool) -> None:
         if not self._closed:
             self._closed = True
             channel, adapter = self._channel, self._adapter
@@ -102,9 +117,7 @@ class SMBus:
                     channel.close()
             finally:
                 if adapter is not None:
-                    from openhidbus.adapter.facade import _release_facade_adapter
-
-                    _release_facade_adapter(adapter)
+                    self._release(adapter, finalizing=finalizing)
 
     def open(self, bus: int | str) -> None:
         """Open I²C channel ``bus`` (or ``/dev/i2c-N``) of the selected adapter."""
@@ -123,6 +136,7 @@ class SMBus:
             raise
         self._channel = channel
         self._adapter = adapter if owned else None
+        self._release = _release_facade_adapter
         self._closed = False
 
     def _require_channel(self) -> I2cChannel:

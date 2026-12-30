@@ -116,7 +116,7 @@ def test_owner_enumerates_and_returns_only_selection_fields():
 def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
     from importlib import import_module
 
-    from openhidbus.session import connection
+    from openhidbus.session import discovery
 
     module = import_module("tests.backends.process_device")
 
@@ -124,9 +124,9 @@ def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
         raise AssertionError("native enumeration ran in the host process")
 
     monkeypatch.setattr(module, "enumerate", host_enumerate)
-    monkeypatch.setattr(connection, "_load_hid", lambda: module)
+    monkeypatch.setattr(discovery, "_load_hid", lambda: module)
 
-    assert connection.discover_selectors() == ("ohbp",)
+    assert discovery.discover_selectors() == ("ohbp",)
 
 
 def test_owner_start_failure_reports_child_diagnostic():

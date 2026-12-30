@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.session import connection, open_session
+from openhidbus.session import discovery, open_session
 from tests.backends.fakes import install_fake_hid
 
 
@@ -49,23 +49,23 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
 def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
     from types import ModuleType, SimpleNamespace
 
-    from openhidbus.session import connection
+    from openhidbus.session import discovery
 
     for name in ("hid", "hidraw"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
-    assert connection._load_hid().__name__ == expected
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform=platform))
+    assert discovery._load_hid().__name__ == expected
 
 
 def test_load_hid_falls_back_without_hidraw_module(monkeypatch):
     from types import ModuleType, SimpleNamespace
 
-    from openhidbus.session import connection
+    from openhidbus.session import discovery
 
     monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
     monkeypatch.setitem(sys.modules, "hidraw", None)
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
-    assert connection._load_hid().__name__ == "hid"
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
+    assert discovery._load_hid().__name__ == "hid"
 
 
 @pytest.mark.parametrize("stage", ["enumerate", "device", "open"])
@@ -97,7 +97,7 @@ def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
 )
 def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
     module = install_fake_hid(monkeypatch)
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform=platform))
     failure = OSError("open failed")
     cleanup = OSError("close failed")
 

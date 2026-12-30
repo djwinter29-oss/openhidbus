@@ -63,8 +63,8 @@ stale-traffic risks when a clean boundary is not established.
 There is no released package or claimed
 hardware conformance. Some API entry points raise an unsupported-operation
 error; the package is not a drop-in replacement for `smbus2` or `spidev`. See the
-[Python README](host/python/README.md) for installation, examples and current
-limitations, and the [development guide](host/python/DEVELOPMENT.md) for the
+[Python README](host/python/README.md) for installation, examples and
+compatibility, and the [development guide](host/python/DEVELOPMENT.md) for the
 project layout and development commands.
 
 ## How it would work

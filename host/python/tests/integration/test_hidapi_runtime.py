@@ -12,7 +12,7 @@ import pytest
 
 import openhidbus
 from openhidbus.backends.hidapi_process import ProcessHidDevice
-from openhidbus.session.connection import _load_hid, _requires_process_hidapi, discover_selectors
+from openhidbus.session.discovery import _load_hid, _requires_process_hidapi, discover_selectors
 
 pytest.importorskip("hid")
 

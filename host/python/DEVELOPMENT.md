@@ -1,28 +1,27 @@
 # OpenHIDBus Python host development
 
 This guide is for contributors. The [README](README.md) describes the package
-for users, including its [limitations](README.md#limitations).
+for users.
 
 ## Project outline
 
 The [shared host architecture](../../docs/design/host-architecture.md) owns
 host responsibilities and decisions. This section maps them to Python modules;
-the mapping does not mean every architecture target is implemented. The
-README's [limitations](README.md#limitations) list the targets that are not.
+the mapping does not mean every architecture target is implemented.
 
 ### Responsibility mapping
 
 | Shared responsibility | Python implementation |
 | --- | --- |
 | Native API and compatibility facades | `src/openhidbus/__init__.py`, `adapter/facade.py`, `i2c/channel.py`, `i2c/smbus.py`, `i2c/message.py`, `spi/channel.py`, `spi/spidev.py` |
-| CLI composition | `src/openhidbus/cli/`: `arguments.py`, `app.py`, `i2c_tools.py` and strict board settings in `configuration.py`; the CLI calls the public library and does not implement a separate protocol stack |
+| CLI composition | `src/openhidbus/cli/`: `arguments.py`, `app.py`, `i2c_tools.py`, error and recovery output in `reporting.py`, and strict board settings in `configuration.py`; the CLI calls the public library and does not implement a separate protocol stack |
 | Adapter information | `adapter/information.py` composes validated Identity, reset status and channel INFO snapshots |
-| Discovery, admission and session lifetime | `session/connection.py`, `session/lifetime.py` and `session/channels.py` |
+| Discovery, admission and session lifetime | `session/discovery.py`, `session/connection.py`, `session/lifetime.py` and `session/channels.py` |
 | Bounded waits for native calls | `session/native.py` reserves Output, Input, management and diagnostic caller workers |
 | Request framing, correlation and delivery state | `session/requests.py`, `session/tracking.py`, shared `codecs.py`, and bus-specific `commands.py` modules |
 | I²C preparation and operation policy | `i2c/host_channel.py`, with pure codecs in `i2c/commands.py` and `i2c/info.py` and input checks in `i2c/validation.py` |
 | SPI preparation and operation policy | `spi/host_channel.py`, with pure codecs in `spi/commands.py` and `spi/info.py` and input checks in `spi/validation.py` |
-| HIDAPI transport | `backends/hidapi.py`, report-descriptor checks in `backends/descriptor.py`, and the process-owned handle in `backends/hidapi_process.py` and `backends/hidapi_process_owner.py` |
+| HIDAPI transport | `backends/hidapi.py`, report-descriptor checks in `backends/descriptor.py`, the process-owned handle in `backends/hidapi_process.py` and `backends/hidapi_process_owner.py`, and their bounded frames in `backends/hidapi_frame.py` |
 | Physical recovery authorization | `session/reset.py`; reset behavior remains caller-directed and fail-closed |
 
 ### Module boundaries
@@ -43,6 +42,28 @@ host channel wrapper in `host_channel.py`.
 HID, clocks, threads or application policy, and remain usable without the
 optional HIDAPI binding.
 
+### HID process owner
+
+The host process never calls the native binding. A short-lived child process
+enumerates devices, and one child process owns the main HID handle and
+serializes native calls; at open, a second child tries to open the same path as
+a separate diagnostic handle and is closed if the OS or binding refuses it.
+Each child runs in its own process group, so Ctrl-C reaches only the host,
+which can then close the handle. The host and owner exchange length-prefixed
+JSON frames of at most 1 MiB (`backends/hidapi_frame.py`) and treat malformed
+or oversized frames as transport failures; output written by the binding goes
+to the owner's diagnostic log rather than the frame stream. Reserved Output,
+Input, management and diagnostic caller workers provide independent waits; an
+occupied role rejects later work rather than queueing it, and a late call
+retains the process owner and applicable channel quarantine.
+
+The compatibility facades share one adapter session per selector through a
+reference-counted registry in `adapter/facade.py`. Each selector has its own
+open lock, so opening one adapter does not delay another, and a facade that is
+garbage-collected without `close()` releases its reference. At interpreter
+shutdown the finalizer skips close, because no close worker can start; the
+owner process exits when its pipe from the host closes.
+
 ### Test layout
 
 Test directories mirror the source packages, and test names start with the
@@ -57,7 +78,7 @@ plus `fixtures.py` and `installed_smoke.py`.
 Python 3.10 or later is required. From this directory:
 
 ```sh
-python3 -m pip install -e '.[hid,test,quality]' build
+python3 -m pip install -e '.[hid,test,quality]'
 python3 -m pytest --cov=openhidbus --cov-fail-under=92
 python3 -m ruff check src tests
 python3 -m ruff format --check src tests
@@ -65,28 +86,20 @@ python3 -m mypy
 python3 -m build
 ```
 
-To run the same checks as pull-request CI, use the validation script from the
-repository root. Run it in a dedicated virtual environment, because the `deps`
-step runs `pip check` across every installed package:
+`python3 -m mypy` checks the current platform; CI also passes `--platform`
+(`linux`, `win32`, `darwin`) and `--python-version` (`3.10`, `3.14`).
+
+To check a built distribution as a user would install it, run
+`tools/validation/install-python-dist.py` from this directory. It creates a
+fresh virtual environment, installs the wheel or sdist with the `hid` extra so
+pip resolves its declared dependencies, runs `pip check`, and confirms that the
+installed version matches the built version and was derived from git:
 
 ```sh
-python3 tools/validation/test-python-host.py
-python3 tools/validation/test-python-host.py lint types
-python3 tools/validation/test-python-host.py deps --hidapi-version 0.15
-python3 tools/validation/test-python-host.py package --no-build-isolation
+python3 -m build --outdir /tmp/ohbp-dist
+python3 ../../tools/validation/install-python-dist.py wheel /tmp/ohbp-dist /tmp/ohbp-venv
+/tmp/ohbp-venv/bin/ohbp --help
 ```
-
-Without arguments it runs every step in order: `lint` (ruff check and format), `types` (mypy for
-Linux, Windows and macOS at Python 3.10 and 3.14), `deps` (`pip check` and the
-installed HIDAPI version), `tests` (pytest with the coverage minimum) and
-`package`. The `package` step builds both distributions in a temporary
-directory, installs each into an empty target, and runs `ohbp --help` and the
-installed smoke check. It then runs the installed `ohbp device list` and
-`ohbp device info` through the native HIDAPI backend. These commands only
-enumerate and read adapter information. Without an adapter, `device info`
-must report that none was found; any other failure fails the step. It also confirms that the installed version matches the
-built version and was derived from git. `--no-build-isolation` builds with the
-installed `hatchling` and `hatch-vcs` instead of downloading them.
 
 `build`, `ruff` and `mypy` are development tools, not runtime dependencies.
 The `hid` extra installs the `hidapi` binding. Pytest treats warnings as
@@ -99,11 +112,11 @@ reads the installed distribution metadata, so it matches `pip show
 openhidbus`, and falls back to `0.0.0-debug` when the package is not
 installed.
 
-To smoke-test a wheel or source distribution manually, install it into an
-empty target directory, then run:
+To smoke-test an installed distribution, run the check with that
+environment's Python:
 
 ```sh
-PYTHONPATH=/path/to/target python3 tests/installed_smoke.py /path/to/target
+/tmp/ohbp-venv/bin/python tests/installed_smoke.py /tmp/ohbp-venv
 ```
 
 The check verifies the imported package location, typing marker, codecs, and
@@ -114,18 +127,27 @@ extra includes the build tools.
 
 ### Continuous integration
 
-The `Python host` workflow runs the validation script on pull requests in
-5 jobs: Ubuntu and Windows with Python 3.10 and 3.14, and macOS with Python
-3.14, each with the latest `hidapi` release. Every job runs:
+The `Python host` workflow runs on pull requests in 5 jobs: Ubuntu and
+Windows with Python 3.10 and 3.14, and macOS with Python 3.14. Each check is a
+separate workflow step. Every job:
 
-- tests with the coverage minimum. The tests are fake-backed, except
+- runs the tests with the coverage minimum. The tests are fake-backed, except
   `tests/integration/test_hidapi_runtime.py`, which loads the real HIDAPI
   binding, starts the process owner and enumerates devices;
-- the `package` step, including the native `device list` and `device info`
-  check.
+- builds the wheel and sdist, and installs each into a fresh virtual
+  environment with `install-python-dist.py`, resolving the latest `hidapi`
+  release from PyPI;
+- runs the installed `ohbp --help` and the help of every subcommand;
+- runs invalid commands and checks their exit status and message. Each fails
+  validation before an adapter is opened;
+- runs the installed smoke check with fake adapters;
+- runs the installed `ohbp device list` and `ohbp device info` through the
+  native HIDAPI backend. These commands only enumerate and read adapter
+  information. Without an adapter, `device info` must report that none was
+  found; any other failure fails the job.
 
-The Ubuntu / Python 3.14 job also runs Ruff, and mypy for Linux, Windows and
-macOS at Python 3.10 and 3.14.
+The Ubuntu / Python 3.14 job also runs `ruff check`, `ruff format --check`,
+and mypy for Linux, Windows and macOS at Python 3.10 and 3.14.
 
 Hosted runners have no adapter, so CI does not exercise hardware I/O. These
 are regression and quality checks, not native USB, OS-backend or hardware

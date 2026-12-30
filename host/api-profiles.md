@@ -16,20 +16,19 @@ OpenHIDBus-specific facilities, not additions to the upstream libraries.
 
 ### Python compatibility goal
 
-The proposed compatibility distribution provides `smbus2` and `spidev` import
-names so supported applications can run without source changes. The test
+The facades follow the `smbus2` and `spidev` APIs under the `openhidbus`
+import name, so they coexist with the upstream packages; porting an
+application starts with changing its import. The test
 targets are `smbus2` 0.6.1 and `spidev` 3.8, not evidence of compatibility.
 Unsupported calls fail explicitly without bus activity.
 
 Bus numbers are channel numbers of an adapter, not Linux device nodes. With
 one connected adapter, `SMBus(bus)` and `SpiDev(bus, client)` use it; with
 several, an `adapter=` selector chooses one, and an ambiguous choice fails
-before Output. Like the Linux tools, the facades do not track history: they
+before Output. Facades that open the same adapter share one session. Like the Linux tools, the facades do not track history: they
 use the channel's current I²C rate and, unless the caller supplies the board
 wiring, the current SPI chip-select polarity, and they assume no external
 selects. The user ensures exclusive access and safe settings.
-Package coexistence and the `smbus2`/`spidev` import names remain to be
-designed.
 
 ### I²C API
 

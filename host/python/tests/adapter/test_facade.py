@@ -3,13 +3,18 @@
 
 """Public HID adapter lifetime and fail-closed behavior."""
 
+import gc
+import os
+import subprocess
 import sys
+import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
+from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -19,7 +24,7 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.session import channels, connection
+from openhidbus.session import channels, connection, discovery
 from openhidbus.session.reset import SystemResetAuthorization
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
 from tests.backends.fakes import FakeHidDevice, install_fake_hid
@@ -59,7 +64,6 @@ def single_open_factory(first):
 
 @pytest.mark.parametrize("version", [None, "0.15.0", "0.16.0", "0.17.0", "1.0.0"])
 def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
-    from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
     module.__file__ = "hid.so"
@@ -75,7 +79,7 @@ def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
         devices.append(device)
         return device
 
-    monkeypatch.setattr(connection, "ProcessHidDevice", process_device)
+    monkeypatch.setattr(discovery, "ProcessHidDevice", process_device)
     with open_adapter() as adapter:
         assert len(devices) == 2
         assert module_names == ["hidraw", "hidraw"]
@@ -85,7 +89,6 @@ def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
 
 
 def test_binding_without_report_descriptor_api_fails_before_writing(monkeypatch):
-    from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
     module.__file__ = "hid.so"
@@ -95,7 +98,7 @@ def test_binding_without_report_descriptor_api_fails_before_writing(monkeypatch)
         raise AttributeError("get_report_descriptor")
 
     device.get_report_descriptor = missing_descriptor_api
-    monkeypatch.setattr(connection, "ProcessHidDevice", lambda *_args: device)
+    monkeypatch.setattr(discovery, "ProcessHidDevice", lambda *_args: device)
 
     with open_adapter() as adapter, pytest.raises(TransportError, match="hidapi 0.15 or later"):
         adapter.request_system_reset(SystemResetAuthorization(True, True))
@@ -103,7 +106,6 @@ def test_binding_without_report_descriptor_api_fails_before_writing(monkeypatch)
 
 
 def test_single_open_path_uses_nonblocking_reader_for_failure_diagnostics(monkeypatch):
-    from openhidbus.session import connection
 
     module = install_fake_hid(monkeypatch)
     module.__file__ = "hid.so"
@@ -116,7 +118,7 @@ def test_single_open_path_uses_nonblocking_reader_for_failure_diagnostics(monkey
 
     device.get_feature_report_if_idle = get_feature_report_if_idle
     factory, owners = single_open_factory(device)
-    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
+    monkeypatch.setattr(discovery, "ProcessHidDevice", factory)
 
     with open_adapter() as adapter:
         assert adapter._session._diagnostic_device is device
@@ -138,7 +140,7 @@ def test_single_open_bus_session_uses_idle_only_diagnostics(monkeypatch):
 
     module.handle.get_feature_report_if_idle = get_feature_report_if_idle
     factory, owners = single_open_factory(module.handle)
-    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
+    monkeypatch.setattr(discovery, "ProcessHidDevice", factory)
 
     with open_adapter(unverified_bus_io=True) as adapter:
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
@@ -163,8 +165,6 @@ def test_adapter_close_passes_native_wait_timeout(monkeypatch):
 
 
 def test_bus_open_requires_suspend_inclusive_clock(monkeypatch):
-    from openhidbus.session import connection
-
     module = install_fake_hid(monkeypatch)
     monkeypatch.setattr(connection, "time", SimpleNamespace())
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
@@ -205,11 +205,12 @@ def test_process_hidapi_system_reset_is_admitted_on_each_platform(
 ):
     module = install_fake_hid(monkeypatch)
     module.__file__ = "hid.so"
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
+    for module_under_test in (connection, discovery):
+        monkeypatch.setattr(module_under_test, "sys", SimpleNamespace(platform=platform))
     factory = (
         (lambda *_args: FakeHidDevice()) if second_open else single_open_factory(FakeHidDevice())[0]
     )
-    monkeypatch.setattr(connection, "ProcessHidDevice", factory)
+    monkeypatch.setattr(discovery, "ProcessHidDevice", factory)
 
     with open_adapter() as adapter:
         outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
@@ -330,8 +331,6 @@ def test_system_reset_recovery_refuses_ambiguous_changed_paths(monkeypatch):
 
 
 def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
-    from openhidbus.session import connection
-
     module = install_fake_hid(monkeypatch)
 
     def unavailable(_clock):
@@ -346,8 +345,6 @@ def test_bus_open_rejects_nonworking_suspend_inclusive_clock(monkeypatch):
 
 
 def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
-    from openhidbus.session import connection
-
     module = install_fake_hid(monkeypatch)
     monkeypatch.setattr(connection, "time", SimpleNamespace(CLOCK_BOOTTIME=7))
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
@@ -494,12 +491,11 @@ def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
 
 @pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
 def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
-    from openhidbus.session import connection
-
     module = install_fake_hid(monkeypatch)
     module.__file__ = "hid.so"
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
-    monkeypatch.setattr(connection, "ProcessHidDevice", single_open_factory(module.handle)[0])
+    for module_under_test in (connection, discovery):
+        monkeypatch.setattr(module_under_test, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(discovery, "ProcessHidDevice", single_open_factory(module.handle)[0])
 
     def response(size, timeout):
         frame = module.handle.output[-1]
@@ -516,10 +512,9 @@ def test_bus_open_and_exchange_using_hid_only(monkeypatch, platform):
 
 
 def test_hid_only_bus_open_rejects_mismatched_report_declarations(monkeypatch):
-    from openhidbus.session import connection
-
     module = install_fake_hid(monkeypatch)
-    monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="linux"))
+    for module_under_test in (connection, discovery):
+        monkeypatch.setattr(module_under_test, "sys", SimpleNamespace(platform="linux"))
     descriptor = bytes(module.handle.get_report_descriptor())
     monkeypatch.setattr(
         module.handle,
@@ -566,7 +561,8 @@ def test_discovery_rejects_late_final_ready_without_admitting_output(monkeypatch
     original = module.handle.get_feature_report
     now = 0.0
     reads = []
-    monkeypatch.setattr(connection, "monotonic", lambda: now)
+    for module_under_test in (connection, discovery):
+        monkeypatch.setattr(module_under_test, "monotonic", lambda: now)
 
     def read(report_id, length):
         nonlocal now
@@ -588,7 +584,8 @@ def test_rediscovery_does_not_renew_elapsed_budget(monkeypatch):
     original = module.handle.get_feature_report
     now = 0.0
     reads = []
-    monkeypatch.setattr(connection, "monotonic", lambda: now)
+    for module_under_test in (connection, discovery):
+        monkeypatch.setattr(module_under_test, "monotonic", lambda: now)
 
     def read(report_id, length):
         nonlocal now
@@ -902,6 +899,97 @@ def test_compatibility_facades_share_one_session_per_adapter(monkeypatch):
     assert module.handle.closed
     with SMBus(0):
         assert len(module.opened) == 2
+
+
+def test_dropped_compatibility_facade_releases_the_shared_session(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    bus = SMBus(0)
+    spi = SpiDev(0, 0)
+    del bus
+    gc.collect()
+    assert not module.handle.closed
+    del spi
+    gc.collect()
+    assert module.handle.closed
+
+
+def test_replacing_an_externally_closed_shared_adapter_keeps_counts(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    bus = SMBus(0)
+    bus._adapter.close()
+    spi = SpiDev(0, 0)
+    assert len(module.opened) == 2
+    bus.close()
+    assert [entry.holders for entry in facade._shared.values()] == [1]
+    spi.close()
+    assert facade._shared == {}
+    assert module.handle.closed
+
+
+def test_finalizer_bounds_the_shared_session_close(monkeypatch):
+    install_fake_hid(monkeypatch)
+    waits = []
+    real_close = facade.HidAdapter.close
+
+    def close(self, *, native_wait_timeout=None):
+        waits.append(native_wait_timeout)
+        real_close(self, native_wait_timeout=native_wait_timeout)
+
+    monkeypatch.setattr(facade.HidAdapter, "close", close)
+    bus = SMBus(0)
+    del bus
+    gc.collect()
+    with SMBus(0):
+        pass
+    assert waits == [facade._FINALIZER_CLOSE_WAIT_S, None]
+
+
+def test_compatibility_facades_left_open_at_exit_shut_down_cleanly():
+    code = (
+        "import pytest\n"
+        "from tests.backends.fakes import install_fake_hid\n"
+        "from openhidbus import SMBus, SpiDev\n"
+        "install_fake_hid(pytest.MonkeyPatch())\n"
+        "bus, spi = SMBus(0), SpiDev(0, 0)\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(root / "src"), str(root)))}
+    result = subprocess.run(
+        [sys.executable, "-W", "error", "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=root,
+        env=env,
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+
+
+def test_opening_one_shared_adapter_does_not_delay_another(monkeypatch):
+    install_fake_hid(monkeypatch, paths=(b"hid-path-0", b"hid-path-1"))
+    slow, fast = discover_adapters()
+    entered, resume = threading.Event(), threading.Event()
+    real_open = facade.open_adapter
+
+    def open_adapter_slowly(selector, **kwargs):
+        if selector == slow:
+            entered.set()
+            assert resume.wait(5)
+        return real_open(selector, **kwargs)
+
+    monkeypatch.setattr(facade, "open_adapter", open_adapter_slowly)
+    worker = threading.Thread(target=lambda: SMBus(0, adapter=slow).close())
+    worker.start()
+    try:
+        assert entered.wait(5)
+        with SMBus(0, adapter=fast):
+            pass
+    finally:
+        resume.set()
+        worker.join(5)
+    assert not worker.is_alive()
+    assert facade._shared == {}
 
 
 def read_spi_info_from_features(handle):

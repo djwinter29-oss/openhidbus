@@ -3,7 +3,8 @@
 
 """spidev-style API operations over a prepared SPI channel."""
 
-from collections.abc import Sequence
+import sys
+from collections.abc import Callable, Sequence
 from concurrent.futures import CancelledError
 from typing import TYPE_CHECKING
 
@@ -76,6 +77,7 @@ class SpiDev:
         "_adapter",
         "_adapter_choice",
         "_polarity_choice",
+        "_release",
     )
 
     def __init__(
@@ -127,6 +129,12 @@ class SpiDev:
         self._polarity_mask = polarity_mask
         self._cshigh = bool(polarity_mask & (1 << chip_select))
 
+    def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
+        # At interpreter shutdown no close worker can start; the HID owner
+        # process exits when this process does.
+        if not _finalizing():
+            self._close(finalizing=True)
+
     def __enter__(self) -> "SpiDev":
         if self._closed:
             raise ValueError("SPI device is closed")
@@ -136,6 +144,9 @@ class SpiDev:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
+        self._close(finalizing=False)
+
+    def _close(self, *, finalizing: bool) -> None:
         if not self._closed:
             self._closed = True
             channel, adapter = self._channel, self._adapter
@@ -145,9 +156,7 @@ class SpiDev:
                     channel.close()
             finally:
                 if adapter is not None:
-                    from openhidbus.adapter.facade import _release_facade_adapter
-
-                    _release_facade_adapter(adapter)
+                    self._release(adapter, finalizing=finalizing)
 
     def open(self, bus: int, device: int) -> None:
         """Open SPI channel ``bus`` of the selected adapter with chip select ``device``."""
@@ -175,6 +184,7 @@ class SpiDev:
                 _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
             raise
         self._adapter = adapter if owned else None
+        self._release = _release_facade_adapter
         self._closed = False
         self._speed_hz = 0
         self._committed_speed_hz = None

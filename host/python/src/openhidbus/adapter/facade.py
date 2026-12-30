@@ -3,10 +3,11 @@
 
 """Full device adapter composed from transport, I²C, and SPI."""
 
+import json
+from dataclasses import dataclass, field
 from math import isfinite
 from threading import Lock
 from time import monotonic, sleep
-from typing import Any
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
@@ -19,12 +20,8 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import I2cInfo
 from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
-from openhidbus.session.connection import (
-    HidSession,
-    _new_discovery_deadline,
-    discover_selectors,
-    open_session,
-)
+from openhidbus.session.connection import HidSession, _new_discovery_deadline
+from openhidbus.session.discovery import discover_selectors, open_session
 from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.spi import SpiInfo
 
@@ -178,8 +175,20 @@ class HidAdapter:
             self._session.close(native_wait_timeout=native_wait_timeout)
 
 
+@dataclass(eq=False)
+class _SharedAdapter:
+    """A facade-shared adapter, its facade counts and the lock serializing its open."""
+
+    opening: Lock = field(default_factory=Lock)
+    adapter: HidAdapter | None = None
+    holders: int = 0
+    pending: int = 0
+
+
 _shared_lock = Lock()
-_shared: dict[str, list[Any]] = {}
+_shared: dict[str, _SharedAdapter] = {}
+# Finalizers must not hang garbage collection on a stuck native close.
+_FINALIZER_CLOSE_WAIT_S = 2.0
 
 
 def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, bool]:
@@ -187,36 +196,62 @@ def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, boo
 
     Without a selector, the only adapter on the system is used. Facades that
     name the same adapter share one session; release it with
-    ``_release_facade_adapter``.
+    ``_release_facade_adapter``. Opening one adapter does not delay facades
+    that use another.
     """
     if isinstance(adapter, HidAdapter):
         return adapter, False
     if adapter is not None and not isinstance(adapter, str):
         raise ValueError("adapter must be a selector or an open adapter")
+    key = adapter
+    if key is None:
+        selectors = discover_selectors()
+        if not selectors:
+            raise ValueError("no OHBP HID interfaces were found")
+        if len(selectors) > 1:
+            names = ", ".join(json.dumps(selector) for selector in selectors)
+            raise ValueError(f"multiple OHBP adapters found; select one with adapter= ({names})")
+        key = selectors[0]
     with _shared_lock:
-        key = adapter
-        if key is None:
-            selectors = discover_selectors()
-            key = selectors[0] if len(selectors) == 1 else None
-        entry = _shared.get(key) if key is not None else None
-        if entry is not None and not entry[0]._session.closed:
-            entry[1] += 1
-            return entry[0], True
-        opened = open_adapter(key, unverified_bus_io=True)
-        _shared[opened.selector] = [opened, 1]
-        return opened, True
+        entry = _shared.setdefault(key, _SharedAdapter())
+        entry.pending += 1
+    try:
+        with entry.opening:
+            current = entry.adapter
+            if current is None or current._session.closed:
+                current = open_adapter(key, unverified_bus_io=True)
+                with _shared_lock:
+                    # Holders of a replaced adapter release it directly.
+                    entry.adapter, entry.holders = current, 0
+            with _shared_lock:
+                entry.pending -= 1
+                entry.holders += 1
+            return current, True
+    except BaseException:
+        with _shared_lock:
+            entry.pending -= 1
+            if not entry.holders and not entry.pending and _shared.get(key) is entry:
+                del _shared[key]
+        raise
 
 
-def _release_facade_adapter(adapter: HidAdapter) -> None:
-    """Close a shared facade adapter when its last facade releases it."""
+def _release_facade_adapter(adapter: HidAdapter, *, finalizing: bool = False) -> None:
+    """Close a shared facade adapter when its last facade releases it.
+
+    A finalizer bounds the close wait so garbage collection cannot hang.
+    """
     with _shared_lock:
-        entry = _shared.get(adapter.selector)
-        if entry is not None and entry[0] is adapter:
-            entry[1] -= 1
-            if entry[1]:
-                return
-            del _shared[adapter.selector]
-    adapter.close()
+        for key, entry in _shared.items():
+            if entry.adapter is adapter:
+                entry.holders -= 1
+                if entry.holders or entry.pending:
+                    return
+                del _shared[key]
+                break
+    if finalizing:
+        adapter.close(native_wait_timeout=_FINALIZER_CLOSE_WAIT_S)
+    else:
+        adapter.close()
 
 
 def discover_adapters() -> tuple[str, ...]:

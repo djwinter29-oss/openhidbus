@@ -3,6 +3,7 @@
 
 """Host session and shared channel coordination."""
 
-from openhidbus.session.connection import HidSession, open_session
+from openhidbus.session.connection import HidSession
+from openhidbus.session.discovery import open_session
 
 __all__ = ["HidSession", "open_session"]

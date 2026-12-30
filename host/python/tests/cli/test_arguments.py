@@ -211,7 +211,7 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
 
 
 def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
-    from openhidbus.session import connection as session
+    from openhidbus.session import discovery as session
 
     def missing_hid(name):
         raise ImportError("hid is not installed")
