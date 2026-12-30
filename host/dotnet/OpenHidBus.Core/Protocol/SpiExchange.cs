@@ -3,102 +3,78 @@
 
 namespace OpenHidBus.Protocol;
 
-/// <summary>SPI data report <c>0x41 + 2i</c> codec for SPI_EXCHANGE.</summary>
-public static class SpiExchange
+/// <summary>An SPI exchange and the context needed to validate its response.</summary>
+/// <remarks>Encoding a request does not establish that a channel or its chip selects are safe.</remarks>
+public sealed class SpiExchange
 {
-    private const int Header = 11;
-    private const ushort Unknown = 0xffff;
+    private readonly byte[] _write;
+    private readonly int _readLength;
+    private readonly ushort _target;
+    private readonly bool _halfDuplex;
+    private readonly byte _fill;
 
-    /// <summary><c>flags</c> bit 4: <c>data</c> carries the bytes to transmit.</summary>
-    public const byte Transmit = 0x10;
-
-    /// <summary><c>flags</c> bit 5: the response carries the received bytes.</summary>
-    public const byte Receive = 0x20;
-
-    /// <summary><c>flags</c> bits 6..7, reserved and zero.</summary>
-    public const byte ReservedFlags = 0xc0;
-
-    /// <summary>
-    /// Applies the SPI request-processing table up to execution.
-    /// <paramref name="lastId"/> is the channel's last completed whole ID, or 0 for none.
-    /// </summary>
-    public static DeviceDecision Evaluate(SpiInfo info, ulong lastId, ReadOnlySpan<byte> output, int rOut = 64)
+    public SpiExchange(ushort sequence, int chipSelect, int mode, bool lsbFirst, bool csHigh,
+        bool halfDuplex, ReadOnlySpan<byte> write, int readLength, SpiInfo info, byte fill = 0)
     {
-        if (output.Length != rOut || output[0] != info.ReportId + 1)
-            return DeviceDecision.Discard;
-        if (TransactionId.Seq(output) == 0 || info.State == ControllerState.Resetting)
-            return DeviceDecision.Discard;
-        if (TransactionId.Epoch(output) != info.ResetEpoch)
-            return DeviceDecision.Respond(OhbpStatus.StaleEpoch);
-        if (TransactionId.Read(output) == lastId)
-            return DeviceDecision.Respond(OhbpStatus.Duplicate);
-        byte cmd = output[6];
-        if (cmd != Commands.SpiExchange)
-            return DeviceDecision.Respond(OhbpStatus.UnknownCommand);
+        ArgumentNullException.ThrowIfNull(info);
+        if (sequence == 0) throw new ArgumentOutOfRangeException(nameof(sequence));
+        if (chipSelect < 0 || chipSelect >= info.CsCount) throw new ArgumentOutOfRangeException(nameof(chipSelect));
+        if (mode is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(mode));
+        if ((info.Features & (0x10 << mode)) == 0) throw new NotSupportedException("SPI mode is not supported");
+        if (lsbFirst && (info.Features & 1) == 0) throw new NotSupportedException("LSB first is not supported");
+        if (csHigh != ((info.CsPolarityMask & (1 << chipSelect)) != 0))
+            throw new NotSupportedException("Chip-select polarity does not match INFO");
+        if (write.Length > info.MaxWrite || write.Length + 11 > info.MaxMessageSize)
+            throw new ArgumentOutOfRangeException(nameof(write));
+        if (readLength < 0 || readLength > info.MaxRead || readLength + 10 > info.MaxMessageSize)
+            throw new ArgumentOutOfRangeException(nameof(readLength));
+        if (write.IsEmpty && readLength == 0) throw new ArgumentException("SPI exchange cannot be empty");
+        if ((info.Settings & 2) != 0 && !halfDuplex && !write.IsEmpty && readLength > 0)
+            throw new NotSupportedException("Three-wire SPI cannot perform a full-duplex exchange");
+        int clocked = halfDuplex ? write.Length + readLength : Math.Max(write.Length, readLength);
+        if (clocked > info.MaxExchange) throw new ArgumentException("SPI exchange exceeds the channel limit");
 
-        byte flags = output[7], cs = output[8];
-        int n = Wire.U16(output, 9);
-        var data = output[Header..];
-        // The payload depends only on TX: n bytes, or one fill byte.
-        bool tx = (flags & Transmit) != 0, rx = (flags & Receive) != 0;
-        int payload = tx ? n : 1;
-        if (payload > data.Length || (flags & ReservedFlags) != 0 || !Wire.AllZero(data[payload..]))
-            return DeviceDecision.Respond(OhbpStatus.Malformed);
-        if (n == 0 || !(tx || rx) || cs >= info.CsCount)
-            return DeviceDecision.Respond(OhbpStatus.Invalid);
-        bool lsb = (flags & 0x04) != 0, high = (flags & 0x08) != 0;
-        if (!info.SupportsMode(flags & 0x03)
-            || (lsb && (info.Features & SpiInfo.LsbFirst) == 0)
-            || high != info.ActiveHigh(cs))
-            return DeviceDecision.Respond(OhbpStatus.Unsupported);
-        if (n > info.MaxExchange)
-            return DeviceDecision.Respond(OhbpStatus.Limit);
-        if (info.State == ControllerState.Inhibited)
-            return DeviceDecision.Respond(OhbpStatus.ControllerInhibited);
-        return DeviceDecision.Execute;
+        Sequence = sequence;
+        _target = (ushort)(chipSelect | mode << 8 | (lsbFirst ? 0x400 : 0)
+            | (csHigh ? 0x800 : 0) | (halfDuplex ? 0x1000 : 0));
+        _halfDuplex = halfDuplex;
+        _write = write.ToArray();
+        _readLength = readLength;
+        _fill = fill;
     }
 
-    /// <summary>Builds a pre-execution error response: echoed ID, flags and select; zero count and body.</summary>
-    public static byte[] ErrorResponse(ReadOnlySpan<byte> request, OhbpStatus status, int rIn = 64)
+    public ushort Sequence { get; }
+
+    public byte[] Encode()
     {
-        var response = new byte[rIn];
-        request[..6].CopyTo(response);
-        response[6] = (byte)status;
-        response[7] = request[7];
-        response[8] = request[8];
-        return response;
+        byte[] message = new byte[11 + _write.Length];
+        new TransferHeader(Sequence, 0x40, 0, (ushort)_write.Length, (ushort)_readLength, _target).Write(message);
+        message[10] = _fill;
+        _write.CopyTo(message, 11);
+        return message;
     }
 
-    /// <summary>
-    /// Host-side check that <paramref name="response"/> is a legal result for
-    /// <paramref name="request"/>. Throws <see cref="OhbpFormatException"/> otherwise.
-    /// </summary>
-    public static OhbpStatus ValidateResponse(ReadOnlySpan<byte> request, ReadOnlySpan<byte> response, int rIn = 64)
+    public TransferResult ParseResponse(ReadOnlySpan<byte> message)
     {
-        Wire.Require(response.Length == rIn, "Input report length is not R_in");
-        Wire.Require(response[0] == request[0], "Response report ID differs");
-        Wire.Require(response[1..6].SequenceEqual(request[1..6]), "Response ID differs");
-        Wire.Require(response[7] == request[7] && response[8] == request[8], "flags or cs not echoed");
-        Wire.Require(Commands.IsKnownStatus(response[6]), $"Unknown status 0x{response[6]:x2}");
-        var status = (OhbpStatus)response[6];
-        Wire.Require(status is not (OhbpStatus.BusBusy or OhbpStatus.AddressNack
-            or OhbpStatus.DataNack or OhbpStatus.ArbitrationLost), $"{status} is impossible on SPI");
-
-        int n = Wire.U16(request, 9), progress = Wire.U16(response, 9);
-        var body = response[Header..];
-        if (status == OhbpStatus.Ok)
-        {
-            Wire.Require(progress == n, "OK count differs from the request");
-            int received = (request[7] & Receive) != 0 ? n : 0;
-            Wire.Require(received <= body.Length && Wire.AllZero(body[received..]),
-                received == 0 ? "OK without RX carries data" : "Nonzero padding after received data");
-            return status;
-        }
-        Wire.Require(Wire.AllZero(body), "Error response carries data");
-        if (Commands.CarriesProgress(status))
-            Wire.Require(progress == Unknown || progress <= n, "Progress exceeds the request");
+        var header = TransferHeader.Parse(message);
+        TransferValidation.Header(header, Sequence, 0x40, _target, message.Length, _readLength);
+        byte status = header.Status;
+        int written = header.WriteCount, read = header.ReadCount, requested = _write.Length;
+        Wire.Require(status == 0 || TransferValidation.Rejected(status) || status is >= 0x13 and <= 0x15,
+            "Invalid SPI exchange status");
+        if (status == 0)
+            Wire.Require(written == requested && read == _readLength, "Incomplete successful SPI exchange");
+        else if (TransferValidation.Rejected(status))
+            Wire.Require(written == 0 && read == 0, "Rejected SPI exchange reported progress");
         else
-            Wire.Require(progress == 0, "Nonzero count on an error without progress");
-        return status;
+        {
+            Wire.Require((requested > 0 || written == 0) && (written == 0xffff || written <= requested),
+                "Invalid SPI write progress");
+            if (_halfDuplex && requested > 0 && read > 0)
+                Wire.Require(written == requested, "SPI read data without completed half-duplex write");
+            if (!_halfDuplex && written != 0xffff)
+                Wire.Require(written >= Math.Min(requested, read), "Inconsistent full-duplex progress");
+        }
+        return new TransferResult(status, header.WriteCount, message[10..].ToArray());
     }
 }

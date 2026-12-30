@@ -4,8 +4,9 @@
 
 Each profile describes a host library's API relative to the upstream library
 it resembles. The Python profile describes the implemented `SMBus` and
-`SpiDev` facades; the .NET and Rust profiles remain proposals until their host
-documentation states otherwise. A profile is not a claim of drop-in
+`SpiDev` facades. Bounded .NET I²C and SPI subsets are implemented; the Rust
+profile remains a proposal until its host documentation states otherwise.
+A profile is not a claim of drop-in
 compatibility. The protocol and host references govern any conflict, including
 recovery and wire behavior. MUST in these profiles describes the library
 contract, not an additional wire requirement.
@@ -77,18 +78,22 @@ configuration are OpenHIDBus-specific.
 
 #### C# / .NET: `System.Device.I2c`
 
-**Upstream-compatible subset:** The proposed binding returns a
+**Upstream-compatible subset:** The experimental binding returns a
 [`System.Device.I2c.I2cDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.i2c.i2cdevice).
 `WriteRead` maps to one combined transaction, and the standard API remains
 synchronous.
 
-**OpenHIDBus extensions:** `OpenHidBusI2c.Open(settings, frequencyHz)` is a
-proposed factory, not a `System.Device` method. It supplies the rate absent
-from `I2cConnectionSettings`. Separate OHBP-specific asynchronous methods may
-be added.
+**OpenHIDBus extensions:** `OpenHidBusI2c.Open(session, settings, frequencyHz)`
+is a project factory, not a `System.Device` method. It uses a caller-owned,
+bus-enabled session and supplies the rate absent from `I2cConnectionSettings`.
+`OpenHidBusI2cException.Result` preserves known failure and partial-progress
+details. The native API exposes asynchronous operations separately.
 
-**Limits and differences:** Adapter routing, capabilities and transaction
-limits are OpenHIDBus-specific; unsupported operations fail explicitly.
+**Limits and differences:** `BusId` is the channel on the supplied session,
+not a Linux bus number. Only non-reserved seven-bit addresses and nonempty
+phases are supported. Adapter routing, capabilities and transaction limits
+are OpenHIDBus-specific; unsupported operations fail explicitly. See the
+[.NET status](dotnet/implementation-status.md) for verification limits.
 
 #### Rust: OpenHIDBus-native API
 
@@ -135,17 +140,23 @@ and `readbytes` rejects a nonpositive length instead of reading one byte.
 
 #### C# / .NET: `System.Device.Spi`
 
-**Upstream-compatible subset:** The proposed binding returns a
+**Upstream-compatible subset:** The experimental binding returns a
 [`System.Device.Spi.SpiDevice`](https://learn.microsoft.com/en-us/dotnet/api/system.device.spi.spidevice).
-The test target is `System.Device.Gpio` 3.0.0, not a compatibility claim or a
-new project dependency. Each read, write or full-duplex transfer uses one select
-interval.
+The test target is `System.Device.Gpio` 3.0.0, which the .NET core also uses
+for its I²C adapter; this is not a compatibility claim. Each read, write or
+full-duplex transfer uses one select interval.
 
-**OpenHIDBus extensions:** `OpenHidBusSpi.Open(settings, boardPolarityMask,
-selectionSafety)` is a proposed factory, not a `System.Device` method. The
+**OpenHIDBus extensions:** `OpenHidBusSpi.Open(session, settings, safety)` is
+a project factory, not a `System.Device` method. The `safety` object carries
+the trusted board-wide polarity mask and no-external-selects assertion. The
 caller or backend supplies the trusted board-wide mask and board-specific
 physical-safety evidence; neither is inferred from one select or from INFO.
 Missing or invalid assurance prevents configuration changes and exchanges.
+The same safety object must be retained across participating adapters and
+sessions; it is not cross-process coordination. `ActualClockFrequencyHz`
+reports the most recently confirmed rate, or null with unverified history.
+`OpenHidBusSpiException.Result` preserves known operation and INFO outcomes.
+See the [.NET README](dotnet/README.md) for recovery requirements.
 
 Snapshot the supplied `SpiConnectionSettings` when opening; later mutations do
 not change the device, and `ConnectionSettings` returns a copy. Resolve `BusId`
@@ -157,7 +168,7 @@ to be eight. Reject an unknown route, invalid enum, unsupported mode or bit
 order, conflicting polarity, or unavailable select, including an unspecified
 select, before configuration changes or exchange.
 
-For this proposed profile, treat the positive `ClockFrequency` as a maximum
+For this profile, treat the positive `ClockFrequency` as a maximum
 nominal rate for every exchange. Under the channel gate, prepare it and check
 INFO as described in the [SPI channel](../docs/design/host-architecture.md#spi-channel); another handle's clock
 change does not reserve or replace this device's requested ceiling. The

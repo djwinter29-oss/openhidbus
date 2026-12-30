@@ -16,4 +16,8 @@
   <ItemGroup>
     <ProjectReference Include="..\OpenHidBus.Cli\OpenHidBus.Cli.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\python\tests\vectors\ohbp-v1-identity-info.json"
+          Link="vectors\ohbp-v1-identity-info.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

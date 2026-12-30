@@ -5,50 +5,55 @@ using System.Text;
 
 namespace OpenHidBus.Protocol;
 
-/// <summary>Decoded Device Identity Feature report <c>0x01</c>.</summary>
+/// <summary>Validated OHBP Device Identity, not an authenticated identity.</summary>
 public sealed record DeviceIdentity(
-    byte[] DeviceUid,
-    byte ProtocolMajor,
-    byte ProtocolMinor,
-    (byte Major, byte Minor, byte Patch) FirmwareVersion,
-    string McuName,
-    string BoardName,
-    int I2cCount,
-    int SpiCount)
+    ushort SessionId,
+    string? BoardName,
+    string? McuName,
+    Version? FirmwareVersion,
+    byte I2cCount,
+    byte SpiCount)
 {
-    public const byte ReportId = 0x01;
-    public const int MaxChannels = 8;
-
-    /// <summary>
-    /// Validates and decodes a Device Identity report, including its report ID.
-    /// Only the <c>(0,0)</c> design profile is implemented.
-    /// </summary>
     public static DeviceIdentity Parse(ReadOnlySpan<byte> report)
     {
-        var d = Wire.FeatureData(report, ReportId);
-        Wire.Require(d[..4].SequenceEqual("OHBP"u8), "product_id is not OHBP");
-        Wire.Require(d[12] == 0 && d[13] == 0, $"Unsupported protocol version ({d[12]},{d[13]})");
-        int i2c = d[49], spi = d[50];
-        Wire.Require(i2c <= MaxChannels && spi <= MaxChannels, "Channel count above 8");
-        Wire.Require(i2c + spi > 0, "No channels");
-        Wire.Require(Wire.AllZero(d[51..]), "Nonzero reserved bytes");
+        Wire.FeatureData(report, 0x01);
+        Wire.Require(report.Slice(1, 4).SequenceEqual("OHB1"u8), "Invalid identity signature");
+        Wire.Require(report[5] == 1, "Unsupported protocol version");
+        ushort sessionId = Wire.U16(report, 6);
+        byte i2cCount = report[27], spiCount = report[28];
+        Wire.Require(sessionId != 0, "Session ID is zero");
+        Wire.Require(i2cCount <= 16 && spiCount <= 16 && i2cCount + spiCount > 0,
+            "Invalid channel counts");
+        Wire.Require(Wire.AllZero(report[29..]), "Nonzero identity reserved bytes");
+        Version? firmware = (report[24] | report[25] | report[26]) == 0
+            ? null : new Version(report[24], report[25], report[26]);
         return new DeviceIdentity(
-            d[4..12].ToArray(),
-            d[12], d[13],
-            (d[14], d[15], d[16]),
-            Name(d.Slice(17, 16)),
-            Name(d.Slice(33, 16)),
-            i2c, spi);
+            sessionId, Name(report.Slice(8, 8)), Name(report.Slice(16, 8)),
+            firmware, i2cCount, spiCount);
     }
 
-    private static string Name(ReadOnlySpan<byte> field)
+    private static string? Name(ReadOnlySpan<byte> field)
     {
         int end = field.IndexOf((byte)0);
-        var text = end < 0 ? field : field[..end];
-        foreach (byte b in text)
-            Wire.Require(b is >= 0x20 and <= 0x7e, "Name byte outside printable ASCII");
-        if (end >= 0)
-            Wire.Require(Wire.AllZero(field[end..]), "Nonzero byte after name terminator");
-        return Encoding.ASCII.GetString(text);
+        ReadOnlySpan<byte> text = end < 0 ? field : field[..end];
+        if (end >= 0 && !Wire.AllZero(field[end..]))
+            return null;
+        foreach (byte value in text)
+            if (value is < 0x20 or > 0x7e)
+                return null;
+        return text.IsEmpty ? null : Encoding.ASCII.GetString(text);
+    }
+
+    public byte I2cInfoReportId(int channel) => ReportId(channel, I2cCount, 0x20);
+    public byte I2cDataReportId(int channel) => ReportId(channel, I2cCount, 0x21);
+    public byte SpiInfoReportId(int channel) => ReportId(channel, SpiCount, 0x40);
+    public byte SpiDataReportId(int channel) => ReportId(channel, SpiCount, 0x41);
+
+    private static byte ReportId(int channel, int count, int first)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(channel);
+        if (channel >= count)
+            throw new ArgumentOutOfRangeException(nameof(channel));
+        return (byte)(first + 2 * channel);
     }
 }

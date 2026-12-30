@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="OpenHidBus.Cli.Tests" />
     <ProjectReference Include="..\OpenHidBus.Core\OpenHidBus.Core.csproj" />
   </ItemGroup>
 </Project>

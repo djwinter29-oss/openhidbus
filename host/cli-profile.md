@@ -5,8 +5,11 @@
 The [Python CLI](python/README.md) implements a bounded set of I²C
 and SPI commands and read-only `device list` and `device info` on Linux, plus a confirmed
 `device reset`. The
-[.NET CLI](dotnet/README.md) provides read-only discovery and Linux
-device information. Other frontends and the shared profile below are proposed.
+[.NET CLI](dotnet/README.md) provides read-only discovery, Linux device
+information, an experimental I²C scan and bounded I²C and SPI commands. Its
+`device reset` currently refuses without opening an adapter because durable
+reset quarantine is unavailable. `--version` reports the CLI build's
+informational version. Full profile verification remains incomplete.
 
 Current Python does not verify earlier session history or coordinate other
 processes. The CLI issues no OS-level USB reset; adapter recovery uses the
