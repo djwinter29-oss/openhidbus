@@ -139,7 +139,8 @@ _STATUS_GUIDANCE = {
 }
 
 
-def _recovery_guidance(exc: BaseException) -> str | None:
+def _open_guidance(exc: BaseException) -> str | None:
+    """Return guidance for a failure while opening the adapter, before any bus I/O."""
     if _evidence(exc, "_ohbp_invalid_adapter_report"):
         return (
             "no bus operation was attempted; the adapter's reports do not follow "
@@ -150,6 +151,12 @@ def _recovery_guidance(exc: BaseException) -> str | None:
             "no bus operation was attempted; check that the adapter is connected "
             "and accessible, then retry."
         )
+    return None
+
+
+def _recovery_guidance(exc: BaseException) -> str | None:
+    if (guidance := _open_guidance(exc)) is not None:
+        return guidance
     info = _evidence(exc, "channel_info")
     state = info.state if isinstance(info, (I2cInfo, SpiInfo)) else None
     status = _reported_status(exc)

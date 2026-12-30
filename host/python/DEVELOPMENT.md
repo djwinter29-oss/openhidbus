@@ -91,9 +91,9 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
   only locates it. Importing it would initialize HIDAPI in the host, which can
   crash the host at exit on macOS. One child process owns the HID handle; a
   second child tries to open a separate diagnostic handle. A child imports
-  the first binding that loads (on Linux `hidraw`, then `hid`) and exits with
-  status 3 if none loads; the host reports that as a missing `hidapi`
-  binding with the child's reasons. They exchange length-prefixed JSON frames of at most
+  the binding (`hidraw` on Linux, otherwise `hid`) and exits with status 3 if
+  it cannot load; the host reports that as a missing `hidapi` binding with
+  the child's reason. They exchange length-prefixed JSON frames of at most
   1 MiB (`backends/hidapi_frame.py`). Each child runs in its own process group,
   so Ctrl-C reaches only the host. Output, Input, management and diagnostic
   calls each have a reserved worker; a busy worker rejects new work instead of
@@ -342,12 +342,15 @@ logged by type only, without payloads.
   or resets USB.
 * Adapters are selected by OHBP Usage Page and Usage, never by VID/PID or
   enumeration order. On Linux the `hidraw` module is used and the kernel HID
-  driver stays attached; the libusb-based `hid` module reports no usage
-  fields and finds no adapters.
+  driver stays attached. The libusb-based `hid` module is never used there,
+  because it reports no usage fields and so finds no adapters.
 * The report-descriptor profile is checked against Device Identity before any
   channel Output; on Windows, HIDAPI rebuilds the descriptor from OS-parsed
   capabilities. A mismatch names the first wrong report; the firmware's HID
-  descriptor must be fixed. USB interface, speed and endpoint properties are
+  descriptor must be fixed. During opening, a malformed descriptor, Device
+  Identity or System Reset report is a `TransportError` marked as an invalid
+  adapter report, and the CLI points to the firmware rather than a retry.
+  USB interface, speed and endpoint properties are
   not visible through HIDAPI and are not checked.
 * A request longer than one report is sent as several Output reports on one
   handle, each completing before the next. Nothing follows a failed or

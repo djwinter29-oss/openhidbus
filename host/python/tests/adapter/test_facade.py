@@ -709,10 +709,25 @@ def test_bus_discovery_refuses_unverified_report_layout(monkeypatch, failure):
             "get_report_descriptor",
             lambda: descriptor.replace(bytes.fromhex("85 40 09 06"), bytes.fromhex("85 40 09 05")),
         )
-    with pytest.raises(TransportError, match="descriptor|declaration"):
+    with pytest.raises(TransportError, match="descriptor|declaration") as info:
         open_adapter(unverified_bus_io=True)
+    # Only a descriptor the adapter returned is reported as malformed.
+    invalid = getattr(info.value, "_ohbp_invalid_adapter_report", False)
+    assert invalid == (failure != "missing")
     assert module.handle.closed
     assert module.handle.output == []
+
+
+@pytest.mark.parametrize("report_id", [0x01, 0x02])
+def test_discovery_reports_malformed_identity_or_status_as_transport_error(monkeypatch, report_id):
+    module = install_fake_hid(monkeypatch)
+    report = bytearray(module.handle.features[report_id])
+    report[1 if report_id == 0x01 else 2] ^= 0xFF
+    module.handle.features[report_id] = bytes(report)
+    with pytest.raises(TransportError, match="Identity|System Reset") as info:
+        open_adapter()
+    assert info.value._ohbp_invalid_adapter_report
+    assert module.handle.closed
 
 
 def test_invalid_info_channel_is_not_admitted_for_raw_output(monkeypatch):

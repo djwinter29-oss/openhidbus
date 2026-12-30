@@ -233,6 +233,18 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
     assert module.opened == []
 
 
+def test_device_info_reports_malformed_identity_as_firmware_problem(monkeypatch, capsys):
+    module = install_fake_hid(monkeypatch)
+    report = bytearray(module.handle.features[0x01])
+    report[1] = 0
+    module.handle.features[0x01] = bytes(report)
+    assert main(["device", "info"]) == 1
+    error = capsys.readouterr().err
+    assert "transport error: invalid Device Identity signature" in error
+    assert "check or update its firmware" in error
+    assert "then retry" not in error
+
+
 def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "hid", None)
     monkeypatch.setitem(sys.modules, "hidraw", None)

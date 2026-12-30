@@ -409,6 +409,6 @@ def _discover(
     _check_discovery_deadline(deadline)
     if check_ready:
         status = _read_adapter_report(pool, device, 0x02, remaining)
-        _adapter_report(lambda: _validate_reset_ready(status), (ValueError,))
+        _adapter_report(lambda: _validate_reset_ready(status))
         _check_discovery_deadline(deadline)
     return identity
