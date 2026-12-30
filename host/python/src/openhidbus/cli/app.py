@@ -446,14 +446,20 @@ def _validate_bus_arguments(args: argparse.Namespace) -> str | None:
 _T = TypeVar("_T")
 
 
+class _OutputError(OSError):
+    """Standard output could not be written."""
+
+
 def _output_call(call: Callable[[], _T]) -> _T:
     try:
         return call()
+    except BrokenPipeError:
+        raise
     except OSError as exc:
         # Windows reports a write to a closed pipe as EINVAL rather than EPIPE.
         if sys.platform == "win32" and exc.errno == errno.EINVAL:
             raise BrokenPipeError(errno.EPIPE, "output reader closed") from exc
-        raise
+        raise _OutputError(exc.errno, exc.strerror) from exc
 
 
 class _Output:
@@ -481,8 +487,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except BrokenPipeError:
         _discard_output(stdout)
         return 1
-    except OSError as exc:
-        # Only the final flush reaches here; _main reports its own errors.
+    except _OutputError as exc:
         print(f"ohbp: cannot write output: {exc}", file=sys.stderr)
         _discard_output(stdout)
         return 1
@@ -530,7 +535,7 @@ def _main(argv: Sequence[str] | None) -> int:
     state = _RunState()
     try:
         return _run_command(args, settings, state)
-    except BrokenPipeError:
+    except (BrokenPipeError, _OutputError):
         raise
     except KeyboardInterrupt as exc:
         state.finish_scan()

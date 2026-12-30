@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
+
+name: Package release firmware
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag, for example v1.2.3"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PICO_SDK_VERSION: "2.3.0"
+
+jobs:
+  firmware:
+    name: Release firmware (${{ matrix.chip }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: pico
+            chip: rp2040
+          - board: pico2
+            chip: rp2350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install the Arm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi libnewlib-arm-none-eabi ninja-build
+      - name: Fetch the Pico SDK
+        run: |
+          git clone --depth 1 --branch "$PICO_SDK_VERSION" \
+            https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk"
+          git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1 lib/tinyusb
+      - name: Build the firmware
+        env:
+          BOARD: ${{ matrix.board }}
+        run: |
+          tools/firmware/build.sh --board "$BOARD" --build-dir "build/firmware-$BOARD" \
+            --pico-sdk-path "$RUNNER_TEMP/pico-sdk"
+      - name: Name and checksum the firmware
+        env:
+          BOARD: ${{ matrix.board }}
+          CHIP: ${{ matrix.chip }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          mkdir dist
+          cp "build/firmware-$BOARD/openhidbus_$CHIP.uf2" "dist/openhidbus-firmware-$TAG-$CHIP.uf2"
+          (cd dist && sha256sum -- *.uf2 > "SHA256SUMS-firmware-$CHIP.txt" && cat ./*.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-firmware-${{ matrix.chip }}
+          path: dist/*
+          if-no-files-found: error

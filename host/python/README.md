@@ -319,8 +319,9 @@ UTF-8 JSON of at most 64 KiB.
 `0` on success, `1` for device, transport, capability, validation and declined
 confirmation errors, `2` for invalid arguments and `130` when interrupted.
 If the reader of standard output closes it, for example `| head -1`, `ohbp`
-stops writing and exits with `1`; an `i2cdetect` scan stops at the first
-write that fails.
+stops writing and exits with `1`. Other output write failures are reported
+and also exit with `1`. An `i2cdetect` scan stops at the first write that
+fails.
 Error messages suggest next steps for common failures.
 
 ## Platform notes

@@ -28,7 +28,9 @@ issues [privately](SECURITY.md), not in a public issue or pull request.
    integrations without requiring backward-compatibility checks against older
    OpenHIDBus releases. Include before/after byte examples
    for protocol changes. Record platform and fixture details for hardware
-   claims. Flag unresolved questions explicitly.
+   claims. Flag unresolved questions explicitly. PR Check must pass before
+   merging; to test a branch without a PR, run it manually (see the
+   [GitHub Actions guide](docs/tests/github-actions.md)).
 
 For protocol changes, run applicable checks against the current contract and
 document any gaps. The [historical corpus](tests/conformance/README.md) is not

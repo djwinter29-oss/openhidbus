@@ -148,11 +148,16 @@ metadata and falls back to `0.0.0.dev0` when the package is not installed.
 
 ### Continuous integration
 
-The `Python host` workflow runs on every branch push, and on pull requests
-from forks. It tests Ubuntu and Windows with Python 3.10 and 3.14, Ubuntu with
-Python 3.11, 3.12 and 3.13, and runs one macOS job with Python 3.14. A second
-Ubuntu / Python 3.10 job pins `hidapi==0.15.*`, the oldest supported binding,
-in every environment it creates. Every job:
+The Python checks run in **PR Check** (pull requests to `main` and manual
+runs for other branches) and again in **Release**. The
+[GitHub Actions guide](../../docs/tests/github-actions.md) describes the
+workflows. One matrix job in
+[`host-validation.yml`](../../.github/workflows/host-validation.yml) runs the
+same steps for every entry. It tests Python 3.14 on Ubuntu and Windows, and in
+the single macOS job, which also runs the .NET checks. One Ubuntu job tests the
+oldest supported Python, 3.10, and pins `hidapi==0.15.*`, the oldest supported
+binding, in every environment it creates. Python 3.11 to 3.13 are not run in
+CI. Every Python job:
 
 1. runs the tests with the coverage minimum, including
    `tests/integration/test_hidapi_runtime.py`, which loads the real binding,
@@ -184,7 +189,7 @@ Setting `OPENHIDBUS_CONFIRM_CLOCK_CHANGE=1`, `OPENHIDBUS_I2C_CHANNEL=0` and
 `OPENHIDBUS_I2C_RATE_HZ=100000` also runs a case that changes that channel's
 clock and checks one full Output, Input and INFO cycle without a bus
 transaction. Record hardware runs in
-[docs/tests/records](../../docs/tests/records/readme.md).
+[docs/tests/records](../../docs/tests/records/README.md).
 
 ### Evidence gaps
 

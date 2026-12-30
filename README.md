@@ -108,6 +108,7 @@ or programming language defines OHBP.
 | [host/rust/](host/rust/README.md), [host/python/](host/python/README.md), [host/dotnet/](host/dotnet/README.md) | Host plans and early implementations; Python has hardware-free I²C, SPI and CLI foundations and .NET has a protocol codec |
 | [firmware/](firmware/README.md) | RP2040/RP2350 reference firmware and build instructions |
 | [tools/](tools/) | Firmware build and load scripts, and firmware and Python host validation scripts |
+| [GitHub Actions guide](docs/tests/github-actions.md) | PR Check and Release workflows, what each job checks and how to run them |
 | [.github/](.github/copilot-instructions.md) | Repository guidance for Copilot |
 
 ## Participate

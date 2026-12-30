@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
+import errno
 import io
 from dataclasses import replace
 from types import SimpleNamespace
@@ -121,6 +122,30 @@ def test_i2cdetect_stops_quietly_when_output_reader_leaves(monkeypatch, capsys):
     # No probe follows the failed write.
     assert probes == []
     assert capsys.readouterr().err == ""
+    assert adapter.closed == 1
+
+
+def test_i2cdetect_reports_output_write_failure_once(monkeypatch, capsys):
+    adapter = FakeAdapter(i2c=FakeI2cChannel())
+    probes = []
+
+    def write_quick(bus, address, force=None):
+        probes.append(address)
+        raise DeviceError(0x10, 0)
+
+    class Full(io.StringIO):
+        def write(self, text):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(SMBus, "write_quick", write_quick)
+    monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: adapter)
+    monkeypatch.setattr("sys.stdout", Full())
+
+    assert cli.main(command("i2cdetect")) == 1
+    assert capsys.readouterr().err == (
+        "ohbp: cannot write output: [Errno 28] No space left on device\n"
+    )
+    assert probes == []
     assert adapter.closed == 1
 
 
