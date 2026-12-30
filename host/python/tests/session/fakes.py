@@ -5,6 +5,7 @@
 
 from collections import deque
 from dataclasses import replace
+from time import monotonic, sleep
 
 from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
 from openhidbus.session.channels import HidChannels
@@ -12,12 +13,16 @@ from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
 class ReportAdapter:
+    # Fakes model a backend with evidenced fragmented Output.
+    _fragmented_output = True
+
     def __init__(self, i2c_info=None, spi_info=None):
         self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
         self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}
         self.responses = deque()
         self.commands = []
         self.feature_reads = []
+        self.reset_status = 0
         self.identity = _identity()
         self._channels = HidChannels(self)
 
@@ -62,8 +67,11 @@ class ReportAdapter:
         self.commands.append(request.cmd)
 
         payload = b""
+        status = 0
         write_count = read_count = 0
-        if request.cmd == 0x21:
+        if request.cmd in (0x22, 0x42) and self.reset_status:
+            status = self.reset_status
+        elif request.cmd == 0x21:
             rate = int.from_bytes(message[10:14], "little")
             self.i2c_infos[0] = replace(self.i2c_infos[0], state=0, clock_hz=rate)
             payload = rate.to_bytes(4, "little")
@@ -105,7 +113,7 @@ class ReportAdapter:
             StreamHeader(
                 request.seq,
                 request.cmd,
-                0,
+                status,
                 write_count,
                 read_count,
                 request.target,
@@ -129,6 +137,13 @@ class ReportAdapter:
 
     def _boottime(self):
         return 0.0
+
+    def wait_for_pending_handoff(self, timeout=2.0):
+        """Block a read until another thread's END handoff waits for it."""
+        deadline = monotonic() + timeout
+        while not self._channels._handoff_pending:
+            assert monotonic() < deadline, "no END handoff waited for the read"
+            sleep(0.001)
 
 
 def _identity():

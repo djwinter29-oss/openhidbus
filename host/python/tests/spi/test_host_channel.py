@@ -812,3 +812,70 @@ def test_spi_existing_clock_does_not_skip_speed_validation():
             0, 0, False, False, 2**40, b"\x9f", 1, settings=SpiSettings(0)
         )
     assert 0x40 not in adapter.commands
+
+
+_AUTHORIZATION = ChannelResetAuthorization
+
+
+def _resettable_spi_channel():
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()), state=1, settings=0
+    )
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(
+        adapter, info, info.capabilities.cs_high, no_external_selects=True
+    )
+    return adapter, channel
+
+
+@pytest.mark.parametrize(
+    ("prepare", "authorization", "error", "message"),
+    [
+        (None, object(), ValueError, "authorization is required"),
+        (None, _AUTHORIZATION(False, True, False), UnsupportedOperationError, "history"),
+        (None, _AUTHORIZATION(True, False, False), UnsupportedOperationError, "safety"),
+        ("unknown", _AUTHORIZATION(True, True, False), UnsupportedOperationError, "unknown"),
+        ("resetting", _AUTHORIZATION(True, True, False), UnsupportedOperationError, "progress"),
+        ("polarity", _AUTHORIZATION(True, True, True), UnsupportedOperationError, "polarity"),
+        ("ready", _AUTHORIZATION(True, True, False), ValueError, "contradicts"),
+        ("unconfigured", _AUTHORIZATION(True, True, True), ValueError, "contradicts"),
+    ],
+)
+def test_spi_reset_guards_send_no_output(prepare, authorization, error, message):
+    adapter, channel = _resettable_spi_channel()
+    info = adapter.spi_infos[0]
+    if prepare == "unknown":
+        channel._state.preparation_unknown = "configuration"
+    elif prepare == "polarity":
+        adapter.spi_infos[0] = replace(
+            info, capabilities=replace(info.capabilities, cs_high=info.capabilities.cs_high ^ 1)
+        )
+    elif prepare is not None:
+        state = {"resetting": 2, "ready": 0, "unconfigured": 3}[prepare]
+        adapter.spi_infos[0] = replace(info, state=state)
+
+    with pytest.raises(error, match=message):
+        channel.reset(authorization)
+
+    assert adapter.commands == []
+
+
+def test_spi_reset_device_status_is_reported_without_confirmation():
+    adapter, channel = _resettable_spi_channel()
+    adapter.reset_status = 5
+
+    with pytest.raises(DeviceError) as caught:
+        channel.reset(_AUTHORIZATION(True, True, True))
+
+    assert caught.value.status == 5
+    assert adapter.commands == [0x42]
+
+
+def test_spi_reset_rejects_post_reset_info_that_contradicts_history():
+    adapter, channel = _resettable_spi_channel()
+
+    with pytest.raises(TransportError, match="does not confirm the reset") as caught:
+        channel.reset(_AUTHORIZATION(True, True, False))
+
+    assert caught.value.control_result == 0
+    assert adapter.commands == [0x42]

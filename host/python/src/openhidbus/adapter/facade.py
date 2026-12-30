@@ -121,7 +121,13 @@ class HidAdapter:
                 else:
                     raise TransportError("the adapter has not returned")
                 adapter = open_adapter(selector)
-            except (OSError, TransportError, ValueError, UnsupportedOperationError) as exc:
+            except (
+                OSError,
+                TransportError,
+                SessionMismatchError,
+                ValueError,
+                UnsupportedOperationError,
+            ) as exc:
                 last_error = exc
                 sleep(min(0.05, max(0.0, deadline - monotonic())))
                 continue

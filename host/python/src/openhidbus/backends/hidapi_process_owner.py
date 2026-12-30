@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pickle
 import sys
+from contextlib import suppress
 from importlib import import_module
 from typing import BinaryIO, cast
 
@@ -35,6 +36,14 @@ def _write(stream: BinaryIO, value: tuple[object, ...]) -> None:
     stream.write(len(payload).to_bytes(4, "little"))
     stream.write(payload)
     stream.flush()
+
+
+def _safe_args(exc: BaseException) -> tuple[object, ...]:
+    """Return exception arguments that the parent can always unpickle."""
+    return tuple(
+        arg if isinstance(arg, (str, int, float, bytes, bool, type(None))) else str(arg)
+        for arg in exc.args
+    )
 
 
 def main() -> int:
@@ -72,10 +81,7 @@ def main() -> int:
                         f"unsupported HID process operation: {operation}"
                     )
             except BaseException as exc:
-                _write(
-                    target,
-                    ("error", exc.__class__.__name__, exc.args),
-                )
+                _write(target, ("error", exc.__class__.__name__, _safe_args(exc)))
                 if operation == "close":
                     return 1
             else:
@@ -83,10 +89,8 @@ def main() -> int:
                 if operation == "close":
                     return 0
     finally:
-        try:
+        with suppress(OSError):
             target.flush()
-        except OSError:
-            pass
 
 
 if __name__ == "__main__":

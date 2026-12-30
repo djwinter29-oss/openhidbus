@@ -71,7 +71,7 @@ def main() -> None:
     with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
         result = app.main(
             [
-                "spidev_test",
+                "spidev_test", "-y",
                 "--history", "unverified",
                 "--channel", "0", "--cs", "0", "-s", "500000",
                 "--spi-cs-polarity-mask", "0", "--no-external-selects", "0",

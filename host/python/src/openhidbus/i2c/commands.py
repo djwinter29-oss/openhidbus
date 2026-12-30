@@ -97,8 +97,12 @@ class I2cTransfer:
     count_prefixed: bool = False
     read_probe: bool = False
 
-    def __post_init__(self) -> None:
-        if not isinstance(self.seq, int) or isinstance(self.seq, bool) or not 1 <= self.seq <= 0xFFFF:
+    def __post_init__(self) -> None:  # noqa: C901 - mirrors protocol field rules
+        if (
+            not isinstance(self.seq, int)
+            or isinstance(self.seq, bool)
+            or not 1 <= self.seq <= 0xFFFF
+        ):
             raise ValueError("sequence must be between 1 and 65535")
         if isinstance(self.address, I2cAddress):
             if self.address.is_ten_bit:
@@ -110,7 +114,11 @@ class I2cTransfer:
             _address(self.address)
         if not isinstance(self.write, bytes):
             raise ValueError("write data must be bytes")
-        if not isinstance(self.read_length, int) or isinstance(self.read_length, bool) or self.read_length < 0:
+        if (
+            not isinstance(self.read_length, int)
+            or isinstance(self.read_length, bool)
+            or self.read_length < 0
+        ):
             raise ValueError("invalid read length")
         if not isinstance(self.count_prefixed, bool) or not isinstance(self.read_probe, bool):
             raise ValueError("transfer mode flags must be booleans")
@@ -155,7 +163,7 @@ class I2cTransfer:
             self.seq, 0x20, 0, write_count, read_count, self._target
         ).encode() + self.write
 
-    def parse_response(self, message: bytes) -> I2cTransferResult:
+    def parse_response(self, message: bytes) -> I2cTransferResult:  # noqa: C901 - mirrors protocol field rules
         """Validate a response, retaining its raw status and partial progress.
 
         A raised transport error requires the caller to invalidate the channel.
@@ -179,7 +187,10 @@ class I2cTransfer:
         if status not in valid_statuses:
             raise TransportError("invalid I2C transfer status")
         requested = len(self.write)
-        if written > requested and not (written == 0xFFFF and requested and status in _EXECUTION_ERRORS):
+        if (
+            written > requested
+            and not (written == 0xFFFF and requested and status in _EXECUTION_ERRORS)
+        ):
             raise TransportError("invalid I2C response write count")
         if self.read_probe and (written or read):
             raise TransportError("read-direction probe reported data progress")
@@ -207,11 +218,15 @@ class I2cTransfer:
             ):
                 raise TransportError("invalid count-error response")
         elif status == 0x10:
-            if read or (written != 0 and not (requested and self.read_length and written == requested)):
+            if (
+                read
+                or (written != 0 and not (requested and self.read_length and written == requested))
+            ):
                 raise TransportError("invalid address NACK progress")
-        elif status == 0x11:
-            if not requested or read or (written != 0xFFFF and written >= requested):
-                raise TransportError("invalid data NACK progress")
+        elif status == 0x11 and (
+            not requested or read or (written != 0xFFFF and written >= requested)
+        ):
+            raise TransportError("invalid data NACK progress")
         if self.count_prefixed and status in _EXECUTION_ERRORS and read:
             count = message[10]
             invalid_count = count == 0 or count + 1 > self.capabilities.max_read

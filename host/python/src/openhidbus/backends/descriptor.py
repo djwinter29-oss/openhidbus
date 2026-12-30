@@ -7,7 +7,7 @@ from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import TransportError
 
 
-def read_report_declarations(raw: bytes) -> dict[tuple[int, int], int]:
+def read_report_declarations(raw: bytes) -> dict[tuple[int, int], int]:  # noqa: C901 - one linear HID item walk
     """Inspect the supported byte-field descriptor profile before Identity."""
     if not raw or len(raw) >= 4096:
         raise TransportError("empty or potentially truncated HID report descriptor")

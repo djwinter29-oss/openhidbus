@@ -153,7 +153,10 @@ def _validate_settings_adapter(
     if settings is None:
         return
     if settings.device is not None and settings.device != adapter.selector:
-        raise ValueError("configuration device does not match the selected adapter")
+        raise ValueError(
+            "configuration device does not match the selected adapter; "
+            "update the saved path if the adapter re-enumerated"
+        )
     if any(channel >= adapter.identity.i2c_count for channel in settings.i2c):
         raise ValueError("configuration references an unadvertised I2C channel")
     if any(channel >= adapter.identity.spi_count for channel in settings.spi):

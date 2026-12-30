@@ -110,3 +110,42 @@ def test_failed_open_preserves_close_failure(monkeypatch):
     close_error, = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
     assert close_error.__cause__ is cleanup
+
+
+def test_candidate_selection_rejects_unusable_paths_and_entries():
+    from openhidbus.backends.hidapi import (
+        Candidate,
+        enumerate_candidates,
+        select_candidate,
+    )
+
+    class Module:
+        def enumerate(self, vendor_id=0, product_id=0):
+            return [
+                {"path": "", "usage_page": 0xFF4F, "usage": 0x4842},
+                {"path": None, "usage_page": 0xFF4F, "usage": 0x4842},
+                {"path": "/dev/hidraw9", "usage_page": 0x0001, "usage": 0x0006},
+                {"path": "/dev/hidraw3", "usage_page": 0xFF4F, "usage": 0x4842},
+            ]
+
+    assert enumerate_candidates(Module()) == [Candidate(b"/dev/hidraw3")]
+    with pytest.raises(ValueError, match="not found"):
+        select_candidate([Candidate(b"/dev/hidraw3")], "/dev/hidraw4")
+
+
+def test_backend_failures_map_to_transport_errors():
+    from openhidbus.backends.hidapi import enumerate_candidates, read_report_descriptor
+
+    class Failing:
+        def enumerate(self, vendor_id=0, product_id=0):
+            raise OSError("enumeration failed")
+
+        def get_report_descriptor(self):
+            raise OSError("descriptor failed")
+
+    with pytest.raises(TransportError, match="enumerate"):
+        enumerate_candidates(Failing())
+    with pytest.raises(TransportError, match="failed to read the HID report descriptor"):
+        read_report_descriptor(Failing())
+    with pytest.raises(TransportError, match="cannot read the report descriptor"):
+        read_report_descriptor(object())

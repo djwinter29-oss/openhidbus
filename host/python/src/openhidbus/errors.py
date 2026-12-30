@@ -5,7 +5,7 @@
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, overload
 
 if TYPE_CHECKING:
     from openhidbus.i2c.channel import I2cClockResult
@@ -14,6 +14,65 @@ if TYPE_CHECKING:
     from openhidbus.spi.info import SpiInfo
 
 _logger = logging.getLogger(__name__)
+
+# Evidence is attached to any exception, including interruptions such as
+# KeyboardInterrupt, so it uses attributes rather than constructor fields.
+# Every name is listed here so the type checker rejects misspelled names.
+_EvidenceFlag = Literal[
+    "bus_operation_not_submitted",
+    "request_not_submitted",
+    "_ohbp_status_check_failure",
+]
+_EvidenceValue = Literal[
+    "channel_info",
+    "control_result",
+    "confirmed_clock_result",
+    "spi_configuration_result",
+    "request_result",
+    "completion_error",
+    "write_error",
+    "_ohbp_invalidated_channel",
+]
+_EvidenceName = Literal[
+    _EvidenceFlag, _EvidenceValue, "cleanup_errors", "affected_report_ids"
+]
+
+
+def _attach(exc: BaseException, name: _EvidenceName, value: object) -> None:
+    setattr(exc, name, value)
+
+
+def _has_evidence(exc: BaseException, name: _EvidenceName) -> bool:
+    return hasattr(exc, name)
+
+
+@overload
+def _evidence(exc: BaseException, name: _EvidenceFlag) -> bool: ...
+
+
+@overload
+def _evidence(
+    exc: BaseException, name: Literal["cleanup_errors"]
+) -> tuple[BaseException, ...]: ...
+
+
+@overload
+def _evidence(
+    exc: BaseException, name: Literal["affected_report_ids"]
+) -> tuple[int, ...] | None: ...
+
+
+@overload
+def _evidence(exc: BaseException, name: _EvidenceValue) -> object: ...
+
+
+def _evidence(exc: BaseException, name: _EvidenceName) -> object:
+    if name == "cleanup_errors":
+        return tuple(getattr(exc, name, ()))
+    if name in ("bus_operation_not_submitted", "request_not_submitted",
+                "_ohbp_status_check_failure"):
+        return bool(getattr(exc, name, False))
+    return getattr(exc, name, None)
 
 
 class OpenHidBusError(Exception):
@@ -25,6 +84,9 @@ class OpenHidBusError(Exception):
     confirmed_clock_result: "I2cClockResult | SpiClockResult | None" = None
     spi_configuration_result: "SpiConfigResult | None" = None
     bus_operation_not_submitted: bool = False
+    request_not_submitted: bool = False
+    completion_error: BaseException | None = None
+    write_error: BaseException | None = None
 
 
 def _cleanup_preserving_error(
@@ -35,8 +97,7 @@ def _cleanup_preserving_error(
     except Exception as error:
         if primary is None:
             raise
-        previous = getattr(primary, "cleanup_errors", ())
-        setattr(primary, "cleanup_errors", (*previous, error))
+        _attach(primary, "cleanup_errors", (*_evidence(primary, "cleanup_errors"), error))
         _logger.error(
             "%s failed (%s); the original exception is preserved",
             action,
@@ -48,9 +109,9 @@ def _invalidate_interrupted_channel(
     invalidate: Callable[[], None], interruption: BaseException
 ) -> None:
     _invalidate_preserving_error(invalidate, interruption)
-    if getattr(interruption, "request_not_submitted", False):
+    if _evidence(interruption, "request_not_submitted"):
         _logger.warning("Channel operation interrupted before request submission")
-    elif hasattr(interruption, "request_result"):
+    elif _has_evidence(interruption, "request_result"):
         _logger.warning("Channel operation interrupted; a response was retained")
     else:
         _logger.warning("Channel operation interrupted; completion is unknown")
@@ -59,7 +120,7 @@ def _invalidate_interrupted_channel(
 def _invalidate_preserving_error(
     invalidate: Callable[[], None], primary: BaseException
 ) -> None:
-    channel = getattr(primary, "_ohbp_invalidated_channel", None)
+    channel = _evidence(primary, "_ohbp_invalidated_channel")
     if channel is None or channel is not getattr(invalidate, "__self__", None):
         _cleanup_preserving_error(invalidate, primary, action="Channel invalidation")
 
@@ -122,12 +183,13 @@ class DeviceError(OpenHidBusError):
 
 def _unknown_channel_error(cause: Exception) -> CompletionUnknownError:
     error = CompletionUnknownError("channel I/O failed; completion is unknown")
-    error.cleanup_errors = getattr(cause, "cleanup_errors", ())
-    for name in (
+    _attach(error, "cleanup_errors", _evidence(cause, "cleanup_errors"))
+    names: tuple[_EvidenceName, ...] = (
         "channel_info", "control_result", "confirmed_clock_result",
         "spi_configuration_result", "request_not_submitted",
         "bus_operation_not_submitted", "_ohbp_invalidated_channel",
-    ):
-        if hasattr(cause, name):
-            setattr(error, name, getattr(cause, name))
+    )
+    for name in names:
+        if _has_evidence(cause, name):
+            _attach(error, name, getattr(cause, name))
     return error

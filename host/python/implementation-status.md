@@ -9,7 +9,7 @@ guidance. The [Python README](README.md) documents the public API and CLI.
 
 ## Project state
 
-The package is pre-alpha. It contains the native I²C and SPI APIs, partial
+The package contains the native I²C and SPI APIs, partial
 SMBus- and spidev-style facades, the `ohbp` CLI, HIDAPI discovery and direct
 sessions. The shared host architecture remains the completion target for this
 implementation. Tests and recorded runs are evidence only for the exact code
@@ -65,8 +65,24 @@ threads or application policy.
 - Reserved Output, Input, management and diagnostic caller workers provide
   independent waits and retain late calls. Later use of an occupied worker is
   rejected rather than queued.
+- The two isolation layers solve different problems. The owner process keeps
+  native HIDAPI calls, which can block while holding the interpreter lock,
+  out of the host interpreter. The caller workers bound each caller's wait,
+  because a blocking pipe read to the owner cannot portably time out. The
+  separate diagnostic owner on HIDAPI 0.16 lets a failure diagnostic read
+  Feature reports while the main owner is busy. Removing either layer
+  would allow a stuck native call to stall the caller indefinitely.
+- An Output END handoff waits for any in-progress Input read to finish and new
+  reads wait for the handoff, so Input observed by a read is never ambiguous
+  with respect to a concurrent request's END handoff. Reads use 20 ms slices
+  to bound that wait. If the request's total-wait deadline expires first, the
+  overlap rule still treats the Input as unattributable.
+- The owner process's stderr is captured; when the owner becomes unavailable,
+  its last diagnostic line (for example, an import failure) is appended to
+  the error. Malformed or truncated owner responses are transport failures.
 - The admitted HIDAPI profile allows single-frame Output. Fragmented requests
-  fail before submission until backend ordering evidence exists.
+  fail before submission until backend ordering evidence exists; a backend
+  that does not declare fragmented-Output support is treated as lacking it.
 - Per-channel operation gates, framed request correlation, provisional
   responses, uncertainty-preserving errors, and bounded caller-visible waits.
 - SPI exchange requires a trusted board-wide polarity mask. Automatic-select
@@ -87,9 +103,12 @@ threads or application policy.
   not establish native transport ordering, queue loss, suspend or reconnect
   behavior.
 - System Reset recovery is available through the bounded
-  `wait_for_system_reset` workflow. It closes the old session, waits for a
-  matching adapter and performs fresh discovery. A changed HID path is followed
-  only when exactly one candidate is present. A reset write is never
+  `wait_for_system_reset` workflow. It closes the old session, retries
+  discovery (including session changes during discovery) until its bound
+  expires, and accepts an adapter whose identity fields match with a new
+  session ID. Device Identity has no serial number, so this confirms a
+  compatible adapter rather than the same physical unit. A changed HID path
+  is followed only when exactly one candidate is present. A reset write is never
   repeated automatically and does not prove that physical effects are gone.
 - No physical I²C/SPI transaction, timing, suspend, competing-client or
   external-select fixture has established conformance.

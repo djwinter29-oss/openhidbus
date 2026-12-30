@@ -20,7 +20,7 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus
-from openhidbus.i2c.commands import I2cClock
+from openhidbus.i2c.commands import I2cClock, I2cTransfer
 from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.session.connection import HidSession
@@ -1121,7 +1121,7 @@ def test_control_failure_requires_fresh_info_even_through_another_handle(bus):
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
 @pytest.mark.parametrize("prepared", [False, True])
 @pytest.mark.parametrize("failure", ["device", "interrupted", "wrapped"])
-def test_facade_retains_only_actually_confirmed_clock_on_later_failure(
+def test_facade_retains_only_actually_confirmed_clock_on_later_failure(  # noqa: C901 - parametrized failure matrix
     bus, prepared, failure, monkeypatch
 ):
     class FailedTransferAdapter(ReportAdapter):
@@ -1577,17 +1577,20 @@ def test_held_input_cannot_be_attributed_to_later_channel_handoff():
     try:
         assert adapter.paused.wait(timeout=2)
         second.start()
-        second.join(timeout=2)
-        assert not second.is_alive()
+        # The SPI END handoff waits until the held Input has been dispatched.
+        second.join(timeout=0.1)
+        assert second.is_alive()
+        assert adapter.commands == [0x20]
     finally:
         adapter.release.set()
         first.join(timeout=2)
         if second.ident is not None:
             second.join(timeout=2)
     assert not first.is_alive()
+    assert not second.is_alive()
     assert len(spi_errors) == 1
     assert len(interrupted) == 1 and hasattr(interrupted[0], "request_result")
-    assert adapter.commands == [0x20, 0x41]
+    assert adapter.commands == [0x20]
 
 
 def test_interrupted_request_retains_channel_gate_until_response():
@@ -2222,7 +2225,9 @@ def test_input_failure_scope_and_later_calls(invalid_input):
 
         def _read_report(self, size, timeout_ms):
             if self.fail_read:
-                assert self.both_written.wait(timeout=2)
+                if not self.both_written.is_set():
+                    self.wait_for_pending_handoff()
+                    return b""
                 self.fail_read = False
                 if invalid_input is not None:
                     if invalid_input == b"\x21":
@@ -2447,7 +2452,9 @@ def test_shared_reader_uses_each_waiters_own_total_wait_limit():
             if not self.first_read.is_set():
                 self.now = 10.0
                 self.first_read.set()
-                assert self.both_written.wait(timeout=2)
+                self.wait_for_pending_handoff()
+                return b""
+            assert self.both_written.wait(timeout=2)
             return super()._read_report(size, timeout_ms)
 
     identity = _identity()
@@ -2533,7 +2540,7 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
         channel.recover(lambda: None, channel.generation())
 
 
-def test_backend_profile_rejects_fragmented_output_before_submission():
+def test_default_backend_profile_rejects_fragmented_output_before_submission():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
     class NoOutputDevice:
@@ -2551,7 +2558,6 @@ def test_backend_profile_rejects_fragmented_output_before_submission():
         _identity(),
         b"fake",
         bus_io=True,
-        fragmented_output=False,
     )
     session._complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 75, 100)
@@ -2786,7 +2792,12 @@ def test_different_channels_can_have_concurrent_requests():
             return written
 
         def _read_report(self, size, timeout_ms):
-            self.first_read_started.set()
+            if not self.first_read_started.is_set():
+                self.first_read_started.set()
+                # The second request's END waits for this read to finish.
+                self.wait_for_pending_handoff()
+                assert self.transfer_write_count == 1
+                return b""
             if not self.both_transfers_written.wait(timeout=2):
                 raise TimeoutError("second channel request was not submitted")
             return super()._read_report(size, timeout_ms)
@@ -2862,6 +2873,8 @@ def test_response_from_read_overlapping_end_handoff_is_not_attributed():
     info1 = replace(I2cInfo.from_report(identity, 1, bytes(report1)), state=0)
     adapter = OverlappingReadAdapter(info0)
     adapter.i2c_infos[1] = info1
+    # Model an expired handoff wait, which falls back to the overlap check.
+    adapter._channels._await_read_idle_locked = lambda deadline: None
     first = HidI2cChannel(adapter, info0, rate_hz=100_000)
     second = HidI2cChannel(adapter, info1, rate_hz=100_000)
     first._state.clock_confirmed = True
@@ -2887,3 +2900,65 @@ def test_response_from_read_overlapping_end_handoff_is_not_attributed():
     with pytest.raises(TransportError, match="delivery is unresolved"):
         second.transfer(0x50, b"\x20", 0)
     assert adapter.commands == [0x20, 0x20]
+
+
+def _ready_i2c_exchange():
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    channel.transfer(0x50, b"\x10", 0)
+    adapter.commands.clear()
+
+    def exchange():
+        return adapter._channels.exchange(
+            0x21,
+            info.operation_ms,
+            lambda seq: I2cTransfer(seq, 0x50, b"\x10", 0, info.capabilities),
+        )
+
+    return adapter, exchange
+
+
+@pytest.mark.parametrize(
+    ("prepare", "message"),
+    [
+        (lambda channels: channels.close(), "closed"),
+        (lambda channels: setattr(channels, "_reset_barrier", True), "reset barrier"),
+        (lambda channels: channels._fail_session(TransportError("lost")), "status must be checked"),
+        (lambda channels: channels._unresolved_delivery.add(0x21), "delivery is unresolved"),
+        (
+            lambda channels: channels._unresolved_channel_recovery.add(0x21),
+            "recovery is unresolved",
+        ),
+    ],
+)
+def test_exchange_admission_refuses_before_output(prepare, message):
+    adapter, exchange = _ready_i2c_exchange()
+    prepare(adapter._channels)
+
+    with pytest.raises(TransportError, match=message):
+        exchange()
+
+    assert adapter.commands == []
+
+
+def test_unexpected_failure_after_output_reports_completion_unknown():
+    adapter, exchange = _ready_i2c_exchange()
+    boottime = adapter._boottime
+
+    def failing_boottime():
+        if adapter.commands:
+            raise RuntimeError("clock failed")
+        return boottime()
+
+    adapter._boottime = failing_boottime
+
+    with pytest.raises(CompletionUnknownError, match="completion is unknown") as caught:
+        exchange()
+
+    assert isinstance(caught.value.__cause__, RuntimeError)
+    assert adapter.commands == [0x20]
+    adapter._boottime = boottime
+    with pytest.raises(TransportError):
+        exchange()
+    assert adapter.commands == [0x20]

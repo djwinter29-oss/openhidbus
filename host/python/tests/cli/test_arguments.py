@@ -28,8 +28,18 @@ def test_bus_help_explains_explicit_reset(command, capsys):
     ["i2cget", "--i2c-rate-hz", "100000", "-y", "0", "0x50"],
     ["i2cset", "--i2c-rate-hz", "100000", "-y", "0", "0x50", "0x10"],
     ["i2ctransfer", "--i2c-rate-hz", "100000", "-y", "0", "r1@0x50"],
-    ["i2cdetect", "--i2c-rate-hz", "100000", "-y", "0", "--start-address", "0x08", "--end-address", "0x08"],
-    ["spidev_test", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
+    [
+        "i2cdetect",
+        "--i2c-rate-hz",
+        "100000",
+        "-y",
+        "0",
+        "--start-address",
+        "0x08",
+        "--end-address",
+        "0x08",
+    ],
+    ["spidev_test", "-y", "--channel", "0", "--cs", "0", "--spi-cs-polarity-mask", "0",
      "--no-external-selects", "0", "-s", "100000", "-p", "x"],
 ])
 def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):

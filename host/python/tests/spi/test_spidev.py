@@ -115,9 +115,8 @@ def test_unsupported_and_invalid_requests_do_not_touch_bus():
 
 def test_active_high_must_match_board_wiring():
     channel = FakeSpiChannel()
-    with SpiDev(channel, 1) as spi:
-        with pytest.raises(UnsupportedOperationError):
-            spi.xfer([1])
+    with SpiDev(channel, 1) as spi, pytest.raises(UnsupportedOperationError):
+        spi.xfer([1])
     assert not channel.calls
 
 
@@ -261,10 +260,9 @@ def test_cleanup_failure_preserves_spi_operation_error(monkeypatch, failure):
         raise cleanup
 
     monkeypatch.setattr(channel, "close", fail_close)
-    with pytest.raises(type(failure)) as caught:
-        with SpiDev(channel, 0) as spi:
-            spi.max_speed_hz = 500_000
-            spi.xfer([1])
+    with pytest.raises(type(failure)) as caught, SpiDev(channel, 0) as spi:
+        spi.max_speed_hz = 500_000
+        spi.xfer([1])
     assert caught.value is failure
     assert caught.value.cleanup_errors == (cleanup,)
     assert len(channel.calls) == 1
@@ -289,7 +287,9 @@ def test_invalidation_failure_preserves_spi_error(monkeypatch, failure):
     monkeypatch.setattr(channel, "invalidate", fail_invalidate)
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 500_000
-        expected = SessionMismatchError if isinstance(failure, SessionMismatchError) else CompletionUnknownError
+        expected = SessionMismatchError if isinstance(
+            failure, SessionMismatchError
+        ) else CompletionUnknownError
         with pytest.raises(expected) as caught:
             spi.xfer([1])
     assert caught.value.cleanup_errors == (invalidate_error,)
@@ -310,9 +310,8 @@ def test_close_failure_without_primary_error_is_raised(monkeypatch):
         raise failure
 
     monkeypatch.setattr(channel, "close", fail_close)
-    with pytest.raises(OSError) as caught:
-        with SpiDev(channel, 0):
-            pass
+    with pytest.raises(OSError) as caught, SpiDev(channel, 0):
+        pass
     assert caught.value is failure
 
 

@@ -39,7 +39,8 @@ def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
         raise UnsupportedOperationError("SPI polarity does not match board wiring")
     if info.settings or info.post_transfer_delay_us or info.word_delay_us not in (0, 0xFF):
         raise UnsupportedOperationError(
-            "SPI configuration does not match SpiDev's four-wire, automatic-select, zero-delay settings"
+            "SPI configuration does not match SpiDev's four-wire, automatic-select, "
+            "zero-delay settings"
         )
 
 
@@ -60,7 +61,11 @@ class SpiDev:
         if channel is None:
             if chip_select is not None:
                 raise ValueError("chip select requires an SPI channel")
-        elif not isinstance(chip_select, int) or isinstance(chip_select, bool) or not 0 <= chip_select < channel.capabilities.cs_count:
+        elif (
+            not isinstance(chip_select, int)
+            or isinstance(chip_select, bool)
+            or not 0 <= chip_select < channel.capabilities.cs_count
+        ):
             raise ValueError("chip select is not advertised")
         polarity_mask = channel.board_polarity_mask if channel is not None else 0
         if (
@@ -227,7 +232,11 @@ class SpiDev:
             raise UnsupportedOperationError("LSB-first is not supported")
         if not write and not read_length:
             raise ValueError("empty SPI exchange")
-        if len(write) > caps.max_write or read_length > caps.max_read or max(len(write), read_length) > caps.max_exchange:
+        if (
+            len(write) > caps.max_write
+            or read_length > caps.max_read
+            or max(len(write), read_length) > caps.max_exchange
+        ):
             raise ValueError("SPI exchange exceeds channel limits")
         requested_speed = speed_hz or self._speed_hz
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
@@ -276,7 +285,9 @@ class SpiDev:
         self._committed_speed_hz = result.clock_hz
         return result.data
 
-    def xfer(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+    def xfer(
+        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
+    ) -> list[int]:
         """Exchange bytes in one chip-select interval."""
         if not isinstance(speed_hz, int) or isinstance(speed_hz, bool) or speed_hz < 0:
             raise ValueError("invalid SPI speed")
@@ -287,11 +298,15 @@ class SpiDev:
         data = _data(values, self._require_channel().capabilities.max_write)
         return list(self._exchange(data, len(data), speed_hz))
 
-    def xfer2(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+    def xfer2(
+        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
+    ) -> list[int]:
         """Exchange bytes in one chip-select interval."""
         return self.xfer(values, speed_hz, delay_usec, bits_per_word)
 
-    def xfer3(self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0) -> list[int]:
+    def xfer3(
+        self, values: Sequence[int], speed_hz: int = 0, delay_usec: int = 0, bits_per_word: int = 0
+    ) -> list[int]:
         """Exchange bytes without splitting an oversized request."""
         return self.xfer(values, speed_hz, delay_usec, bits_per_word)
 

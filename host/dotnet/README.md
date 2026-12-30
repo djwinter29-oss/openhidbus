@@ -1,4 +1,4 @@
-# C#/.NET host (pre-alpha)
+# C#/.NET host
 
 The [shared host operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings unless a change is requested and treats

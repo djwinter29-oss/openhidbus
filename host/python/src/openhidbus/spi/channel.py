@@ -32,7 +32,10 @@ class SpiSettings:
         ):
             if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= maximum:
                 raise ValueError("invalid SPI setting")
-        if not isinstance(self.automatic_select_disabled, bool) or not isinstance(self.three_wire, bool):
+        if (
+            not isinstance(self.automatic_select_disabled, bool)
+            or not isinstance(self.three_wire, bool)
+        ):
             raise ValueError("SPI setting flags must be booleans")
 
 

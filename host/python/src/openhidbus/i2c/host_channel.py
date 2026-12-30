@@ -15,7 +15,9 @@ from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
+    _attach,
     _cleanup_preserving_error,
+    _evidence,
 )
 from openhidbus.i2c.channel import I2cClockResult
 from openhidbus.i2c.commands import (
@@ -120,7 +122,9 @@ class HidI2cChannel:
             or state.info.capabilities != info.capabilities
             or state.info.stretch_ms != info.stretch_ms
         ):
-            error = SessionMismatchError("I2C identity or capabilities changed; rediscovery is required")
+            error = SessionMismatchError(
+                "I2C identity or capabilities changed; rediscovery is required"
+            )
             self._transport.fail_session(error)
             raise error
         self._state = state
@@ -204,7 +208,7 @@ class HidI2cChannel:
                     lambda: self._confirm_reset(result, before, expected_state)
                 )
             except BaseException as exc:
-                setattr(exc, "control_result", result)
+                _attach(exc, "control_result", result)
                 raise
             self._state.clock_confirmed = authorization.clock_was_set
             return ChannelResetResult(0, self._info)
@@ -283,7 +287,7 @@ class HidI2cChannel:
                     use_current=requested_rate is None,
                 )
             except BaseException as exc:
-                setattr(exc, "bus_operation_not_submitted", True)
+                _attach(exc, "bus_operation_not_submitted", True)
                 raise
             try:
                 result = self._transport.exchange(make_request)
@@ -294,7 +298,7 @@ class HidI2cChannel:
                 return result
             except BaseException as exc:
                 if clock_result is not None:
-                    setattr(exc, "confirmed_clock_result", clock_result)
+                    _attach(exc, "confirmed_clock_result", clock_result)
                 raise
 
     @contextmanager
@@ -310,7 +314,7 @@ class HidI2cChannel:
                     self._transport.fail_session(
                         SessionMismatchError("I2C clock state indicates a possible session change")
                     )
-                setattr(exc, "_ohbp_invalidated_channel", self)
+                _attach(exc, "_ohbp_invalidated_channel", self)
                 _cleanup_preserving_error(
                     partial(self._record_error_status, exc), exc, action="I2C status read"
                 )
@@ -330,14 +334,14 @@ class HidI2cChannel:
                 self._adapter, self._info.channel, diagnostic=True
             )
         except Exception as exc:
-            setattr(exc, "_ohbp_status_check_failure", True)
+            _attach(exc, "_ohbp_status_check_failure", True)
             if isinstance(exc, SessionMismatchError):
                 self._transport.fail_session(exc)
             raise
-        setattr(error, "channel_info", info)
+        _attach(error, "channel_info", info)
         if self._info.state == 0 and info.state == 3:
             mismatch = SessionMismatchError("I2C clock state indicates a possible session change")
-            setattr(mismatch, "_ohbp_status_check_failure", True)
+            _attach(mismatch, "_ohbp_status_check_failure", True)
             self._transport.fail_session(mismatch)
             raise mismatch
 
@@ -393,7 +397,7 @@ class HidI2cChannel:
             )
         except BaseException as exc:
             self._state.clock_confirmed = False
-            result = getattr(exc, "request_result", None)
+            result = _evidence(exc, "request_result")
             execution_failed = (
                 isinstance(result, tuple) and len(result) == 2
                 and result[1] is None and _control_execution_failed(result[0])
@@ -401,7 +405,7 @@ class HidI2cChannel:
             if execution_failed:
                 self._state.failed_control_info = self._info
             self._state.clock_outcome_unknown = (
-                not getattr(exc, "request_not_submitted", False)
+                not _evidence(exc, "request_not_submitted")
                 and result != (0, rate)
                 and not execution_failed
                 and not (
@@ -423,7 +427,7 @@ class HidI2cChannel:
         try:
             self._transport.confirm_info(lambda: self._confirm_clock(result, rate))
         except BaseException as exc:
-            setattr(exc, "control_result", result)
+            _attach(exc, "control_result", result)
             raise
         return I2cClockResult(0, rate, self._info)
 

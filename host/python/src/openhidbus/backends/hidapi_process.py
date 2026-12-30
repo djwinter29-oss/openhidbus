@@ -5,15 +5,42 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import pickle
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterable
+from contextlib import suppress
+from pathlib import Path
 from threading import Lock
 from typing import IO, Any, cast
 
 from openhidbus.errors import TransportError
+
+
+def _import_root(module_name: str) -> str | None:
+    """Return the sys.path entry from which this process would import a module."""
+    try:
+        spec = importlib.util.find_spec(module_name)
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.has_location or spec.origin is None:
+        return None
+    depth = module_name.count(".") + (1 if spec.submodule_search_locations else 0)
+    return str(Path(spec.origin).parents[depth])
+
+
+def _owner_import_path(module_name: str, inherited: str | None) -> str:
+    """Limit the owner's extra import path to openhidbus and the HID module."""
+    entries: list[str] = []
+    for root in (_import_root("openhidbus"), _import_root(module_name)):
+        if root is not None and root not in entries:
+            entries.append(root)
+    if inherited:
+        entries.append(inherited)
+    return os.pathsep.join(entries)
 
 
 class HidProcessError(TransportError):
@@ -40,10 +67,11 @@ class ProcessHidDevice:
     def __init__(self, module_name: str = "hid") -> None:
         self._request_lock = Lock()
         environment = os.environ.copy()
-        current_path = [entry for entry in sys.path if entry]
-        if environment.get("PYTHONPATH"):
-            current_path.append(environment["PYTHONPATH"])
-        environment["PYTHONPATH"] = os.pathsep.join(current_path)
+        environment["PYTHONPATH"] = _owner_import_path(
+            module_name, environment.get("PYTHONPATH")
+        )
+        # Lives as long as the owner process; closed in close().
+        self._stderr = tempfile.TemporaryFile()  # noqa: SIM115
         self._process = subprocess.Popen(
             [
                 sys.executable,
@@ -53,11 +81,12 @@ class ProcessHidDevice:
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=self._stderr,
             env=environment,
         )
         if self._process.stdin is None or self._process.stdout is None:
             self._process.kill()
+            self._stderr.close()
             raise OSError("failed to create HID owner process pipes")
         self._stdin: IO[bytes] = self._process.stdin
         self._stdout: IO[bytes] = self._process.stdout
@@ -134,18 +163,14 @@ class ProcessHidDevice:
             try:
                 self._process.wait(timeout=1)
             except subprocess.TimeoutExpired as exc:
-                pending = OSError("HID process cleanup is still pending")
-                if close_error is not None:
-                    pending.__cause__ = close_error
-                else:
-                    pending.__cause__ = exc
-                raise pending
+                raise OSError("HID process cleanup is still pending") from (
+                    close_error if close_error is not None else exc
+                )
             self._closed = True
-            try:
+            with suppress(OSError):
                 self._stdin.close()
-            except OSError:
-                pass
             self._stdout.close()
+            self._stderr.close()
             if close_error is not None:
                 raise close_error
 
@@ -163,7 +188,9 @@ class ProcessHidDevice:
             self._write_request(operation, argument)
             response = self._read_response()
         except (BrokenPipeError, EOFError, OSError) as exc:
-            raise OSError("HID process owner is unavailable") from exc
+            raise OSError(
+                "HID process owner is unavailable" + self._owner_diagnostic()
+            ) from exc
         if (
             not isinstance(response, tuple)
             or not response
@@ -187,6 +214,20 @@ class ProcessHidDevice:
             raise HidProcessError(operation, name, cast(tuple[object, ...], args))
         raise OSError("invalid HID process status")
 
+    def _owner_diagnostic(self) -> str:
+        """Return the owner's last stderr line, such as an import failure."""
+        try:
+            self._process.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            return ""
+        try:
+            self._stderr.seek(0)
+            lines = self._stderr.read().decode("utf-8", "replace").splitlines()
+        except (OSError, ValueError):
+            return ""
+        last = next((line.strip() for line in reversed(lines) if line.strip()), "")
+        return f": {last[:200]}" if last else ""
+
     def _write_request(self, operation: str, argument: object) -> None:
         stream = self._stdin
         payload = pickle.dumps((operation, argument), protocol=5)
@@ -199,8 +240,14 @@ class ProcessHidDevice:
         size = stream.read(4)
         if len(size) != 4:
             raise OSError("HID process ended without a response")
-        payload = stream.read(int.from_bytes(size, "little"))
-        value = pickle.loads(payload)
+        length = int.from_bytes(size, "little")
+        payload = stream.read(length)
+        if len(payload) != length:
+            raise OSError("HID process ended during a response")
+        try:
+            value = pickle.loads(payload)
+        except (pickle.UnpicklingError, ValueError, EOFError) as exc:
+            raise OSError("invalid HID process response") from exc
         if not isinstance(value, tuple):
             raise OSError("invalid HID process response")
         return value

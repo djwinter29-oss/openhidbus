@@ -476,7 +476,9 @@ def test_i2cdetect_rejects_reversed_range_before_open(monkeypatch):
     ("i2ctransfer", ["w2@0x50", "0x10", "0xab", "r2"], (0x50, b"\x10\xab", 2), "0x00 0x01\n"),
     ("i2ctransfer", ["w1@0x50", "0x10", "r2@0x50"], (0x50, b"\x10", 2), "0x00 0x01\n"),
 ])
-def test_i2c_tools_syntax_executes_one_transaction(monkeypatch, capsys, tool, arguments, call, output):
+def test_i2c_tools_syntax_executes_one_transaction(
+    monkeypatch, capsys, tool, arguments, call, output
+):
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     seen = []
@@ -603,7 +605,10 @@ def test_i2c_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
 
     assert cli.main(command("i2cget", "0x50")) == 1
-    assert "earlier I2C clock response accepted 400000 Hz and INFO confirmed it" in capsys.readouterr().err
+    assert (
+        "earlier I2C clock response accepted 400000 Hz and INFO confirmed it"
+        in capsys.readouterr().err
+    )
 
 
 def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):
@@ -652,7 +657,7 @@ def test_i2c_error_reports_channel_status_and_status_check_failure(monkeypatch, 
         I2cInfo.from_report(identity, 0, i2c_info_report()), state=1
     )
     status_error = OSError("status read failed")
-    setattr(status_error, "_ohbp_status_check_failure", True)
+    status_error._ohbp_status_check_failure = True
     failure.cleanup_errors = (status_error,)
     channel.response = failure
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))

@@ -1,4 +1,4 @@
-# OpenHIDBus Python host (pre-alpha)
+# OpenHIDBus Python host
 
 This project contains SMBus-style I²C and spidev-style SPI APIs, an `ohbp`
 command-line frontend, OHBP codecs, and built-in HIDAPI device discovery.
@@ -7,8 +7,7 @@ CLI bus commands use unverified history by default, so old requests may execute
 and responses may be stale.
 The backend is a HIDAPI wrapper; it performs no OS-level USB reset. Recovery
 uses the firmware System Reset, after which the adapter re-enumerates.
-The package is
-pre-alpha and is not an `smbus2` / `spidev` drop-in replacement.
+The package is not an `smbus2` / `spidev` drop-in replacement.
 
 The [OHBP specification](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md#i²c-transfer)
 defines optional count-prefixed I²C reads and read-direction probes. The Python
@@ -82,7 +81,8 @@ host/python/
 │   │   └── information.py      Identity and decoded status snapshots
 │   ├── session/
 │   │   ├── connection.py       Host session lifetime and channel access
-│   │   ├── channels.py         Channel state and report dispatch
+│   │   ├── channels.py         Exchange admission and report dispatch
+│   │   ├── tracking.py         Per-channel sequencing and recovery state
 │   │   ├── lifetime.py         Per-handle admission and close
 │   │   ├── requests.py         Request and delivery state
 │   │   ├── native.py           Reserved bounded native-call workers
@@ -439,8 +439,10 @@ a board-wide reset is safe for every attached device, including SPI selects;
 and re-enumerates on USB. The command waits up to `--timeout` seconds (default
 5, at most 60) for the adapter to return. It follows a changed HID path only
 when exactly one candidate is present, and reports success only after the
-returning adapter has the same fixed identity, a new session ID and `Ready`
-status. If the write outcome is uncertain or the return is not confirmed, the
+returning adapter has matching identity fields, a new session ID and `Ready`
+status. Device Identity has no serial number, so this confirms a compatible
+adapter, not the same physical unit; keep other identical adapters detached.
+If the write outcome is uncertain or the return is not confirmed, the
 command exits 1 and does not repeat the reset; check the adapter or reconnect
 it.
 
@@ -462,6 +464,9 @@ With multiple candidates, the command also requires `--device PATH`; the
 saved path does not select an adapter. Command-line rates and history override
 the file; device paths and SPI masks must agree. Saved board settings require
 the device path in the file and `--confirm-board` whenever they are used.
+A device path can change when the adapter re-enumerates after a reset, a
+replug or a host restart; update the saved `device` value to the new path
+after confirming the board.
 `-y` does not confirm the board.
 
 Bus commands open directly without a reset.
@@ -539,7 +544,7 @@ another peripheral. Verify the polarity of every select on the channel,
 including unused selects.
 
 ```sh
-ohbp spidev_test --history unverified --channel 0 --cs 0 \
+ohbp spidev_test --history unverified -y --channel 0 --cs 0 \
   --spi-cs-polarity-mask 0 --no-external-selects 0 \
   -s 1000000 -p '\x9f\x00'
 ```
@@ -547,7 +552,9 @@ ohbp spidev_test --history unverified --channel 0 --cs 0 \
 `-D` selects an adapter path, **not** a Linux spidev device node. `--channel`
 and `--cs` identify the OHBP channel and select line. Unlike
 Linux `spidev_test`, channel, select and payload (`-p`) are required: the CLI
-does not send a default test pattern. `-p` accepts literal text and `\xHH`
+does not send a default test pattern. Like the I²C commands, `spidev_test`
+asks for confirmation before opening the adapter; `-y` / `--yes` skips the
+prompt. `-p` accepts literal text and `\xHH`
 byte escapes; quote the argument to prevent the shell from interpreting it.
 Literal text is encoded as UTF-8; byte escapes specify individual bytes.
 
@@ -772,8 +779,12 @@ the old session, waits within a caller-supplied bound (following a changed
 path only when exactly one candidate is present), re-identifies the
 returning adapter and performs fresh read-only discovery. A completed Feature
 write confirms acceptance only; the recovery method does not report success
-until the returning adapter's `Ready` status and fixed identity match the
-authorized reset candidate. The host does not issue a USB reset; the firmware
+until the returning adapter's `Ready` status and identity fields match the
+authorized reset candidate with a new session ID. Device Identity has no serial
+number, so this confirms a compatible adapter, not the same physical unit; keep
+other identical adapters detached during recovery. Discovery failures,
+including a session change during discovery, are retried until the bound
+expires. The host does not issue a USB reset; the firmware
 reset itself makes the adapter re-enumerate.
 
 If INFO observes an inhibited channel or a reset in progress, ordinary bus work

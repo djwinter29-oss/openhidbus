@@ -73,7 +73,7 @@ def test_saved_spi_settings_require_confirmation_and_must_match_cli(tmp_path, mo
     adapter = FakeAdapter(spi=channel)
     monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
     args = [
-        "spidev_test", "--config", config, "--confirm-board", "--channel", "0",
+        "spidev_test", "-y", "--config", config, "--confirm-board", "--channel", "0",
         "--cs", "0", "-s", "500000", "-p", "x",
     ]
     assert app.main(args) == 0
@@ -92,7 +92,9 @@ def test_saved_path_does_not_select_an_adapter(tmp_path, monkeypatch):
         raise ValueError("multiple OHBP adapters")
 
     monkeypatch.setattr(app, "open_adapter", open_adapter)
-    assert app.main(["i2cget", "--config", config, "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 1
+    assert app.main(
+        ["i2cget", "--config", config, "--i2c-rate-hz", "100000", "-y", "0", "0x50"]
+    ) == 1
     assert opened == [None]
 
 

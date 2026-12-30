@@ -238,6 +238,28 @@ def test_system_reset_recovery_follows_a_changed_node_path(monkeypatch):
         assert returned.identity.session_id != outcome.prior_session_id
 
 
+def test_system_reset_recovery_retries_a_discovery_session_change(monkeypatch):
+    from openhidbus.adapter import facade
+
+    install_fake_hid(monkeypatch)
+    adapter = open_adapter()
+    outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+    reopen = facade.open_adapter
+    calls = []
+
+    def changing_once(selector, **kwargs):
+        calls.append(selector)
+        if len(calls) == 1:
+            raise SessionMismatchError("session changed during discovery")
+        return reopen(selector, **kwargs)
+
+    monkeypatch.setattr(facade, "open_adapter", changing_once)
+
+    with adapter.wait_for_system_reset(outcome, timeout=0.5) as returned:
+        assert returned.identity.session_id != outcome.prior_session_id
+    assert len(calls) == 2
+
+
 def test_system_reset_recovery_refuses_ambiguous_changed_paths(monkeypatch):
     module = install_fake_hid(monkeypatch)
     adapter = open_adapter()
@@ -301,7 +323,9 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
     "GetTickCount64()",
     "QueryPerformanceCounter()",
 ])
-def test_windows_deadline_clock_uses_query_performance_counter(monkeypatch, monotonic_implementation):
+def test_windows_deadline_clock_uses_query_performance_counter(
+    monkeypatch, monotonic_implementation
+):
     from openhidbus.session import connection
 
     def clock_info(name):
@@ -551,21 +575,19 @@ def test_info_lookup_rejects_bool_and_negative_channel(monkeypatch):
 
 def test_i2c_bus_io_requires_explicit_unverified_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter() as adapter:
-        with pytest.raises(
-            UnsupportedOperationError, match="unverified_bus_io=True"
-        ):
-            open_i2c_channel(adapter, 0, rate_hz=100_000)
+    with open_adapter() as adapter, pytest.raises(
+        UnsupportedOperationError, match="unverified_bus_io=True"
+    ):
+        open_i2c_channel(adapter, 0, rate_hz=100_000)
     assert module.handle.output == []
 
 
 def test_spi_bus_io_requires_explicit_unverified_session(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter() as adapter:
-        with pytest.raises(
-            UnsupportedOperationError, match="unverified_bus_io=True"
-        ):
-            open_spi_channel(adapter, 0, 0, no_external_selects=True)
+    with open_adapter() as adapter, pytest.raises(
+        UnsupportedOperationError, match="unverified_bus_io=True"
+    ):
+        open_spi_channel(adapter, 0, 0, no_external_selects=True)
     assert module.handle.output == []
 
 
@@ -673,9 +695,8 @@ def test_close_failure_does_not_mask_active_exception(monkeypatch):
         raise cleanup
 
     monkeypatch.setattr(module.handle, "close", fail_close)
-    with pytest.raises(ValueError) as caught:
-        with adapter:
-            raise failure
+    with pytest.raises(ValueError) as caught, adapter:
+        raise failure
     assert caught.value is failure
     close_error, = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)
@@ -691,9 +712,8 @@ def test_close_failure_without_primary_error_is_raised(monkeypatch):
         raise failure
 
     monkeypatch.setattr(module.handle, "close", fail_close)
-    with pytest.raises(TransportError, match="close") as caught:
-        with adapter:
-            pass
+    with pytest.raises(TransportError, match="close") as caught, adapter:
+        pass
     assert caught.value.__cause__ is failure
 
 

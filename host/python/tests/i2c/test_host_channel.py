@@ -11,6 +11,7 @@ from openhidbus import ChannelResetAuthorization
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
+    DeviceError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -396,3 +397,59 @@ def test_i2c_rejects_invalid_handle_rate_before_output(rate):
     with pytest.raises(ValueError, match="I2C rate"):
         HidI2cChannel(adapter, info, rate_hz=rate)
     assert adapter.commands == []
+
+
+_AUTHORIZATION = ChannelResetAuthorization
+
+
+def _resettable_i2c_channel(state=1):
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=state)
+    adapter = ReportAdapter(i2c_info=info)
+    return adapter, open_i2c_channel(adapter, 0)
+
+
+@pytest.mark.parametrize(
+    ("prepare", "authorization", "error", "message"),
+    [
+        (None, object(), ValueError, "authorization is required"),
+        (None, _AUTHORIZATION(False, True, False), UnsupportedOperationError, "history"),
+        (None, _AUTHORIZATION(True, False, False), UnsupportedOperationError, "safety"),
+        ("unknown", _AUTHORIZATION(True, True, False), UnsupportedOperationError, "unknown"),
+        ("resetting", _AUTHORIZATION(True, True, False), UnsupportedOperationError, "progress"),
+        ("ready", _AUTHORIZATION(True, True, False), ValueError, "contradicts"),
+        ("unconfigured", _AUTHORIZATION(True, True, True), ValueError, "contradicts"),
+    ],
+)
+def test_i2c_reset_guards_send_no_output(prepare, authorization, error, message):
+    adapter, channel = _resettable_i2c_channel()
+    if prepare == "unknown":
+        channel._state.clock_outcome_unknown = True
+    elif prepare is not None:
+        state = {"resetting": 2, "ready": 0, "unconfigured": 3}[prepare]
+        adapter.i2c_infos[0] = replace(adapter.i2c_infos[0], state=state)
+
+    with pytest.raises(error, match=message):
+        channel.reset(authorization)
+
+    assert adapter.commands == []
+
+
+def test_i2c_reset_device_status_is_reported_without_confirmation():
+    adapter, channel = _resettable_i2c_channel()
+    adapter.reset_status = 5
+
+    with pytest.raises(DeviceError) as caught:
+        channel.reset(ChannelResetAuthorization(True, True, clock_was_set=True))
+
+    assert caught.value.status == 5
+    assert adapter.commands == [0x22]
+
+
+def test_i2c_reset_rejects_post_reset_info_that_contradicts_history():
+    adapter, channel = _resettable_i2c_channel()
+
+    with pytest.raises(TransportError, match="does not confirm the reset") as caught:
+        channel.reset(ChannelResetAuthorization(True, True, clock_was_set=False))
+
+    assert caught.value.control_result == 0
+    assert adapter.commands == [0x22]

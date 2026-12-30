@@ -124,7 +124,9 @@ class AdapterInformation:
                             raise SessionMismatchError("I2C capabilities changed in the session")
                         cached = self._i2c_infos.get(channel)
                         if cached is not None and cached.state == 0 and info.state == 3:
-                            raise SessionMismatchError("I2C clock state changed; rediscovery is required")
+                            raise SessionMismatchError(
+                                "I2C clock state changed; rediscovery is required"
+                            )
                         changed = cached is not None and (
                             info.state != cached.state or info.clock_hz != cached.clock_hz
                         )
@@ -160,7 +162,9 @@ class AdapterInformation:
                             raise SessionMismatchError("SPI capabilities changed in the session")
                         cached_spi = self._spi_infos.get(channel)
                         if cached_spi is not None and cached_spi.state == 0 and spi_info.state == 3:
-                            raise SessionMismatchError("SPI clock state changed; rediscovery is required")
+                            raise SessionMismatchError(
+                                "SPI clock state changed; rediscovery is required"
+                            )
                         changed = cached_spi is not None and (
                             spi_info.state != cached_spi.state
                             or spi_info.clock_hz != cached_spi.clock_hz

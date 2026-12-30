@@ -62,3 +62,46 @@ def test_malformed_or_mismatched_declarations_are_rejected(original, replacement
     with pytest.raises(TransportError):
         declarations = read_report_declarations(altered)
         validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+
+
+_BASE = bytes(FakeHidDevice().get_report_descriptor())
+_FIRST_FEATURE = bytes.fromhex("85 01 09 04 95 3f b1 02")
+
+
+@pytest.mark.parametrize(
+    ("descriptor", "message"),
+    [
+        (b"", "empty or potentially truncated"),
+        (_BASE + bytes(4096 - len(_BASE)), "empty or potentially truncated"),
+        (bytes.fromhex("fe") + _BASE, "long item"),
+        (_BASE + bytes.fromhex("26 ff"), "truncated HID descriptor item"),
+        (bytes.fromhex("a4") * 9 + _BASE, "global stack exceeds limit"),
+        (bytes.fromhex("b4") + _BASE, "invalid HID global pop"),
+        (_BASE + bytes.fromhex("a4"), "incomplete HID report descriptor"),
+        (
+            _BASE.replace(_FIRST_FEATURE, bytes.fromhex("85 01 19 04 95 3f b1 02")),
+            "unsupported HID local item",
+        ),
+        (
+            _BASE.replace(_FIRST_FEATURE, bytes.fromhex("85 01 09 04 09 04 95 3f b1 02")),
+            "unsupported HID local item",
+        ),
+        (bytes.fromhex("d0") + _BASE, "unsupported HID main item"),
+        (bytes.fromhex("0c") + _BASE, "unsupported HID descriptor item"),
+        (bytes.fromhex("c0") + _BASE, "invalid HID collection end"),
+        (_BASE[:-1] + bytes.fromhex("0a 42 48 a1 01 c0"), "invalid HID application collection"),
+        (_BASE + _FIRST_FEATURE, "invalid HID report declaration"),
+    ],
+)
+def test_structurally_invalid_descriptors_are_rejected(descriptor, message):
+    with pytest.raises(TransportError, match=message):
+        read_report_declarations(descriptor)
+
+
+def test_descriptor_restores_globals_and_accepts_extended_usage():
+    pushed = _BASE.replace(
+        _FIRST_FEATURE,
+        bytes.fromhex("a4 85 07 75 10 b4 85 01 0b 04 00 4f ff 95 3f b1 02"),
+    )
+
+    assert read_report_declarations(pushed) == read_report_declarations(_BASE)

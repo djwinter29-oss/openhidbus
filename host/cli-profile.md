@@ -47,7 +47,7 @@ ohbp i2ctransfer [I2C-OPTIONS]
 ohbp i2cdetect [I2C-OPTIONS] [--probe-mode write|read]
                [--start-address ADDRESS] [--end-address ADDRESS] I2CBUS
 
-ohbp spidev_test [SPI-OPTIONS] --channel CHANNEL --cs SELECT
+ohbp spidev_test [SPI-OPTIONS] [-y] --channel CHANNEL --cs SELECT
                   [-s HZ] -p PAYLOAD
 ```
 
@@ -68,7 +68,7 @@ access. See the [Python README](python/README.md) for current flags.
 
 | Syntax | Shared profile |
 | --- | --- |
-| I²C selector and confirmation | `I2CBUS` is an OHBP I²C channel number, not a Linux bus number or name. I²C commands request confirmation unless `-y` is supplied. |
+| I²C selector and confirmation | `I2CBUS` is an OHBP I²C channel number, not a Linux bus number or name. I²C and SPI bus commands request confirmation unless `-y` is supplied. |
 | `i2cget` | With no `DATA`, read one byte. With `DATA`, modes `b`, `w` and `i` read a byte, word or fixed-length I²C block; `b` is the default. `LENGTH` applies only to `i`, defaults to 32 and is limited to 1–32 bytes. |
 | `i2cset` | `DATA` without values writes one byte (`c`). With values, `b` is the default; `b` and `w` take one value, and `i` takes 1–32 bytes. Words use SMBus little-endian order. |
 | `i2ctransfer` | A descriptor is `rLENGTH[@CHIP]` or `wLENGTH[@CHIP]`, with a positive decimal length. The first descriptor supplies `CHIP`; a following descriptor may reuse it. Supply exactly `LENGTH` explicit bytes after a write descriptor. Support one read, one write, or one write followed by one read to the same address; the pair is one combined transaction. |
@@ -303,7 +303,7 @@ These examples assume one candidate:
 ```sh
 ohbp i2cdetect --history unverified --i2c-rate-hz 100000 \
   -y --start-address 0x50 --end-address 0x57 0
-ohbp spidev_test --history unverified --channel 0 --cs 0 \
+ohbp spidev_test --history unverified -y --channel 0 --cs 0 \
   --spi-cs-polarity-mask 0x00 --no-external-selects 0 \
   --mode 0 -s 1000000 -p '\x9f\x00'
 ```

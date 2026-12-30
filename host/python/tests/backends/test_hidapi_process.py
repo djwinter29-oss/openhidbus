@@ -3,7 +3,10 @@
 
 """Process-isolated native HID backend behavior."""
 
+import io
+import pickle
 import subprocess
+import sys
 from time import monotonic
 
 import pytest
@@ -80,3 +83,145 @@ def test_process_close_reports_pending_owner_for_retry(monkeypatch):
 
     monkeypatch.setattr(device._process, "wait", original)
     device.close()
+
+
+def test_owner_round_trip_and_error_mapping():
+    device = ProcessHidDevice("tests.backends.process_device")
+    try:
+        device.open_path(b"fake")
+        assert list(device.get_report_descriptor()) == [1]
+        assert list(device.get_feature_report(0x20, 4)) == [0x20, 0, 0, 0]
+        assert device.send_feature_report(b"\x02\x01") == 2
+        assert device.write(b"\x21" + bytes(63)) == 64
+        assert list(device.read(4, 0)) == [1, 0, 0, 0]
+        with pytest.raises(OSError, match="read error"):
+            device.get_feature_report(0xFE, 64)
+        with pytest.raises(HidProcessError) as caught:
+            device.get_feature_report(0xFD, 64)
+        assert isinstance(caught.value.remote_args[0], str)
+    finally:
+        device.close()
+    with pytest.raises(OSError, match="closed"):
+        device.write(b"")
+
+
+def test_owner_start_failure_reports_child_diagnostic():
+    device = ProcessHidDevice("tests.backends.missing_hid_module")
+    try:
+        with pytest.raises(OSError, match="unavailable: ModuleNotFoundError"):
+            device.open_path(b"fake")
+    finally:
+        with pytest.raises(OSError):
+            device.close()
+
+
+@pytest.mark.parametrize("payload", [b"\x80\x05garbage", b"short"])
+def test_malformed_owner_response_is_a_transport_failure(payload):
+    device = ProcessHidDevice("tests.backends.process_device")
+    stdout = device._stdout
+    try:
+        length = len(payload) + (0 if payload != b"short" else 10)
+        device._stdout = io.BytesIO(length.to_bytes(4, "little") + payload)
+        with pytest.raises(OSError, match="HID process"):
+            device.get_feature_report(0x20, 64)
+    finally:
+        device._stdout = stdout
+        device._close_started = True
+        device._stdin.close()
+        device._process.wait(timeout=1)
+        stdout.close()
+        device._stderr.close()
+
+
+def _run_owner(monkeypatch, requests, raw=b""):
+    from openhidbus.backends import hidapi_process_owner as owner
+
+    stream = io.BytesIO()
+    for request in requests:
+        owner._write(stream, request)
+    stream.write(raw)
+    stream.seek(0)
+    responses = io.BytesIO()
+    monkeypatch.setattr(sys, "argv", ["owner", "tests.backends.process_device"])
+    monkeypatch.setattr(sys, "stdin", type("In", (), {"buffer": stream})())
+    monkeypatch.setattr(sys, "stdout", type("Out", (), {"buffer": responses})())
+    status = owner.main()
+    responses.seek(0)
+    decoded = []
+    while size := responses.read(4):
+        decoded.append(pickle.loads(responses.read(int.from_bytes(size, "little"))))
+    return status, decoded
+
+
+def test_owner_main_serves_framed_requests(monkeypatch):
+    status, decoded = _run_owner(
+        monkeypatch,
+        (
+            ("open_path", b"fake"),
+            ("get_report_descriptor", None),
+            ("get_feature_report", (0x20, 2)),
+            ("get_feature_report", (0xFE, 2)),
+            ("get_feature_report", (0xFD, 2)),
+            ("send_feature_report", b"\x01\x02"),
+            ("write", b"\x21\x00\x00"),
+            ("read", (2, 0)),
+            ("unknown", None),
+            ("close", None),
+        ),
+    )
+
+    assert status == 0
+    assert decoded[:5] == [
+        ("ok", None),
+        ("ok", [1]),
+        ("ok", [0x20, 0]),
+        ("error", "OSError", ("read error",)),
+        ("error", "RuntimeError", (decoded[4][2][0],)),
+    ]
+    assert isinstance(decoded[4][2][0], str)
+    assert decoded[5:] == [
+        ("ok", 2),
+        ("ok", 3),
+        ("ok", [1, 0]),
+        ("error", "ValueError", ("unsupported HID process operation: unknown",)),
+        ("ok", None),
+    ]
+
+
+def test_owner_main_exits_cleanly_at_end_of_input(monkeypatch):
+    assert _run_owner(monkeypatch, (("open_path", b"fake"),)) == (0, [("ok", None)])
+
+
+def test_owner_main_reports_close_failure(monkeypatch):
+    from tests.backends import process_device
+
+    def failing_close(self):
+        raise OSError("close failed")
+
+    monkeypatch.setattr(process_device.Device, "close", failing_close)
+
+    assert _run_owner(monkeypatch, (("close", None),)) == (
+        1, [("error", "OSError", ("close failed",))]
+    )
+
+
+@pytest.mark.parametrize(
+    ("raw", "error", "message"),
+    [
+        (b"\x01\x00", OSError, "truncated HID owner request"),
+        (b"\x08\x00\x00\x00\x00", OSError, "truncated HID owner request"),
+        (
+            len(pickle.dumps(("a", 1, 2))).to_bytes(4, "little") + pickle.dumps(("a", 1, 2)),
+            ValueError,
+            "invalid HID owner request",
+        ),
+        (
+            len(pickle.dumps((1, 2))).to_bytes(4, "little") + pickle.dumps((1, 2)),
+            ValueError,
+            "invalid HID owner operation",
+        ),
+    ],
+)
+def test_owner_main_rejects_malformed_requests(monkeypatch, raw, error, message):
+    with pytest.raises(error, match=message):
+        _run_owner(monkeypatch, (), raw)

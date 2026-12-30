@@ -68,7 +68,11 @@ class I2cInfo:
 
     @classmethod
     def from_report(cls, identity: DeviceIdentity, channel: int, report: bytes) -> "I2cInfo":
-        if not isinstance(channel, int) or isinstance(channel, bool) or not 0 <= channel < min(identity.i2c_count, 16):
+        if (
+            not isinstance(channel, int)
+            or isinstance(channel, bool)
+            or not 0 <= channel < min(identity.i2c_count, 16)
+        ):
             raise ValueError("I2C channel is not advertised")
         if len(report) != 64 or report[0] != 0x20 + 2 * channel:
             raise ValueError("invalid I2C INFO report length or ID")

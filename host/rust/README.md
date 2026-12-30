@@ -1,4 +1,4 @@
-# Rust host (pre-alpha)
+# Rust host
 
 The [shared host operating policy](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance)
 uses validated current settings unless a change is requested and treats
@@ -132,8 +132,9 @@ confirm reboot completion and the returning board's identity, and exclude old
 traffic before resuming I/O. A session ID or path does not authenticate a board.
 The adapter re-enumerates after the reboot. The library does not perform
 recovery: the caller rediscovers the adapter, follows a changed OS path only
-when exactly one candidate is present, and confirms the same fixed identity,
-a new session ID and Ready before resuming.
+when exactly one candidate is present, and confirms matching identity fields,
+a new session ID and Ready before resuming. Device Identity has no serial
+number, so this confirms a compatible adapter, not the same physical unit.
 
 The user must prevent other software, including WebHID clients, from accessing
 the interface while it is in use. OS permissions or exclusive opens may help;

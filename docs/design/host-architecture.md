@@ -353,9 +353,12 @@ trees, issue OS-level USB resets, detach kernel drivers or clear halts, and
 cannot check USB interface or endpoint properties that the HID API hides. The
 firmware System Reset restarts the adapter, which re-enumerates on USB and
 starts a new session; recovery re-discovers it and may follow a changed OS
-path only when the returning adapter is the sole candidate and its identity is
-confirmed. Once an uncertain System Reset attempt has returned and left
-ownership in quarantine, keep it there. An externally caused USB reset or
+path only when the returning adapter is the sole candidate and its identity
+fields match with a new session ID. Device Identity has no serial number, so
+this confirms a compatible adapter rather than the same physical unit; keep
+other identical adapters detached during recovery. Once an uncertain System
+Reset attempt has returned and left ownership in quarantine, keep it there. An
+externally caused USB reset or
 re-enumeration neither cancels a pending reboot nor proves an earlier write
 cannot still arrive. Keep Output fenced until the reboot uncertainty is
 resolved and discovery, old-traffic and physical-safety checks permit reuse.

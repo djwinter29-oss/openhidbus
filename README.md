@@ -43,7 +43,7 @@ for protocol preparation, uncertainty and recovery boundaries.
 
 ## Python host project
 
-The [Python project](host/python/README.md) in `host/python/` is a pre-alpha,
+The [Python project](host/python/README.md) in `host/python/` is a
 PyPI-style package with two interfaces:
 
 * An SMBus-style I²C library and a spidev-style SPI library, using explicit

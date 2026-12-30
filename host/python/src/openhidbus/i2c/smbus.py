@@ -3,9 +3,10 @@
 
 """SMBus-style operations over a prepared I²C channel."""
 
+from collections.abc import Sequence
 from concurrent.futures import CancelledError
 from enum import IntFlag
-from typing import NoReturn, Sequence
+from typing import NoReturn
 
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -243,7 +244,9 @@ class SMBus:
                 channel, "invalid read-direction probe response"
             )
 
-    def process_call(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> int:
+    def process_call(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> int:
         """Write a word and read a word in one combined transaction."""
         _force(force)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
@@ -296,14 +299,18 @@ class SMBus:
             raise SMBusBlockLengthError(count, data)
         return list(data)
 
-    def write_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
+    def write_block_data(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> None:
         """Write a command, byte count and data in one transaction."""
         _force(force)
         length = _length(len(data), 32)
         write = bytes([_byte(register), length, *(_byte(value) for value in data)])
         self._transfer(i2c_addr, write, 0)
 
-    def block_process_call(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> list[int]:
+    def block_process_call(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> list[int]:
         """Write and read counted blocks in one combined transaction."""
         _force(force)
         length = _length(len(data), 32)
@@ -322,7 +329,9 @@ class SMBus:
         _force(force)
         return self._transfer(i2c_addr, bytes([_byte(register)]), 1)[0]
 
-    def write_byte_data(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> None:
+    def write_byte_data(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> None:
         _force(force)
         self._transfer(i2c_addr, bytes([_byte(register), _byte(value)]), 0)
 
@@ -330,24 +339,32 @@ class SMBus:
         _force(force)
         return int.from_bytes(self._transfer(i2c_addr, bytes([_byte(register)]), 2), "little")
 
-    def write_word_data(self, i2c_addr: int, register: int, value: int, force: bool | None = None) -> None:
+    def write_word_data(
+        self, i2c_addr: int, register: int, value: int, force: bool | None = None
+    ) -> None:
         _force(force)
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
             raise ValueError("value must be a 16-bit word")
         self._transfer(i2c_addr, bytes([_byte(register)]) + value.to_bytes(2, "little"), 0)
 
-    def read_i2c_block_data(self, i2c_addr: int, register: int, length: int, force: bool | None = None) -> list[int]:
+    def read_i2c_block_data(
+        self, i2c_addr: int, register: int, length: int, force: bool | None = None
+    ) -> list[int]:
         _force(force)
         return list(self._transfer(i2c_addr, bytes([_byte(register)]), _length(length, 32)))
 
-    def write_i2c_block_data(self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None) -> None:
+    def write_i2c_block_data(
+        self, i2c_addr: int, register: int, data: Sequence[int], force: bool | None = None
+    ) -> None:
         _force(force)
         _length(len(data), 32)
         self._transfer(i2c_addr, bytes([_byte(register), *(_byte(v) for v in data)]), 0)
 
     def read(self, address: int, length: int) -> bytes:
         """Perform one raw read, without probing or splitting the transfer."""
-        return self._transfer(address, b"", _length(length, self._require_channel().capabilities.max_read))
+        return self._transfer(
+            address, b"", _length(length, self._require_channel().capabilities.max_read)
+        )
 
     def write(self, address: int, data: bytes) -> None:
         """Perform one raw write."""
@@ -359,7 +376,9 @@ class SMBus:
         """Perform one atomic write followed by repeated START and read."""
         if not isinstance(data, bytes) or not data:
             raise ValueError("write data must be nonempty bytes")
-        return self._transfer(address, data, _length(length, self._require_channel().capabilities.max_read))
+        return self._transfer(
+            address, data, _length(length, self._require_channel().capabilities.max_read)
+        )
 
     def i2c_rdwr(self, *messages: I2cMessage) -> None:
         """Submit one read, one write, or one combined write/read transaction."""
@@ -380,4 +399,6 @@ class SMBus:
             write, read = messages
             read._data = self._transfer(write._address, write._data, len(read._data))
         else:
-            raise UnsupportedOperationError("message sequence cannot be represented as one transaction")
+            raise UnsupportedOperationError(
+                "message sequence cannot be represented as one transaction"
+            )

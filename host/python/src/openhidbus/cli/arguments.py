@@ -209,14 +209,37 @@ def _parser() -> argparse.ArgumentParser:
         "-s", "--speed", dest="max_speed", action="store", type=_number,
         help="clock ceiling in Hz (default: current INFO clock)",
     )
-    spidev.add_argument("-p", dest="tx", type=_spi_payload, required=True, help=r"data, with optional \xHH escapes")
+    spidev.add_argument(
+        "-p", dest="tx", type=_spi_payload, required=True, help=r"data, with optional \xHH escapes"
+    )
     spidev.add_argument("--mode", type=_number, help="SPI mode 0 to 3 (alternative to -H/-O)")
     spidev.add_argument("-H", "--cpha", action="store_true", help="set clock phase")
     spidev.add_argument("-O", "--cpol", action="store_true", help="set clock polarity")
-    spidev.add_argument("-L", "--lsb", dest="lsb_first", action="store_true", help="least-significant bit first")
-    spidev.add_argument("-C", "--cs-high", dest="cs_high", action="store_true", help="expect active-high chip select")
-    spidev.add_argument("-b", "--bpw", type=_number, default=8, help="bits per word (only 8 supported)")
-    spidev.add_argument("-d", "--delay", type=_number, default=0, help="delay in microseconds (only 0 supported)")
-    spidev.add_argument("-w", "--word-delay", type=_number, default=0, help="word delay in microseconds (only 0 supported)")
-    spidev.add_argument("-v", "--verbose", action="store_true", help="show transmitted and received bytes")
+    spidev.add_argument(
+        "-L", "--lsb", dest="lsb_first", action="store_true", help="least-significant bit first"
+    )
+    spidev.add_argument(
+        "-C",
+        "--cs-high",
+        dest="cs_high",
+        action="store_true",
+        help="expect active-high chip select",
+    )
+    spidev.add_argument(
+        "-b", "--bpw", type=_number, default=8, help="bits per word (only 8 supported)"
+    )
+    spidev.add_argument(
+        "-d", "--delay", type=_number, default=0, help="delay in microseconds (only 0 supported)"
+    )
+    spidev.add_argument(
+        "-w",
+        "--word-delay",
+        type=_number,
+        default=0,
+        help="word delay in microseconds (only 0 supported)",
+    )
+    spidev.add_argument(
+        "-v", "--verbose", action="store_true", help="show transmitted and received bytes"
+    )
+    spidev.add_argument("-y", "--yes", dest="yes", action="store_true", help="skip confirmation")
     return parser

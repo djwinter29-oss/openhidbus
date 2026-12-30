@@ -97,7 +97,7 @@ def select_candidate(
             return matches[0]
         raise ValueError("selected OHBP HID interface was not found")
     if len(candidates) == 1:
-        candidates[0].selector
+        _ = candidates[0].selector  # reject a path that cannot be represented
         return candidates[0]
     if not candidates:
         raise ValueError("no OHBP HID interfaces were found")

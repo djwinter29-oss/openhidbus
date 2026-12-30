@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from openhidbus.errors import DeviceError
+from openhidbus.errors import DeviceError, _evidence
 from openhidbus.i2c import I2cMessage, I2cTransferResult, SMBus
 
 
@@ -58,7 +58,9 @@ def _prepare_get(args: argparse.Namespace) -> _Request:
         raise ValueError("unsupported i2cget mode; use b, w or i")
     if args.mode != "i" and args.length is not None:
         raise ValueError("length is only supported for i2cget mode i")
-    length = _bounded(args.length if args.length is not None else 32, 1, 32, "length") if args.mode == "i" else 0
+    length = _bounded(
+        args.length if args.length is not None else 32, 1, 32, "length"
+    ) if args.mode == "i" else 0
     return _Request("get", address, register, args.mode, length=length)
 
 
@@ -143,7 +145,9 @@ def _execute(request: _Request, bus: SMBus) -> str | None:
             return f"0x{bus.read_byte_data(address, register):02x}"
         if request.mode == "w":
             return f"0x{bus.read_word_data(address, register):04x}"
-        return " ".join(f"0x{value:02x}" for value in bus.read_i2c_block_data(address, register, request.length))
+        return " ".join(
+            f"0x{value:02x}" for value in bus.read_i2c_block_data(address, register, request.length)
+        )
     if register is None:
         raise ValueError("i2cset requires a register")
     if request.mode == "c":
@@ -166,7 +170,7 @@ def _scan_addresses(bus: SMBus, state: _ScanState, on_result: Callable[[int], No
             if exc.status != 0x10:
                 raise
         except KeyboardInterrupt as exc:
-            result = getattr(exc, "request_result", None)
+            result = _evidence(exc, "request_result")
             if isinstance(result, I2cTransferResult) and result.status in (0, 0x10):
                 if result.status == 0:
                     state.found.add(address)
