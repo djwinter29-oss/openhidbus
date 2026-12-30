@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Ji Dong
 
 using System.Security.Cryptography;
+using System.Runtime.ExceptionServices;
 using OpenHidBus.Protocol;
 
 namespace OpenHidBus.Host;
@@ -28,12 +29,14 @@ public sealed class SystemResetOutcome
     private bool _used;
 
     internal SystemResetOutcome(DeviceIdentity priorIdentity, Exception? error, long? disconnectedAt,
-        Exception? detachError)
+        Exception? detachError, long? writeObservedAt = null, Task? cleanupCompletion = null)
     {
         PriorIdentity = priorIdentity;
         AcceptanceError = error;
         DisconnectedAt = disconnectedAt;
         DetachError = detachError;
+        WriteObservedAt = writeObservedAt ?? Environment.TickCount64;
+        CleanupCompletion = cleanupCompletion ?? Task.CompletedTask;
     }
 
     /// <summary>Identity of the session that issued the write.</summary>
@@ -51,6 +54,15 @@ public sealed class SystemResetOutcome
     /// <summary>A failure while waiting for removal, reported separately.</summary>
     public Exception? DetachError { get; }
 
+    /// <summary>Completion of backend cleanup, including any late cleanup failure.</summary>
+    public Task CleanupCompletion { get; }
+
+    /// <summary>Time elapsed since the reset write returned or its wait expired.</summary>
+    public TimeSpan ElapsedSinceWrite => TimeSpan.FromMilliseconds(
+        Math.Max(0, Environment.TickCount64 - WriteObservedAt));
+
+    private long WriteObservedAt { get; }
+
     internal long? DisconnectedAt { get; }
 
     internal void Claim()
@@ -66,9 +78,19 @@ public sealed class SystemResetOutcome
 /// <summary>A host session with optional explicitly unverified channel I/O.</summary>
 public sealed partial class HostSession : IDisposable
 {
-    private readonly record struct DiscoveryDeadline(TimeProvider Clock, long Started)
+    private readonly record struct DiscoveryDeadline(TimeProvider Clock, long Started, long? OuterDeadline)
     {
-        internal TimeSpan Remaining => TimeSpan.FromSeconds(10) - Clock.GetElapsedTime(Started);
+        internal TimeSpan Remaining
+        {
+            get
+            {
+                TimeSpan remaining = TimeSpan.FromSeconds(10) - Clock.GetElapsedTime(Started);
+                if (OuterDeadline is long deadline)
+                    remaining = TimeSpan.FromTicks(Math.Min(remaining.Ticks,
+                        Math.Max(0, deadline - Environment.TickCount64) * TimeSpan.TicksPerMillisecond));
+                return remaining;
+            }
+        }
         internal bool Expired => Remaining <= TimeSpan.Zero;
     }
 
@@ -83,6 +105,7 @@ public sealed partial class HostSession : IDisposable
     private readonly object _gate = new();
     private bool _closed;
     private bool _resetOwned;
+    private bool _deferReaderClose;
     private bool _trustedHistory;
     private SystemResetOutcome? _verifiedResetOutcome;
     private IUsbMetadataInspector? _usbMetadataInspector;
@@ -305,6 +328,9 @@ public sealed partial class HostSession : IDisposable
     internal static HostSession OpenAttached(IFeatureReportReader reader, CooperativeOwnership ownership) =>
         Open(reader, TimeProvider.System, DefaultManagementLimit, ownership);
 
+    internal static HostSession OpenForRediscovery(IFeatureReportReader reader, CooperativeOwnership? ownership,
+        long deadline) => Open(reader, TimeProvider.System, DefaultManagementLimit, ownership, deadline);
+
     internal static HostSession Open(IFeatureReportReader reader, TimeProvider clock) =>
         Open(reader, clock, DefaultManagementLimit);
 
@@ -317,7 +343,7 @@ public sealed partial class HostSession : IDisposable
         Open(reader, clock, managementLimit, null);
 
     private static HostSession Open(IFeatureReportReader reader, TimeProvider clock, TimeSpan managementLimit,
-        CooperativeOwnership? ownership)
+        CooperativeOwnership? ownership, long? outerDeadline = null)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(managementLimit, TimeSpan.Zero);
@@ -326,12 +352,11 @@ public sealed partial class HostSession : IDisposable
         try
         {
             worker = new ManagementWorker();
-            var discovery = new DiscoveryDeadline(clock, clock.GetTimestamp());
+            var discovery = new DiscoveryDeadline(clock, clock.GetTimestamp(), outerDeadline);
             while (true)
             {
                 var identity = DeviceIdentity.Parse(ReadFeature(worker, managementLimit, reader, 0x01, discovery));
-                reader.ValidateDeclaredReports(identity);
-                CheckDiscoveryDeadline(discovery);
+                ValidateDeclaredReports(worker, managementLimit, reader, identity, discovery);
                 var session = new HostSession(reader, worker, managementLimit, openedAt, identity, ownership);
                 try
                 {
@@ -350,7 +375,12 @@ public sealed partial class HostSession : IDisposable
             try
             {
                 if (worker is null) CloseOwnedReader(reader, ownership);
-                else worker.Close(() => CloseOwnedReader(reader, ownership));
+                else
+                {
+                    worker.Close(() => CloseOwnedReader(reader, ownership),
+                        deferWhenIdle: error is ManagementCallTimeoutException);
+                    if (outerDeadline is not null) worker.CleanupCompletion.GetAwaiter().GetResult();
+                }
             }
             catch (Exception cleanup) { throw new AggregateException("Open and cleanup failed", error, cleanup); }
             throw;
@@ -371,6 +401,10 @@ public sealed partial class HostSession : IDisposable
         _information.ReadSpiInfo(channel, out clockRevision);
 
     public SystemResetStatus ReadSystemStatus() => _information.ReadSystemStatus();
+
+    internal SystemResetStatus ReadSystemStatusForRediscovery(long deadline) =>
+        _information.ReadSystemStatus(new DiscoveryDeadline(TimeProvider.System,
+            TimeProvider.System.GetTimestamp(), deadline));
 
     internal SessionChangedException InvalidateSession(string message)
     {
@@ -396,12 +430,32 @@ public sealed partial class HostSession : IDisposable
     private byte[] ReadFeature(IFeatureReportReader reader, byte reportId, DiscoveryDeadline? discovery) =>
         ReadFeature(_worker, _managementLimit, reader, reportId, discovery);
 
+    private void ValidateDeclaredReports(DeviceIdentity identity, DiscoveryDeadline? discovery) =>
+        ValidateDeclaredReports(_worker, _managementLimit, _reader, identity, discovery);
+
+    private static void ValidateDeclaredReports(ManagementWorker worker, TimeSpan limit,
+        IFeatureReportReader reader, DeviceIdentity identity, DiscoveryDeadline? discovery)
+    {
+        CheckDiscoveryDeadline(discovery);
+        if (discovery is { } deadline && deadline.Remaining < limit) limit = deadline.Remaining;
+        worker.Invoke(() =>
+        {
+            CheckDiscoveryDeadline(discovery);
+            reader.ValidateDeclaredReports(identity);
+        }, limit);
+        CheckDiscoveryDeadline(discovery);
+    }
+
     private static byte[] ReadFeature(ManagementWorker worker, TimeSpan limit, IFeatureReportReader reader,
         byte reportId, DiscoveryDeadline? discovery)
     {
         CheckDiscoveryDeadline(discovery);
         if (discovery is { } deadline && deadline.Remaining < limit) limit = deadline.Remaining;
-        byte[] report = worker.Invoke(() => reader.ReadFeatureReport(reportId), limit);
+        byte[] report = worker.Invoke(() =>
+        {
+            CheckDiscoveryDeadline(discovery);
+            return reader.ReadFeatureReport(reportId);
+        }, limit);
         CheckDiscoveryDeadline(discovery);
         return report;
     }
@@ -445,9 +499,16 @@ public sealed partial class HostSession : IDisposable
     public SystemResetOutcome RequestSystemReset(SystemResetAuthorization authorization) =>
         RequestSystemReset(authorization, TimeSpan.FromSeconds(5));
 
-    internal SystemResetOutcome RequestSystemReset(SystemResetAuthorization authorization, TimeSpan detachWait)
+    /// <summary>
+    /// Request reset and optionally observe removal. A zero wait skips removal
+    /// observation and defers backend cleanup; observe it through the outcome.
+    /// </summary>
+    public SystemResetOutcome RequestSystemReset(SystemResetAuthorization authorization, TimeSpan detachWait)
     {
         ArgumentNullException.ThrowIfNull(authorization);
+        ArgumentOutOfRangeException.ThrowIfLessThan(detachWait, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(detachWait,
+            TimeSpan.FromMilliseconds(int.MaxValue) - _managementLimit);
         if (!authorization.NoPriorResetCanArrive)
             throw new InvalidOperationException("Earlier System Reset writes have not been excluded");
         if (!authorization.BoardWideResetSafe)
@@ -477,9 +538,10 @@ public sealed partial class HostSession : IDisposable
             Exception? acceptance = null;
             try { _worker.Invoke(() => backend.WriteSystemReset(report), _managementLimit); }
             catch (Exception error) { acceptance = error; }
+            long writeObservedAt = Environment.TickCount64;
             long? disconnected = null;
             Exception? detach = null;
-            if (acceptance is null)
+            if (acceptance is null && detachWait > TimeSpan.Zero)
             {
                 try
                 {
@@ -491,10 +553,13 @@ public sealed partial class HostSession : IDisposable
             _rebootObserved = true;
             _invalidated = true;
             Unavailable?.Invoke(new SessionChangedException("System Reset requested; rediscovery is required"));
-            var outcome = new SystemResetOutcome(Identity, acceptance, disconnected, detach);
+            _deferReaderClose = detachWait == TimeSpan.Zero;
+            var outcome = new SystemResetOutcome(Identity, acceptance, disconnected, detach,
+                writeObservedAt, _worker.CleanupCompletion);
             try { Dispose(); }
             catch (Exception error) { outcome = new SystemResetOutcome(Identity, acceptance, disconnected,
-                detach is null ? error : new AggregateException(detach, error)); }
+                detach is null ? error : new AggregateException(detach, error), writeObservedAt,
+                _worker.CleanupCompletion); }
             return outcome;
         }
     }
@@ -517,7 +582,22 @@ public sealed partial class HostSession : IDisposable
         }
     }
 
-    private void CloseReader() => _ = _worker.Close(() => CloseOwnedReader(_reader, _ownership));
+    private void CloseReader() => _ = _worker.Close(() => CloseOwnedReader(_reader, _ownership),
+        deferWhenIdle: _deferReaderClose);
+
+    internal void DisposeForRediscovery()
+    {
+        Exception? error = null;
+        try { Dispose(); }
+        catch (Exception failure) { error = failure; }
+        try { _worker.CleanupCompletion.GetAwaiter().GetResult(); }
+        catch (Exception cleanup)
+        {
+            if (!ReferenceEquals(error, cleanup))
+                error = error is null ? cleanup : new AggregateException("Session and backend cleanup failed", error, cleanup);
+        }
+        if (error is not null) ExceptionDispatchInfo.Capture(error).Throw();
+    }
 
     private static void CloseOwnedReader(IFeatureReportReader reader, CooperativeOwnership? ownership)
     {

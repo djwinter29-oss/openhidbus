@@ -23,33 +23,41 @@ internal sealed unsafe class LinuxFeatureReader(SafeFileHandle handle, ReportDes
     private readonly SafeFileHandle _handle = handle;
     private readonly ReportDescriptor _descriptor = descriptor;
 
-    internal static LinuxFeatureReader Open(HidDevice device)
+    internal static LinuxFeatureReader Open(HidDevice device, Action? checkDeadline = null)
     {
         if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
             throw new PlatformNotSupportedException("Counted Feature reads require Linux x64 or arm64");
+        checkDeadline?.Invoke();
         string path = device.GetFileSystemName();
+        checkDeadline?.Invoke();
         if (string.IsNullOrEmpty(path))
             throw new IOException("Selected HID interface has no filesystem path");
         SafeFileHandle handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         try
         {
+            checkDeadline?.Invoke();
             byte[] sizeBuffer = new byte[4];
             Invoke(handle, GetDescriptorSize, sizeBuffer);
+            checkDeadline?.Invoke();
             int size = BinaryPrimitives.ReadInt32LittleEndian(sizeBuffer);
             if (size is < 1 or > 4095)
                 throw new IOException("Invalid hidraw report descriptor size");
             byte[] descriptor = new byte[4100];
             BinaryPrimitives.WriteInt32LittleEndian(descriptor, size);
             Invoke(handle, GetDescriptor, descriptor);
+            checkDeadline?.Invoke();
             ReadOnlySpan<byte> raw = descriptor.AsSpan(4, size);
             var parsed = new ReportDescriptor(raw.ToArray());
-            if (!raw.SequenceEqual(device.GetRawReportDescriptor()) || !HidDiscovery.IsCandidate(parsed))
+            byte[] discovered = device.GetRawReportDescriptor();
+            checkDeadline?.Invoke();
+            if (!raw.SequenceEqual(discovered) || !HidDiscovery.IsCandidate(parsed))
                 throw new IOException("Selected HID interface changed or no longer matches OHBP");
             return new LinuxFeatureReader(handle, parsed);
         }
-        catch
+        catch (Exception error)
         {
-            handle.Dispose();
+            try { handle.Dispose(); }
+            catch (Exception cleanup) { throw new AggregateException("Feature open and cleanup failed", error, cleanup); }
             throw;
         }
     }

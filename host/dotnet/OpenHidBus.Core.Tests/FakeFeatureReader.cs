@@ -17,6 +17,7 @@ internal sealed class FakeFeatureReader : IFeatureReportReader
     public byte? InvalidReport;
     public bool InvalidDescriptor;
     public Action<byte, byte[]>? OnReport;
+    public Action? OnValidate;
 
     public FakeFeatureReader()
     {
@@ -49,6 +50,7 @@ internal sealed class FakeFeatureReader : IFeatureReportReader
 
     public void ValidateDeclaredReports(DeviceIdentity identity)
     {
+        OnValidate?.Invoke();
         if (InvalidDescriptor) throw new OhbpFormatException("invalid descriptor");
     }
 

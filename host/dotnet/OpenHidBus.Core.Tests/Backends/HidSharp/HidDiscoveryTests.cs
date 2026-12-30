@@ -3,6 +3,7 @@
 
 using HidSharp;
 using HidSharp.Reports;
+using OpenHidBus.Host;
 using OpenHidBus.HidSharp;
 using OpenHidBus.Protocol;
 
@@ -46,6 +47,95 @@ public class HidDiscoveryTests
         var selected = new FakeHidDevice("selected", "/dev/hidraw2");
         Assert.Empty(HidDiscovery.Candidates([selected], "selected", _ =>
             new ReportDescriptor(Convert.FromHexString("064fff0a4348a101150026ff00750885010904953fb102c0"))));
+    }
+
+    [Fact]
+    public void ExpiredDescriptorReadDoesNotInspectAnotherDevice()
+    {
+        var first = new FakeHidDevice("first", "/dev/hidraw1");
+        var second = new FakeHidDevice("second", "/dev/hidraw2");
+        bool expired = false;
+        var inspected = new List<HidDevice>();
+        Assert.Throws<TimeoutException>(() => HidDiscovery.Candidates([first, second], null, device =>
+        {
+            inspected.Add(device);
+            expired = true;
+            return new ReportDescriptor(Convert.FromHexString(Descriptor));
+        }, () =>
+        {
+            if (expired) throw new TimeoutException("discovery expired");
+        }));
+        Assert.Equal([first], inspected);
+    }
+
+    [Fact]
+    public async Task BlockedCandidateDiscoveryTimesOutAndDiscardsLateResult()
+    {
+        var first = new FakeHidDevice("first", "/dev/hidraw1");
+        var second = new FakeHidDevice("second", "/dev/hidraw2");
+        var inspected = new List<HidDevice>();
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        try
+        {
+            var error = Assert.Throws<ManagementCallTimeoutException>(() =>
+                HidDiscovery.Discover(check => HidDiscovery.Candidates([first, second], null, device =>
+                {
+                    inspected.Add(device);
+                    entered.Set();
+                    release.Wait();
+                    return new ReportDescriptor(Convert.FromHexString(Descriptor));
+                }, check), TimeSpan.FromMilliseconds(200)));
+            Assert.True(entered.IsSet);
+            Assert.NotNull(error.CallCompletion);
+            Assert.NotNull(error.CleanupCompletion);
+            Assert.IsNotAssignableFrom<Task<IReadOnlyList<HidDevice>>>(error.CallCompletion);
+            Assert.False(error.CleanupCompletion.IsCompleted);
+            release.Set();
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.CallCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal([first], inspected);
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task BlockedCandidateWorkersHaveBoundedCapacity()
+    {
+        using var release = new ManualResetEventSlim();
+        var pending = new List<ManagementCallTimeoutException>();
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                using var entered = new ManualResetEventSlim();
+                var error = Assert.Throws<ManagementCallTimeoutException>(() =>
+                    HidDiscovery.Discover(_ =>
+                    {
+                        entered.Set();
+                        release.Wait();
+                        return [];
+                    }, TimeSpan.FromMilliseconds(200)));
+                pending.Add(error);
+                Assert.True(entered.IsSet);
+            }
+            var exhausted = Assert.Throws<InvalidOperationException>(() =>
+                HidDiscovery.Discover(_ => [], TimeSpan.FromSeconds(1)));
+            Assert.Contains("capacity", exhausted.Message);
+        }
+        finally { release.Set(); }
+        foreach (var error in pending)
+        {
+            Assert.NotNull(error.CallCompletion);
+            Assert.NotNull(error.CleanupCompletion);
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.CallCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+            await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await error.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+        Assert.Empty(HidDiscovery.Discover(_ => [], TimeSpan.FromSeconds(1)));
     }
 
     private sealed class FakeHidDevice(string path, string fileSystemName) : HidDevice

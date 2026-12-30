@@ -4,11 +4,24 @@
 using System.Diagnostics;
 using System.Reflection;
 using OpenHidBus.Cli;
+using OpenHidBus.Host;
 
 namespace OpenHidBus.Cli.Tests;
 
 public class CliHelpTests
 {
+    [Theory]
+    [InlineData("list")]
+    [InlineData("info")]
+    public void DeviceDiscoveryTimeoutReportsFailure(string command)
+    {
+        using var errors = new StringWriter();
+        int exit = Program.RunDevice(["device", command],
+            _ => throw new ManagementCallTimeoutException("discovery deadline expired"), errors);
+        Assert.Equal(1, exit);
+        Assert.Contains("discovery deadline expired", errors.ToString());
+    }
+
     [Fact]
     public void VersionSucceedsWithoutOpeningDevices()
     {
@@ -62,7 +75,7 @@ public class CliHelpTests
         if (arguments == "spidev_test --help")
             Assert.Contains("--no-external-selects", output);
         if (arguments == "device reset --help")
-            Assert.Contains("reset quarantine cannot yet be retained", output);
+            Assert.Contains("no earlier reset can still arrive", output);
         Assert.Empty(error);
     }
 

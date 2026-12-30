@@ -21,9 +21,7 @@ public sealed partial class HostSession
                 EnsureSession(identity.SessionId);
                 if (identity.I2cCount != session.Identity.I2cCount || identity.SpiCount != session.Identity.SpiCount)
                     throw session.InvalidateSession("Adapter channel declarations changed; rediscovery is required");
-                CheckDiscoveryDeadline(discovery);
-                session._reader.ValidateDeclaredReports(identity);
-                CheckDiscoveryDeadline(discovery);
+                session.ValidateDeclaredReports(identity, discovery);
                 var i2c = new List<I2cInfo>();
                 var spi = new List<SpiInfo>();
                 var badI2c = new List<UnavailableChannel>();
@@ -85,12 +83,12 @@ public sealed partial class HostSession
             }
         }
 
-        internal SystemResetStatus ReadSystemStatus()
+        internal SystemResetStatus ReadSystemStatus(DiscoveryDeadline? discovery = null)
         {
             lock (session._gate)
             {
                 session.EnsureOpen();
-                return ReadStatus();
+                return ReadStatus(discovery);
             }
         }
 

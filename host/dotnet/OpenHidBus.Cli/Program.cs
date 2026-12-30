@@ -41,11 +41,16 @@ internal static class Program
             Console.Error.WriteLine(usage);
             return 2;
         }
+        return RunDevice(args, HidDiscovery.Candidates, Console.Error);
+    }
+
+    internal static int RunDevice(string[] args, Func<string?, IReadOnlyList<HidDevice>> discover, TextWriter errorOutput)
+    {
         try
         {
             string? path = args.Length == 4 ? args[3] : null;
             if (path is not null) ValidatePath(path);
-            var candidates = HidDiscovery.Candidates(path);
+            var candidates = discover(path);
             foreach (var candidate in candidates)
                 ValidatePath(candidate.DevicePath);
             if (args[1] == "list")
@@ -69,9 +74,9 @@ internal static class Program
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
             or InvalidOperationException or ArgumentException or NotSupportedException
-            or AggregateException or OpenHidBus.Protocol.OhbpFormatException)
+            or AggregateException or OpenHidBus.Protocol.OhbpFormatException or TimeoutException)
         {
-            Console.Error.WriteLine($"ohbp: {error.Message}");
+            errorOutput.WriteLine($"ohbp: {error.Message}");
             return 1;
         }
     }

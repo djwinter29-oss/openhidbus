@@ -26,23 +26,40 @@ internal sealed class HidSharpReportDevice : IHidReportDevice
         _features = features;
     }
 
-    internal static HidSharpReportDevice Open(HidDevice device)
+    internal static HidSharpReportDevice Open(HidDevice device, Action? checkDeadline = null)
     {
         ArgumentNullException.ThrowIfNull(device);
-        var features = LinuxFeatureReader.Open(device);
+        var features = LinuxFeatureReader.Open(device, checkDeadline);
+        HidStream? stream = null;
         try
         {
-            if (device.GetMaxInputReportLength() != ReportSize || device.GetMaxOutputReportLength() != ReportSize
-                || device.GetMaxFeatureReportLength() != ReportSize)
+            checkDeadline?.Invoke();
+            int input = device.GetMaxInputReportLength();
+            checkDeadline?.Invoke();
+            if (input != ReportSize) throw new OhbpFormatException("HID report lengths do not match OHBP");
+            int output = device.GetMaxOutputReportLength();
+            checkDeadline?.Invoke();
+            if (output != ReportSize) throw new OhbpFormatException("HID report lengths do not match OHBP");
+            int feature = device.GetMaxFeatureReportLength();
+            checkDeadline?.Invoke();
+            if (feature != ReportSize)
                 throw new OhbpFormatException("HID report lengths do not match OHBP");
-            HidStream stream = device.Open();
+            stream = device.Open();
+            checkDeadline?.Invoke();
             stream.ReadTimeout = ReadSliceMs;
+            checkDeadline?.Invoke();
             stream.WriteTimeout = WriteTimeoutMs;
+            checkDeadline?.Invoke();
             return new HidSharpReportDevice(stream, features);
         }
-        catch
+        catch (Exception error)
         {
-            features.Dispose();
+            var failures = new List<Exception> { error };
+            try { stream?.Dispose(); }
+            catch (Exception cleanup) { failures.Add(cleanup); }
+            try { features.Dispose(); }
+            catch (Exception cleanup) { failures.Add(cleanup); }
+            if (failures.Count > 1) throw new AggregateException("HID open and cleanup failed", failures);
             throw;
         }
     }

@@ -565,6 +565,10 @@ nor resolves an earlier operation's outcome.
 
 Hosts request only System Reset; they observe, but do not request, USB resets:
 
+![System Reset sequence: an authorized host writes once, then confirms the
+identified returning adapter with a fresh Ready status. Uncertain acceptance
+or an expired return limit is reported without replay.](../diagrams/host-system-reset.svg)
+
 - **Observed USB reset or re-enumeration:** A new session does not itself
   prove a usable adapter. Follow the caller's history policy and the
   [recovery guidance](../reference/openhidbus-host.md#recovery); a reset alone

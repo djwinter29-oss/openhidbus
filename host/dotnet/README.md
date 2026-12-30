@@ -2,8 +2,8 @@
 
 The .NET host connects applications to [OpenHIDBus](../../README.md) I²C and
 SPI adapters. It includes a core library and a command-line tool. The CLI
-provides device discovery and information, an experimental I²C address scan,
-and bounded I²C and SPI commands.
+provides device discovery and information, operator-confirmed adapter reset,
+an experimental I²C address scan, and bounded I²C and SPI commands.
 Experimental native I²C and SPI APIs and bounded `System.Device.I2c` and
 `System.Device.Spi` adapters are available in the library. The bundled channel
 backend and bus commands have not been hardware-validated.
@@ -66,9 +66,20 @@ unrelated devices just to make discovery succeed. Listing checks the OHBP
 application usage and Identity report declaration; a candidate is not yet a
 fully verified adapter. `device info` validates report declarations against
 Identity and reads sequential snapshots, not one atomic adapter-wide snapshot.
+Candidate enumeration has a 10-second limit and admits at most four workers
+per process; report validation also uses the session's management deadline.
+Ordinary HID open and cleanup can still block, so these limits do not bound
+the complete discovery-and-open sequence.
 USB interface and endpoint properties and physical board identity are not
 checked by the bundled backend or CLI. `device info` now prints human-readable fields instead of the earlier
 .NET JSON object; scripts consuming that object need updating.
+
+For a library-raised `ManagementCallTimeoutException`, observe
+`CallCompletion` and `CleanupCompletion` to detect late failures.
+`CleanupCompletion` remains pending until the worker is closed; after a
+timeout on an existing session, dispose the session to start cleanup. A
+timeout does not cancel a native call or establish that earlier traffic is
+absent.
 
 Applications may separately enable `HostSession.EnableUsbMetadataInspection`
 before channel I/O with a caller-supplied `IUsbMetadataInspector`. It must
@@ -172,9 +183,23 @@ existing channel delays. `-p` encodes literal text as UTF-8 and `\xHH`
 escapes as bytes. Saved SPI board settings require `--confirm-board`; `-y`
 does not replace it.
 
-`device reset` is unavailable: the CLI cannot yet retain an unresolved reset
-quarantine across invocations. It refuses without opening an adapter or sending
-a reset. SPI bus operations have not been validated on hardware.
+`device reset [--device PATH] [--timeout SECONDS] [-y]` requests one firmware
+reset, for example:
+
+```sh
+dotnet run --project OpenHidBus.Cli -- device reset --device /dev/hidraw5
+```
+
+The default return timeout is five seconds. The command checks the
+returning identity and fresh `Ready` status; a changed session ID alone is not
+confirmation. `-y` asserts that no earlier reset can arrive, no other program
+uses the adapter, and reset is safe for the entire board, including unopened
+SPI channels and externally driven selects. The CLI does not coordinate these
+assurances across invocations. If acceptance or restart is uncertain, it
+does not retry; follow a board-safe manual reset or unplug procedure if needed.
+Before subsequent bus work, exclude old host-buffered traffic and reassess board
+safety. A reset does not undo peripheral activity. The bundled reset path and
+SPI bus operations have not been validated on hardware.
 
 ## .NET device compatibility
 
@@ -233,8 +258,48 @@ only after its session has closed and the caller attests that operations,
 reset, external-select state and old host traffic are resolved. It performs
 no reset or physical safety check. An invalid or truncated guard fails closed.
 
-A guard attaches to at most one session. It cannot yet be retained across a
-reset and returning session. Its lock excludes only clients that use the same
+A guard attaches to one session at a time and stays attached until its reader
+has finished closing, including deferred cleanup. After it closes,
+`AuthorizeHandover` retains the lock and fence and permits one subsequent
+session only when the caller independently attests that all four safety
+boundaries are satisfied. Each later session requires a new authorization;
+a failed open consumes it. This also applies after a reset: do not attest
+that a reset is resolved until independent evidence establishes it. Handover
+does not transfer channel history or verify a returning adapter; the next
+session must still select an appropriate history policy and satisfy its reset
+and board-safety requirements. The guard-aware `HidSession.OpenAfterSystemReset`
+overload retains the lock and fence while rediscovering, including across
+read-only attempts, and returns a guarded session. It requires the caller to
+establish every handover assurance before the call; discovery itself does not
+establish board continuity, physical safety or exclusion of old traffic.
+Channel I/O remains disabled until explicitly enabled with an appropriate
+history policy.
+
+For an accepted reset, `HidSession.BeginResetRecovery` can rediscover while the
+reset boundary is still unresolved. It returns a `ResetRecoverySession` that
+exposes only information reads. `Complete` transfers the guarded session
+only after the caller attests to board continuity and all recovery
+boundaries; it does not enable channel I/O.
+Rediscovery returns at its timeout even if discovery, opening or cleanup is
+blocked. A `ResetRediscoveryTimeoutException` exposes a `Completion` task
+that callers must observe for the late worker's result and cleanup errors;
+it can fault with the underlying timeout or another failure. The worker keeps
+its reservation and any attached guard until cleanup finishes. Interrupted
+waits use `ResetRediscoveryInterruptedException`, which also exposes
+`Completion`. Neither exception means an outstanding native call was
+cancelled or old traffic was excluded. At most four reset rediscovery workers
+can be active per process; further attempts are rejected until capacity is
+available.
+
+After process loss, `QuarantinedOwnership.Acquire` locks an existing fenced
+guard without clearing it or asserting recovery. `HidDiscovery.OpenQuarantined`
+opens a Feature-only inspection under that guard. Close the inspection before
+calling `QuarantinedOwnership.Recover` with independently established recovery
+assurances and board continuity. The returned guard remains fenced and must be
+held while opening a new session. Information reads, matching identity and a
+new session alone do not prove that earlier reset or host traffic is resolved.
+
+The lock excludes only clients that use the same
 file and cooperate with the locking mechanism; it does not identify a board,
 exclude nonparticipants, or prove that prior traffic is absent. Linux
 process-lock behavior has only been tested with local software, not hardware;

@@ -60,6 +60,98 @@ public class HostSessionTests
     }
 
     [Fact]
+    public async Task BlockedReportValidationReturnsAtDeadlineAndDefersCleanup()
+    {
+        var reader = new FakeFeatureReader();
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        reader.OnValidate = () => { entered.Set(); release.Wait(); };
+        var open = Task.Run(() => Record.Exception(() =>
+        {
+            using var session = HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(100));
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var finished = await Task.WhenAny(open, Task.Delay(TimeSpan.FromSeconds(1)));
+            Assert.Same(open, finished);
+            var error = Assert.IsType<ManagementCallTimeoutException>(await open);
+            Assert.False(reader.Disposed);
+            Assert.NotNull(error.CallCompletion);
+            Assert.NotNull(error.CleanupCompletion);
+            Assert.False(error.CallCompletion.IsCompleted);
+            Assert.False(error.CleanupCompletion.IsCompleted);
+            Assert.Equal(new byte[] { 1 }, reader.Reads);
+        }
+        finally { release.Set(); }
+        Assert.True(SpinWait.SpinUntil(() => reader.Disposed, TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task LateValidationAndCleanupFailuresRemainObservableAfterFailedOpen()
+    {
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var reader = new FakeFeatureReader { FailDispose = true };
+        reader.OnValidate = () =>
+        {
+            entered.Set();
+            release.Wait();
+            throw new IOException("late validation failed");
+        };
+        var open = Task.Run(() => Record.Exception(() =>
+        {
+            using var session = HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(100));
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var error = Assert.IsType<ManagementCallTimeoutException>(
+                await open.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.NotNull(error.CallCompletion);
+            Assert.NotNull(error.CleanupCompletion);
+            release.Set();
+            var callError = await Assert.ThrowsAsync<IOException>(async () =>
+                await error.CallCompletion.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal("late validation failed", callError.Message);
+            var cleanupError = await Assert.ThrowsAsync<AggregateException>(async () =>
+                await error.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Contains("late validation failed", cleanupError.ToString());
+            Assert.Contains("close failed", cleanupError.ToString());
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
+    public async Task BlockedSnapshotValidationRetainsWorkerUntilItReturns()
+    {
+        var reader = new FakeFeatureReader();
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        using var session = HostSession.Open(reader, TimeProvider.System, TimeSpan.FromMilliseconds(100));
+        reader.Reads.Clear();
+        reader.OnValidate = () => { entered.Set(); release.Wait(); };
+        var snapshot = Task.Run(() => Record.Exception(() => session.ReadInformation()));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var error = Assert.IsType<ManagementCallTimeoutException>(
+                await snapshot.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.NotNull(error.CallCompletion);
+            Assert.NotNull(error.CleanupCompletion);
+            Assert.Equal(new byte[] { 1 }, reader.Reads);
+            Assert.Throws<InvalidOperationException>(() => session.ReadSystemStatus());
+            release.Set();
+            await error.CallCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(error.CleanupCompletion.IsCompleted);
+            Assert.Equal(SystemResetStatus.Ready, session.ReadSystemStatus());
+            session.Dispose();
+            await error.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
     public void LateManagementCallKeepsTheWorkerAndRejectsLaterCalls()
     {
         using var worker = new ManagementWorker();
@@ -71,6 +163,22 @@ public class HostSessionTests
         release.Set();
         Assert.True(SpinWait.SpinUntil(() => !worker.LateCallOutstanding, TimeSpan.FromSeconds(5)));
         Assert.Equal(2, worker.Invoke(() => 2, TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task IdleManagementWorkerCanDeferBlockingCleanup()
+    {
+        using var release = new ManualResetEventSlim();
+        using var worker = new ManagementWorker();
+        Assert.Equal(1, worker.Invoke(() => 1, TimeSpan.FromSeconds(1)));
+        try
+        {
+            Assert.False(worker.Close(() => release.Wait(), deferWhenIdle: true));
+            Assert.False(worker.CleanupCompletion.IsCompleted);
+            release.Set();
+            await worker.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally { release.Set(); }
     }
 
     [Fact]

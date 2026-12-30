@@ -139,6 +139,43 @@ public class HostSessionChannelTests
         public long SuspendEpoch => Volatile.Read(ref Epoch);
     }
 
+    [Fact]
+    public void SessionClockCountsObservedSuspendAndUsesElapsedTimeIncludingSuspend()
+    {
+        TimeSpan boot = TimeSpan.FromSeconds(100);
+        TimeSpan awake = TimeSpan.FromSeconds(90);
+        var clock = new SystemSessionClock(() => boot, () => awake);
+        Assert.True(clock.ObservesSuspend);
+        boot += TimeSpan.FromSeconds(1);
+        awake += TimeSpan.FromSeconds(1);
+        Assert.Equal(0, clock.SuspendEpoch);
+        boot += TimeSpan.FromSeconds(5);
+        Assert.Equal(1, clock.SuspendEpoch);
+        Assert.Equal(boot, clock.Now);
+        Assert.Equal(1, clock.SuspendEpoch);
+        boot += TimeSpan.FromSeconds(2);
+        Assert.Equal(2, clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void SessionClockSurfacesAClockReadFailure()
+    {
+        bool fail = false;
+        var clock = new SystemSessionClock(
+            () => fail ? throw new IOException("clock failed") : TimeSpan.Zero,
+            () => TimeSpan.Zero);
+        fail = true;
+        Assert.Throws<IOException>(() => clock.Now);
+        Assert.Throws<IOException>(() => clock.SuspendEpoch);
+    }
+
+    [Fact]
+    public void MachClockConversionUsesWideArithmetic()
+    {
+        Assert.Equal(TimeSpan.FromTicks(6148914691236517),
+            SystemSessionClock.ConvertMachTime(ulong.MaxValue, 100, 3000));
+    }
+
     private static readonly SystemResetAuthorization Authorized = new(true, true);
 
     private sealed class MetadataInspector(IFeatureReportReader expected) : IUsbMetadataInspector
@@ -415,6 +452,35 @@ public class HostSessionChannelTests
         again.SetAllChannelStates(3);
         using var reused = HostSession.Open(again);
         Assert.Throws<InvalidOperationException>(() => reused.EnableBusIoAfterSystemReset(outcome));
+    }
+
+    [Fact]
+    public void GuardCanRemainHeldAcrossAnAssuredResetHandover()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "openhidbus-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var assurance = new CooperativeOwnershipAssurance(true, true, true, true);
+            using var guard = CooperativeOwnership.Initialize(path, assurance);
+            var outcome = HostSession.Open(new Backend(), guard).RequestSystemReset(Authorized);
+            Assert.True(outcome.Accepted);
+            Assert.True(outcome.DisconnectObserved);
+
+            var returning = new Backend();
+            returning.RestartWithNewSession();
+            returning.SetAllChannelStates(3);
+            guard.AuthorizeHandover(assurance);
+            Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(path));
+            using (var session = HostSession.Open(returning, guard))
+            {
+                Assert.Throws<InvalidOperationException>(() => session.I2c(0));
+                session.EnableBusIoAfterSystemReset(outcome);
+                using var channel = session.I2c(0);
+                Assert.Empty(returning.Commands);
+            }
+            guard.Release(assurance);
+        }
+        finally { File.Delete(path); }
     }
 
     [Theory]

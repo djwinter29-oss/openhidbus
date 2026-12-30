@@ -94,6 +94,11 @@ contracts, not proof that the implementation satisfies them; see
 
 - Discovery validates Identity and report declarations, reads INFO and reset
   status, and restarts inconsistent snapshots within one 10-second budget.
+  Candidate enumeration has its own 10-second deadline and four-worker
+  process limit; report validation runs on the session's management worker.
+  Ordinary HID open and cleanup can still block, and selection and opening
+  do not share one end-to-end deadline. Reset rediscovery separately bounds
+  its caller's wait.
   Invalid channel INFO is reported separately. A session change, observed
   reboot or unexpected clock-not-set state after a ready clock invalidates
   affected use; no old handle becomes safe merely because status later
@@ -111,11 +116,20 @@ contracts, not proof that the implementation satisfies them; see
   channel Output, writes once and closes the old session whether acceptance is
   confirmed or unknown. The outcome records acceptance, removal and any
   removal-observation error. Never automatically repeat an uncertain write.
+  A zero removal wait skips observation and defers backend cleanup; the
+  outcome exposes its cleanup task and time elapsed since the write settled.
+- The CLI uses that zero-wait path and a shared five-second default budget
+  for old-backend cleanup and read-only rediscovery. It relies on the operator
+  for exclusive access and reset safety across invocations; it does not
+  persist a CLI quarantine. It reports uncertainty without retrying.
 - `HidSession.OpenAfterSystemReset` prefers the prior path and follows a
   changed path only for a sole candidate; it checks Identity and Ready status.
-  It does not write or reset. The deadline is checked between attempts, so a
-  bounded open can overrun it. A caller must still pass the outcome to
-  `EnableBusIoAfterSystemReset` and meet its separate evidence requirements.
+  It does not write or reset. A reserved worker enforces the outer deadline
+  independently of discovery and opening. Late work retains its reservation
+  until Feature and backend cleanup finish, and its completion task exposes
+  errors. A process admits at most four such workers. A caller must still pass
+  the outcome to `EnableBusIoAfterSystemReset` and meet its separate evidence
+  requirements.
 - I²C uses the current validated clock unless a rate is requested or the
   channel is initially clock-not-set. SPI with null configuration or ceiling
   uses validated current settings; an explicit ceiling is reused only while a
@@ -139,27 +153,43 @@ contracts, not proof that the implementation satisfies them; see
   binding between an external inspector and the bundled backend's handles.
 - `CooperativeOwnership` is an optional persistent file guard, not a system-wide
   broker. Acquisition fences the file and flushes it before use; only an
-  explicitly assured release marks it clean. A guard attaches to one session,
-  remains attached through deferred reader disposal, and cannot be reused for
-  another session. Disposal leaves the persistent fence in place. The caller
-  must supply a stable, trusted local file and independently establish recovery
-  assurances. It does not yet support holding ownership across reset
-  rediscovery. Linux lock testing uses the system `flock` command.
+  explicitly assured release marks it clean. A guard attaches to one session
+  at a time and remains attached through deferred reader disposal.
+  `AuthorizeHandover` retains the fence and lock for a subsequent session only
+  with independently established safety assurances. It transfers neither
+  channel history nor returning-device identity, and a failed open consumes
+  the authorization. Disposal leaves the persistent fence in place. The caller
+  must supply a stable, trusted local file. The guard-aware reset rediscovery
+  overload reserves the guard across read-only attempts and requires all
+  handover assurances before starting; it does not establish those assurances.
+  `BeginResetRecovery` instead reserves the fence for read-only rediscovery
+  before those assurances exist. `QuarantinedOwnership` can reacquire a fenced
+  file for read-only inspection after process loss; neither path exposes a
+  session for writes until explicit recovery and board-continuity assurances.
+  Linux lock testing uses the system `flock` command.
 - The tracked dispatcher allows one request at a time. Attributable Input
   faults quarantine the affected channel when its Output is settled; shared
   faults or uncertain Output can quarantine the session. A backend without
   Input ordering relative to Output submission refuses multi-frame requests
   before Output. Preserve reliable partial progress and unknown completion.
 
-Feature and management calls use one reserved worker: the per-call limit is
-3 seconds and the discovery budget is 10 seconds. A late call retains its
-worker and handle, later calls are rejected rather than queued, and backend
-disposal is deferred until that call returns. Channel waits include unmeasured allowances of
+Feature calls and report validation use one reserved session worker: the
+per-call limit is 3 seconds and the session discovery budget is 10 seconds.
+A late call retains its worker and handle, later calls are rejected rather
+than queued, and backend disposal is deferred until that call returns.
+`ManagementCallTimeoutException` exposes separate call and cleanup tasks;
+callers must observe late failures and close an existing session to initiate
+its cleanup. Candidate enumeration has separate bounded worker capacity.
+Channel waits include unmeasured allowances of
 10 ms per request and response frame, 100 ms scheduling and 30 seconds. On
-Linux, `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` differences observe resume;
-Output not yet handed off waits for fresh Identity, INFO and status. Other
-platforms use a stopwatch and do not observe suspend. These allowances are
-not measured latency guarantees.
+Linux, `CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` differences observe resume.
+Windows compares uptime with unbiased interrupt time; macOS compares continuous
+and awake-only Mach time. The observer uses a 50 ms threshold and does not
+guarantee detection of shorter sleeps. Output not yet handed off waits for
+fresh Identity, INFO and status after an observed resume. Other platforms use
+a stopwatch without suspend observation. The Windows and macOS paths have not
+been exercised on those platforms. These allowances are not measured latency
+guarantees.
 
 ## HID backend
 

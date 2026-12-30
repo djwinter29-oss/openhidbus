@@ -173,9 +173,9 @@ internal sealed class TrackedChannelSession : IDisposable
                 throw new InvalidOperationException("Earlier channel traffic is unresolved; session reuse is blocked");
             RevalidateIfResumed();
             _information?.RevalidateUsbMetadata();
+            TimeSpan started = _clock.Now;
             var request = _router.Prepare(reportId, createRequest, recoveryReset,
                 _backend.SupportsFragmentedOutput);
-            TimeSpan started = _clock.Now;
             TimeSpan Left() => Remaining(totalWait, started);
             void GuardDeadline() => _ = Left();
             Exception? cause = null;
@@ -253,7 +253,7 @@ internal sealed class TrackedChannelSession : IDisposable
             if (!isolated && !_failure.Task.IsCompleted && cause is not TimeoutException)
             {
                 try { await AwaitOrFailure(Task.Delay(Left()), Left).ConfigureAwait(false); }
-                catch (Exception error) when (error is TimeoutException or CompletionUnknownException)
+                catch (Exception error)
                 {
                     cause = new AggregateException(cause!, error);
                 }

@@ -16,5 +16,6 @@ public interface IFeatureReportReader : IDisposable
     byte[] ReadFeatureReport(byte reportId);
 
     /// <summary>Reject report declarations inconsistent with the validated identity.</summary>
+    /// <remarks>Called on the management worker; it must not re-enter its owning session.</remarks>
     void ValidateDeclaredReports(DeviceIdentity identity);
 }

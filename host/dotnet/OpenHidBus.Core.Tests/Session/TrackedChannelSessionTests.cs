@@ -46,6 +46,13 @@ public class TrackedChannelSessionTests
         new(backend, [(0x21, 100), (0x41, 100)],
             new Dictionary<byte, ushort> { [0x21] = 0, [0x41] = 0 });
 
+    private sealed class FailingClock : ISessionClock
+    {
+        internal bool Fail;
+        public TimeSpan Now => Fail ? throw new IOException("clock failed") : TimeSpan.Zero;
+        public long SuspendEpoch => 0;
+    }
+
     private static EncodedChannelRequest<byte[]> Request(ushort sequence, byte command = 0x20, int length = 10)
     {
         byte[] message = new byte[length];
@@ -188,6 +195,45 @@ public class TrackedChannelSessionTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExchangeAsync(
             0x41, sequence => Request(sequence, 0x40), TimeSpan.FromSeconds(2), _ => { }, () => { }));
         Assert.Single(backend.Writes);
+    }
+
+    [Fact]
+    public async Task ClockFailureAfterOutputQuarantinesTheSession()
+    {
+        var clock = new FailingClock();
+        var backend = new FakeBackend();
+        var pending = new TaskCompletionSource<OutputDelivery>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Submit = _ => { clock.Fail = true; return pending.Task; };
+        using var session = new TrackedChannelSession(backend, [(0x21, 100)],
+            new Dictionary<byte, ushort> { [0x21] = 0 }, clock: clock);
+        var error = await Assert.ThrowsAsync<CompletionUnknownException>(() => session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(1), _ => { }, () => { }));
+        Assert.Contains("clock failed", error.InnerException!.ToString());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(1), _ => { }, () => { }));
+        Assert.Single(backend.Writes);
+        pending.SetResult(new OutputDelivery(true));
+    }
+
+    [Fact]
+    public async Task ClockFailureBeforeRequestPreparationDoesNotReserveASequence()
+    {
+        var clock = new FailingClock { Fail = true };
+        var backend = new FakeBackend();
+        backend.Submit = frame =>
+        {
+            backend.Input(frame);
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        using var session = new TrackedChannelSession(backend, [(0x21, 100)],
+            new Dictionary<byte, ushort> { [0x21] = 0 }, clock: clock);
+        await Assert.ThrowsAsync<IOException>(() => session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(1), _ => { }, () => { }));
+        Assert.Empty(backend.Writes);
+        clock.Fail = false;
+        var result = await session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(1), _ => { }, () => { });
+        Assert.Equal((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(result.Result));
     }
 
     [Fact]

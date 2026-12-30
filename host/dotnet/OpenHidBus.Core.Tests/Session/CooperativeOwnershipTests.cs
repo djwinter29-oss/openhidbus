@@ -31,6 +31,7 @@ public sealed class CooperativeOwnershipTests
         private readonly Dictionary<byte, byte[]> _reports;
         internal bool Disposed;
         internal TaskCompletionSource DisposedSignal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Action? OnValidate;
 
         internal Reader()
         {
@@ -49,7 +50,7 @@ public sealed class CooperativeOwnershipTests
         }
 
         public byte[] ReadFeatureReport(byte reportId) => _reports[reportId].ToArray();
-        public void ValidateDeclaredReports(DeviceIdentity identity) { }
+        public void ValidateDeclaredReports(DeviceIdentity identity) => OnValidate?.Invoke();
         internal void InvalidateIdentity() => _reports[1][1] = 0;
         public void Dispose()
         {
@@ -109,6 +110,72 @@ public sealed class CooperativeOwnershipTests
         Assert.Throws<InvalidDataException>(() => CooperativeOwnership.Recover(file.Path, Assured));
     }
 
+    [Fact]
+    public void FencedGuardCanBeInspectedAcrossInvocationsWithoutClearingQuarantine()
+    {
+        using var file = new GuardFile();
+        using (CooperativeOwnership.Initialize(file.Path, Assured)) { }
+        using (var quarantined = QuarantinedOwnership.Acquire(file.Path))
+        {
+            using (var inspection = quarantined.OpenInformation(new Reader()))
+            {
+                Assert.Equal(SystemResetStatus.Ready, inspection.ReadSystemStatus());
+                Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+                Assert.Throws<InvalidOperationException>(() =>
+                    quarantined.Recover(new ResetRecoveryAssurance(Assured, true)));
+                Assert.Throws<InvalidOperationException>(() =>
+                    inspection.Complete(new ResetRecoveryAssurance(Assured, false)));
+            }
+            using (var inspection = quarantined.OpenInformation(new Reader()))
+                Assert.Equal(SystemResetStatus.Ready, inspection.ReadSystemStatus());
+        }
+        Assert.Throws<InvalidOperationException>(() => CooperativeOwnership.Acquire(file.Path));
+    }
+
+    [Fact]
+    public void QuarantinedGuardTransfersOnlyAfterExplicitRecoveryAssurance()
+    {
+        using var file = new GuardFile();
+        using (CooperativeOwnership.Initialize(file.Path, Assured)) { }
+        using var quarantined = QuarantinedOwnership.Acquire(file.Path);
+        using (quarantined.OpenInformation(new Reader())) { }
+        Assert.Throws<InvalidOperationException>(() =>
+            quarantined.Recover(new ResetRecoveryAssurance(Assured, false)));
+        Assert.Throws<InvalidOperationException>(() =>
+            quarantined.Recover(new ResetRecoveryAssurance(Assured with { NoUnresolvedReset = false }, true)));
+        using var guard = quarantined.Recover(new ResetRecoveryAssurance(Assured, true));
+        using (HostSession.Open(new Reader(), guard)) { }
+        guard.Release(Assured);
+        using var clean = CooperativeOwnership.Acquire(file.Path);
+        clean.Release(Assured);
+    }
+
+    [Fact]
+    public void QuarantinedReaderFactoryHoldsReservationAndCanRetryAfterFailure()
+    {
+        using var file = new GuardFile();
+        using (CooperativeOwnership.Initialize(file.Path, Assured)) { }
+        using var quarantined = QuarantinedOwnership.Acquire(file.Path);
+        Assert.Throws<IOException>(() => quarantined.OpenInformation((Func<IFeatureReportReader>)(() =>
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                quarantined.Recover(new ResetRecoveryAssurance(Assured, true)));
+            throw new IOException("open failed");
+        })));
+        using var inspection = quarantined.OpenInformation(() => new Reader());
+        Assert.Equal(SystemResetStatus.Ready, inspection.ReadSystemStatus());
+    }
+
+    [Fact]
+    public void QuarantinedAcquisitionRejectsCleanOrInvalidGuard()
+    {
+        using var file = new GuardFile();
+        using (var guard = CooperativeOwnership.Initialize(file.Path, Assured)) guard.Release(Assured);
+        Assert.Throws<InvalidOperationException>(() => QuarantinedOwnership.Acquire(file.Path));
+        File.WriteAllText(file.Path, "invalid");
+        Assert.Throws<InvalidDataException>(() => QuarantinedOwnership.Acquire(file.Path));
+    }
+
     [Theory]
     [InlineData(false, true, true, true)]
     [InlineData(true, false, true, true)]
@@ -139,6 +206,77 @@ public sealed class CooperativeOwnershipTests
     }
 
     [Fact]
+    public void HandoverKeepsGuardFencedAndRequiresOneAuthorizationPerSession()
+    {
+        using var file = new GuardFile();
+        using var guard = CooperativeOwnership.Initialize(file.Path, Assured);
+        Assert.Throws<InvalidOperationException>(() => guard.AuthorizeHandover(Assured));
+        using (HostSession.Open(new Reader(), guard))
+            Assert.Throws<InvalidOperationException>(() => guard.AuthorizeHandover(Assured));
+
+        guard.AuthorizeHandover(Assured);
+        Assert.Throws<InvalidOperationException>(() => guard.AuthorizeHandover(Assured));
+        Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+        using (HostSession.Open(new Reader(), guard))
+            Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+
+        Assert.Throws<InvalidOperationException>(() => HostSession.Open(new Reader(), guard));
+        guard.Dispose();
+        Assert.Throws<InvalidOperationException>(() => CooperativeOwnership.Acquire(file.Path));
+    }
+
+    [Theory]
+    [InlineData(false, true, true, true)]
+    [InlineData(true, false, true, true)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    public void HandoverRequiresEverySafetyAssurance(bool operations, bool reset,
+        bool selects, bool oldTraffic)
+    {
+        using var file = new GuardFile();
+        using var guard = CooperativeOwnership.Initialize(file.Path, Assured);
+        using (HostSession.Open(new Reader(), guard)) { }
+        Assert.Throws<InvalidOperationException>(() =>
+            guard.AuthorizeHandover(new CooperativeOwnershipAssurance(operations, reset, selects, oldTraffic)));
+        Assert.Throws<InvalidOperationException>(() => HostSession.Open(new Reader(), guard));
+        guard.AuthorizeHandover(Assured);
+        using var next = HostSession.Open(new Reader(), guard);
+    }
+
+    [Fact]
+    public void FailedHandoverOpenConsumesAuthorizationAndRetainsQuarantine()
+    {
+        using var file = new GuardFile();
+        using var guard = CooperativeOwnership.Initialize(file.Path, Assured);
+        using (HostSession.Open(new Reader(), guard)) { }
+        guard.AuthorizeHandover(Assured);
+        var invalid = new Reader();
+        invalid.InvalidateIdentity();
+        Assert.Throws<OhbpFormatException>(() => HostSession.Open(invalid, guard));
+        Assert.True(invalid.Disposed);
+        Assert.Throws<InvalidOperationException>(() => HostSession.Open(new Reader(), guard));
+        Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+        guard.AuthorizeHandover(Assured);
+        using var next = HostSession.Open(new Reader(), guard);
+    }
+
+    [Fact]
+    public void DiscoveryReservationRetainsLockUntilOutstandingReaderDetaches()
+    {
+        using var file = new GuardFile();
+        using var guard = CooperativeOwnership.Initialize(file.Path, Assured);
+        using (HostSession.Open(new Reader(), guard)) { }
+        using var reservation = guard.ReserveHandover(Assured);
+        reservation.Attach();
+        Assert.Throws<InvalidOperationException>(() => reservation.Attach());
+        guard.Dispose();
+        reservation.Dispose();
+        Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+        guard.Detach();
+        Assert.Throws<InvalidOperationException>(() => CooperativeOwnership.Acquire(file.Path));
+    }
+
+    [Fact]
     public void FailedSessionOpenDetachesReaderButDoesNotClearQuarantine()
     {
         using var file = new GuardFile();
@@ -166,6 +304,7 @@ public sealed class CooperativeOwnershipTests
                 session.EnableUsbMetadataInspection(new BlockingInspector(release), false));
             session.Dispose();
             Assert.Throws<InvalidOperationException>(() => guard.Release(Assured));
+            Assert.Throws<InvalidOperationException>(() => guard.AuthorizeHandover(Assured));
             Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
         }
         finally { release.Set(); }
@@ -175,6 +314,35 @@ public sealed class CooperativeOwnershipTests
             try { guard.Release(Assured); return true; }
             catch (InvalidOperationException) { return false; }
         }, TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public async Task TimedOutOpenValidationRetainsGuardUntilCleanup()
+    {
+        using var file = new GuardFile();
+        using var guard = CooperativeOwnership.Initialize(file.Path, Assured);
+        using var release = new ManualResetEventSlim();
+        using var entered = new ManualResetEventSlim();
+        var reader = new Reader { OnValidate = () => { entered.Set(); release.Wait(); } };
+        var open = Task.Run(() => Record.Exception(() =>
+        {
+            using var session = HostSession.Open(reader, guard);
+        }));
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var error = Assert.IsType<ManagementCallTimeoutException>(
+                await open.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(error.CleanupCompletion);
+            guard.Dispose();
+            Assert.False(reader.Disposed);
+            Assert.Throws<IOException>(() => CooperativeOwnership.Acquire(file.Path));
+            release.Set();
+            await error.CleanupCompletion.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.True(reader.Disposed);
+            Assert.Throws<InvalidOperationException>(() => CooperativeOwnership.Acquire(file.Path));
+        }
+        finally { release.Set(); }
     }
 
     [Fact]

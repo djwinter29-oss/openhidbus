@@ -3,7 +3,7 @@
 
 namespace OpenHidBus.Host;
 
-/// <summary>Caller-established boundaries for creating, recovering or releasing a cooperative guard.</summary>
+/// <summary>Caller-established boundaries for creating, recovering, handing over or releasing a cooperative guard.</summary>
 /// <param name="NoUnresolvedOperations">Earlier channel operations and their effects are resolved.</param>
 /// <param name="NoUnresolvedReset">No System Reset is unresolved or can still arrive.</param>
 /// <param name="ExternalSelectsSafe">External selects are safe and have no pending cleanup or rearm.</param>
@@ -34,6 +34,8 @@ public sealed class CooperativeOwnership : IDisposable
     private readonly FileStream _file;
     private int _attachments;
     private bool _attachedOnce;
+    private bool _handoverAuthorized;
+    private HandoverReservation? _handoverReservation;
     private bool _closing;
     private bool _closed;
 
@@ -62,7 +64,11 @@ public sealed class CooperativeOwnership : IDisposable
         return Open(path, FileMode.Open, allowFenced: true);
     }
 
-    private static CooperativeOwnership Open(string path, FileMode mode, bool allowFenced)
+    internal static CooperativeOwnership OpenQuarantined(string path) =>
+        Open(path, FileMode.Open, allowFenced: true, requireFenced: true);
+
+    private static CooperativeOwnership Open(string path, FileMode mode, bool allowFenced,
+        bool requireFenced = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         if (!Path.IsPathFullyQualified(path))
@@ -79,6 +85,8 @@ public sealed class CooperativeOwnership : IDisposable
                     throw new InvalidDataException("Cooperative guard state is invalid");
                 if (state == Fenced && !allowFenced)
                     throw new InvalidOperationException("Cooperative guard is quarantined; caller-directed recovery is required");
+                if (state == Clean && requireFenced)
+                    throw new InvalidOperationException("Cooperative guard is not quarantined");
             }
             WriteState(file, Fenced);
             return new CooperativeOwnership(file);
@@ -102,11 +110,35 @@ public sealed class CooperativeOwnership : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed || _closing, this);
-            if (_attachments != 0)
+            if (_attachments != 0 || _handoverReservation is not null)
                 throw new InvalidOperationException("Attached sessions must close before cooperative ownership is released");
             WriteState(_file, Clean);
             _closed = true;
             _file.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Authorize one subsequent session while retaining the lock and persistent
+    /// fence. The preceding session must have closed and the caller must
+    /// independently establish every safety boundary.
+    /// </summary>
+    /// <remarks>
+    /// This does not transfer channel sequence history or verify a returning
+    /// adapter. The next session must independently select its history policy
+    /// and meet its reset and board-safety requirements.
+    /// </remarks>
+    public void AuthorizeHandover(CooperativeOwnershipAssurance assurance)
+    {
+        RequireAssurance(assurance);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed || _closing, this);
+            if (!_attachedOnce || _attachments != 0 || _handoverReservation is not null)
+                throw new InvalidOperationException("The preceding cooperative session must close before handover");
+            if (_handoverAuthorized)
+                throw new InvalidOperationException("A cooperative handover is already authorized");
+            _handoverAuthorized = true;
         }
     }
 
@@ -115,8 +147,9 @@ public sealed class CooperativeOwnership : IDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed || _closing, this);
-            if (_attachedOnce)
-                throw new InvalidOperationException("Cooperative ownership cannot be reused for another session");
+            if (_handoverReservation is not null || (_attachedOnce && !_handoverAuthorized))
+                throw new InvalidOperationException("Cooperative ownership requires an authorized handover for another session");
+            _handoverAuthorized = false;
             _attachedOnce = true;
             _attachments++;
         }
@@ -128,7 +161,7 @@ public sealed class CooperativeOwnership : IDisposable
         {
             if (_attachments != 1) throw new InvalidOperationException("No cooperative session is attached");
             _attachments--;
-            if (_closing)
+            if (_closing && _handoverReservation is null)
             {
                 _closed = true;
                 _file.Dispose();
@@ -143,10 +176,100 @@ public sealed class CooperativeOwnership : IDisposable
         {
             if (_closed || _closing) return;
             _closing = true;
-            if (_attachments == 0)
+            if (_attachments == 0 && _handoverReservation is null)
             {
                 _closed = true;
                 _file.Dispose();
+            }
+        }
+    }
+
+    internal HandoverReservation ReserveHandover(CooperativeOwnershipAssurance assurance)
+    {
+        RequireAssurance(assurance);
+        return ReserveRecovery();
+    }
+
+    internal HandoverReservation ReserveRecovery()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed || _closing, this);
+            if (!_attachedOnce)
+                throw new InvalidOperationException("The preceding cooperative session must close before handover");
+            return ReserveInspectionCore();
+        }
+    }
+
+    internal HandoverReservation ReserveInspection()
+    {
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed || _closing, this);
+            return ReserveInspectionCore();
+        }
+    }
+
+    private HandoverReservation ReserveInspectionCore()
+    {
+        if (_attachments != 0 || _handoverReservation is not null || _handoverAuthorized)
+            throw new InvalidOperationException("Another cooperative session or handover is active");
+        _handoverReservation = new HandoverReservation(this);
+        return _handoverReservation;
+    }
+
+    internal void AuthorizeRecoveredOwnership(CooperativeOwnershipAssurance assurance)
+    {
+        RequireAssurance(assurance);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed || _closing, this);
+            if (_attachments != 0 || _handoverReservation is not null || _handoverAuthorized)
+                throw new InvalidOperationException("Recovery inspection must close before ownership is transferred");
+            if (_attachedOnce) _handoverAuthorized = true;
+        }
+    }
+
+    internal void ConfirmRecovery(CooperativeOwnershipAssurance assurance)
+    {
+        RequireAssurance(assurance);
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_closed || _closing, this);
+            if (_attachments != 1 || _handoverReservation is not null)
+                throw new InvalidOperationException("The recovery session is not attached");
+        }
+    }
+
+    internal sealed class HandoverReservation(CooperativeOwnership owner) : IDisposable
+    {
+        internal CooperativeOwnership Owner => owner;
+
+        internal void Attach()
+        {
+            lock (owner._gate)
+            {
+                ObjectDisposedException.ThrowIf(owner._closed || owner._closing, owner);
+                if (!ReferenceEquals(owner._handoverReservation, this))
+                    throw new ObjectDisposedException(nameof(HandoverReservation));
+                if (owner._attachments != 0)
+                    throw new InvalidOperationException("An earlier discovery session is still attached");
+                owner._attachedOnce = true;
+                owner._attachments++;
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (owner._gate)
+            {
+                if (!ReferenceEquals(owner._handoverReservation, this)) return;
+                owner._handoverReservation = null;
+                if (owner._closing && owner._attachments == 0)
+                {
+                    owner._closed = true;
+                    owner._file.Dispose();
+                }
             }
         }
     }

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="760"
+     viewBox="0 0 1000 760" role="img" aria-labelledby="title description">
+  <title id="title">Host-directed System Reset</title>
+  <desc id="description">After exclusive access and board-safety checks, the host
+    reads the adapter identity, stops Output and writes System Reset once.
+    A completed write confirms acceptance, not completion. The adapter stops
+    channel traffic, detaches, restarts and reattaches. Within a finite return
+    budget, the host identifies the returning adapter and reads a fresh Ready
+    status to confirm restart. If acceptance is unknown or the budget expires,
+    it reports uncertainty, does not automatically retry, and directs the user
+    to an appropriate board-safe recovery procedure. A reset does not exclude
+    old host-buffered traffic or undo peripheral activity.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#334e68"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #18334b; }
+    .title { font-size: 24px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 18px; font-weight: 700; text-anchor: middle; }
+    .label { font-size: 15px; font-weight: 600; text-anchor: middle; }
+    .detail { font-size: 14px; text-anchor: middle; }
+    .lifeline { stroke: #9aafbf; stroke-width: 2; stroke-dasharray: 6 6; }
+    .arrow { fill: none; stroke: #334e68; stroke-width: 2; marker-end: url(#arrow); }
+  </style>
+  <rect width="1000" height="760" rx="16" fill="#f7f9fc"/>
+  <text x="30" y="38" class="title">Host-directed System Reset</text>
+  <text x="30" y="62" class="subtitle">Normal accepted-reset path; read top to bottom.</text>
+  <rect x="95" y="82" width="210" height="42" rx="9" fill="#dcecff"/>
+  <text x="200" y="109" class="heading">Host</text>
+  <rect x="695" y="82" width="210" height="42" rx="9" fill="#d8f2e9"/>
+  <text x="800" y="109" class="heading">Adapter</text>
+  <path d="M200 124V590 M800 124V590" class="lifeline"/>
+  <rect x="55" y="140" width="290" height="58" rx="8" fill="#eef5ff" stroke="#bfd3eb"/>
+  <text x="200" y="163" class="detail">Confirm exclusive access,</text>
+  <text x="200" y="184" class="detail">prior-reset exclusion and board safety</text>
+  <text x="500" y="225" class="label">Discover and read Identity (Feature 0x01)</text>
+  <path d="M200 235H800" class="arrow"/>
+  <text x="500" y="274" class="label">Stop Output; write Reboot once (Feature 0x02)</text>
+  <path d="M200 284H800" class="arrow"/>
+  <text x="500" y="323" class="label">Completed write: acceptance, not completion</text>
+  <path d="M800 333H200" class="arrow"/>
+  <rect x="660" y="354" width="280" height="58" rx="8" fill="#eaf8f3" stroke="#bce2d2"/>
+  <text x="800" y="377" class="detail">Stop channel traffic; detach,</text>
+  <text x="800" y="398" class="detail">restart and reattach</text>
+  <text x="500" y="451" class="label">Within return budget: rediscover and identify adapter</text>
+  <path d="M200 461H800" class="arrow"/>
+  <text x="500" y="503" class="label">Read fresh Ready status (Feature 0x02)</text>
+  <path d="M200 513H800" class="arrow"/>
+  <text x="500" y="554" class="label">Ready after accepted write confirms restart</text>
+  <path d="M800 564H200" class="arrow"/>
+  <rect x="55" y="608" width="890" height="115" rx="10" fill="#fff7e6" stroke="#e8c989"/>
+  <text x="500" y="635" class="label">Uncertain write or return timeout: report uncertainty; do not retry automatically.</text>
+  <text x="500" y="660" class="detail">Use board-safe recovery if needed. A changed session ID alone does not confirm reboot.</text>
+  <text x="500" y="684" class="detail">Before channel use, exclude old host-buffered traffic and reassess board safety.</text>
+  <text x="500" y="708" class="detail">Reset does not undo prior bus activity or reset attached peripherals.</text>
+</svg>

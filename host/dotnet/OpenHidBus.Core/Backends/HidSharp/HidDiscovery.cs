@@ -12,21 +12,82 @@ namespace OpenHidBus.HidSharp;
 /// <summary>Read-only candidate discovery through HidSharp.</summary>
 public static class HidDiscovery
 {
+    private static readonly TimeSpan DiscoveryLimit = TimeSpan.FromSeconds(10);
+    private static readonly SemaphoreSlim DiscoveryCapacity = new(4, 4);
+
     public static IReadOnlyList<HidDevice> Candidates() => Candidates(null);
 
-    /// <summary>Discover candidates, optionally inspecting only the selected HID path.</summary>
-    public static IReadOnlyList<HidDevice> Candidates(string? devicePath) =>
-        Candidates(DeviceList.Local.GetHidDevices(), devicePath, device => device.GetReportDescriptor());
+    /// <summary>
+    /// Discover candidates within a finite deadline, optionally inspecting only
+    /// the selected HID path. Late calls retain their worker until they return.
+    /// </summary>
+    public static IReadOnlyList<HidDevice> Candidates(string? devicePath) => Discover(
+        check => CandidatesWithinDeadline(devicePath, check), DiscoveryLimit);
+
+    internal static IReadOnlyList<HidDevice> Discover(
+        Func<Action, IReadOnlyList<HidDevice>> find, TimeSpan timeout)
+    {
+        ArgumentNullException.ThrowIfNull(find);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        if (!DiscoveryCapacity.Wait(0))
+            throw new InvalidOperationException("HID discovery worker capacity is exhausted");
+        long deadline = Environment.TickCount64 + (long)Math.Ceiling(timeout.TotalMilliseconds);
+        ManagementWorker worker;
+        try { worker = new ManagementWorker(); }
+        catch
+        {
+            DiscoveryCapacity.Release();
+            throw;
+        }
+        void CheckDeadline()
+        {
+            if (Environment.TickCount64 >= deadline)
+                throw new TimeoutException("HID discovery deadline expired");
+        }
+        void Close() => worker.Close(() => DiscoveryCapacity.Release(), deferWhenIdle: true);
+        IReadOnlyList<HidDevice> result;
+        try
+        {
+            long remaining = deadline - Environment.TickCount64;
+            result = worker.Invoke(() =>
+            {
+                CheckDeadline();
+                var candidates = find(CheckDeadline);
+                CheckDeadline();
+                return candidates;
+            }, TimeSpan.FromMilliseconds(Math.Max(0, remaining)));
+            CheckDeadline();
+        }
+        catch (Exception error)
+        {
+            try { Close(); }
+            catch (Exception cleanup) { throw new AggregateException("HID discovery and cleanup failed", error, cleanup); }
+            throw;
+        }
+        Close();
+        return result;
+    }
+
+    internal static IReadOnlyList<HidDevice> CandidatesWithinDeadline(string? devicePath, Action checkDeadline)
+    {
+        checkDeadline();
+        IEnumerable<HidDevice> devices = DeviceList.Local.GetHidDevices();
+        checkDeadline();
+        return Candidates(devices, devicePath, device => device.GetReportDescriptor(), checkDeadline);
+    }
 
     internal static IReadOnlyList<HidDevice> Candidates(IEnumerable<HidDevice> devices, string? devicePath,
-        Func<HidDevice, ReportDescriptor> readDescriptor)
+        Func<HidDevice, ReportDescriptor> readDescriptor, Action? checkDeadline = null)
     {
         var candidates = new List<HidDevice>();
         foreach (HidDevice device in devices)
         {
-            if (devicePath is not null && device.DevicePath != devicePath
+            checkDeadline?.Invoke();
+            bool excluded = devicePath is not null && device.DevicePath != devicePath
                 && !(OperatingSystem.IsLinux() && devicePath.StartsWith("/dev/", StringComparison.Ordinal)
-                    && device.GetFileSystemName() == devicePath)) continue;
+                    && device.GetFileSystemName() == devicePath);
+            checkDeadline?.Invoke();
+            if (excluded) continue;
             ReportDescriptor descriptor;
             try { descriptor = readDescriptor(device); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
@@ -35,6 +96,7 @@ public static class HidDiscovery
                     ? "Cannot inspect a HID report descriptor; discovery is incomplete"
                     : "Cannot inspect the selected HID report descriptor", error);
             }
+            checkDeadline?.Invoke();
             if (IsCandidate(descriptor)) candidates.Add(device);
         }
         return candidates.AsReadOnly();
@@ -130,5 +192,13 @@ public static class HidDiscovery
     {
         ArgumentNullException.ThrowIfNull(device);
         return HostSession.Open(LinuxFeatureReader.Open(device));
+    }
+
+    /// <summary>Open a Feature-only inspection under an acquired quarantined guard.</summary>
+    public static ResetRecoverySession OpenQuarantined(HidDevice device, QuarantinedOwnership ownership)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(ownership);
+        return ownership.OpenInformation(() => LinuxFeatureReader.Open(device));
     }
 }

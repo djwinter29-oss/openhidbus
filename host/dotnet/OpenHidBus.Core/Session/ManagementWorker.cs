@@ -7,7 +7,22 @@ using System.Runtime.ExceptionServices;
 namespace OpenHidBus.Host;
 
 /// <summary>Reports that a backend management call outlived its independent deadline.</summary>
-public sealed class ManagementCallTimeoutException(string message) : TimeoutException(message);
+public sealed class ManagementCallTimeoutException : TimeoutException
+{
+    public ManagementCallTimeoutException(string message) : base(message) { }
+
+    internal ManagementCallTimeoutException(string message, Task callCompletion, Task cleanupCompletion) : base(message)
+    {
+        CallCompletion = callCompletion;
+        CleanupCompletion = cleanupCompletion;
+    }
+
+    /// <summary>The eventual call result; it can fault or be cancelled before handoff.</summary>
+    public Task? CallCompletion { get; }
+
+    /// <summary>Backend cleanup after the worker closes; this can remain pending until session disposal.</summary>
+    public Task? CleanupCompletion { get; }
+}
 
 /// <summary>
 /// One reserved worker for potentially blocking Feature and management calls.
@@ -18,11 +33,14 @@ public sealed class ManagementCallTimeoutException(string message) : TimeoutExce
 /// </summary>
 internal sealed class ManagementWorker : IDisposable
 {
-    private readonly BlockingCollection<Action> _work = new(1);
+    // Reserve room for cleanup even when the worker has not dequeued its call.
+    private readonly BlockingCollection<Action> _work = new(2);
     private readonly Thread _thread;
     private readonly object _gate = new();
+    private readonly TaskCompletionSource _cleanupCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _busy;
     private bool _closed;
+    private Exception? _lateCallFailure;
 
     internal ManagementWorker()
     {
@@ -36,11 +54,16 @@ internal sealed class ManagementWorker : IDisposable
         get { lock (_gate) return _busy; }
     }
 
+    internal Task CleanupCompletion => _cleanupCompletion.Task;
+
     internal T Invoke<T>(Func<T> call, TimeSpan limit)
     {
         ArgumentNullException.ThrowIfNull(call);
-        if (limit <= TimeSpan.Zero) throw new ManagementCallTimeoutException("Management deadline expired before the call");
+        if (limit <= TimeSpan.Zero)
+            throw new ManagementCallTimeoutException("Management deadline expired before the call",
+                Task.CompletedTask, CleanupCompletion);
         var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool timedOut = false;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_closed, this);
@@ -50,12 +73,25 @@ internal sealed class ManagementWorker : IDisposable
         }
         void Execute()
         {
+            lock (_gate)
+            {
+                if (timedOut)
+                {
+                    _busy = false;
+                    completion.TrySetCanceled();
+                    return;
+                }
+            }
             T result;
             try { result = call(); }
             catch (Exception error)
             {
-                lock (_gate) _busy = false;
-                completion.TrySetException(error);
+                lock (_gate)
+                {
+                    _busy = false;
+                    if (timedOut) _lateCallFailure = error;
+                    completion.TrySetException(error);
+                }
                 return;
             }
             lock (_gate) _busy = false;
@@ -67,7 +103,16 @@ internal sealed class ManagementWorker : IDisposable
             throw new InvalidOperationException("Management worker is unavailable");
         }
         if (!((IAsyncResult)completion.Task).AsyncWaitHandle.WaitOne(limit))
-            throw new ManagementCallTimeoutException("Management call exceeded its deadline; the call and handle are retained");
+        {
+            lock (_gate)
+            {
+                timedOut = true;
+                if (completion.Task.Exception is { } lateFailure)
+                    _lateCallFailure = lateFailure.InnerException ?? lateFailure;
+            }
+            throw new ManagementCallTimeoutException("Management call exceeded its deadline; the call and handle are retained",
+                ObserveCompletion(completion.Task), CleanupCompletion);
+        }
         if (completion.Task.Exception is { } failure)
             ExceptionDispatchInfo.Capture(failure.InnerException ?? failure).Throw();
         return completion.Task.Result;
@@ -75,11 +120,13 @@ internal sealed class ManagementWorker : IDisposable
 
     internal void Invoke(Action call, TimeSpan limit) => Invoke(() => { call(); return true; }, limit);
 
+    private static async Task ObserveCompletion<T>(Task<T> call) => _ = await call.ConfigureAwait(false);
+
     /// <summary>
     /// Stop accepting calls. Run <paramref name="cleanup"/> now and return true,
     /// or defer it until a late call returns and return false.
     /// </summary>
-    internal bool Close(Action cleanup)
+    internal bool Close(Action cleanup, bool deferWhenIdle = false)
     {
         ArgumentNullException.ThrowIfNull(cleanup);
         bool deferred;
@@ -87,14 +134,35 @@ internal sealed class ManagementWorker : IDisposable
         {
             if (_closed) return true;
             _closed = true;
-            deferred = _busy;
-            if (deferred) _work.Add(cleanup);
+            deferred = _busy || deferWhenIdle;
+            if (deferred) _work.Add(() => CompleteCleanup(cleanup));
             _work.CompleteAdding();
         }
         if (deferred) return false;
         _thread.Join();
-        cleanup();
+        CompleteCleanup(cleanup);
         return true;
+    }
+
+    private void CompleteCleanup(Action cleanup)
+    {
+        Exception? error;
+        lock (_gate) error = _lateCallFailure;
+        try
+        {
+            cleanup();
+        }
+        catch (Exception cleanupError)
+        {
+            error = error is null ? cleanupError
+                : new AggregateException("Late management call and cleanup failed", error, cleanupError);
+        }
+        if (error is not null)
+        {
+            _cleanupCompletion.TrySetException(error);
+            ExceptionDispatchInfo.Capture(error).Throw();
+        }
+        _cleanupCompletion.TrySetResult();
     }
 
     private void Run()
