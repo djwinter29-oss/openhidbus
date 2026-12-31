@@ -77,6 +77,19 @@ def test_native_i2c_ten_bit_limits_are_checked_before_clock_preparation():
     assert adapter.commands == []
 
 
+def test_native_i2c_rejects_fragmented_output_before_preparation():
+    original = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    capabilities = replace(original.capabilities, max_write=65, max_message_size=75)
+    info = replace(original, capabilities=capabilities)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output"):
+        channel.transfer(0x50, bytes(info.capabilities.max_write), 0)
+
+    assert adapter.commands == []
+
+
 def test_native_i2c_per_operation_rate_overrides_handle_default_once():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = ReportAdapter(i2c_info=info)

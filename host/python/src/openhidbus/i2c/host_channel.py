@@ -292,7 +292,7 @@ class HidI2cChannel:
         with self._operation():
             if rate_hz is not None:
                 _validate_rate(rate_hz)
-            make_request(1)
+            self._transport.validate_request(make_request)
             self._recover()
             requested_rate = rate_hz if rate_hz is not None else self._rate_hz
             try:

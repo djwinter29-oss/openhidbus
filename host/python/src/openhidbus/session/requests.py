@@ -36,6 +36,7 @@ class _ExchangeWaiter:
     output_started: bool = False
     write_error: Exception | None = None
     end_handed_off: bool = False
+    end_invoked: bool = False
     end_completed: bool = False
     input_during_write: bool = False
     provisional: bool = False

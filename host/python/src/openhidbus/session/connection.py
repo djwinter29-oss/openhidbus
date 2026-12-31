@@ -307,13 +307,25 @@ class HidSession:
         deadline = self._boottime() + _NATIVE_WRITE_TIMEOUT_S
         return self._write_report_with_deadline(report, deadline)
 
-    def _write_report_with_deadline(self, report: bytes, deadline: float) -> int:
+    def _write_report_with_deadline(
+        self,
+        report: bytes,
+        deadline: float,
+        *,
+        on_start: Callable[[], None] | None = None,
+    ) -> int:
         if self._closed:
             raise OSError("HID interface is closed")
         if len(report) != 64 or report[0] not in self._data_report_ids:
             raise ValueError("invalid HID Output report")
+
+        def write() -> int:
+            if on_start is not None:
+                on_start()
+            return self._device.write(report)
+
         return self._native_pool.output.invoke(
-            lambda: self._device.write(report),
+            write,
             _NATIVE_WRITE_TIMEOUT_S,
             remaining=lambda: deadline - self._boottime(),
         )

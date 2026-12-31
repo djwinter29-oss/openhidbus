@@ -190,6 +190,48 @@ def test_candidate_selection_rejects_unusable_paths_and_entries():
         select_candidate([Candidate(b"/dev/hidraw3")], "/dev/hidraw4")
 
 
+def test_candidate_selection_inspects_optional_usb_metadata():
+    from openhidbus.backends.hidapi import Candidate, enumerate_candidates
+
+    class Module:
+        def enumerate(self, vendor_id=0, product_id=0):
+            return [
+                {
+                    "path": b"usb-ohbp",
+                    "usage_page": 0xFF4F,
+                    "usage": 0x4842,
+                    "bus_type": 1,
+                    "interface_number": 2,
+                },
+                {
+                    "path": b"bluetooth-ohbp",
+                    "usage_page": 0xFF4F,
+                    "usage": 0x4842,
+                    "bus_type": 2,
+                },
+            ]
+
+    assert enumerate_candidates(Module()) == [Candidate(b"usb-ohbp", 1, 2)]
+
+
+def test_candidate_selection_rejects_invalid_usb_metadata():
+    from openhidbus.backends.hidapi import enumerate_candidates
+
+    class Module:
+        def enumerate(self, vendor_id=0, product_id=0):
+            return [
+                {
+                    "path": b"usb-ohbp",
+                    "usage_page": 0xFF4F,
+                    "usage": 0x4842,
+                    "interface_number": True,
+                }
+            ]
+
+    with pytest.raises(TransportError, match="interface_number"):
+        enumerate_candidates(Module())
+
+
 def test_backend_failures_map_to_transport_errors():
     from openhidbus.backends.hidapi import enumerate_candidates, read_report_descriptor
 

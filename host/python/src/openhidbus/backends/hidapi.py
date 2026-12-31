@@ -14,6 +14,8 @@ from openhidbus.errors import NotFoundError, OpenHidBusError, TransportError
 
 _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842
+_BUS_TYPE_UNKNOWN = 0
+_BUS_TYPE_USB = 1
 _REPORT_SIZE = 64
 
 
@@ -50,6 +52,8 @@ class HidModule(HidEnumerator, Protocol):
 @dataclass(frozen=True)
 class Candidate:
     path: bytes
+    bus_type: int | None = None
+    interface_number: int | None = None
 
     @property
     def selector(self) -> str:
@@ -84,8 +88,21 @@ def enumerate_candidates(hid_module: HidEnumerator) -> list[Candidate]:
             continue
         usage_page, usage = entry.get("usage_page"), entry.get("usage")
         if (usage_page, usage) == (_USAGE_PAGE, _USAGE):
-            candidates.append(Candidate(path))
+            bus_type = _optional_integer(entry, "bus_type", -1)
+            interface_number = _optional_integer(entry, "interface_number", -1)
+            if bus_type not in (None, _BUS_TYPE_UNKNOWN, _BUS_TYPE_USB):
+                continue
+            candidates.append(Candidate(path, bus_type, interface_number))
     return candidates
+
+
+def _optional_integer(entry: Mapping[str, object], name: str, minimum: int) -> int | None:
+    value = entry.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= 0xFFFF:
+        raise TransportError(f"HID enumeration returned an invalid {name}")
+    return value
 
 
 def select_candidate(candidates: list[Candidate], selector: str | None) -> Candidate:

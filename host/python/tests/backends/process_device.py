@@ -38,7 +38,14 @@ class Device:
 
 def enumerate(vendor_id: int = 0, product_id: int = 0) -> list[dict[str, object]]:
     return [
-        {"path": b"ohbp", "usage_page": 0xFF4F, "usage": 0x4842, "serial_number": "x"},
+        {
+            "path": b"ohbp",
+            "usage_page": 0xFF4F,
+            "usage": 0x4842,
+            "bus_type": 1,
+            "interface_number": 2,
+            "serial_number": "x",
+        },
         {"path": b"other", "usage_page": 1, "usage": 6, "serial_number": "y"},
     ]
 

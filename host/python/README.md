@@ -13,6 +13,9 @@ Programs import `SMBus` and `SpiDev` from `openhidbus`, so the package can be
 installed alongside `smbus2` and `spidev`. It is not a drop-in replacement:
 unsupported calls fail explicitly instead of being emulated.
 
+See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
+for implementation and verification gaps.
+
 ## Requirements
 
 * Python 3.10 or later on Linux, Windows or macOS.
@@ -80,8 +83,10 @@ the CLI or `adapter=` in Python.
   other software, including WebHID clients, from opening it.
 * Like `i2c-tools` and `spidev_test`, a new session does not know what earlier
   programs did. If an earlier program may have left a request unfinished, its
-  response could be mistaken for a new result. Start a fresh adapter session
-  with `ohbp device reset` or by replugging the adapter first.
+  response could be mistaken for a new result. Before requesting more bus
+  work, establish that old host-buffered traffic cannot arrive and check the
+  affected peripherals. Resetting or replugging the adapter alone does not
+  establish those facts or prove that the board is physically safe.
 * Accessing a peripheral can change its state, even for a read. Choose bus
   rates that are safe for every attached device.
 * Address probes (`write_quick`, `read_quick`, `i2cdetect`) can upset some
@@ -92,7 +97,7 @@ the CLI or `adapter=` in Python.
 * Operations are never split, retried or reset automatically. When the outcome
   of an operation is unknown, check the peripheral before deciding what to do.
 * `ohbp device reset` reboots the adapter and interrupts every channel. Use it
-  only when a board-wide reset is safe.
+  only when no prior reset can still arrive and a board-wide reset is safe.
 
 ## I²C with `SMBus`
 
@@ -137,8 +142,10 @@ Differences from `smbus2`:
 
 * Addresses are seven-bit, in `0x08..0x77`.
 * A request longer than the channel's advertised limits is rejected before
-  anything is sent, with both lengths in the error. Block-write limits
-  include the command and count bytes.
+  anything is sent, with both lengths in the error. Requests that would need
+  more than one HID Output report are also rejected; the library does not
+  silently split them across a backend without an established ordering
+  guarantee. Block-write limits include the command and count bytes.
 * `read_block_data` and `block_process_call` need count-prefixed reads, and
   `write_quick` and `read_quick` need the matching probe support. If the
   adapter does not advertise it, the call raises `UnsupportedOperationError`.
@@ -178,7 +185,8 @@ Differences from `spidev`:
   `xfer`, `xfer2` and `xfer3` raise `UnsupportedOperationError`.
 * `no_cs`, `threewire`, `loop`, `read0` and `mosi_idle_low` read `False`;
   setting them to `True` raises `UnsupportedOperationError`.
-* Requests above the channel's advertised limits are rejected, not split.
+* Requests above the channel's advertised limits, or those that need more than
+  one HID Output report, are rejected, not split.
 * `fileno()` raises `UnsupportedOperationError`; there is no OS file
   descriptor. There is no `spidev` import name. `SpiDev()` creates an unbound
   object for `open` or `open_path`.
@@ -199,10 +207,10 @@ its message without an `[Errno N]` prefix.
 
 A `TransportError`, a `CompletionUnknownError` or an interruption invalidates
 the `SMBus` or `SpiDev` object. Check the peripheral before continuing.
-Reopening does not prove that earlier work has finished; replug or reset the
-adapter for a clean start. A `DeviceError` for an adapter `INTERNAL` fault
-blocks the channel until the channel or adapter is reset. Errors also carry
-recovery details; see the
+Reopening does not prove that earlier work has finished. Exclude old Output
+and late Input, and establish the required physical safety before reuse. A
+`DeviceError` for an adapter `INTERNAL` fault blocks the channel until the
+channel or adapter is reset. Errors also carry recovery details; see the
 [development guide](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/DEVELOPMENT.md#error-details).
 
 ## Command-line tool

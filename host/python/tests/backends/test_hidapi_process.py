@@ -177,7 +177,13 @@ def test_owner_enumerates_and_returns_only_selection_fields():
     device = ProcessHidDevice("tests.backends.process_device")
     try:
         assert device.enumerate() == [
-            {"path": b"ohbp", "usage_page": 0xFF4F, "usage": 0x4842},
+            {
+                "path": b"ohbp",
+                "usage_page": 0xFF4F,
+                "usage": 0x4842,
+                "bus_type": 1,
+                "interface_number": 2,
+            },
             {"path": b"other", "usage_page": 1, "usage": 6},
         ]
     finally:
@@ -419,7 +425,13 @@ def test_owner_serve_enumerates_only_selection_fields(monkeypatch):
         (
             "ok",
             [
-                {"path": b"ohbp", "usage_page": 0xFF4F, "usage": 0x4842},
+                {
+                    "path": b"ohbp",
+                    "usage_page": 0xFF4F,
+                    "usage": 0x4842,
+                    "bus_type": 1,
+                    "interface_number": 2,
+                },
                 {"path": b"other", "usage_page": 1, "usage": 6},
             ],
         )

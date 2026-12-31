@@ -93,6 +93,9 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
   clock, configuration and bus operations. Different channels can have
   requests in flight at once; one HID reader routes Input reports to the
   matching channel and sequence. Report IDs come from the validated identity.
+  The HIDAPI backend accepts only requests that fit in one 64-byte Output
+  report; fragmented Output is rejected before request preparation. Input
+  responses may still span several reports.
 * **Native calls.** The host never imports or calls the `hidapi` binding; it
   only locates it. Importing it would initialize HIDAPI in the host, which can
   crash the host at exit on macOS. One child process owns the HID handle; a
@@ -270,6 +273,7 @@ runs in
   committed yet.
 - No repository hardware run has established multi-report Output, report
   loss, suspend, timing, competing-client or external-select conformance.
+  Python does not currently claim multi-report Output support.
 - Passing an opt-in test is evidence only for the recorded fixture, firmware,
   backend and operating system.
 - Unit tests use fakes. The [transfer vectors](tests/vectors) check exact I²C
@@ -318,9 +322,13 @@ adapter opened with `unverified_bus_io=True`.
   exchange fails instead of changing it.
 * External selects need a caller-supplied `SpiExternalSelectCoordinator`. It
   receives first-edge preparation, the attributed outcome and abort, reset,
-  session-change and close events, and must not block the Input path or
-  re-enter the session. The CLI and `SpiDev` open channels without external
-  selects.
+  session-change and close events, and must not re-enter the session.
+  `finish_exchange()` runs in retained background cleanup: a completed bus
+  result is returned without waiting for a blocked callback. The channel
+  exposes the work as `external_select_cleanup` and refuses later SPI work
+  while cleanup is pending or failed. Callers must observe and finish that
+  physical cleanup before treating the channel as safe. The CLI and `SpiDev`
+  open channels without external selects.
 * `board_polarity_mask` is the declared wiring; `capabilities.cs_high`
   reflects the latest validated INFO.
 * `openhidbus.spi.verify_spidev_settings` checks a current INFO snapshot
@@ -387,8 +395,10 @@ logged by type only, without payloads.
 * A response observed at or after the channel's total-wait limit is reported as
   completion unknown. `open_adapter(total_wait_allowance_ms=...)` sets the
   budget added to the advertised `operation_ms`: 31,000 ms by default, 1,001
-  to 4,294,967,295 ms accepted. It covers USB delivery and suspended time, and
-  does not guarantee that a response arrives within it.
+  to 4,294,967,295 ms accepted. Because HIDAPI supplies no reliable per-device
+  suspend observer, Python uses this one suspend-inclusive total limit rather
+  than a separate active-time response deadline. It does not guarantee that a
+  response arrives before the limit.
 * Bus access needs a suspend-inclusive monotonic clock (Linux
   `CLOCK_BOOTTIME`, macOS `CLOCK_MONOTONIC_RAW`, Windows
   `QueryPerformanceCounter`) and is refused without one. If the clock fails

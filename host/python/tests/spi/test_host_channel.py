@@ -4,6 +4,7 @@
 """SPI host channel behavior with a report-level fake HID endpoint."""
 
 from dataclasses import replace
+from threading import Event
 
 import pytest
 
@@ -320,6 +321,30 @@ def test_native_spi_half_duplex_and_fill_are_sent_in_one_exchange():
     assert message[10:] == b"\xff\x9f"
 
 
+def test_native_spi_rejects_fragmented_output_before_preparation():
+    original = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    capabilities = replace(
+        original.capabilities, max_write=60, max_exchange=60, max_message_size=71
+    )
+    info = replace(original, capabilities=capabilities)
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(adapter, info, 0, no_external_selects=True)
+
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output"):
+        channel.exchange(
+            0,
+            0,
+            False,
+            False,
+            1_000_000,
+            bytes(info.capabilities.max_write),
+            0,
+            settings=SpiSettings(0),
+        )
+
+    assert adapter.commands == []
+
+
 @pytest.mark.parametrize("half_duplex, fill", [(1, 0), (False, 256), (False, True)])
 def test_native_spi_rejects_invalid_exchange_options_before_output(half_duplex, fill):
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
@@ -482,6 +507,9 @@ def test_spi_external_select_uses_caller_coordinator():
 
     assert result.data == b"\xa5"
     assert coordinator.prepared == [SpiSelectSelection(0, False)]
+    cleanup = channel.external_select_cleanup
+    assert cleanup is not None
+    cleanup.result(timeout=2)
     assert len(coordinator.finished) == 1
     outcome = coordinator.finished[0]
     assert isinstance(outcome, SpiSelectOutcome)
@@ -524,10 +552,93 @@ def test_spi_external_select_preparation_failure_is_not_submitted():
     with pytest.raises(RuntimeError, match="selection unavailable"):
         channel.exchange(0, 0, False, False, None, b"\x9f", 1)
 
+    cleanup = channel.external_select_cleanup
+    assert cleanup is not None
+    cleanup.result(timeout=2)
     assert adapter.commands == []
     assert len(coordinator.outcomes) == 1
     assert coordinator.outcomes[0].not_submitted
     assert SpiSelectEvent.EXCHANGE_ABORT in coordinator.events
+
+
+def test_spi_external_select_cleanup_does_not_withhold_exchange_result():
+    class Coordinator:
+        def __init__(self):
+            self.started = Event()
+            self.release = Event()
+
+        def prepare_exchange(self, selection):
+            pass
+
+        def finish_exchange(self, outcome):
+            self.started.set()
+            assert self.release.wait(timeout=2)
+
+        def notify(self, event):
+            pass
+
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()),
+        state=0,
+        settings=1,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    coordinator = Coordinator()
+    channel = HidSpiChannel(
+        adapter,
+        info,
+        info.capabilities.cs_high,
+        external_select_coordinator=coordinator,
+    )
+
+    result = channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert result.data == b"\xa5"
+    assert coordinator.started.wait(timeout=2)
+    cleanup = channel.external_select_cleanup
+    assert cleanup is not None and not cleanup.done()
+    with pytest.raises(UnsupportedOperationError, match="cleanup is still pending"):
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert adapter.commands == [0x40]
+
+    coordinator.release.set()
+    cleanup.result(timeout=2)
+    channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert adapter.commands == [0x40, 0x40]
+
+
+def test_spi_external_select_cleanup_failure_fences_channel():
+    class Coordinator:
+        def prepare_exchange(self, selection):
+            pass
+
+        def finish_exchange(self, outcome):
+            raise OSError("select release failed")
+
+        def notify(self, event):
+            pass
+
+    info = replace(
+        SpiInfo.from_report(_identity(), 0, spi_info_report()),
+        state=0,
+        settings=1,
+    )
+    adapter = ReportAdapter(spi_info=info)
+    channel = HidSpiChannel(
+        adapter,
+        info,
+        info.capabilities.cs_high,
+        external_select_coordinator=Coordinator(),
+    )
+
+    channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    cleanup = channel.external_select_cleanup
+    assert cleanup is not None
+    with pytest.raises(OSError, match="select release failed"):
+        cleanup.result(timeout=2)
+    with pytest.raises(TransportError, match="physical select state") as caught:
+        channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    assert isinstance(caught.value.__cause__, OSError)
+    assert adapter.commands == [0x40]
 
 
 def test_spidev_without_speed_follows_later_clock_change():

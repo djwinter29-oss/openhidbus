@@ -38,14 +38,14 @@ def _safe_args(exc: BaseException) -> tuple[object, ...]:
     )
 
 
-_ENUMERATED_FIELDS = ("path", "usage_page", "usage")
+_ENUMERATED_FIELDS = ("path", "usage_page", "usage", "bus_type", "interface_number")
 
 
 def _perform(module: Any, device: Any, operation: object, argument: object) -> object:
     if operation == "enumerate":
         vendor_id, product_id = cast(tuple[int, int], argument)
         return [
-            {field: entry.get(field) for field in _ENUMERATED_FIELDS}
+            {field: entry[field] for field in _ENUMERATED_FIELDS if field in entry}
             for entry in module.enumerate(vendor_id, product_id)
         ]
     if operation == "open_path":

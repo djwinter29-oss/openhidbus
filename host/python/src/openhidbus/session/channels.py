@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from threading import Condition, Lock, RLock
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
+from openhidbus.codecs import fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
@@ -210,6 +211,7 @@ class HidChannels:
         operation_ms: int,
     ) -> float:
         """Hand off Output frames and return the request's total-wait deadline."""
+        self._require_single_output(frames)
         with self._write_lock:
             total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
             deadline = self._adapter._boottime() + total_wait
@@ -229,10 +231,9 @@ class HidChannels:
                     if frame[1] & 0x02:
                         waiter.end_handed_off = True
                         waiter.overlapping_read = self._active_read
-                written = self._adapter._write_report_with_deadline(frame, deadline)
-                if written != len(frame):
-                    raise OSError("short HID Output write")
-                if frame[1] & 0x02:
+                end_frame = bool(frame[1] & 0x02)
+                self._submit_frame(report_id, waiter, frame, deadline, end_frame)
+                if end_frame:
                     with self._waiters_lock:
                         completed_at = self._adapter._boottime()
                         waiter.end_completed = True
@@ -252,6 +253,39 @@ class HidChannels:
                             elif waiter.provisional:
                                 self._commit_response_locked(report_id, waiter, completed_at)
         return deadline
+
+    @staticmethod
+    def _require_single_output(frames: tuple[bytes, ...]) -> None:
+        if len(frames) != 1:
+            raise UnsupportedOperationError(
+                "HID backend does not support fragmented Output requests"
+            )
+
+    def _submit_frame(
+        self,
+        report_id: int,
+        waiter: _ExchangeWaiter,
+        frame: bytes,
+        deadline: float,
+        end_frame: bool,
+    ) -> None:
+        def mark_started() -> None:
+            self._mark_end_invoked(report_id, waiter)
+
+        on_start: Callable[[], None] | None = mark_started if end_frame else None
+        written = self._adapter._write_report_with_deadline(
+            frame,
+            deadline,
+            on_start=on_start,
+        )
+        if written != len(frame):
+            raise OSError("short HID Output write")
+
+    def _mark_end_invoked(self, report_id: int, waiter: _ExchangeWaiter) -> None:
+        """Record that the native worker has begun this END submission."""
+        with self._waiters_lock:
+            if self._waiters.get(report_id) is waiter:
+                waiter.end_invoked = True
 
     def _reconcile_write_failure(
         self, report_id: int, waiter: _ExchangeWaiter, exc: Exception
@@ -457,14 +491,7 @@ class HidChannels:
                         report_id, waiter, observed_at
                     ):
                         return
-                    if read_number is not None and waiter.overlapping_read == read_number:
-                        self._unresolved_delivery.add(report_id)
-                        raise TransportError("Input observation overlaps END handoff")
-                    if not waiter.end_handed_off:
-                        self._unresolved_delivery.add(report_id)
-                        raise TransportError("Input arrived before END handoff")
-                    if not waiter.end_completed:
-                        waiter.input_during_write = True
+                    self._admit_input_locked(report_id, waiter, read_number)
                 result = self._tracker.feed(report)
                 if result is not None:
                     self._complete_waiter_locked(*result, observed_at)
@@ -480,6 +507,21 @@ class HidChannels:
                 )
                 error.affected_report_ids = (report_id,)
                 self._fail_channel_locked(report_id, error)
+
+    def _admit_input_locked(
+        self, report_id: int, waiter: _ExchangeWaiter, read_number: int | None
+    ) -> None:
+        if read_number is not None and waiter.overlapping_read == read_number:
+            self._unresolved_delivery.add(report_id)
+            raise TransportError("Input observation overlaps END handoff")
+        if not waiter.end_handed_off:
+            self._unresolved_delivery.add(report_id)
+            raise TransportError("Input arrived before END handoff")
+        if not waiter.end_invoked:
+            self._unresolved_delivery.add(report_id)
+            raise TransportError("Input arrived before END native invocation")
+        if not waiter.end_completed:
+            waiter.input_during_write = True
 
     def _complete_waiter_locked(
         self, report_id: int, response: object, observed_at: float | None
@@ -830,6 +872,15 @@ class HidChannel:
                 make_request,
                 verify_info,
                 recovery_reset=recovery_reset,
+            )
+
+    def validate_request(self, make_request: Callable[[int], _Request]) -> None:
+        """Reject a request that the backend cannot submit safely."""
+        message = make_request(1).encode()
+        frames = fragment_message(self.report_id, message, self.max_message_size)
+        if len(frames) != 1:
+            raise UnsupportedOperationError(
+                "HID backend does not support fragmented Output requests"
             )
 
     @contextmanager

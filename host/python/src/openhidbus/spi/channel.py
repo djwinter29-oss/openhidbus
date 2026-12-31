@@ -3,6 +3,7 @@
 
 """Interface between SPI operations and the transport layer."""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
@@ -134,6 +135,11 @@ class SpiChannel(Protocol):
     @property
     def board_polarity_mask(self) -> int:
         """Return the trusted channel-wide mask, fixed for the handle's lifetime."""
+        ...
+
+    @property
+    def external_select_cleanup(self) -> Future[None] | None:
+        """Return the retained external-select cleanup, if one was started."""
         ...
 
     def read_info(self) -> SpiInfo: ...

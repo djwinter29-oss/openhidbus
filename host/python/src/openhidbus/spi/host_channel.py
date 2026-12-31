@@ -4,9 +4,11 @@
 """SPI channel behavior over the generic HID transport."""
 
 from collections.abc import Iterator
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
+from threading import Lock, Thread
 from typing import NoReturn, Protocol
 
 from openhidbus.codecs import DeviceIdentity
@@ -134,6 +136,8 @@ class HidSpiChannel:
         self._expected_cs_high = expected_cs_high
         self._external_select_coordinator = external_select_coordinator
         self._coordinator_callback_active = False
+        self._coordinator_cleanup_lock = Lock()
+        self._coordinator_cleanup: Future[None] | None = None
         self._transport = adapter._channel(
             0x41 + 2 * info.channel,
             info.capabilities.max_message_size,
@@ -178,6 +182,12 @@ class HidSpiChannel:
     @property
     def board_polarity_mask(self) -> int:
         return self._expected_cs_high
+
+    @property
+    def external_select_cleanup(self) -> Future[None] | None:
+        """Return the retained external-select cleanup, if one was started."""
+        with self._coordinator_cleanup_lock:
+            return self._coordinator_cleanup
 
     def read_info(self) -> SpiInfo:
         """Read a validated snapshot without clearing recovery requirements."""
@@ -292,6 +302,7 @@ class HidSpiChannel:
 
     @contextmanager
     def _operation(self) -> Iterator[None]:
+        self._require_coordinator_cleanup_complete()
         if self._coordinator_callback_active:
             raise UnsupportedOperationError(
                 "external-select coordinator cannot re-enter its SPI session"
@@ -383,18 +394,22 @@ class HidSpiChannel:
         configuration = self._configuration(settings)
         if settings.three_wire and write and read_length and not half_duplex:
             _reject_three_wire_full_duplex(use_current_settings)
-        SpiExchange(
-            1,
-            chip_select,
-            mode,
-            lsb_first,
-            cs_high,
-            half_duplex,
-            write,
-            read_length,
-            replace(self.capabilities, cs_high=self._expected_cs_high),
-            fill=fill,
-        )
+
+        def make_request(seq: int) -> SpiExchange:
+            return SpiExchange(
+                seq,
+                chip_select,
+                mode,
+                lsb_first,
+                cs_high,
+                half_duplex,
+                write,
+                read_length,
+                replace(self.capabilities, cs_high=self._expected_cs_high),
+                fill=fill,
+            )
+
+        self._transport.validate_request(make_request)
         SpiClock(
             1,
             speed_hz,
@@ -414,20 +429,7 @@ class HidSpiChannel:
                     prepared = True
                     self._call_coordinator("prepare_exchange", selection)
                 exchange_started = True
-                result = self._transport.exchange(
-                    lambda seq: SpiExchange(
-                        seq,
-                        chip_select,
-                        mode,
-                        lsb_first,
-                        cs_high,
-                        half_duplex,
-                        write,
-                        read_length,
-                        self._info.capabilities,
-                        fill=fill,
-                    )
-                )
+                result = self._transport.exchange(make_request)
                 exchange_result = SpiExchangeResult(
                     _successful_transfer(result).read_data, committed_hz
                 )
@@ -441,21 +443,13 @@ class HidSpiChannel:
                         isinstance(exc, CompletionUnknownError),
                         "unverified",
                     )
-                    _cleanup_preserving_error(
-                        lambda: self._finish_coordinator(outcome),
-                        exc,
-                        action="SPI external-select cleanup",
-                    )
+                    self._start_coordinator_cleanup(outcome)
                 raise
             if prepared:
                 outcome = SpiSelectOutcome(
                     selection, exchange_result, None, False, False, "unverified"
                 )
-                try:
-                    self._call_coordinator("finish_exchange", outcome)
-                except BaseException as exc:
-                    _attach(exc, "request_result", exchange_result)
-                    raise
+                self._start_coordinator_cleanup(outcome)
             return exchange_result
         except BaseException as exc:
             if configuration_result is not None:
@@ -499,8 +493,52 @@ class HidSpiChannel:
         finally:
             self._coordinator_callback_active = False
 
-    def _finish_coordinator(self, outcome: SpiSelectOutcome) -> None:
-        self._call_coordinator("finish_exchange", outcome)
+    def _start_coordinator_cleanup(self, outcome: SpiSelectOutcome) -> None:
+        completion: Future[None] = Future()
+        with self._coordinator_cleanup_lock:
+            previous = self._coordinator_cleanup
+            if previous is not None and not previous.done():
+                raise TransportError(
+                    "external-select cleanup is still pending; channel cannot be reused"
+                )
+            self._coordinator_cleanup = completion
+        try:
+            Thread(
+                target=self._run_coordinator_cleanup,
+                args=(outcome, completion),
+                name="openhidbus-spi-external-select-cleanup",
+                daemon=True,
+            ).start()
+        except BaseException as exc:
+            completion.set_exception(exc)
+
+    def _run_coordinator_cleanup(self, outcome: SpiSelectOutcome, completion: Future[None]) -> None:
+        try:
+            self._call_coordinator("finish_exchange", outcome)
+        except BaseException as exc:
+            completion.set_exception(exc)
+        else:
+            completion.set_result(None)
+
+    def _require_coordinator_cleanup_complete(self) -> None:
+        with self._coordinator_cleanup_lock:
+            completion = self._coordinator_cleanup
+        if completion is None:
+            return
+        if not completion.done():
+            raise UnsupportedOperationError(
+                "external-select cleanup is still pending; channel cannot be reused"
+            )
+        try:
+            completion.result()
+        except BaseException as exc:
+            error = TransportError(
+                "external-select cleanup failed; physical select state is not confirmed"
+            )
+            raise error from exc
+        with self._coordinator_cleanup_lock:
+            if self._coordinator_cleanup is completion:
+                self._coordinator_cleanup = None
 
     def _notify_coordinator_event(self, event: object) -> None:
         coordinator = self._external_select_coordinator

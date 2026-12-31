@@ -132,7 +132,9 @@ class ReportAdapter:
         assert timeout_ms > 0
         return self.responses.popleft()
 
-    def _write_report_with_deadline(self, report, deadline):
+    def _write_report_with_deadline(self, report, deadline, *, on_start=None):
+        if on_start is not None:
+            on_start()
         return self._write_report(report)
 
     def _read_report_with_deadline(self, size, timeout_ms, deadline):

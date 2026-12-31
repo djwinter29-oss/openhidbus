@@ -2015,35 +2015,19 @@ def test_interrupted_end_handoff_retains_provisional_response_until_deadline():
     assert adapter.commands == [0x20]
 
 
-def test_interrupted_non_end_handoff_waits_without_submitting_more_fragments():
+def test_fragmented_request_is_rejected_without_starting_output():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
-    class InterruptedWriteAdapter(ReportAdapter):
-        waited = False
-
-        def _write_report(self, report):
-            self.commands.append(bytes(report))
-            raise KeyboardInterrupt()
-
-        def _read_report(self, size, timeout_ms):
-            self.waited = True
-            return b""
-
-        def _boottime(self):
-            return 100.0 if self.waited else 0.0
-
-    adapter = InterruptedWriteAdapter()
+    adapter = ReportAdapter()
     channel = adapter.channel(0x21, 75, 100)
     caps = I2cCapabilities(65, 65, 75)
-    with pytest.raises(KeyboardInterrupt) as caught:
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output") as caught:
         channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
-    assert adapter.waited
-    assert isinstance(caught.value.completion_error, CompletionUnknownError)
-    assert not hasattr(caught.value, "request_result")
-    assert len(adapter.commands) == 1
-    assert not adapter.commands[0][1] & 0x02
-    with pytest.raises(TransportError, match="delivery is unresolved"):
+    assert caught.value.request_not_submitted
+    assert adapter.commands == []
+    with pytest.raises(UnsupportedOperationError):
         channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
+    assert adapter.commands == []
 
 
 @pytest.mark.parametrize("command", [0x21, 0x41, 0x43])
@@ -2482,7 +2466,7 @@ def test_response_dispatched_at_deadline_is_not_reported_as_timeout():
 
 
 @pytest.mark.parametrize("observed_at", [None, 40.0])
-def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at):
+def test_fragmented_request_rejects_before_early_input_can_arrive(observed_at):
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
     class EarlyInputAdapter(ReportAdapter):
@@ -2501,14 +2485,12 @@ def test_early_input_stops_unsent_end_and_reports_unknown_completion(observed_at
     adapter = EarlyInputAdapter()
     channel = adapter.channel(0x21, 75, 100)
     caps = I2cCapabilities(65, 65, 75)
-    with pytest.raises(CompletionUnknownError):
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output"):
         channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
-    assert len(adapter.commands) == 1
-    with pytest.raises(TransportError, match="delivery"):
-        channel.recover(lambda: None, channel.generation())
+    assert adapter.commands == []
 
 
-def test_hid_session_submits_every_report_of_a_multi_report_request():
+def test_hid_session_rejects_multi_report_request_without_native_output():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
     class RecordingDevice:
@@ -2533,14 +2515,14 @@ def test_hid_session_submits_every_report_of_a_multi_report_request():
     channel = session.channel(0x21, 75, 100)
     capabilities = I2cCapabilities(65, 65, 75)
 
-    with pytest.raises(CompletionUnknownError):
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output"):
         channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, capabilities))
     session.close()
 
-    assert [report[:3] for report in device.reports] == [b"\x21\x01\x00", b"\x21\x02\x01"]
+    assert device.reports == []
 
 
-def test_total_wait_expiry_between_fragments_fences_unsent_end():
+def test_fragmented_request_is_rejected_before_total_wait_clock():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
     class SlowFirstWrite(ReportAdapter):
@@ -2554,13 +2536,10 @@ def test_total_wait_expiry_between_fragments_fences_unsent_end():
     adapter = SlowFirstWrite()
     channel = adapter.channel(0x21, 75, 100)
     caps = I2cCapabilities(65, 65, 75)
-    with pytest.raises(CompletionUnknownError) as caught:
+    with pytest.raises(UnsupportedOperationError, match="fragmented Output"):
         channel.exchange(lambda seq: I2cTransfer(seq, 0x50, bytes(65), 0, caps))
 
-    assert isinstance(caught.value.__cause__, TimeoutError)
-    assert len(adapter.commands) == 1
-    with pytest.raises(TransportError, match="delivery"):
-        channel.recover(lambda: None, channel.generation())
+    assert adapter.commands == []
 
 
 @pytest.mark.parametrize("short_write", [False, True])
@@ -2584,6 +2563,31 @@ def test_response_during_end_write_is_provisional_until_write_finishes(short_wri
             channel.recover(lambda: None, channel.generation())
     else:
         assert channel.exchange(lambda seq: I2cClock(seq, 100_000)) == (0, 100_000)
+
+
+def test_response_before_end_native_invocation_is_not_attributed():
+    class QueuedEndAdapter(ReportAdapter):
+        def _write_report_with_deadline(self, report, deadline, *, on_start=None):
+            request = StreamHeader.decode(report[4 : 4 + report[3]])
+            message = StreamHeader(request.seq, request.cmd, 0, 0, 0, 0).encode() + (
+                100_000
+            ).to_bytes(4, "little")
+            self._channels._dispatch_input(fragment_message(0x21, message, 64)[0])
+            if on_start is not None:
+                on_start()
+            self.commands.append(request.cmd)
+            return len(report)
+
+    adapter = QueuedEndAdapter()
+    channel = adapter.channel(0x21, 64, 100)
+
+    with pytest.raises(CompletionUnknownError) as caught:
+        channel.exchange(lambda seq: I2cClock(seq, 100_000))
+    assert isinstance(caught.value.__cause__, TransportError)
+    assert "before END native invocation" in str(caught.value.__cause__)
+    assert adapter.commands == [0x21]
+    with pytest.raises(TransportError, match="delivery"):
+        channel.recover(lambda: None, channel.generation())
 
 
 def test_provisional_response_is_not_committed_after_write_exceeds_total_wait():
