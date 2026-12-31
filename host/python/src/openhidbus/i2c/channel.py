@@ -6,7 +6,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from openhidbus.backends.reset import (
+from openhidbus.backends import (
     ChannelResetAuthorization,
     ChannelResetResult,
 )

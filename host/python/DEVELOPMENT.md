@@ -47,7 +47,8 @@ src/openhidbus/
   adapter/        open_adapter(), the shared facade adapter registry, status
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
-  backends/       opened HIDAPI backend, channel runtime, discovery, transport and HID process owner
+  backends/       public backend contract and shared channel runtime
+    hidapi/       HIDAPI transport, discovery, report descriptor and process owner
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -71,13 +72,17 @@ Current-contract vectors are in `tests/vectors/`.
 
 ```text
 CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HID process owner
-          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/)
+          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/hidapi/)
 ```
 
 * **Layering.** Dependencies point to the right only. The CLI uses the public
   library and never imports backend internals. Backend modules never import
   the bus packages, facades or CLI. Codecs use no HID,
   clocks, threads or policy, so they work without `hidapi`.
+* **Backend API.** `backends/api.py` defines the typed opened-backend and
+  channel contracts; `backends/__init__.py` is their supported package entry
+  point. Other host modules import only from `openhidbus.backends`, not from
+  concrete HIDAPI or runtime submodules.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
   channel INFO and reads reset status last. `open_adapter()` is read-only;
@@ -107,7 +112,7 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   the binding (`hidraw` on Linux, otherwise `hid`) and exits with status 3 if
   it cannot load; the host reports that as a missing `hidapi` binding with
   the child's reason. They exchange length-prefixed JSON frames of at most
-  1 MiB (`backends/hidapi_frame.py`). Each child runs in its own process group,
+  1 MiB (`backends/hidapi/frame.py`). Each child runs in its own process group,
   so Ctrl-C reaches only the host. Output, Input, management and diagnostic
   calls each have a reserved worker; a busy worker rejects new work instead of
   queueing it.

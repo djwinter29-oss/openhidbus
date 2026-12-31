@@ -7,7 +7,7 @@ import sys
 import time
 from types import ModuleType, SimpleNamespace
 
-from openhidbus.backends.hidapi import enumerate_candidates
+from openhidbus.backends.hidapi.transport import enumerate_candidates
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
@@ -112,11 +112,11 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     # An owner process cannot import this in-memory module, so tests that mark
     # it as a native binding enumerate it in-process instead.
     monkeypatch.setattr(
-        "openhidbus.backends.hidapi_discovery._enumerate_in_owner",
+        "openhidbus.backends.hidapi.discovery._enumerate_in_owner",
         lambda name: enumerate_candidates(sys.modules[name]),
     )
     monkeypatch.setattr(
-        "openhidbus.backends.hidapi_backend.time",
+        "openhidbus.backends.hidapi.backend.time",
         SimpleNamespace(
             CLOCK_BOOTTIME=1,
             CLOCK_MONOTONIC_RAW=2,

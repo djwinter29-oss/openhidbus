@@ -3,6 +3,9 @@
 
 """Public package exports refer to the same API types."""
 
+import ast
+from pathlib import Path
+
 from openhidbus import (
     DeviceIdentity,
     I2cCapabilities,
@@ -57,3 +60,28 @@ def test_public_package_exports():
     assert SpiSettings is spi.SpiSettings
     assert SpiExchange is LayeredSpiExchange is spi.SpiExchange
     assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
+
+
+def test_host_modules_import_only_the_backend_package_api():
+    source_root = Path(__file__).parents[1] / "src" / "openhidbus"
+    backend_root = source_root / "backends"
+    violations = []
+
+    for path in source_root.rglob("*.py"):
+        if path.is_relative_to(backend_root):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or ""]
+            else:
+                continue
+            for module in modules:
+                if module.startswith("openhidbus.backends."):
+                    violations.append(f"{path.relative_to(source_root)}: {module}")
+
+    assert not violations, "Import backend APIs from openhidbus.backends only: " + ", ".join(
+        violations
+    )

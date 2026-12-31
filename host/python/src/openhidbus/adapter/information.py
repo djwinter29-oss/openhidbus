@@ -6,8 +6,7 @@
 from dataclasses import dataclass, replace
 from threading import RLock
 
-from openhidbus.backends.hidapi import InvalidFeatureReportError
-from openhidbus.backends.hidapi_backend import HidApiBackend
+from openhidbus.backends import Backend, InvalidFeatureReportError
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import SessionMismatchError
 from openhidbus.i2c import I2cInfo
@@ -28,7 +27,7 @@ class AdapterStatus:
 class AdapterInformation:
     """Read and retain information from one existing HID session."""
 
-    def __init__(self, backend: HidApiBackend) -> None:
+    def __init__(self, backend: Backend) -> None:
         self._backend = backend
         self._cache_lock = RLock()
         self.identity = backend.identity

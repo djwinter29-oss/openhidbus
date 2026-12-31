@@ -11,8 +11,8 @@ from time import monotonic
 
 import pytest
 
-from openhidbus.backends.hidapi_frame import MAX_FRAME, read_frame, write_frame
-from openhidbus.backends.hidapi_process import (
+from openhidbus.backends.hidapi.frame import MAX_FRAME, read_frame, write_frame
+from openhidbus.backends.hidapi.process import (
     HidProcessBusyError,
     HidProcessCleanupError,
     HidProcessError,
@@ -193,7 +193,7 @@ def test_owner_enumerates_and_returns_only_selection_fields():
 def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
     from importlib import import_module
 
-    from openhidbus.backends import hidapi_discovery as discovery
+    from openhidbus.backends.hidapi import discovery
 
     module = import_module("tests.backends.process_device")
 
@@ -352,7 +352,7 @@ def test_owner_import_path_is_limited_to_package_and_hid_roots(tmp_path):
     from pathlib import Path
 
     import openhidbus
-    from openhidbus.backends.hidapi_process import _owner_import_path
+    from openhidbus.backends.hidapi.process import _owner_import_path
 
     package_root = str(Path(openhidbus.__file__).parents[1])
     tests_root = str(Path(__file__).parents[2])
@@ -366,7 +366,7 @@ def test_owner_import_path_is_limited_to_package_and_hid_roots(tmp_path):
 
 
 def _run_owner(monkeypatch, requests, raw=b""):
-    from openhidbus.backends import hidapi_process_owner as owner
+    from openhidbus.backends.hidapi import process_owner as owner
 
     stream = io.BytesIO()
     for request in requests:

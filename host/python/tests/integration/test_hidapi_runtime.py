@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 import openhidbus
-from openhidbus.backends.hidapi_discovery import _load_hid, _OwnerBinding, discover_selectors
-from openhidbus.backends.hidapi_process import ProcessHidDevice
+from openhidbus.backends.hidapi.discovery import _load_hid, _OwnerBinding, discover_selectors
+from openhidbus.backends.hidapi.process import ProcessHidDevice
 
 # Locate the binding without importing it: importing it initializes HIDAPI in
 # this process, which can crash at exit on macOS.

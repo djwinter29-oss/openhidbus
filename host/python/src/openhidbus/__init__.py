@@ -11,10 +11,10 @@ from openhidbus.adapter.facade import (
     discover_adapters,
     open_adapter,
 )
-from openhidbus.backends.hidapi_discovery import HidDiscoveryTimeout
-from openhidbus.backends.reset import (
+from openhidbus.backends import (
     ChannelResetAuthorization,
     ChannelResetResult,
+    HidDiscoveryTimeout,
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,

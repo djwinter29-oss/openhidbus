@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.backends import hidapi_discovery as discovery
-from openhidbus.backends.hidapi_discovery import open_backend
+from openhidbus.backends.hidapi import discovery
+from openhidbus.backends.hidapi.discovery import open_backend
 from openhidbus.errors import NotFoundError, TransportError, UnsupportedOperationError
 from tests.backends.fakes import install_fake_hid
 
@@ -50,7 +50,7 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
 def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
     from types import ModuleType, SimpleNamespace
 
-    from openhidbus.backends import hidapi_discovery as discovery
+    from openhidbus.backends.hidapi import discovery
 
     for name in ("hid", "hidraw"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
@@ -61,7 +61,7 @@ def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, 
 def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
     from types import ModuleType, SimpleNamespace
 
-    from openhidbus.backends import hidapi_discovery as discovery
+    from openhidbus.backends.hidapi import discovery
     from openhidbus.errors import UnsupportedOperationError
 
     monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
@@ -75,7 +75,7 @@ def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
     from importlib.machinery import ModuleSpec
     from types import SimpleNamespace
 
-    from openhidbus.backends import hidapi_discovery as discovery
+    from openhidbus.backends.hidapi import discovery
 
     def no_import(name):
         raise AssertionError(f"{name} was imported in the host process")
@@ -112,7 +112,7 @@ def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
 
 
 def test_load_hid_reports_missing_binding(monkeypatch):
-    from openhidbus.backends import hidapi_discovery as discovery
+    from openhidbus.backends.hidapi import discovery
 
     for name in ("hid", "hidraw"):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -171,7 +171,7 @@ def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
 
 
 def test_candidate_selection_rejects_unusable_paths_and_entries():
-    from openhidbus.backends.hidapi import (
+    from openhidbus.backends.hidapi.transport import (
         Candidate,
         enumerate_candidates,
         select_candidate,
@@ -192,7 +192,7 @@ def test_candidate_selection_rejects_unusable_paths_and_entries():
 
 
 def test_candidate_selection_inspects_optional_usb_metadata():
-    from openhidbus.backends.hidapi import Candidate, enumerate_candidates
+    from openhidbus.backends.hidapi.transport import Candidate, enumerate_candidates
 
     class Module:
         def enumerate(self, vendor_id=0, product_id=0):
@@ -216,7 +216,7 @@ def test_candidate_selection_inspects_optional_usb_metadata():
 
 
 def test_candidate_selection_rejects_invalid_usb_metadata():
-    from openhidbus.backends.hidapi import enumerate_candidates
+    from openhidbus.backends.hidapi.transport import enumerate_candidates
 
     class Module:
         def enumerate(self, vendor_id=0, product_id=0):
@@ -234,7 +234,7 @@ def test_candidate_selection_rejects_invalid_usb_metadata():
 
 
 def test_backend_failures_map_to_transport_errors():
-    from openhidbus.backends.hidapi import enumerate_candidates, read_report_descriptor
+    from openhidbus.backends.hidapi.transport import enumerate_candidates, read_report_descriptor
 
     class Failing:
         def enumerate(self, vendor_id=0, product_id=0):

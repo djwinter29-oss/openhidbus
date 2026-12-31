@@ -11,18 +11,23 @@ from threading import TIMEOUT_MAX, Condition, Lock
 from time import monotonic
 from typing import cast
 
-from openhidbus.backends.channels import (
+from openhidbus.backends.api import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    DiscoveryDeadlineExpired,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+)
+from openhidbus.backends.channels import (
     HidChannel,
     HidChannels,
     _require_output_safety,
     validate_total_wait_allowance,
 )
-from openhidbus.backends.descriptor import (
+from openhidbus.backends.hidapi.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi import (
+from openhidbus.backends.hidapi.transport import (
     Candidate,
     HidDevice,
     HidFeatureDevice,
@@ -30,7 +35,6 @@ from openhidbus.backends.hidapi import (
     read_report_descriptor,
 )
 from openhidbus.backends.native import NativeCallPool
-from openhidbus.backends.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -51,17 +55,13 @@ _NATIVE_READ_TIMEOUT_S = 1.0
 _ZERO_CLOSE_CLEANUP_GRACE_S = 0.01
 
 
-class _DiscoveryDeadlineExpired(TransportError):
-    pass
-
-
 def _new_discovery_deadline() -> float:
     return monotonic() + _DISCOVERY_TIMEOUT_S
 
 
 def _check_discovery_deadline(deadline: float | None) -> None:
     if deadline is not None and monotonic() >= deadline:
-        raise _DiscoveryDeadlineExpired("HID adapter discovery deadline expired")
+        raise DiscoveryDeadlineExpired("HID adapter discovery deadline expired")
 
 
 def _close_device(device: HidFeatureDevice) -> None:
@@ -272,7 +272,7 @@ class HidApiBackend:
             raise ValueError("data report is not advertised by Device Identity")
         return self._channels.channel(report_id, max_message_size, operation_ms)
 
-    def _complete_discovery(
+    def complete_discovery(
         self, eligible_report_ids: frozenset[int], unresolved_resets: frozenset[int]
     ) -> None:
         if self._closed:

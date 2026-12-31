@@ -5,16 +5,10 @@
 
 from dataclasses import dataclass, field
 from threading import Event
-from typing import Protocol
 
+from openhidbus.backends.api import Request as _Request
 from openhidbus.codecs import ResponseReassembler, StreamHeader
 from openhidbus.errors import CompletionUnknownError
-
-
-class _Request(Protocol):
-    def encode(self) -> bytes: ...
-
-    def parse_response(self, message: bytes) -> object: ...
 
 
 @dataclass

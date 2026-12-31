@@ -11,7 +11,7 @@ from contextlib import suppress
 from importlib import import_module
 from typing import Any, BinaryIO, cast
 
-from openhidbus.backends.hidapi_frame import read_frame, write_frame
+from openhidbus.backends.hidapi.frame import read_frame, write_frame
 
 
 def _read(stream: BinaryIO) -> tuple[str, object] | None:

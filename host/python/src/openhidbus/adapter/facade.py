@@ -13,24 +13,31 @@ from time import monotonic, sleep
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
-from openhidbus.backends.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
-from openhidbus.backends.hidapi_backend import (
-    HidApiBackend,
-    _check_discovery_deadline,
-    _DiscoveryDeadlineExpired,
-    _new_discovery_deadline,
-)
-from openhidbus.backends.hidapi_discovery import (
+from openhidbus.backends import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    Backend,
+    BackendChannel,
+    DeadlineOperation,
     HidDiscoveryTimeout,
-    _discover_selectors,
-    _open_backend_with_deadline,
-    discover_selectors,
-)
-from openhidbus.backends.native import DeadlineOperation
-from openhidbus.backends.reset import (
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
+    discover_selectors,
+)
+from openhidbus.backends import (
+    DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired,
+)
+from openhidbus.backends import (
+    check_discovery_deadline as _check_discovery_deadline,
+)
+from openhidbus.backends import (
+    discover_selectors_until as _discover_selectors,
+)
+from openhidbus.backends import (
+    new_discovery_deadline as _new_discovery_deadline,
+)
+from openhidbus.backends import (
+    open_backend_until as _open_backend_with_deadline,
 )
 from openhidbus.codecs import SystemStatus, _AdapterRebootingError
 from openhidbus.errors import (
@@ -53,7 +60,7 @@ class _ResetRecoveryExpired(TransportError):
 class HidAdapter:
     """Full adapter facade over an opened HID backend."""
 
-    def __init__(self, backend: HidApiBackend) -> None:
+    def __init__(self, backend: Backend) -> None:
         self._backend = backend
         self._reset_recovery_active = Lock()
         self.identity = backend.identity
@@ -75,7 +82,7 @@ class HidAdapter:
                 if info.state in (1, 2)
             ]
         )
-        backend._complete_discovery(eligible, unresolved_resets)
+        backend.complete_discovery(eligible, unresolved_resets)
 
     @property
     def selector(self) -> str:
@@ -142,7 +149,7 @@ class HidAdapter:
             # Re-enumeration can assign a new OS path, so fall back to the only
             # remaining candidate; several candidates cannot be told apart.
             try:
-                selectors = _discover_selectors()
+                selectors = _discover_selectors(deadline)
                 if monotonic() >= deadline:
                     break
                 if outcome.selector in selectors:
@@ -219,7 +226,9 @@ class HidAdapter:
     def diagnostic_feature_report(self, report_id: int) -> bytes:
         return self._backend.diagnostic_feature_report(report_id)
 
-    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
+    def _channel(
+        self, report_id: int, max_message_size: int, operation_ms: int
+    ) -> BackendChannel:
         return self._backend.channel(report_id, max_message_size, operation_ms)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
@@ -233,6 +242,7 @@ class HidAdapter:
 class _ResetRecovery:
     def __init__(self, adapter: HidAdapter, outcome: SystemResetOutcome, deadline: float) -> None:
         self._adapter = adapter
+        self._failure_lock = Lock()
         self._last_failure: BaseException | None = None
         self._operation = DeadlineOperation(
             deadline,
@@ -243,12 +253,12 @@ class _ResetRecovery:
             on_finish=adapter._reset_recovery_active.release,
             ignore_late_error=lambda error: isinstance(error, _ResetRecoveryExpired),
         )
-        self._condition = self._operation._condition
         self.completion = self._operation.completion
 
     def _timeout(self, completion: Future[None]) -> SystemResetRecoveryTimeout:
         error = SystemResetRecoveryTimeout(completion)
-        error.__cause__ = self._last_failure
+        with self._failure_lock:
+            error.__cause__ = self._last_failure
         return error
 
     def wait(self) -> HidAdapter:
@@ -257,7 +267,7 @@ class _ResetRecovery:
         return self._operation.wait()
 
     def _record_failure(self, failure: BaseException) -> None:
-        with self._condition:
+        with self._failure_lock:
             self._last_failure = failure
 
 
@@ -303,7 +313,7 @@ def _acquire_facade_adapter(adapter: str | None, deadline: float) -> tuple[HidAd
     key = adapter
     if key is None:
         try:
-            selectors = _discover_selectors()
+            selectors = _discover_selectors(deadline)
         except BaseException as exc:
             _attach(exc, "_ohbp_discovery_failure", True)
             raise

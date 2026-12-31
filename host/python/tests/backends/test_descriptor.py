@@ -5,7 +5,7 @@
 
 import pytest
 
-from openhidbus.backends.descriptor import (
+from openhidbus.backends.hidapi.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )

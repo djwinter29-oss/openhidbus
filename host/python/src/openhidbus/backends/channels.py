@@ -10,7 +10,11 @@ from contextlib import contextmanager
 from threading import Condition, Lock, RLock
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
-from openhidbus.backends.requests import _ExchangeWaiter, _Request
+from openhidbus.backends.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+)
+from openhidbus.backends.api import Request as _Request
+from openhidbus.backends.requests import _ExchangeWaiter
 from openhidbus.backends.tracking import _RequestTracker, _require_recovered
 from openhidbus.codecs import fragment_message
 from openhidbus.errors import (
@@ -23,25 +27,12 @@ from openhidbus.errors import (
 )
 
 if TYPE_CHECKING:
-    from openhidbus.backends.hidapi_backend import HidApiBackend
+    from openhidbus.backends.hidapi.backend import HidApiBackend
 
 
 _READ_SLICE_MS = 20
 _INFO_VERIFICATION_S = 5.0
-DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
 _Snapshot = TypeVar("_Snapshot")
-
-
-def _control_rejected_before_execution(status: object) -> bool:
-    return (
-        isinstance(status, int)
-        and not isinstance(status, bool)
-        and status in (0x01, 0x04, 0x05, 0x06, 0x09, 0x0A)
-    )
-
-
-def _control_execution_failed(status: object) -> bool:
-    return isinstance(status, int) and not isinstance(status, bool) and status in (0x13, 0x14)
 
 
 def validate_total_wait_allowance(value: int) -> None:

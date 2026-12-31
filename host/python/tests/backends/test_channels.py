@@ -10,8 +10,8 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
-from openhidbus.backends.hidapi_backend import HidApiBackend
-from openhidbus.backends.hidapi_process import HidProcessBusyError
+from openhidbus.backends.hidapi.backend import HidApiBackend
+from openhidbus.backends.hidapi.process import HidProcessBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -1798,7 +1798,7 @@ def test_diagnostic_feature_read_has_independent_native_capacity():
 
 
 def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
-    from openhidbus.backends import hidapi_backend as connection
+    from openhidbus.backends.hidapi import backend as connection
 
     class BlockingWriteDevice:
         def __init__(self):
@@ -1897,7 +1897,7 @@ def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
     device = BlockingDevice()
     monkeypatch.setattr(HidApiBackend, "_boottime", staticmethod(lambda: 0.0))
     session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
-    session._complete_discovery(frozenset({0x21}), frozenset())
+    session.complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 64, 100)
     failures = []
 
@@ -2517,7 +2517,7 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
 
     device = RecordingDevice()
     session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
-    session._complete_discovery(frozenset({0x21}), frozenset())
+    session.complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 75, 100)
     capabilities = I2cCapabilities(65, 65, 75)
 

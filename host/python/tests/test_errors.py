@@ -8,7 +8,7 @@ import threading
 
 import pytest
 
-from openhidbus.backends.hidapi_process import HidProcessError
+from openhidbus.backends.hidapi.process import HidProcessError
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,

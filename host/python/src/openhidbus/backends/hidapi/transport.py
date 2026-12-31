@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
+from openhidbus.backends.api import InvalidFeatureReportError
 from openhidbus.codecs import normalize_report
 from openhidbus.errors import NotFoundError, OpenHidBusError, TransportError
 
@@ -17,10 +18,6 @@ _USAGE = 0x4842
 _BUS_TYPE_UNKNOWN = 0
 _BUS_TYPE_USB = 1
 _REPORT_SIZE = 64
-
-
-class InvalidFeatureReportError(TransportError):
-    """A Feature report has an invalid canonical length or ID."""
 
 
 class HidFeatureDevice(Protocol):

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal, Protocol
 
-from openhidbus.backends.reset import (
+from openhidbus.backends import (
     ChannelResetAuthorization,
     ChannelResetResult,
 )

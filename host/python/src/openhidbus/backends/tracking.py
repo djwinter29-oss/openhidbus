@@ -7,7 +7,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from threading import Lock
 
-from openhidbus.backends.requests import _Pending, _Request
+from openhidbus.backends.api import Request as _Request
+from openhidbus.backends.requests import _Pending
 from openhidbus.codecs import (
     ResponseReassembler,
     StreamHeader,

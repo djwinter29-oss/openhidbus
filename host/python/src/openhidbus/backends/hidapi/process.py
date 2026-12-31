@@ -16,8 +16,8 @@ from pathlib import Path
 from threading import Lock
 from typing import IO, Any, cast
 
-from openhidbus.backends.hidapi_frame import read_frame, write_frame
-from openhidbus.backends.hidapi_process_owner import BINDING_UNAVAILABLE_EXIT
+from openhidbus.backends.hidapi.frame import read_frame, write_frame
+from openhidbus.backends.hidapi.process_owner import BINDING_UNAVAILABLE_EXIT
 from openhidbus.errors import TransportError, UnsupportedOperationError, _pickle_state
 
 
@@ -109,7 +109,7 @@ class ProcessHidDevice:
             [
                 sys.executable,
                 "-m",
-                "openhidbus.backends.hidapi_process_owner",
+                "openhidbus.backends.hidapi.process_owner",
                 module_name,
             ],
             stdin=subprocess.PIPE,

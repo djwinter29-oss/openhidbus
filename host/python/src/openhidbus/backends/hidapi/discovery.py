@@ -5,40 +5,40 @@
 
 import sys
 from collections.abc import Callable
-from concurrent.futures import Future
 from importlib import import_module
 from importlib.util import find_spec
 from sys import modules as _imported_modules
 from time import monotonic
 from typing import TypeVar, cast
 
-from openhidbus.backends.channels import (
+from openhidbus.backends.api import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    validate_total_wait_allowance,
-)
-from openhidbus.backends.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
-from openhidbus.backends.hidapi import (
-    Candidate,
-    HidDevice,
-    HidModule,
+    HidDiscoveryTimeout,
     InvalidFeatureReportError,
-    enumerate_candidates,
-    read_feature_report,
-    read_feature_report_from,
-    read_report_descriptor,
-    select_candidate,
 )
-from openhidbus.backends.hidapi_backend import (
+from openhidbus.backends.channels import validate_total_wait_allowance
+from openhidbus.backends.hidapi.backend import (
     _DISCOVERY_TIMEOUT_S,
     HidApiBackend,
     _check_discovery_deadline,
     _close_devices,
     _new_discovery_deadline,
 )
-from openhidbus.backends.hidapi_process import ProcessHidDevice
+from openhidbus.backends.hidapi.descriptor import (
+    read_report_declarations,
+    validate_report_declarations,
+)
+from openhidbus.backends.hidapi.process import ProcessHidDevice
+from openhidbus.backends.hidapi.transport import (
+    Candidate,
+    HidDevice,
+    HidModule,
+    enumerate_candidates,
+    read_feature_report,
+    read_feature_report_from,
+    read_report_descriptor,
+    select_candidate,
+)
 from openhidbus.backends.native import DeadlineOperation, NativeCallPool
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
@@ -51,15 +51,6 @@ from openhidbus.errors import (
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")
-
-
-class HidDiscoveryTimeout(TransportError):
-    """Discovery timed out; completion observes retained late work and cleanup."""
-
-    def __init__(self, completion: Future[None]) -> None:
-        super().__init__("HID adapter discovery deadline expired; cleanup may still be pending")
-        self.completion = completion
-        _attach(self, "_ohbp_discovery_failure", True)
 
 
 class _OwnerBinding:
@@ -147,22 +138,25 @@ def _enumerate_in_owner(module_name: str) -> list[Candidate]:
     return candidates
 
 
-def _discover_selectors() -> tuple[str, ...]:
+def discover_selectors_until(deadline: float) -> tuple[str, ...]:
+    """Enumerate candidates inside a caller-managed bounded discovery operation."""
+    _check_discovery_deadline(deadline)
     return tuple(candidate.selector for candidate in _enumerate(_load_hid()))
 
 
 def discover_selectors() -> tuple[str, ...]:
     """List HID interface candidates without opening them."""
+    deadline = _new_discovery_deadline()
 
     def discover() -> tuple[str, ...]:
         try:
-            return _discover_selectors()
+            return discover_selectors_until(deadline)
         except BaseException as exc:
             _attach(exc, "_ohbp_discovery_failure", True)
             raise
 
     return DeadlineOperation(
-        _new_discovery_deadline(),
+        deadline,
         discover,
         lambda _: None,
         HidDiscoveryTimeout,
@@ -183,7 +177,7 @@ def open_backend(
     deadline = _new_discovery_deadline()
     return DeadlineOperation(
         deadline,
-        lambda: _open_backend_with_deadline(
+        lambda: open_backend_until(
             selector,
             bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
@@ -196,7 +190,7 @@ def open_backend(
     ).wait()
 
 
-def _open_backend_with_deadline(
+def open_backend_until(
     selector: str | None,
     *,
     bus_io: bool,
