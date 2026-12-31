@@ -81,8 +81,9 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   clocks, threads or policy, so they work without `hidapi`.
 * **Backend API.** `backends/api.py` defines the typed opened-backend and
   channel contracts; `backends/__init__.py` is their supported package entry
-  point. Other host modules import only from `openhidbus.backends`, not from
-  concrete HIDAPI or runtime submodules.
+  point. `backends/hidapi/__init__.py` is a private facade for the parent
+  backend package; callers do not import concrete HIDAPI submodules. Modules
+  inside `hidapi/` may use their explicit implementation dependencies.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
   channel INFO and reads reset status last. `open_adapter()` is read-only;

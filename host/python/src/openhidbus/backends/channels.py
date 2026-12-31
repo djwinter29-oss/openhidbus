@@ -27,7 +27,7 @@ from openhidbus.errors import (
 )
 
 if TYPE_CHECKING:
-    from openhidbus.backends.hidapi.backend import HidApiBackend
+    from openhidbus.backends.hidapi import HidApiBackend
 
 
 _READ_SLICE_MS = 20
@@ -233,48 +233,40 @@ class HidChannels:
         frames: tuple[bytes, ...],
         operation_ms: int,
     ) -> float:
-        """Hand off Output frames and return the request's total-wait deadline."""
+        """Hand off the single Output frame and return the request's total-wait deadline."""
         self._require_single_output(frames)
+        frame = frames[0]
         with self._write_lock:
             total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
             deadline = self._backend._boottime() + total_wait
             with self._waiters_lock:
                 waiter.deadline = deadline
-            for frame in frames:
-                with self._waiters_lock:
-                    if frame[1] & 0x02:
-                        self._await_read_idle_locked(deadline)
-                    if waiter.event.is_set():
-                        break
-                    if waiter.output_started and self._expire_waiter_locked(
-                        report_id, waiter, self._backend._boottime()
-                    ):
-                        break
-                    waiter.output_started = True
-                    if frame[1] & 0x02:
-                        waiter.end_handed_off = True
-                        waiter.overlapping_read = self._active_read
-                end_frame = bool(frame[1] & 0x02)
-                self._submit_frame(report_id, waiter, frame, deadline, end_frame)
-                if end_frame:
-                    with self._waiters_lock:
-                        completed_at = self._backend._boottime()
-                        waiter.end_completed = True
-                        if not waiter.event.is_set():
-                            if completed_at >= deadline:
-                                if waiter.input_during_write:
-                                    self._unresolved_delivery.add(report_id)
-                                cause = TimeoutError("HID response total-wait limit expired")
-                                self._fail_channel_locked(
-                                    report_id,
-                                    self._completion_unknown(
-                                        "HID response timed out; completion is unknown",
-                                        (report_id,),
-                                        cause,
-                                    ),
-                                )
-                            elif waiter.provisional:
-                                self._commit_response_locked(report_id, waiter, completed_at)
+            with self._waiters_lock:
+                self._await_read_idle_locked(deadline)
+                if waiter.event.is_set():
+                    return deadline
+                waiter.output_started = True
+                waiter.end_handed_off = True
+                waiter.overlapping_read = self._active_read
+            self._submit_frame(report_id, waiter, frame, deadline)
+            with self._waiters_lock:
+                completed_at = self._backend._boottime()
+                waiter.end_completed = True
+                if not waiter.event.is_set():
+                    if completed_at >= deadline:
+                        if waiter.input_during_write:
+                            self._unresolved_delivery.add(report_id)
+                        cause = TimeoutError("HID response total-wait limit expired")
+                        self._fail_channel_locked(
+                            report_id,
+                            self._completion_unknown(
+                                "HID response timed out; completion is unknown",
+                                (report_id,),
+                                cause,
+                            ),
+                        )
+                    elif waiter.provisional:
+                        self._commit_response_locked(report_id, waiter, completed_at)
         return deadline
 
     @staticmethod
@@ -290,16 +282,14 @@ class HidChannels:
         waiter: _ExchangeWaiter,
         frame: bytes,
         deadline: float,
-        end_frame: bool,
     ) -> None:
         def mark_started() -> None:
             self._mark_end_invoked(report_id, waiter)
 
-        on_start: Callable[[], None] | None = mark_started if end_frame else None
         written = self._backend._write_report_with_deadline(
             frame,
             deadline,
-            on_start=on_start,
+            on_start=mark_started,
         )
         if written != len(frame):
             raise OSError("short HID Output write")

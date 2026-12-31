@@ -85,3 +85,26 @@ def test_host_modules_import_only_the_backend_package_api():
     assert not violations, "Import backend APIs from openhidbus.backends only: " + ", ".join(
         violations
     )
+
+
+def test_backend_modules_import_hidapi_through_its_package_facade():
+    backend_root = Path(__file__).parents[1] / "src" / "openhidbus" / "backends"
+    hidapi_root = backend_root / "hidapi"
+    violations = []
+
+    for path in backend_root.rglob("*.py"):
+        if path.is_relative_to(hidapi_root):
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [node.module or ""]
+            else:
+                continue
+            for module in modules:
+                if module.startswith("openhidbus.backends.hidapi."):
+                    violations.append(f"{path.relative_to(backend_root)}: {module}")
+
+    assert not violations, "Import HIDAPI APIs from its package facade: " + ", ".join(violations)
