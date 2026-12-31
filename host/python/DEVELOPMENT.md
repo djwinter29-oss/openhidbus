@@ -48,7 +48,7 @@ src/openhidbus/
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
   backends/       public backend contract and shared channel runtime
-    hidapi/       HIDAPI transport, discovery, report descriptor and process owner
+    hidapi/       HIDAPI transport, discovery, report descriptor and handle lifecycle
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -71,7 +71,7 @@ Current-contract vectors are in `tests/vectors/`.
 ## How it works
 
 ```text
-CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HID process owner
+CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HIDAPI binding
           (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/hidapi/)
 ```
 
@@ -90,9 +90,8 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   both Output/Input initiation ordering and a clean traffic boundary for the
   active session. The last-sent sequence is transient to the active channel
   context and is not transferred between owners. The bundled backend proves
-  neither. A shared
-  10-second deadline covers binding
-  lookup, enumeration, selection and opening. On timeout, `HidDiscoveryTimeout`
+  neither. A shared 10-second deadline covers binding import, enumeration,
+  selection and opening. On timeout, `HidDiscoveryTimeout`
   exposes a non-cancellable `completion` future for retained late work and
   cleanup. Discovery and reset recovery use the same bounded worker mechanism;
   up to four operations may remain outstanding. Reset and shared-facade opens
@@ -105,24 +104,21 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   The HIDAPI backend accepts only requests that fit in one 64-byte Output
   report; fragmented Output is rejected before request preparation. Input
   responses may still span several reports.
-* **Native calls.** The host never imports or calls the `hidapi` binding; it
-  only locates it. Importing it would initialize HIDAPI in the host, which can
-  crash the host at exit on macOS. One child process owns the HID handle; a
-  second child tries to open a separate diagnostic handle. A child imports
-  the binding (`hidraw` on Linux, otherwise `hid`) and exits with status 3 if
-  it cannot load; the host reports that as a missing `hidapi` binding with
-  the child's reason. They exchange length-prefixed JSON frames of at most
-  1 MiB (`backends/hidapi/frame.py`). Each child runs in its own process group,
-  so Ctrl-C reaches only the host. Output, Input, management and diagnostic
-  calls each have a reserved worker; a busy worker rejects new work instead of
-  queueing it.
+* **Native calls.** The host imports the HIDAPI binding (`hidraw` on Linux,
+  otherwise `hid`) and calls it in-process. Calls run on reserved workers with
+  bounded caller waits; a timeout does not cancel native work, and the handle
+  remains retained until that work finishes. Calls on one device are
+  serialized, and a diagnostic read is rejected as not attempted if the
+  device is already busy. There is no process-level containment: a binding
+  that holds the GIL or crashes during import or teardown can stall or crash
+  the host. The supported OS/binding combinations still need validation for
+  those risks.
 * **Shared facades.** `SMBus` and `SpiDev` objects that open the same adapter
   share one opened backend and protocol session through a reference-counted
   registry in `adapter/facade.py`, with one open lock per selector. Facades opened without
   `adapter=` enumerate each time, so a newly attached second adapter is
   reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
-  for the backend to close; at interpreter shutdown it skips the close, and
-  the owner process exits when its pipe closes.
+  for the backend to close; at interpreter shutdown it skips the close.
 
 ## Rules for changes
 
@@ -179,8 +175,8 @@ creates. Python 3.11 to 3.13 are not run in
 CI. Every Python job:
 
 1. runs the tests with the coverage minimum, including
-   `tests/integration/test_hidapi_runtime.py`, which loads the real binding,
-   starts the process owner and enumerates devices;
+   `tests/integration/test_hidapi_runtime.py`, which loads the real binding
+   in-process and enumerates devices;
 2. builds the wheel and sdist and installs each into a fresh environment with
    the latest `hidapi` from PyPI (or the pinned one);
 3. runs `ohbp --version`, the help of every command and invalid commands that
@@ -427,22 +423,17 @@ logged by type only, without payloads.
 * After an uncertain Output failure, no further fragments are sent. The
   session keeps reading until the limit, keeps the failure and any
   unattributed response, and blocks the channel.
-* A second native call of the same kind while one is waiting is rejected. If
-  no separate diagnostic handle is available, a diagnostic that finds the main
-  handle busy fails as not attempted, with the reason kept in the error.
+* A second native call of the same kind while one is waiting is rejected. A
+  diagnostic read that finds the shared handle busy fails as not attempted,
+  with the reason kept in the error.
 * `close()` rejects new I/O and waits for started native calls, so it can wait
   indefinitely, including from a context manager.
   `adapter.close(native_wait_timeout=seconds)` bounds that wait and the wait
   for a concurrent close; a zero wait gets one 10 ms cleanup turn. On timeout,
   `TimeoutError` is raised, I/O is not cancelled, and the handle stays open
   until a later `close()`. Do not reopen the interface while old I/O is still
-  active. Ending the owner process does not cancel USB I/O or prove that
-  earlier Output did not execute.
-* If the isolated HID owner itself has not finished cleanup,
-  `HidProcessCleanupError` reports its process ID, `retryable=True`, and any
-  close error already retained from the owner. A retry preserves that evidence
-  rather than turning a failed owner close into an unqualified success. The
-  backend also exposes read-only `closed` and `close_pending` state.
+  active. A timed-out native call is not cancelled and may still complete;
+  never replay it or reopen the interface while it is active.
 
 ### HIDAPI backend
 

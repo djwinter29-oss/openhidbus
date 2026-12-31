@@ -16,7 +16,7 @@ its checks. Verification gaps are listed separately below.
 | Adapter control | `HidAdapter` exposes an authorized one-shot System Reset write and bounded re-identification of the returning adapter. Fake-backed tests cover refusal guards, accepted writes, Ready confirmation and returned identity; real USB removal/re-enumeration and physical recovery are not established. |
 | Language API | Native I²C and SPI channels and bounded `smbus2`- and `spidev`-style facades. Unsupported operations are rejected rather than split or emulated. See the [API profiles](../api-profiles.md) for intentional differences. |
 | Channel runtime | Validated Identity and INFO, per-channel request tracking and framing, timeouts, failure reporting and recovery restrictions. The opened backend owns the active protocol session and its modular channel/runtime helpers. Channel access is enabled only when the backend proves Output/Input initiation ordering and a clean traffic boundary for the active session. The last-sent sequence is kept only in the active channel context and is not transferred between owners. Callers must separately ensure exclusive ownership; `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither traffic guarantee, so channel requests are refused before sequence reservation or Output. |
-| Backend | `HidApiBackend` owns the opened HID interface lifecycle and discovery handoff. HIDAPI is a required dependency. Native calls run in isolated owner processes; Linux selects hidraw and other platforms select the HID binding. The bundled backend declares both required channel-Output guarantees unavailable. A separate diagnostic handle is attempted when available. Available HIDAPI bus type and interface metadata is inspected. |
+| Backend | `HidApiBackend` owns the opened HID interface lifecycle and discovery handoff. HIDAPI is a required dependency and is imported and called in-process; Linux selects hidraw and other platforms select the HID binding. Native calls use bounded caller waits, but cannot be cancelled and are not process-isolated. The bundled backend declares both required channel-Output guarantees unavailable. Available HIDAPI bus type and interface metadata is inspected. |
 | SPI selection | The native API accepts a caller-supplied external-select coordinator and supplies the selected line, active polarity and SPI mode. Verified attribution means the peer response was correlated, not that physical SPI activity has stopped; `INTERNAL` may remain physically active. Channel-close and session lifecycle events are reported. Cleanup runs as retained asynchronous work exposed through `external_select_cleanup`; later work is refused while it is pending or failed. The library treats successful cleanup as caller evidence that select is inactive and disarmed; it cannot observe physical pins. |
 
 The public API no longer offers unverified-history opt-in or same-session
@@ -46,17 +46,19 @@ board state across owners.
 
 ## Verification gaps
 
-- On 2026-12-31, `cd host/python && python3 -m pytest -q` passed 1,111 tests
+- On 2026-12-31, `cd host/python && python3 -m pytest -q` passed 1,055 tests
   and skipped 8. This is automated test evidence only, not hardware validation
   or complete conformance.
 - Current-contract conformance is incomplete. The
   [current vectors](tests/vectors/) exercise codecs and fake-backed cases, not
   a complete host, device or integrated conformance profile. The separate
   historical corpus is not current-contract evidence.
-- The process-isolated HIDAPI backend needs independent, named OS and binding
-  validation of Output delivery and ordering, early Input, queue loss,
-  timeouts, disconnect and late native completion. Passing fake-backed
-  tests does not establish those properties. Fragmented Output is unsupported,
+- The in-process HIDAPI backend needs independent, named OS and binding
+  validation of native-call responsiveness, teardown behavior, Output
+  delivery and ordering, early Input, queue loss, timeouts, disconnect and
+  late native completion. A binding that holds the GIL or crashes during
+  import or teardown can stall or crash the host; passing fake-backed tests
+  does not establish the platform behavior. Fragmented Output is unsupported,
   so those checks do not extend to multi-report requests.
 - Hardware validation with current firmware remains incomplete for read and
   write transactions, partial results, scans, SPI selection, reset and

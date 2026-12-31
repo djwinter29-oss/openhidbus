@@ -8,7 +8,6 @@ import threading
 
 import pytest
 
-from openhidbus.backends.hidapi.process import HidProcessError
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -31,7 +30,6 @@ def _state(error):
         DeviceError(0x15, 0xFFFF),
         TransportError("link lost"),
         CompletionUnknownError("completion unknown"),
-        HidProcessError("read", "RuntimeError", ("detail",)),
         SMBusBlockLengthError(40, bytes(40)),
         NotFoundError("chip select is not advertised"),
         UnsupportedOperationError("SMBus PEC is not supported"),
@@ -56,7 +54,6 @@ def test_device_error_copy_keeps_status_errno_and_message():
     [
         DeviceError(0x10, 0),
         TransportError("link lost"),
-        HidProcessError("read", "RuntimeError", ("detail",)),
         SMBusBlockLengthError(40, bytes(40)),
     ],
 )

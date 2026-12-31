@@ -4,6 +4,7 @@
 """Opt-in current HIDAPI integration evidence for a selected adapter."""
 
 import os
+import sys
 from importlib.util import find_spec
 
 import pytest
@@ -13,7 +14,7 @@ from openhidbus.backends.hidapi.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi.process import ProcessHidDevice
+from openhidbus.backends.hidapi.discovery import _load_hid
 from openhidbus.backends.hidapi.transport import read_feature_report, read_report_descriptor
 from openhidbus.backends.reset import (
     ChannelResetAuthorization,
@@ -30,8 +31,8 @@ _CLOCK_RATE = os.environ.get("OPENHIDBUS_I2C_RATE_HZ")
 
 
 def _skip_without_binding():
-    # The owner process imports the binding; this process only locates it.
-    if find_spec("hid") is None:
+    binding = "hidraw" if sys.platform == "linux" else "hid"
+    if find_spec(binding) is None:
         pytest.skip("the hidapi binding is not installed")
 
 
@@ -48,10 +49,10 @@ def _confirmed(name: str, required: tuple[str, ...]) -> dict[str, str]:
     _SELECTOR is None,
     reason="set OPENHIDBUS_HID_PATH to an exclusive OHBP HID interface path",
 )
-def test_hidapi_process_discovers_exclusive_adapter():
+def test_hidapi_binding_discovers_exclusive_adapter():
     _skip_without_binding()
     assert _SELECTOR is not None
-    device = ProcessHidDevice()
+    device = _load_hid().device()
     try:
         device.open_path(os.fsencode(_SELECTOR))
         reports = read_report_declarations(read_report_descriptor(device))

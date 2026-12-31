@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus.backends.hidapi import backend, discovery
-from openhidbus.backends.hidapi.discovery import _create_device, _open_diagnostic_handle
+from openhidbus.backends.hidapi.discovery import _create_device
 from openhidbus.backends.native import NativeWorkerBusyError
 from openhidbus.errors import TransportError
 
@@ -33,21 +33,6 @@ class _Device:
 
 
 @pytest.mark.parametrize(
-    ("failure", "refused"),
-    [(PermissionError("second handle refused"), True), (NativeWorkerBusyError("busy"), False)],
-)
-def test_diagnostic_open_only_treats_os_refusal_as_unavailable(failure, refused):
-    device = _Device()
-    pool = SimpleNamespace(management=_Role(), diagnostic=_Role(failure))
-    if refused:
-        assert _open_diagnostic_handle(pool, b"path", lambda: device, lambda: 1.0) is None
-    else:
-        with pytest.raises(NativeWorkerBusyError):
-            _open_diagnostic_handle(pool, b"path", lambda: device, lambda: 1.0)
-    assert device.closed
-
-
-@pytest.mark.parametrize(
     ("failure", "expected"),
     [
         (OSError("no HID backend"), TransportError),
@@ -59,38 +44,6 @@ def test_device_creation_maps_only_foreign_os_errors(failure, expected):
     with pytest.raises(expected) as info:
         _create_device(pool, _Device, lambda: 1.0)
     assert (info.value is failure) == (expected is not TransportError)
-
-
-def test_diagnostic_open_timeout_does_not_close_a_device_in_use():
-    device = _Device()
-    pool = SimpleNamespace(management=_Role(), diagnostic=_Role(TimeoutError("blocked")))
-    with pytest.raises(TimeoutError, match="blocked"):
-        _open_diagnostic_handle(pool, b"path", lambda: device, lambda: 1.0)
-    assert not device.closed
-
-
-def test_diagnostic_factory_timeout_is_not_treated_as_open_refusal():
-    pool = SimpleNamespace(management=_Role(TimeoutError("blocked")), diagnostic=_Role())
-    with pytest.raises(TimeoutError, match="blocked"):
-        _open_diagnostic_handle(pool, b"path", _Device, lambda: 1.0)
-
-
-def test_owner_enumeration_failure_keeps_cleanup_error(monkeypatch):
-    class _Owner:
-        def __init__(self, module_name):
-            pass
-
-        def close(self):
-            raise OSError("close failed")
-
-    def fail(owner):
-        raise TransportError("enumeration failed")
-
-    monkeypatch.setattr(discovery, "ProcessHidDevice", _Owner)
-    monkeypatch.setattr(discovery, "enumerate_candidates", fail)
-    with pytest.raises(TransportError, match="enumeration failed") as info:
-        discovery._enumerate_in_owner("hid")
-    assert [str(error) for error in info.value.cleanup_errors] == ["close failed"]
 
 
 def test_late_enumeration_error_is_retained_when_call_returns_before_timeout_is_observed(
@@ -118,7 +71,7 @@ def test_late_enumeration_error_is_retained_when_call_returns_before_timeout_is_
     monkeypatch.setattr(discovery, "monotonic", lambda: now[0])
     monkeypatch.setattr(backend, "monotonic", lambda: now[0])
     monkeypatch.setattr(discovery, "_load_hid", lambda: object())
-    monkeypatch.setattr(discovery, "_enumerate", enumerate_late)
+    monkeypatch.setattr(discovery, "enumerate_candidates", enumerate_late)
     monkeypatch.setattr(discovery, "NativeCallPool", Pool)
     with pytest.raises(TransportError, match="after the discovery deadline") as caught:
         discovery.open_backend_until(

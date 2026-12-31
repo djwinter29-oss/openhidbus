@@ -34,7 +34,7 @@ from openhidbus.backends.hidapi.transport import (
     read_feature_report,
     read_report_descriptor,
 )
-from openhidbus.backends.native import NativeCallPool
+from openhidbus.backends.native import NativeCallPool, NativeWorkerBusyError
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -103,16 +103,13 @@ class HidApiBackend:
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
         discovery_deadline: float | None = None,
         native_pool: NativeCallPool | None = None,
-        diagnostic_device: HidDevice | None = None,
-        diagnostic_feature_reader: Callable[[int], bytes] | None = None,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._device = device
-        self._diagnostic_device = diagnostic_device or device
-        self._diagnostic_feature_reader = diagnostic_feature_reader
         self.identity = identity
         self._path = path
         self._closed = False
+        self._device_lock = Lock()
         self._native_condition = Condition()
         self._close_lock = Lock()
         self._close_attempted = False
@@ -232,11 +229,15 @@ class HidApiBackend:
         if self._write_discovery_done:
             return
         raw = self._native_pool.management.invoke(
-            lambda: read_report_descriptor(self._device),
+            self._read_report_descriptor,
             _NATIVE_FEATURE_TIMEOUT_S,
         )
         validate_report_declarations(read_report_declarations(raw), self.identity)
         self._write_discovery_done = True
+
+    def _read_report_descriptor(self) -> bytes:
+        with self._device_lock:
+            return read_report_descriptor(self._device)
 
     def _send_feature_report(self, report: bytes) -> int:
         try:
@@ -246,7 +247,8 @@ class HidApiBackend:
             )
         except AttributeError as exc:
             raise UnsupportedOperationError("HID backend cannot write Feature reports") from exc
-        return send(report)
+        with self._device_lock:
+            return send(report)
 
     @contextmanager
     def info_operation(self, report_id: int) -> Iterator[None]:
@@ -334,7 +336,8 @@ class HidApiBackend:
         def write() -> int:
             if on_start is not None:
                 on_start()
-            return self._device.write(report)
+            with self._device_lock:
+                return self._device.write(report)
 
         return self._native_pool.output.invoke(
             write,
@@ -350,8 +353,13 @@ class HidApiBackend:
     def _read_report_with_deadline(self, size: int, timeout_ms: int, deadline: float) -> bytes:
         if self._closed:
             raise OSError("HID interface is closed")
+
+        def read() -> bytes:
+            with self._device_lock:
+                return bytes(self._device.read(size, timeout_ms))
+
         return self._native_pool.input.invoke(
-            lambda: bytes(self._device.read(size, timeout_ms)),
+            read,
             _NATIVE_READ_TIMEOUT_S,
             remaining=lambda: deadline - self._boottime(),
         )
@@ -369,12 +377,18 @@ class HidApiBackend:
                 return discovery_deadline - monotonic()
 
         worker = self._native_pool.diagnostic if diagnostic else self._native_pool.management
-        device = self._diagnostic_device if diagnostic else self._device
 
         def read() -> bytes:
-            if diagnostic and self._diagnostic_feature_reader is not None:
-                return self._diagnostic_feature_reader(report_id)
-            return read_feature_report(device, report_id)
+            if diagnostic and not self._device_lock.acquire(blocking=False):
+                raise NativeWorkerBusyError(
+                    "diagnostic INFO was not attempted because native HID access is busy"
+                )
+            if not diagnostic:
+                self._device_lock.acquire()
+            try:
+                return read_feature_report(self._device, report_id)
+            finally:
+                self._device_lock.release()
 
         report = worker.invoke(
             read,
@@ -446,7 +460,8 @@ class HidApiBackend:
                     channel_error = exc
 
             def close_devices() -> None:
-                _close_devices((self._device, self._diagnostic_device))
+                with self._device_lock:
+                    _close_devices((self._device,))
 
             self._native_pool.close(close_devices)
             self._wait_native_closed(deadline)

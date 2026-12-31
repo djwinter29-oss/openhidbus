@@ -12,25 +12,22 @@ from pathlib import Path
 import pytest
 
 import openhidbus
-from openhidbus.backends.hidapi.discovery import _load_hid, _OwnerBinding, discover_selectors
-from openhidbus.backends.hidapi.process import ProcessHidDevice
+from openhidbus.backends.hidapi.discovery import _load_hid, discover_selectors
 
-# Locate the binding without importing it: importing it initializes HIDAPI in
-# this process, which can crash at exit on macOS.
-if find_spec("hid") is None:
+_BINDING_NAME = "hidraw" if sys.platform == "linux" else "hid"
+if find_spec(_BINDING_NAME) is None:
     pytest.skip("the hidapi binding is not installed", allow_module_level=True)
 
 
-def test_native_binding_uses_process_owner():
+def test_native_binding_is_imported_in_the_host():
     binding = _load_hid()
-    assert isinstance(binding, _OwnerBinding)
-    assert "hid" not in sys.modules
+    assert binding.__name__ == _BINDING_NAME
+    assert sys.modules[_BINDING_NAME] is binding
 
 
-def test_process_owner_runs_native_binding_and_rejects_absent_path():
+def test_native_binding_rejects_an_absent_path():
     binding = _load_hid()
-    assert isinstance(binding, _OwnerBinding)
-    device = ProcessHidDevice(binding.name)
+    device = binding.device()
     try:
         with pytest.raises(OSError):
             device.open_path(b"openhidbus-absent-hid-path")

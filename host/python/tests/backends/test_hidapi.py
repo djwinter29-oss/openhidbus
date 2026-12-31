@@ -4,7 +4,7 @@
 """Selection behavior through the public adapter entry point."""
 
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -47,76 +47,43 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
 
 
 @pytest.mark.parametrize(("platform", "expected"), [("linux", "hidraw"), ("win32", "hid")])
-def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
-    from types import ModuleType, SimpleNamespace
-
-    from openhidbus.backends.hidapi import discovery
-
+def test_load_hid_imports_platform_binding_in_host(monkeypatch, platform, expected):
     for name in ("hid", "hidraw"):
-        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+        module = ModuleType(name)
+        module.device = lambda: None
+        module.enumerate = lambda vendor_id=0, product_id=0: []
+        monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform=platform))
-    assert discovery._load_hid().__name__ == expected
+    assert discovery._load_hid() is sys.modules[expected]
 
 
 def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
-    from types import ModuleType, SimpleNamespace
-
-    from openhidbus.backends.hidapi import discovery
-    from openhidbus.errors import UnsupportedOperationError
-
-    monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
+    module = ModuleType("hid")
+    module.device = lambda: None
+    module.enumerate = lambda vendor_id=0, product_id=0: []
+    monkeypatch.setitem(sys.modules, "hid", module)
     monkeypatch.setitem(sys.modules, "hidraw", None)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
     with pytest.raises(UnsupportedOperationError, match="check openhidbus installation"):
         discovery._load_hid()
 
 
-def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
-    from importlib.machinery import ModuleSpec
-    from types import SimpleNamespace
-
-    from openhidbus.backends.hidapi import discovery
-
-    def no_import(name):
-        raise AssertionError(f"{name} was imported in the host process")
-
-    for name in ("hid", "hidraw"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-
-    def spec(name):
-        located = ModuleSpec(name, None, origin=f"/site/{name}.so")
-        located.has_location = True
-        return located
-
-    monkeypatch.setattr(discovery, "find_spec", spec)
-    monkeypatch.setattr(discovery, "import_module", no_import)
-    monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="linux"))
-    binding = discovery._load_hid()
-    # libusb's "hid" module finds no adapters on Linux, so only "hidraw" is used.
-    assert isinstance(binding, discovery._OwnerBinding)
-    assert binding.name == "hidraw"
-    assert discovery._requires_process_hidapi(binding)
-    assert "hid" not in sys.modules and "hidraw" not in sys.modules
-
-
-def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
-    from types import ModuleType
-
+def test_load_hid_rejects_a_module_with_the_wrong_api(monkeypatch):
     module = ModuleType("hid")
-    module.__file__ = "/site/hid.so"
     monkeypatch.setitem(sys.modules, "hid", module)
     monkeypatch.setattr(discovery, "sys", SimpleNamespace(platform="win32"))
-    binding = discovery._load_hid()
-    assert isinstance(binding, discovery._OwnerBinding)
-    assert binding.name == "hid"
+    with pytest.raises(UnsupportedOperationError, match="not a hidapi binding"):
+        discovery._load_hid()
 
 
 def test_load_hid_reports_missing_binding(monkeypatch):
-    from openhidbus.backends.hidapi import discovery
-
     for name in ("hid", "hidraw"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(discovery, "find_spec", lambda name: None)
+
+    def missing_module(name):
+        raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(discovery, "import_module", missing_module)
     with pytest.raises(UnsupportedOperationError, match="check openhidbus installation"):
         discovery._load_hid()
 

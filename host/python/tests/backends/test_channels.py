@@ -11,7 +11,7 @@ from threading import Event, Thread, current_thread
 import pytest
 
 from openhidbus.backends.hidapi.backend import HidApiBackend
-from openhidbus.backends.hidapi.process import HidProcessBusyError
+from openhidbus.backends.native import NativeWorkerBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -657,8 +657,8 @@ def test_failed_status_read_preserves_error_and_next_call_checks_again():
             return super().feature_report(report_id)
 
         def diagnostic_feature_report(self, _report_id):
-            raise HidProcessBusyError(
-                "diagnostic INFO was not attempted because the HIDAPI process owner is busy"
+            raise NativeWorkerBusyError(
+                "diagnostic INFO was not attempted because native HID access is busy"
             )
 
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
@@ -667,7 +667,7 @@ def test_failed_status_read_preserves_error_and_next_call_checks_again():
     with SMBus(channel) as bus:
         with pytest.raises(CompletionUnknownError) as caught:
             bus.write_byte(0x50, 0x10)
-        assert isinstance(caught.value.cleanup_errors[0], HidProcessBusyError)
+        assert isinstance(caught.value.cleanup_errors[0], NativeWorkerBusyError)
         assert "not attempted" in str(caught.value.cleanup_errors[0])
         assert adapter.commands == [0x20]
         with pytest.raises(CompletionUnknownError):
@@ -1767,7 +1767,7 @@ def test_session_close_with_zero_timeout_closes_idle_handle():
     assert device.closed
 
 
-def test_diagnostic_feature_read_has_independent_native_capacity():
+def test_diagnostic_feature_read_is_rejected_while_the_shared_device_is_busy():
     class BlockingFeatureDevice:
         def __init__(self):
             self.blocked = Event()
@@ -1789,7 +1789,8 @@ def test_diagnostic_feature_read_has_independent_native_capacity():
     blocked.start()
     try:
         assert device.blocked.wait(timeout=2)
-        assert session.diagnostic_feature_report(0x20)[0] == 0x20
+        with pytest.raises(NativeWorkerBusyError, match="not attempted"):
+            session.diagnostic_feature_report(0x20)
     finally:
         device.release.set()
         blocked.join(timeout=2)
