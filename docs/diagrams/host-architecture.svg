@@ -1,14 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1072"
      viewBox="0 0 1100 1072" role="img" aria-labelledby="title description">
   <title id="title">Shared host architecture</title>
-  <desc id="description">An application or optional CLI calls a language API.
-    Adapter information, I2C channels and SPI channels share a host session.
-    Pure codecs support information, channel and session logic. The session
-    uses an existing HID or direct USB library for Feature reports and interrupt
-    channel reports. The backend communicates through the operating system HID
-    or USB stack with the physical OpenHIDBus adapter. Requests flow down and results
-    return along the same paths. These are logical responsibilities, not
-    required modules.</desc>
+  <desc id="description">An application or optional CLI selects an adapter and
+    calls AdapterControl or an I2C/SPI channel API. These handles use one open
+    adapter connection and HID backend. Per-channel operations and response
+    slots stay with their channels; shared endpoint I/O routes by report ID.
+    The backend communicates through the operating system with the physical
+    OpenHIDBus adapter. These are responsibilities, not required modules or a
+    shared session layer.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5"
             markerWidth="7" markerHeight="7" orient="auto">
@@ -50,10 +49,9 @@
   <path class="flow" d="M550 354V422"/>
   <path class="flow" d="M852 374V422"/>
   <g transform="translate(0 32)">
-  <path class="flow" d="M248 470V502"/>
   <path class="flow" d="M550 470V502"/>
   <path class="flow" d="M852 470V502"/>
-  <path class="feature" d="M310 606V728"/>
+  <path class="feature" d="M248 470V728"/>
   <path class="flow" d="M705 606V728"/>
   <path class="flow" d="M550 802V829"/>
   <path class="flow" d="M550 890V917"/>
@@ -64,7 +62,7 @@
   <rect x="118" y="125" width="38" height="38" rx="9" fill="#d2e5fc"/>
   <text x="137" y="150" class="badge">A</text>
   <text x="174" y="138" class="heading">Application / optional CLI</text>
-  <text x="174" y="159" class="detail">Select operations and present results</text>
+  <text x="174" y="159" class="detail">Select adapter and operations; present results</text>
   <text x="977" y="150" class="eyebrow" text-anchor="end">CALLER</text>
 
   <text x="100" y="239" class="eyebrow">HOST LIBRARY</text>
@@ -93,30 +91,30 @@
   <text x="135" y="436" class="badge">i</text>
   <text x="437" y="436" class="badge">I2C</text>
   <text x="739" y="436" class="badge">SPI</text>
-  <text x="166" y="425" class="card-heading">Adapter information</text>
-  <text x="166" y="447" class="card-detail">Identity and status</text>
+  <text x="166" y="425" class="card-heading">AdapterControl</text>
+  <text x="166" y="447" class="card-detail">Identity, status and reset</text>
   <text x="468" y="425" class="card-heading">I2C channels</text>
-  <text x="468" y="447" class="card-detail">Transfer and clock</text>
+  <text x="468" y="447" class="card-detail">Transactions and configuration</text>
   <text x="770" y="425" class="card-heading">SPI channels</text>
-  <text x="770" y="447" class="card-detail">Exchange and settings</text>
+  <text x="770" y="447" class="card-detail">Exchanges and configuration</text>
 
-  <rect x="100" y="506" width="900" height="100" rx="12"
+  <rect x="402" y="506" width="598" height="100" rx="12"
         fill="#dcecff" stroke="#8ab2df" stroke-width="1.5"/>
-  <rect x="100" y="506" width="6" height="100" rx="3" fill="#347ab9"/>
-  <text x="126" y="535" class="heading">Host session</text>
-  <text x="126" y="558" class="detail">Discovery, ownership and per-channel coordination</text>
-  <text x="126" y="580" class="detail">Framing, request tracking and response routing</text>
-  <text x="974" y="535" class="eyebrow" text-anchor="end">SHARED SESSION</text>
+  <rect x="402" y="506" width="6" height="100" rx="3" fill="#347ab9"/>
+  <text x="428" y="535" class="heading">Per-channel shared context</text>
+  <text x="428" y="558" class="detail">All facades share one lock, sequence and response slot</text>
+  <text x="428" y="580" class="detail">No global request map or persistent history</text>
+  <text x="974" y="535" class="eyebrow" text-anchor="end">PER CHANNEL</text>
 
   <text x="328" y="666" class="card-heading feature-label">Feature reports</text>
-  <text x="328" y="688" class="card-detail">Control path</text>
-  <text x="723" y="666" class="card-heading">Channel reports</text>
-  <text x="723" y="688" class="card-detail">Interrupt Input / Output</text>
+  <text x="328" y="688" class="card-detail">Adapter identity/status/reset; channel INFO</text>
+  <text x="723" y="666" class="card-heading">Interrupt reports</text>
+  <text x="723" y="688" class="card-detail">Shared Output and Input</text>
 
   <rect x="100" y="732" width="900" height="70" rx="12"
         fill="#fff" stroke="#b6c6d5" stroke-width="1.5"/>
   <text x="126" y="760" class="heading">HID or direct USB backend</text>
-  <text x="126" y="782" class="detail">Existing library; thin wrapper only if needed</text>
+  <text x="126" y="782" class="detail">One Input reader; ordered Output writes</text>
   <text x="974" y="772" class="eyebrow" text-anchor="end">INTEGRATION</text>
 
   <rect x="100" y="833" width="900" height="57" rx="12"

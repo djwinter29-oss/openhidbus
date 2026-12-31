@@ -71,7 +71,7 @@ def test_i2c_uses_reported_clock_without_rate_or_history(monkeypatch, capsys, to
         lambda selected, index, *, rate_hz: rates.append(rate_hz) or selected.i2c_channel(index),
     )
     assert cli.main([tool, *arguments]) == 0
-    assert opened == [{"unverified_bus_io": True}]
+    assert opened == [{"bus_io": True}]
     assert rates == [None]
     if tool == "i2cdetect":
         assert channel.calls == [("write_probe", address) for address in range(0x08, 0x78)]
@@ -207,7 +207,7 @@ def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(monkeypat
     assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert probes == [0x08, 0x09, 0x0A, 0x0B]
-    assert opened == [("adapter", {"unverified_bus_io": True})]
+    assert opened == [("adapter", {"bus_io": True})]
     assert output.splitlines()[1].rstrip().endswith("08 -- 0a --")
     assert channel.calls == []
     assert channel.closed == 1
@@ -575,7 +575,7 @@ def test_i2c_tools_syntax_executes_one_transaction(
     captured = capsys.readouterr()
     assert captured.out == output
     assert captured.err == ""
-    assert seen == [("adapter", {"unverified_bus_io": True})]
+    assert seen == [("adapter", {"bus_io": True})]
     assert channel.calls == [call]
     assert channel.closed == 1
     assert adapter.closed == 1

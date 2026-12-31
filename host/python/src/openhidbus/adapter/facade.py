@@ -370,13 +370,14 @@ def discover_adapters() -> tuple[str, ...]:
 def open_adapter(
     selector: str | None = None,
     *,
-    unverified_bus_io: bool = False,
+    bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidAdapter:
-    """Open read-only or accept unverified bus I/O.
+    """Open read-only or request bus I/O from a backend with safety guarantees.
 
-    Unverified bus I/O can encounter old requests or responses. The host does
-    not reset USB itself; a firmware System Reset re-enumerates the adapter.
+    Channel operations are rejected unless the backend proves Output/Input
+    ordering and a clean host-traffic boundary. This request does not override
+    either requirement.
     The total-wait allowance is added to each channel's advertised operation
     time.
     """
@@ -385,7 +386,7 @@ def open_adapter(
         deadline,
         lambda: _open_adapter_with_deadline(
             selector,
-            unverified_bus_io,
+            bus_io,
             total_wait_allowance_ms,
             deadline,
         ),
@@ -397,14 +398,14 @@ def open_adapter(
 
 def _open_adapter_with_deadline(
     selector: str | None,
-    unverified_bus_io: bool,
+    bus_io: bool,
     total_wait_allowance_ms: int,
     deadline: float,
 ) -> HidAdapter:
     for attempt in range(3):
         session = _open_session_with_deadline(
             selector,
-            unverified_bus_io=unverified_bus_io,
+            bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             deadline=deadline,
             retain_discovery_deadline=True,

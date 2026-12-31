@@ -140,7 +140,7 @@ def _confirm_spi(args: argparse.Namespace) -> bool:
 
 
 def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
-    return open_adapter(args.device, unverified_bus_io=True)
+    return open_adapter(args.device, bus_io=True)
 
 
 def _i2c_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:

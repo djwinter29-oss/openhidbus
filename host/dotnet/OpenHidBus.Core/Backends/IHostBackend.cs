@@ -7,8 +7,10 @@ namespace OpenHidBus.Host;
 /// <remarks>
 /// Backends are thin HID wrappers: they carry OHBP reports through the
 /// platform HID API and cannot check USB interface or endpoint properties
-/// that the API hides. A successful submission proves exactly-once, in-order
-/// delivery with no later arrival; faults and timeouts make no delivery claim.
+/// that the API hides. Input observation must be ordered with actual Output
+/// submission initiation before any channel Output is allowed. A successful
+/// submission proves exactly-once, in-order delivery with no later arrival;
+/// faults and timeouts make no delivery claim.
 /// Starting a submission must not block. Continuously deliver Input in arrival
 /// order and report disconnects or proven loss through the failure callback.
 /// Feature reads must be safe while the interrupt stream is active. Dispose
@@ -20,9 +22,16 @@ namespace OpenHidBus.Host;
 public interface IHostBackend : IFeatureReportReader
 {
     /// <summary>
+    /// True only when Input observation is ordered with actual Output
+    /// submission initiation. False disables all channel Output.
+    /// </summary>
+    bool SupportsOutputInputInitiationOrdering => false;
+
+    /// <summary>
     /// True only when Input callbacks are ordered with actual Output
-    /// submission initiation. Otherwise the session refuses, before any
-    /// Output, requests that need more than one Output frame.
+    /// submission initiation and fragmented Output is delivered exactly once
+    /// in order. Otherwise the session refuses fragmented requests before
+    /// Output.
     /// </summary>
     bool SupportsFragmentedOutput { get; }
 
@@ -61,6 +70,7 @@ public readonly record struct OutputDelivery(bool CouldHaveCompletedBeforeRespon
 
 internal sealed class HostBackendAdapter(IHostBackend backend) : IChannelStreamBackend
 {
+    public bool SupportsOutputInputInitiationOrdering => backend.SupportsOutputInputInitiationOrdering;
     public bool SupportsFragmentedOutput => backend.SupportsFragmentedOutput;
     public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure) =>
         backend.StartChannelInput(input, failure);

@@ -26,6 +26,7 @@ public sealed class OpenHidBusSpiTests
         internal bool KeepOperationalAfterStatus;
         internal int ResetWrites;
         internal TaskCompletionSource<OutputDelivery>? PendingOutput;
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
         internal void ChangeSpiInfo(Action<byte[]> change) => change(_reports[0x40]);
 

@@ -81,8 +81,11 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
   clocks, threads or policy, so they work without `hidapi`.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
-  channel INFO and reads reset status last. `open_adapter()` is read-only
-  unless `unverified_bus_io=True`. A shared 10-second deadline covers binding
+  channel INFO and reads reset status last. `open_adapter()` is read-only;
+  `bus_io=True` requests channel access and is refused unless the backend proves
+  both Output/Input initiation ordering and a clean traffic boundary with valid
+  channel sequence history. The bundled backend proves neither. A shared
+  10-second deadline covers binding
   lookup, enumeration, selection and opening. On timeout, `HidDiscoveryTimeout`
   exposes a non-cancellable `completion` future for retained late work and
   cleanup. Discovery and reset recovery use the same bounded worker mechanism;
@@ -290,7 +293,8 @@ here builds on the README's [Safety](README.md#safety) rules.
 ### Native I²C channel
 
 Open a channel with `open_i2c_channel(adapter, channel, rate_hz=...)` on an
-adapter opened with `unverified_bus_io=True`.
+adapter opened with `bus_io=True`. The bundled backend currently refuses this
+mode because it cannot prove the required Output safety guarantees.
 
 * `transfer()` returns the read bytes; `transfer_result()` also returns write
   progress. An empty transfer is rejected; use `probe_write()` or
@@ -321,14 +325,20 @@ adapter opened with `unverified_bus_io=True`.
   conflicts with the board declaration or external selection is enabled, the
   exchange fails instead of changing it.
 * External selects need a caller-supplied `SpiExternalSelectCoordinator`. It
-  receives first-edge preparation, the attributed outcome and abort, reset,
-  session-change and close events, and must not re-enter the session.
-  `finish_exchange()` runs in retained background cleanup: a completed bus
-  result is returned without waiting for a blocked callback. The channel
-  exposes the work as `external_select_cleanup` and refuses later SPI work
-  while cleanup is pending or failed. Callers must observe and finish that
-  physical cleanup before treating the channel as safe. The CLI and `SpiDev`
-  open channels without external selects.
+  receives the selected line, active polarity and requested SPI mode before
+  Output. Preparation must establish that other selects are inactive and the
+  intended select is ready before the first data edge. `finish_exchange()`
+  receives verified or unverified response attribution and completion status;
+  verified means the response was correlated, not that physical clocks have
+  stopped. For uncertain or `INTERNAL` outcomes, use board-specific recovery
+  rather than assume immediate deassertion is safe. A successful return means
+  inactive/disarmed state and no pending reassertion are confirmed. The callback
+  runs in retained background cleanup: the bus result is returned without
+  waiting for it, and later SPI work is refused while cleanup is pending or
+  failed. Channel-close and session lifecycle notifications may overlap
+  cleanup; the coordinator must synchronize physical access and preserve
+  uncertainty across them. The CLI and `SpiDev` open channels without external
+  selects.
 * `board_polarity_mask` is the declared wiring; `capabilities.cs_high`
   reflects the latest validated INFO.
 * `openhidbus.spi.verify_spidev_settings` checks a current INFO snapshot
@@ -479,8 +489,8 @@ The library never resets implicitly, and the host never issues a USB reset.
   other identical adapters detached.
 * An inhibited or resetting channel, or a valid `INTERNAL` or
   `CONTROLLER_INHIBITED` response, blocks bus work until a synchronized,
-  authorized reset passes its INFO check. Reopening with unverified history
-  does not prove that earlier traffic is gone.
+  authorized reset passes its INFO check. Reopening or resetting alone does
+  not prove that earlier traffic is gone.
 
 ### Custom channel implementations
 

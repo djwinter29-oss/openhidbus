@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="980"
+     viewBox="0 0 1300 980" role="img" aria-labelledby="title description">
+  <title id="title">I2C and SPI per-channel transaction layout</title>
+  <desc id="description">Two representative channel instances show their
+    separate shared channel contexts, INFO Feature IDs, data report IDs, and
+    single active response slots. All facade objects for one Backend/channel
+    share that context. Each channel gates ordinary operations on its current
+    validated state. A settings operation reads INFO before and after the
+    command. Operations submit through a shared interrupt Output writer; a
+    shared interrupt Input reader routes responses by data report ID, then
+    matches seq, command and target. The report ID selects a channel, not a
+    request; matched replies stay provisional until the END write is terminal,
+    and old traffic must be excluded before correlation can be trusted. Repeat
+    the channel-local flow independently for every advertised channel.</desc>
+  <defs>
+    <marker id="request-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#536e86"/>
+    </marker>
+    <marker id="response-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5 0 10Z" fill="#18735f"/>
+    </marker>
+  </defs>
+  <style>
+    text { font-family: system-ui, sans-serif; fill: #18334b; }
+    .title { font-size: 28px; font-weight: 700; }
+    .subtitle { font-size: 15px; fill: #52677b; }
+    .heading { font-size: 18px; font-weight: 700; }
+    .detail { font-size: 14px; fill: #425d75; }
+    .label { font-size: 13px; font-weight: 700; letter-spacing: 0.4px; }
+    .center { text-anchor: middle; }
+    .lane-i2c { fill: #f0f6ff; stroke: #9ebde0; stroke-width: 1.5; }
+    .lane-spi { fill: #f0f8f5; stroke: #9dc8b9; stroke-width: 1.5; }
+    .step { fill: #fff; stroke: #b6c6d5; stroke-width: 1.5; }
+    .shared { fill: #fff; stroke: #8ab2df; stroke-width: 1.5; }
+    .adapter { fill: #dcf6ee; stroke: #83c7b6; stroke-width: 1.5; }
+    .request { fill: none; stroke: #536e86; stroke-width: 2;
+      marker-end: url(#request-arrow); }
+    .response { fill: none; stroke: #18735f; stroke-width: 2;
+      marker-end: url(#response-arrow); }
+  </style>
+
+  <rect width="1300" height="980" rx="18" fill="#f8fafc"/>
+  <text x="50" y="52" class="title">Per-channel transaction layout</text>
+  <text x="50" y="80" class="subtitle">Each lane is one independent channel instance; shared endpoint I/O is shown only at the boundary.</text>
+
+  <rect x="50" y="120" width="580" height="780" rx="16" class="lane-i2c"/>
+  <rect x="670" y="120" width="580" height="780" rx="16" class="lane-spi"/>
+
+  <text x="80" y="158" class="heading">I2C channel i</text>
+  <text x="80" y="188" class="detail">INFO Feature: 0x20 + 2i</text>
+  <text x="80" y="212" class="detail">Data: 0x21 + 2i (bus/clock request and response)</text>
+
+  <text x="700" y="158" class="heading">SPI channel i</text>
+  <text x="700" y="188" class="detail">INFO Feature: 0x40 + 2i</text>
+  <text x="700" y="212" class="detail">Data: 0x41 + 2i (exchange/clock/config request and response)</text>
+
+  <rect x="90" y="240" width="500" height="66" rx="10" class="step"/>
+  <text x="340" y="268" class="heading center">1. Acquire channel gate; snapshot operation settings</text>
+  <text x="340" y="291" class="detail center">All facades share this context; standalone setters do not reserve</text>
+
+  <rect x="90" y="324" width="500" height="82" rx="10" class="step"/>
+  <text x="340" y="354" class="heading center">2. Validate state, limits and required INFO</text>
+  <text x="340" y="380" class="detail center">Use latest validated state; read before-state for preparation</text>
+
+  <rect x="90" y="424" width="500" height="72" rx="10" class="step"/>
+  <text x="340" y="454" class="heading center">3. Prepare clock/config; confirm INFO under gate</text>
+  <text x="340" y="478" class="detail center">Control exchanges use slots; then register the exchange slot</text>
+
+  <rect x="710" y="240" width="500" height="66" rx="10" class="step"/>
+  <text x="960" y="268" class="heading center">1. Acquire channel gate; snapshot operation settings</text>
+  <text x="960" y="291" class="detail center">All facades share this context; standalone setters do not reserve</text>
+
+  <rect x="710" y="324" width="500" height="82" rx="10" class="step"/>
+  <text x="960" y="354" class="heading center">2. Validate state, limits and required INFO</text>
+  <text x="960" y="380" class="detail center">Use latest validated state; read before-state for preparation</text>
+
+  <rect x="710" y="424" width="500" height="72" rx="10" class="step"/>
+  <text x="960" y="454" class="heading center">3. Prepare clock/config; confirm INFO under gate</text>
+  <text x="960" y="478" class="detail center">Control exchanges use slots; then register the exchange slot</text>
+
+  <rect x="400" y="535" width="500" height="88" rx="12" class="shared"/>
+  <text x="650" y="566" class="heading center">Shared interrupt OUT writer</text>
+  <text x="650" y="592" class="detail center">Serialize report writes; preserve request order and keep the channel gate</text>
+  <path class="request" d="M340 496V515H500V535"/>
+  <path class="request" d="M960 496V515H800V535"/>
+
+  <rect x="480" y="650" width="340" height="54" rx="10" class="adapter"/>
+  <text x="650" y="684" class="heading center">Adapter executes the channel command</text>
+  <path class="request" d="M650 623V650"/>
+
+  <rect x="400" y="735" width="500" height="88" rx="12" class="shared"/>
+  <text x="650" y="766" class="heading center">Shared interrupt IN reader</text>
+  <text x="650" y="792" class="detail center">Route by data ID to local slot; no global request map</text>
+  <path class="response" d="M650 704V735"/>
+
+  <rect x="90" y="835" width="500" height="52" rx="10" class="step"/>
+  <text x="340" y="857" class="detail center">4. Send exchange; match tuple and reconcile terminal END</text>
+  <text x="340" y="878" class="detail center">Return result and release gate only after required checks</text>
+
+  <rect x="710" y="835" width="500" height="52" rx="10" class="step"/>
+  <text x="960" y="857" class="detail center">4. Send exchange; match tuple and reconcile terminal END</text>
+  <text x="960" y="878" class="detail center">Return result and release gate only after required checks</text>
+
+  <path class="response" d="M400 779H340V835"/>
+  <path class="response" d="M900 779H960V835"/>
+
+  <text x="50" y="930" class="subtitle">Early Input before END fences the channel and stops unsent frames; a matched peer error still determines bus outcome.</text>
+  <text x="50" y="954" class="subtitle">Never reassign unmatched Input. Cancellation/new handles do not prove old traffic is excluded; hold the fence until proven.</text>
+</svg>

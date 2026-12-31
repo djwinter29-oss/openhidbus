@@ -275,6 +275,7 @@ public class I2cDetectTests
         private Action<ReadOnlyMemory<byte>>? _input;
         internal List<int> Addresses { get; } = [];
         internal List<ushort> WriteCounts { get; } = [];
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
 
         internal ScanBackend()

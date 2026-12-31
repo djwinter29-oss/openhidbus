@@ -12,17 +12,19 @@ its checks. Verification gaps are listed separately below.
 
 | Area | Scope |
 | --- | --- |
-| Application and CLI | Read-only discovery and information, an explicitly confirmed adapter reset, and bounded I²C and SPI commands. The CLI uses the library and does not coordinate other processes. |
+| Application and CLI | Read-only discovery and information work. I²C and SPI CLI frontends are present but fail closed because the bundled backend cannot prove safe channel Output. The CLI does not coordinate other processes. |
+| Adapter control | `HidAdapter` exposes an authorized one-shot System Reset write and bounded re-identification of the returning adapter. Fake-backed tests cover refusal guards, accepted writes, Ready confirmation and returned identity; real USB removal/re-enumeration and physical recovery are not established. |
 | Language API | Native I²C and SPI channels and bounded `smbus2`- and `spidev`-style facades. Unsupported operations are rejected rather than split or emulated. See the [API profiles](../api-profiles.md) for intentional differences. |
-| Session and channels | Validated Identity and INFO, per-channel request tracking and framing, timeouts, failure reporting and recovery restrictions. END responses are attributed only after the native END invocation starts. Facades use explicitly unverified prior history and share a session when they open the same adapter. |
-| Backend | HIDAPI is a required dependency. Native calls run in isolated owner processes; Linux selects hidraw and other platforms select the HID binding. A separate diagnostic handle is attempted when available. Output requests must fit in one report; fragmented Output is rejected before preparation because the backend has no established exactly-once ordering gate. Available HIDAPI bus type and interface metadata is inspected. |
-| SPI selection | The native API accepts a caller-supplied external-select coordinator; the compatibility facade assumes no external selects. Cleanup runs as retained asynchronous work exposed through `external_select_cleanup`; later work is refused while it is pending or failed. Physical board safety remains the caller's responsibility. |
+| Session and channels | Validated Identity and INFO, per-channel request tracking and framing, timeouts, failure reporting and recovery restrictions. Channel access is enabled only when the backend proves Output/Input initiation ordering and a clean traffic boundary with valid channel sequence history. Callers must separately ensure exclusive ownership; `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither traffic guarantee, so channel requests are refused before sequence reservation or Output. |
+| Backend | HIDAPI is a required dependency. Native calls run in isolated owner processes; Linux selects hidraw and other platforms select the HID binding. The bundled backend declares both required channel-Output guarantees unavailable. A separate diagnostic handle is attempted when available. Available HIDAPI bus type and interface metadata is inspected. |
+| SPI selection | The native API accepts a caller-supplied external-select coordinator and supplies the selected line, active polarity and SPI mode. Verified attribution means the peer response was correlated, not that physical SPI activity has stopped; `INTERNAL` may remain physically active. Channel-close and session lifecycle events are reported. Cleanup runs as retained asynchronous work exposed through `external_select_cleanup`; later work is refused while it is pending or failed. The library treats successful cleanup as caller evidence that select is inactive and disarmed; it cannot observe physical pins. |
 
-Verified prior history and a trusted same-session handover are optional
-stronger guarantees, not prerequisites for ordinary bus access. The Python
-facades do not transfer verified history. Unknown prior traffic can make even
-a successful-looking response stale; the caller must prevent competing use
-and honor applicable recovery boundaries.
+The public API no longer offers unverified-history opt-in or same-session
+handover. Exclusive ownership does not prove that earlier host-buffered
+traffic is absent, and a backend traffic-boundary guarantee does not coordinate
+other owners. Until the bundled backend can establish both required
+Output-safety guarantees, bus I/O remains unavailable rather than accepting
+caller acknowledgement as proof.
 
 ## Implementation gaps
 
@@ -31,17 +33,22 @@ not claims that the rest of the implementation is complete.
 
 | Priority | Area | Gap and impact |
 | --- | --- | --- |
+| High | Output safety | The bundled HIDAPI backend cannot prove Input/Output initiation ordering or a clean boundary that excludes old traffic and establishes usable channel sequence history. Bus I/O is therefore rejected during open before channel requests can reserve a sequence or send Output. Fragmented Output also remains unsupported. A future backend must establish both safety guarantees before it can enable channel I/O. |
+| High | External-select safety | The coordinator contract receives the requested SPI mode and must confirm inactive/disarmed state before its cleanup returns. The library cannot independently verify the board's physical select or clock state. Hardware-specific evidence and cross-session owner continuity remain necessary. |
 | Medium | Suspend and USB endpoint evidence | HIDAPI exposes no endpoint descriptor, interface class/subclass/protocol or per-device suspend observer, and the implementation does not request a USB power hold. Explicitly reported non-USB bus types are rejected and available interface metadata is validated. The host uses one suspend-inclusive total-wait limit instead of claiming an active-time response deadline. Real endpoint layout, selective suspend and clock behavior still require OS/backend evidence. |
 
 The external-select coordinator is caller-supplied: a caller must retain and
 apply board-specific safety evidence across close, disconnect and session
 change. A new session or an INFO snapshot alone does not show that selects
-are disarmed or that earlier work cannot produce clocks. Session-close
-notifications exist; the handling of an individual channel close and
-cross-session owner continuity needs further review.
+are disarmed or that earlier work cannot produce clocks. The API notifies the
+coordinator of channel and session closure, but does not transfer or verify
+board state across owners.
 
 ## Verification gaps
 
+- On 2026-12-31, `cd host/python && python3 -m pytest -q` passed 1,111 tests
+  and skipped 8. This is automated test evidence only, not hardware validation
+  or complete conformance.
 - Current-contract conformance is incomplete. The
   [current vectors](tests/vectors/) exercise codecs and fake-backed cases, not
   a complete host, device or integrated conformance profile. The separate

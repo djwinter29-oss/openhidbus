@@ -25,6 +25,7 @@ public class HostSessionChannelTests
         internal byte[]? LastTransferWrite;
         internal bool IncorrectI2cClock;
         private byte[]? _requestedI2cClock;
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput { get; set; } = true;
 
         internal Backend()
@@ -368,6 +369,7 @@ public class HostSessionChannelTests
     private sealed class FragmentBackend(Action onOutput) : IChannelStreamBackend
     {
         internal int Writes;
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure) { }
         public Task<OutputDelivery> SubmitOutput(ReadOnlyMemory<byte> report)

@@ -34,14 +34,15 @@ from openhidbus.session.channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     HidChannel,
     HidChannels,
+    _require_output_safety,
     validate_total_wait_allowance,
 )
 from openhidbus.session.native import NativeCallPool
 from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
 
 _BUS_IO_LIMITATION = (
-    "HIDAPI discovery is read-only; explicitly allow unverified_bus_io=True "
-    "and complete adapter discovery before channel access"
+    "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "
+    "the backend can establish the required output-safety guarantees"
 )
 _DISCOVERY_TIMEOUT_S = 10.0
 _NATIVE_FEATURE_TIMEOUT_S = 5.0
@@ -99,7 +100,6 @@ class HidSession:
         path: bytes,
         *,
         bus_io: bool = False,
-        unverified_bus_io: bool = False,
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
         discovery_deadline: float | None = None,
         native_pool: NativeCallPool | None = None,
@@ -127,7 +127,12 @@ class HidSession:
         )
         self._bus_io = bus_io
         self._write_discovery_done = bus_io
-        self._unverified_bus_io = unverified_bus_io
+        self._supports_output_input_initiation_ordering = (
+            getattr(device, "supports_output_input_initiation_ordering", False) is True
+        )
+        self._supports_clean_traffic_boundary = (
+            getattr(device, "supports_clean_traffic_boundary", False) is True
+        )
         self._total_wait_allowance_ms = total_wait_allowance_ms
         self._discovery_deadline = discovery_deadline
         self._channels: HidChannels | None = None
@@ -280,9 +285,16 @@ class HidSession:
         _check_discovery_deadline(self._discovery_deadline)
         self._eligible_report_ids = eligible_report_ids
         if self._bus_io:
+            _require_output_safety(
+                self._supports_output_input_initiation_ordering,
+                self._supports_clean_traffic_boundary,
+            )
             self._channels = HidChannels(
                 self,
-                unverified=self._unverified_bus_io,
+                supports_output_input_initiation_ordering=(
+                    self._supports_output_input_initiation_ordering
+                ),
+                supports_clean_traffic_boundary=self._supports_clean_traffic_boundary,
                 total_wait_allowance_ms=self._total_wait_allowance_ms,
             )
             for report_id in unresolved_resets:

@@ -3,7 +3,6 @@
 
 """Generic concurrent channel streams sharing one HID interface."""
 
-import secrets
 from asyncio import CancelledError as AsyncCancelledError
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
@@ -50,6 +49,18 @@ def validate_total_wait_allowance(value: int) -> None:
         raise ValueError("total_wait_allowance_ms must be an integer from 1001 to 4294967295")
 
 
+def _require_output_safety(ordering: bool, clean_boundary: bool) -> None:
+    if not ordering:
+        raise UnsupportedOperationError(
+            "HID backend cannot order Input with actual Output initiation; "
+            "channel I/O is unavailable"
+        )
+    if not clean_boundary:
+        raise UnsupportedOperationError(
+            "HID backend cannot establish a clean host-traffic boundary; channel I/O is unavailable"
+        )
+
+
 class HidChannels:
     """Generic shared Input/Output dispatcher for one direct HID session."""
 
@@ -57,12 +68,14 @@ class HidChannels:
         self,
         adapter: "HidSession",
         *,
-        unverified: bool = False,
+        supports_output_input_initiation_ordering: bool = False,
+        supports_clean_traffic_boundary: bool = False,
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
         self._adapter = adapter
-        self._unverified = unverified
+        self._supports_output_input_initiation_ordering = supports_output_input_initiation_ordering
+        self._supports_clean_traffic_boundary = supports_clean_traffic_boundary
         self._total_wait_allowance_ms = total_wait_allowance_ms
         self._tracker = _RequestTracker()
         self._channel_locks: dict[int, RLock] = {}
@@ -105,11 +118,10 @@ class HidChannels:
             if previous is not None:
                 previous._validate_limits(max_message_size, operation_ms)
                 return previous
-            sequence = secrets.randbelow(0xFFFF) if self._unverified else 0
             self._channel_locks.setdefault(report_id, RLock())
             channel = HidChannel(self, report_id, max_message_size, operation_ms)
             with self._waiters_lock:
-                self._tracker.register(report_id, max_message_size, sequence)
+                self._tracker.register(report_id, max_message_size)
                 if self._session_failed:
                     self._tracker.fail_channel(report_id)
                 self._channels[report_id] = channel
@@ -136,6 +148,10 @@ class HidChannels:
         request_not_submitted = False
         with self._waiters_lock:
             self._check_admission_locked(report_id, recovery_reset)
+            _require_output_safety(
+                self._supports_output_input_initiation_ordering,
+                self._supports_clean_traffic_boundary,
+            )
             frames = self._tracker.start(report_id, make_request, recovery_reset=recovery_reset)
             self._info_checks.pop(report_id, None)
             self._initial_info_deadlines.pop(report_id, None)

@@ -3,10 +3,12 @@
 The .NET host connects applications to [OpenHIDBus](../../README.md) I²C and
 SPI adapters. It includes a core library and a command-line tool. The CLI
 provides device discovery and information, operator-confirmed adapter reset,
-an experimental I²C address scan, and bounded I²C and SPI commands.
+an experimental I²C address scan, and bounded I²C and SPI command frontends.
 Experimental native I²C and SPI APIs and bounded `System.Device.I2c` and
 `System.Device.Spi` adapters are available in the library. The bundled channel
-backend and bus commands have not been hardware-validated.
+backend currently rejects all channel Output because it cannot prove ordering
+between Input observation and actual Output initiation. Therefore the bus
+frontends and library transfers do not currently execute bus operations.
 
 The standard .NET discovery and CLI use HidSharp; there is no backend to
 select. `--device` selects an adapter path, not a backend.
@@ -99,28 +101,16 @@ evidence requires explicit acceptance and is not verification. The library
 does not provide a platform inspector, and the bundled backend has not
 established the binding needed by a separately inspected OS device.
 
-## Opening a bus session
+## Bus I/O limitation
 
-The normal library path uses HidSharp through the bundled backend. On a
-supported Linux system, open the selected adapter and enable bus I/O:
-
-```csharp
-using OpenHidBus.HidSharp;
-
-using var session = HidSession.OpenSelected().Session;
-session.EnableUnverifiedBusIo();
-using var i2c = session.I2c(0);
-```
-
-Prevent other software from using the adapter. No earlier channel history or
-cooperative guard is required, but earlier requests or responses may still
-exist; even a successful-looking response could be stale. Opening and enabling
-the session do not reset the adapter. The library tracks operations in the
-current session and retains applicable failure and recovery restrictions.
-Unverified history does not resolve a known pending reset, old Output or
-unsafe external-select state; those require the applicable recovery evidence.
-The bundled backend also has a known response-attribution limitation described
-in the [implementation status](implementation-status.md#implementation-gaps).
+The experimental bus APIs and CLI frontends are present, but the bundled
+backend currently rejects every channel Output before sending a report. Its
+separate Input and Output workers cannot prove that a response was observed
+after the corresponding Output actually began. Enabling unverified bus I/O or
+using an operator confirmation does not bypass this safety gate. Read-only
+discovery and adapter information remain available. See the
+[implementation status](implementation-status.md#output-ordering) for the
+required backend guarantee and remaining evidence gaps.
 
 For applications needing stronger coordination, the optional
 [cooperative guard](#optional-cooperative-ownership) helps participating
@@ -383,17 +373,18 @@ other platforms and filesystems need independent validation.
   earlier requests or responses are absent. With unverified history, even a
   successful-looking response may be stale.
 - The bundled backend does not establish Input ordering against actual Output
-  initiation. A controlled fake has demonstrated that a matching early Input
-  can be committed after a blocked single-frame write completes, even when the
-  fake had not delivered that Output when it produced the Input. Do not treat
-  the result as proof that the current operation produced it.
+  initiation. A controlled fake demonstrated that the old session path could
+  commit a matching early Input after a blocked single-frame write completed.
+  The current session rejects all channel Output before registration, so the
+  bundled backend cannot produce that result through the current API.
 - Bus operations are not automatically retried, split or reset. If completion
   is unknown, check the peripheral before deciding what to do. Follow the
   [shared operating and recovery guidance](../../docs/design/host-architecture.md#normal-operation-and-recovery-guidance);
   reset is appropriate only with the required board-wide safety evidence.
-- The bundled backend admits only single-frame Output requests. SPI requires a
-  trusted board-wide polarity mask and either a no-external-selects declaration
-  or the native owner coordination described above.
+- The bundled backend currently rejects all channel Output. Once a backend
+  establishes the required ordering, SPI also requires a trusted board-wide
+  polarity mask and either a no-external-selects declaration or the native
+  owner coordination described above.
 
 ## More documentation
 

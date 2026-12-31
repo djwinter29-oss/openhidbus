@@ -223,10 +223,12 @@ reports success or failure but not a returned byte count.
 The channel backend uses interrupt Output writes and Input reads and Feature
 access for management and explicit System Reset. One reader delivers Input in
 arrival order and at most one Output write is unresolved. Input is not ordered
-with Output submission, so only single-frame requests are admitted. Invalid
-Input length, read error or disconnect fails the interface. Kernel hidraw
-buffer overrun can lose Input without notice; a later mismatch or timeout is
-not a successful result. External ownership is required.
+with actual Output initiation, so the backend advertises the capability as
+unavailable and the session rejects all channel Output before request
+registration. Invalid Input length, read error or disconnect fails the
+interface. Kernel hidraw buffer overrun can lose Input without notice; a later
+mismatch or timeout is not a successful result. External ownership is
+required.
 
 ## Rules for changes
 

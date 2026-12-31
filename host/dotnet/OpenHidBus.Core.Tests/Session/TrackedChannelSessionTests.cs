@@ -17,6 +17,7 @@ public class TrackedChannelSessionTests
         internal int DisposeCount;
         internal bool FailStart;
         internal bool FailDispose;
+        public bool SupportsOutputInputInitiationOrdering { get; set; } = true;
         public bool SupportsFragmentedOutput { get; set; } = true;
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure)
@@ -127,6 +128,28 @@ public class TrackedChannelSessionTests
         await Assert.ThrowsAsync<NotSupportedException>(() => session.ExchangeAsync(
             0x21, sequence => Request(sequence, length: 61), TimeSpan.FromSeconds(2), _ => { }, () => { }));
         Assert.Empty(backend.Writes);
+        var result = await session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(2), _ => { }, () => { });
+        Assert.Equal((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(result.Result));
+        Assert.Single(backend.Writes);
+    }
+
+    [Fact]
+    public async Task BackendWithoutInputOutputOrderingRefusesBeforeReservingOrWriting()
+    {
+        var backend = new FakeBackend { SupportsOutputInputInitiationOrdering = false };
+        backend.Submit = frame =>
+        {
+            backend.Input(frame);
+            return Task.FromResult(new OutputDelivery(true));
+        };
+        using var session = Session(backend);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => session.ExchangeAsync(
+            0x21, sequence => Request(sequence), TimeSpan.FromSeconds(2), _ => { }, () => { }));
+
+        Assert.Empty(backend.Writes);
+        backend.SupportsOutputInputInitiationOrdering = true;
         var result = await session.ExchangeAsync(
             0x21, sequence => Request(sequence), TimeSpan.FromSeconds(2), _ => { }, () => { });
         Assert.Equal((ushort)1, System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(result.Result));

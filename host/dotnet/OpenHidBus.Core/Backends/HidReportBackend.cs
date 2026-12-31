@@ -40,7 +40,6 @@ internal sealed class HidReportBackend : IHostBackend, ISystemResetBackend
     private Action<ReadOnlyMemory<byte>>? _input;
     private Action<Exception>? _failure;
     private Thread? _reader;
-    private Task? _output;
     private bool _stopping;
     private Exception? _failed;
 
@@ -50,6 +49,7 @@ internal sealed class HidReportBackend : IHostBackend, ISystemResetBackend
         _device = device;
     }
 
+    public bool SupportsOutputInputInitiationOrdering => false;
     public bool SupportsFragmentedOutput => false;
 
     public byte[] ReadFeatureReport(byte reportId) => _device.ReadFeatureReport(reportId);
@@ -89,22 +89,14 @@ internal sealed class HidReportBackend : IHostBackend, ISystemResetBackend
     public Task<OutputDelivery> SubmitChannelOutput(ReadOnlyMemory<byte> report)
     {
         if (report.Length != ReportSize) throw new ArgumentException("Output reports are 64 bytes", nameof(report));
-        byte[] copy = report.ToArray();
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_stopping, this);
             if (_failed is not null) throw new IOException("HID interface failed; Output was not submitted", _failed);
             if (_reader is null) throw new InvalidOperationException("Channel Input is not started");
-            if (_output is { IsCompleted: false })
-                throw new IOException("An earlier Output write is unresolved; Output was not submitted");
-            var write = Task.Factory.StartNew(() =>
-            {
-                _device.WriteOutput(copy);
-                return new OutputDelivery(true);
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-            _output = write;
-            return write;
         }
+        throw new NotSupportedException(
+            "HID report backend cannot order Input with Output submission initiation");
     }
 
     private void Read()

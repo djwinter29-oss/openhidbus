@@ -32,7 +32,7 @@ def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):
 
 def test_system_status_is_fresh_and_read_only_and_reboot_blocks_output(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
         assert adapter.read_system_status() is SystemStatus.READY
 
@@ -147,7 +147,7 @@ def test_information_refresh_recovers_invalid_snapshot(
 
 def test_normal_feature_calls_are_serialized_on_one_backend_handle(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         original_read = module.handle.get_feature_report
         refresh_at_second_channel = Event()
         newer_observed = Event()
@@ -187,7 +187,7 @@ def test_normal_feature_calls_are_serialized_on_one_backend_handle(monkeypatch):
 
 def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         original_read = module.handle.get_feature_report
         read_started, allow_read, operation_started = Event(), Event(), Event()
         errors = []
@@ -231,7 +231,7 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
 
 def test_public_info_session_mismatch_invalidates_channel_use(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         changed = bytearray(module.handle.features[0x20])
         changed[4:6] = (43).to_bytes(2, "little")
@@ -249,7 +249,7 @@ def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, r
     info = bytearray(module.handle.features[report_id])
     info[1] = 0
     module.handle.features[report_id] = bytes(info)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         if report_id == 0x40:
             peer_i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=None)
 
@@ -282,7 +282,7 @@ def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
     monkeypatch, report_id, offset, mask
 ):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         original = module.handle.features[report_id]
         invalid = bytearray(original)
@@ -305,7 +305,7 @@ def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
 
 def test_spi_info_allows_committed_polarity_to_change(monkeypatch):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         changed = bytearray(module.handle.features[0x40])
         changed[29] ^= 0x01
         module.handle.features[0x40] = bytes(changed)
@@ -317,7 +317,7 @@ def test_spi_info_allows_committed_polarity_to_change(monkeypatch):
 @pytest.mark.parametrize("state", [1, 2, 0xFF])
 def test_unusable_public_info_blocks_subsequent_bus_output(monkeypatch, report_id, state):
     module = install_fake_hid(monkeypatch)
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         if report_id == 0x20:
             i2c = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
 
@@ -374,7 +374,7 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
     monkeypatch.setattr(
         module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
     )
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         channel.transfer(0x50, b"\x10", 0)
         channel.transfer(0x50, b"\x11", 0)
@@ -429,7 +429,7 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
     monkeypatch.setattr(
         module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
     )
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.i2c_info(0), rate_hz=100_000)
         confirm_info = channel._transport.confirm_info
 
@@ -487,7 +487,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
     monkeypatch.setattr(
         module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
     )
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
         confirm_info = channel._transport.confirm_info
 
@@ -548,7 +548,7 @@ def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_b
     monkeypatch.setattr(
         module.handle, "read", lambda _size, _timeout: responses.popleft(), raising=False
     )
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.spi_info(0), 0, no_external_selects=True)
         channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
         channel.exchange(0, 0, False, False, 1_000_000, b"\x11", 0, settings=SpiSettings(0))
@@ -580,7 +580,7 @@ def test_untracked_reset_keeps_channel_blocked_after_ready(
         resetting[1] = state
         module.handle.features[report_id] = bytes(resetting)
 
-    with open_adapter(unverified_bus_io=True) as adapter:
+    with open_adapter(bus_io=True) as adapter:
 
         def make_channel():
             if report_id == 0x20:

@@ -95,7 +95,7 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
     assert main(arguments) == 0
-    assert opened == [(None, {"unverified_bus_io": True})]
+    assert opened == [(None, {"bus_io": True})]
     expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
     error = capsys.readouterr().err
     assert error == expected_error

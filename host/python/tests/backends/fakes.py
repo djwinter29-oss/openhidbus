@@ -12,6 +12,9 @@ from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
 class FakeHidDevice:
+    supports_output_input_initiation_ordering = True
+    supports_clean_traffic_boundary = True
+
     def __init__(self):
         self.path = None
         self.closed = False

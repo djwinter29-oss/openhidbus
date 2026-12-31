@@ -198,7 +198,7 @@ def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags
     result = capsys.readouterr()
     assert result.out == "0001\n"
     assert result.err == "clock_hz: 500000\n"
-    assert seen == [("adapter", {"unverified_bus_io": True})]
+    assert seen == [("adapter", {"bus_io": True})]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
 

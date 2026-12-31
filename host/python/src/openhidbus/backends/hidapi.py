@@ -30,6 +30,16 @@ class HidFeatureDevice(Protocol):
 
 
 class HidDevice(HidFeatureDevice, Protocol):
+    @property
+    def supports_output_input_initiation_ordering(self) -> bool:
+        """Whether Input observation is ordered with actual Output initiation."""
+        ...
+
+    @property
+    def supports_clean_traffic_boundary(self) -> bool:
+        """Whether each handle excludes old traffic and establishes channel sequence history."""
+        ...
+
     def open_path(self, path: bytes) -> None: ...
 
     def get_report_descriptor(self) -> Iterable[int]: ...

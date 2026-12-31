@@ -97,6 +97,7 @@ public class SpiChannelCoreTests
         private bool _clockSet;
         internal Task<OutputDelivery>? ExchangeCompletion;
         internal TaskCompletionSource ExchangeSubmitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput { get; set; } = true;
 
         public void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure)

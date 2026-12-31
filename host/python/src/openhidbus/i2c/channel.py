@@ -46,15 +46,31 @@ class I2cChannel(Protocol):
 
     def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
-    def transfer(self, address: int | I2cAddress, write: bytes, read_length: int) -> bytes: ...
+    def transfer(
+        self,
+        address: int | I2cAddress,
+        write: bytes,
+        read_length: int,
+        *,
+        rate_hz: int | None = None,
+    ) -> bytes: ...
 
     def transfer_counted(
-        self, address: int | I2cAddress, write: bytes, max_read_count: int
+        self,
+        address: int | I2cAddress,
+        write: bytes,
+        max_read_count: int,
+        *,
+        rate_hz: int | None = None,
     ) -> I2cTransferResult: ...
 
-    def probe_write(self, address: int | I2cAddress) -> I2cTransferResult: ...
+    def probe_write(
+        self, address: int | I2cAddress, *, rate_hz: int | None = None
+    ) -> I2cTransferResult: ...
 
-    def probe_read(self, address: int | I2cAddress) -> I2cTransferResult: ...
+    def probe_read(
+        self, address: int | I2cAddress, *, rate_hz: int | None = None
+    ) -> I2cTransferResult: ...
 
     def invalidate(self) -> None:
         """Invalidate outstanding work on the channel."""

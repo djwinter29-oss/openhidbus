@@ -139,6 +139,7 @@ public class SpiDevTestTests
         private readonly Dictionary<byte, byte[]> _reports;
         private Action<ReadOnlyMemory<byte>>? _input;
         internal readonly List<byte[]> Requests = [];
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
 
         internal SpiBackend()

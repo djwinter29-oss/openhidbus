@@ -8,8 +8,8 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
-from threading import Lock, Thread
-from typing import NoReturn, Protocol
+from threading import Lock, Thread, local
+from typing import Literal, NoReturn, Protocol
 
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
@@ -135,9 +135,12 @@ class HidSpiChannel:
         self._lifetime = ChannelLifetime()
         self._expected_cs_high = expected_cs_high
         self._external_select_coordinator = external_select_coordinator
-        self._coordinator_callback_active = False
+        self._coordinator_callback_state = local()
         self._coordinator_cleanup_lock = Lock()
         self._coordinator_cleanup: Future[None] | None = None
+        self._coordinator_close_lock = Lock()
+        self._coordinator_close_notifying = False
+        self._coordinator_close_notified = False
         self._transport = adapter._channel(
             0x41 + 2 * info.channel,
             info.capabilities.max_message_size,
@@ -303,7 +306,7 @@ class HidSpiChannel:
     @contextmanager
     def _operation(self) -> Iterator[None]:
         self._require_coordinator_cleanup_complete()
-        if self._coordinator_callback_active:
+        if getattr(self._coordinator_callback_state, "active", False):
             raise UnsupportedOperationError(
                 "external-select coordinator cannot re-enter its SPI session"
             )
@@ -420,8 +423,9 @@ class HidSpiChannel:
         configuration_result, committed_hz, clock_result = self._prepare_exchange(
             configuration, settings, speed_hz, use_current
         )
+        attribution: Literal["verified", "unverified"] = "unverified"
         try:
-            selection = SpiSelectSelection(chip_select, cs_high)
+            selection = SpiSelectSelection(chip_select, cs_high, mode)
             prepared = False
             exchange_started = False
             try:
@@ -429,10 +433,11 @@ class HidSpiChannel:
                     prepared = True
                     self._call_coordinator("prepare_exchange", selection)
                 exchange_started = True
-                result = self._transport.exchange(make_request)
-                exchange_result = SpiExchangeResult(
-                    _successful_transfer(result).read_data, committed_hz
-                )
+                response = self._transport.exchange(make_request)
+                if isinstance(response, SpiTransferResult):
+                    attribution = "verified"
+                result = _successful_transfer(response)
+                exchange_result = SpiExchangeResult(result.read_data, committed_hz)
             except BaseException as exc:
                 if prepared:
                     outcome = SpiSelectOutcome(
@@ -441,13 +446,13 @@ class HidSpiChannel:
                         exc,
                         not exchange_started or bool(_evidence(exc, "request_not_submitted")),
                         isinstance(exc, CompletionUnknownError),
-                        "unverified",
+                        attribution,
                     )
                     self._start_coordinator_cleanup(outcome)
                 raise
             if prepared:
                 outcome = SpiSelectOutcome(
-                    selection, exchange_result, None, False, False, "unverified"
+                    selection, exchange_result, None, False, False, attribution
                 )
                 self._start_coordinator_cleanup(outcome)
             return exchange_result
@@ -482,16 +487,16 @@ class HidSpiChannel:
         coordinator = self._external_select_coordinator
         if coordinator is None:
             raise UnsupportedOperationError("external SPI selection requires a coordinator")
-        if self._coordinator_callback_active:
+        if getattr(self._coordinator_callback_state, "active", False):
             raise UnsupportedOperationError(
                 "external-select coordinator re-entered the SPI channel"
             )
-        self._coordinator_callback_active = True
+        self._coordinator_callback_state.active = True
         try:
             callback = getattr(coordinator, method)
             return callback(argument)
         finally:
-            self._coordinator_callback_active = False
+            self._coordinator_callback_state.active = False
 
     def _start_coordinator_cleanup(self, outcome: SpiSelectOutcome) -> None:
         completion: Future[None] = Future()
@@ -549,15 +554,15 @@ class HidSpiChannel:
                 event = SpiSelectEvent(event)
             except (TypeError, ValueError) as exc:
                 raise ValueError("invalid external-select lifecycle event") from exc
-        if self._coordinator_callback_active:
+        if getattr(self._coordinator_callback_state, "active", False):
             raise UnsupportedOperationError(
                 "external-select coordinator re-entered the SPI session"
             )
-        self._coordinator_callback_active = True
+        self._coordinator_callback_state.active = True
         try:
             coordinator.notify(event)
         finally:
-            self._coordinator_callback_active = False
+            self._coordinator_callback_state.active = False
 
     def _prepare_clock(
         self, speed_hz: int, *, force: bool = False, use_current: bool = False
@@ -813,6 +818,21 @@ class HidSpiChannel:
 
     def close(self) -> None:
         self._lifetime.close()
+        if self._external_select_coordinator is None:
+            return
+        with self._coordinator_close_lock:
+            if self._coordinator_close_notified or self._coordinator_close_notifying:
+                return
+            self._coordinator_close_notifying = True
+        try:
+            self._notify_coordinator_event(SpiSelectEvent.CHANNEL_CLOSE)
+        except BaseException:
+            with self._coordinator_close_lock:
+                self._coordinator_close_notifying = False
+            raise
+        with self._coordinator_close_lock:
+            self._coordinator_close_notifying = False
+            self._coordinator_close_notified = True
 
 
 def _reject_three_wire_full_duplex(use_current_settings: bool) -> NoReturn:

@@ -72,13 +72,14 @@ def test_hidapi_process_discovers_exclusive_adapter():
         "OPENHIDBUS_I2C_CHANNEL and OPENHIDBUS_I2C_RATE_HZ"
     ),
 )
+@pytest.mark.skip(reason="bundled HIDAPI backend does not prove channel Output safety")
 def test_hidapi_process_sets_and_verifies_i2c_clock():
     _skip_without_binding()
     assert _SELECTOR is not None
     assert _CLOCK_CHANNEL is not None and _CLOCK_RATE is not None
     channel = int(_CLOCK_CHANNEL)
     rate = int(_CLOCK_RATE)
-    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+    with open_adapter(_SELECTOR, bus_io=True) as adapter:
         i2c = open_i2c_channel(adapter, channel)
         try:
             result = i2c.set_clock(rate)
@@ -100,6 +101,7 @@ def test_hidapi_process_reopens_selected_adapter_without_bus_io():
 
 
 @pytest.mark.skipif(_SELECTOR is None, reason="set OPENHIDBUS_HID_PATH")
+@pytest.mark.skip(reason="bundled HIDAPI backend does not prove channel Output safety")
 def test_hidapi_process_performs_confirmed_i2c_transfer():
     _skip_without_binding()
     assert _SELECTOR is not None
@@ -119,7 +121,7 @@ def test_hidapi_process_performs_confirmed_i2c_transfer():
     read_length = int(values["OPENHIDBUS_I2C_READ_LENGTH"], 0)
     expected = bytes.fromhex(values["OPENHIDBUS_I2C_EXPECTED_HEX"])
     assert len(expected) == read_length
-    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+    with open_adapter(_SELECTOR, bus_io=True) as adapter:
         i2c = open_i2c_channel(
             adapter,
             channel,
@@ -134,6 +136,7 @@ def test_hidapi_process_performs_confirmed_i2c_transfer():
 
 
 @pytest.mark.skipif(_SELECTOR is None, reason="set OPENHIDBUS_HID_PATH")
+@pytest.mark.skip(reason="bundled HIDAPI backend does not prove channel Output safety")
 def test_hidapi_process_performs_confirmed_spi_exchange():
     _skip_without_binding()
     assert _SELECTOR is not None
@@ -153,7 +156,7 @@ def test_hidapi_process_performs_confirmed_spi_exchange():
     assert len(expected) == len(write)
     chip_select = int(values["OPENHIDBUS_SPI_CS"])
     polarity_mask = int(values["OPENHIDBUS_SPI_POLARITY_MASK"], 0)
-    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+    with open_adapter(_SELECTOR, bus_io=True) as adapter:
         spi = open_spi_channel(
             adapter,
             int(values["OPENHIDBUS_SPI_CHANNEL"]),
@@ -176,6 +179,7 @@ def test_hidapi_process_performs_confirmed_spi_exchange():
 
 
 @pytest.mark.skipif(_SELECTOR is None, reason="set OPENHIDBUS_HID_PATH")
+@pytest.mark.skip(reason="bundled HIDAPI backend does not prove channel Output safety")
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
 def test_hidapi_process_performs_confirmed_channel_reset(bus):
     _skip_without_binding()
@@ -188,7 +192,7 @@ def test_hidapi_process_performs_confirmed_channel_reset(bus):
         required.append("OPENHIDBUS_SPI_POLARITY_MASK")
     values = _confirmed(f"OPENHIDBUS_CONFIRM_{bus.upper()}_RESET", tuple(required))
     channel_number = int(values[f"OPENHIDBUS_{bus.upper()}_CHANNEL"])
-    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+    with open_adapter(_SELECTOR) as adapter:
         if bus == "i2c":
             channel = open_i2c_channel(
                 adapter, channel_number, rate_hz=int(values["OPENHIDBUS_I2C_RATE_HZ"], 0)
@@ -225,7 +229,7 @@ def test_hidapi_process_confirms_system_reset_and_reconnect():
         "OPENHIDBUS_CONFIRM_SYSTEM_RESET",
         ("OPENHIDBUS_RESET_TIMEOUT",),
     )
-    with open_adapter(_SELECTOR, unverified_bus_io=True) as adapter:
+    with open_adapter(_SELECTOR) as adapter:
         prior_identity = adapter.identity
         outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
         returned = adapter.wait_for_system_reset(

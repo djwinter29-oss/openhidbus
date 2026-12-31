@@ -1871,6 +1871,9 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
 
 def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
     class BlockingDevice:
+        supports_output_input_initiation_ordering = True
+        supports_clean_traffic_boundary = True
+
         def __init__(self):
             self.started = Event()
             self.release = Event()
@@ -2494,6 +2497,9 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
     from openhidbus.i2c import I2cCapabilities, I2cTransfer
 
     class RecordingDevice:
+        supports_output_input_initiation_ordering = True
+        supports_clean_traffic_boundary = True
+
         def __init__(self):
             self.reports = []
 

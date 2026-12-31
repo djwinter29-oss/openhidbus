@@ -15,18 +15,13 @@ public class HidReportBackendTests
         internal readonly BlockingCollection<object> Input = [];
         internal readonly ConcurrentQueue<byte[]> Outputs = new();
         internal readonly List<byte[]> Features = [];
-        internal ManualResetEventSlim WriteGate = new(true);
         internal bool Removed;
         internal int DisposeCount;
 
         public byte[] ReadFeatureReport(byte reportId) => throw new NotSupportedException();
         public void ValidateDeclaredReports(DeviceIdentity identity) { }
 
-        public void WriteOutput(byte[] report)
-        {
-            if (!WriteGate.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
-            Outputs.Enqueue(report);
-        }
+        public void WriteOutput(byte[] report) => Outputs.Enqueue(report);
 
         public byte[]? ReadInput()
         {
@@ -72,20 +67,17 @@ public class HidReportBackendTests
     }
 
     [Fact]
-    public async Task OutputIsRefusedBeforeStartAndWhileAnEarlierWriteIsUnresolved()
+    public void OutputIsRefusedWhenInitiationCannotBeOrdered()
     {
-        var device = new FakeDevice { WriteGate = new ManualResetEventSlim(false) };
+        var device = new FakeDevice();
         using var backend = new HidReportBackend(device);
+        Assert.False(backend.SupportsOutputInputInitiationOrdering);
         Assert.False(backend.SupportsFragmentedOutput);
         Refused<InvalidOperationException>(backend, Report(0x21));
         backend.StartChannelInput(_ => { }, _ => { });
         Refused<ArgumentException>(backend, Report(0x21, 63));
-        var first = backend.SubmitChannelOutput(Report(0x21));
-        Refused<IOException>(backend, Report(0x41));
-        device.WriteGate.Set();
-        Assert.True((await first.WaitAsync(TimeSpan.FromSeconds(5))).CouldHaveCompletedBeforeResponse);
-        await backend.SubmitChannelOutput(Report(0x41)).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(new byte[] { 0x21, 0x41 }, device.Outputs.Select(report => report[0]).ToArray());
+        Refused<NotSupportedException>(backend, Report(0x21));
+        Assert.Empty(device.Outputs);
     }
 
     [Fact]

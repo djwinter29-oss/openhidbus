@@ -123,7 +123,7 @@ def test_late_enumeration_error_is_retained_when_call_returns_before_timeout_is_
     with pytest.raises(TransportError, match="after the discovery deadline") as caught:
         discovery._open_session_with_deadline(
             None,
-            unverified_bus_io=False,
+            bus_io=False,
             total_wait_allowance_ms=connection.DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
             deadline=1.0,
             retain_discovery_deadline=True,

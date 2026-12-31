@@ -385,6 +385,7 @@ public sealed class I2cCommandTests
         internal ushort? WriteCount { get; init; }
         internal byte[] ReadData { get; init; } = [];
         internal Action? AfterSubmit { get; init; }
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
 
         internal FakeI2cBackend()

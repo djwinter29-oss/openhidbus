@@ -173,19 +173,19 @@ def discover_selectors() -> tuple[str, ...]:
 def open_session(
     selector: str | None = None,
     *,
-    unverified_bus_io: bool = False,
+    bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
 ) -> HidSession:
-    """Open read-only or explicitly allow unverified bus I/O."""
+    """Open read-only or request channel I/O when the backend can prove it safe."""
     validate_total_wait_allowance(total_wait_allowance_ms)
-    if not isinstance(unverified_bus_io, bool):
-        raise ValueError("unverified_bus_io must be a boolean")
+    if not isinstance(bus_io, bool):
+        raise ValueError("bus_io must be a boolean")
     deadline = _new_discovery_deadline()
     return DeadlineOperation(
         deadline,
         lambda: _open_session_with_deadline(
             selector,
-            unverified_bus_io=unverified_bus_io,
+            bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             deadline=deadline,
             retain_discovery_deadline=False,
@@ -199,16 +199,16 @@ def open_session(
 def _open_session_with_deadline(
     selector: str | None,
     *,
-    unverified_bus_io: bool,
+    bus_io: bool,
     total_wait_allowance_ms: int,
     deadline: float,
     retain_discovery_deadline: bool,
 ) -> HidSession:
     validate_total_wait_allowance(total_wait_allowance_ms)
-    if not isinstance(unverified_bus_io, bool):
-        raise ValueError("unverified_bus_io must be a boolean")
+    if not isinstance(bus_io, bool):
+        raise ValueError("bus_io must be a boolean")
     _check_discovery_deadline(deadline)
-    if unverified_bus_io:
+    if bus_io:
         HidSession._boottime()
         _check_discovery_deadline(deadline)
     hid_module = _load_hid()
@@ -234,8 +234,7 @@ def _open_session_with_deadline(
             hid_module,
             candidate,
             deadline,
-            bus_io=unverified_bus_io,
-            unverified_bus_io=unverified_bus_io,
+            bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             retain_discovery_deadline=retain_discovery_deadline,
             native_pool=native_pool,
@@ -354,7 +353,6 @@ def _open_candidate(
     deadline: float,
     *,
     bus_io: bool = False,
-    unverified_bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     retain_discovery_deadline: bool = False,
     native_pool: NativeCallPool,
@@ -414,7 +412,6 @@ def _open_candidate(
             identity,
             candidate.path,
             bus_io=bus_io,
-            unverified_bus_io=unverified_bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             discovery_deadline=deadline if retain_discovery_deadline else None,
             native_pool=pool,

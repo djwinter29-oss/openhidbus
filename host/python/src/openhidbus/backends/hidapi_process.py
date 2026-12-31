@@ -130,6 +130,14 @@ class ProcessHidDevice:
         self._close_error: BaseException | None = None
 
     @property
+    def supports_output_input_initiation_ordering(self) -> bool:
+        return False
+
+    @property
+    def supports_clean_traffic_boundary(self) -> bool:
+        return False
+
+    @property
     def closed(self) -> bool:
         """Whether the owner exited and its local resources were released."""
         return self._closed

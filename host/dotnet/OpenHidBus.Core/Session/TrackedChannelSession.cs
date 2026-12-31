@@ -20,6 +20,7 @@ namespace OpenHidBus.Host;
 /// </remarks>
 internal interface IChannelStreamBackend : IDisposable
 {
+    bool SupportsOutputInputInitiationOrdering { get; }
     bool SupportsFragmentedOutput { get; }
     void Start(Action<ReadOnlyMemory<byte>> input, Action<Exception> failure);
     Task<OutputDelivery> SubmitOutput(ReadOnlyMemory<byte> report);
@@ -168,7 +169,6 @@ internal sealed class TrackedChannelSession : IDisposable
         ArgumentNullException.ThrowIfNull(readInfoAfterFailure);
         if (totalWait <= TimeSpan.Zero || totalWait > TimeSpan.FromMilliseconds(uint.MaxValue - 1))
             throw new ArgumentOutOfRangeException(nameof(totalWait));
-
         await _admission.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -176,6 +176,9 @@ internal sealed class TrackedChannelSession : IDisposable
             if (_failure.Task.IsCompleted) throw await _failure.Task.ConfigureAwait(false);
             if (_quarantined)
                 throw new InvalidOperationException("Earlier channel traffic is unresolved; session reuse is blocked");
+            if (!_backend.SupportsOutputInputInitiationOrdering)
+                throw new NotSupportedException(
+                    "Backend cannot order Input with Output submission initiation; no channel Output was sent");
             RevalidateIfResumed();
             _information?.RevalidateUsbMetadata();
             TimeSpan started = _clock.Now;

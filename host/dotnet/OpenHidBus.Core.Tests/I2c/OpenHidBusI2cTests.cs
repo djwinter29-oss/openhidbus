@@ -18,6 +18,7 @@ public sealed class OpenHidBusI2cTests
         internal readonly List<byte[]> Requests = [];
         internal byte TransferStatus;
         internal byte[] PartialReadData = [];
+        public bool SupportsOutputInputInitiationOrdering => true;
         public bool SupportsFragmentedOutput => true;
 
         internal Backend()

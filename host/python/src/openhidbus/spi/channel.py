@@ -6,7 +6,7 @@
 from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from openhidbus.session.reset import (
     ChannelResetAuthorization,
@@ -67,38 +67,63 @@ class SpiConfigResult:
 
 @dataclass(frozen=True)
 class SpiSelectSelection:
-    """One external-selection handoff associated with one exchange."""
+    """Selection and SPI mode needed to prepare before the first clock edge."""
 
     chip_select: int
     active_high: bool
+    mode: int
 
 
 @dataclass(frozen=True)
 class SpiSelectOutcome:
-    """Observed logical outcome passed to the external-select owner."""
+    """Response attribution and transport completion evidence for the select owner.
+
+    Verified attribution means the peer response was correlated to this request;
+    it does not prove that physical SPI activity has stopped. In particular,
+    ``INTERNAL`` can leave the peripheral clocking after a valid response.
+    """
 
     selection: SpiSelectSelection
     peer_result: object | None
     error: BaseException | None
     not_submitted: bool
     completion_unknown: bool
-    attribution: str
+    attribution: Literal["verified", "unverified"]
 
 
 class SpiExternalSelectCoordinator(Protocol):
-    """Board-specific external-select preparation and cleanup owner."""
+    """Board-specific external-select preparation and cleanup owner.
 
-    def prepare_exchange(self, selection: SpiSelectSelection) -> None: ...
+    Callbacks must not re-enter the SPI session. Preparation must establish that
+    other external selects are inactive and this selection is ready at its
+    requested polarity before clocks start. A successful finish must establish
+    that this select is inactive and disarmed, with no pending work able to
+    reassert it. For unverified or uncertain outcomes, use board-specific
+    recovery; do not assume immediate deassertion is safe. Raise if safety
+    cannot be established. The asynchronous finish callback may overlap session
+    lifecycle notifications, including an individual channel-handle close, so
+    the coordinator must synchronize its hardware access and preserve
+    uncertainty across those events.
+    """
 
-    def finish_exchange(self, outcome: SpiSelectOutcome) -> None: ...
+    def prepare_exchange(self, selection: SpiSelectSelection) -> None:
+        """Prepare selection before clocks; ``selection.mode`` is the requested mode."""
+        ...
 
-    def notify(self, event: "SpiSelectEvent") -> None: ...
+    def finish_exchange(self, outcome: SpiSelectOutcome) -> None:
+        """Finish safely; return only when inactive/disarmed state is confirmed."""
+        ...
+
+    def notify(self, event: "SpiSelectEvent") -> None:
+        """Preserve select safety evidence across a lifecycle event."""
+        ...
 
 
 class SpiSelectEvent(Enum):
     """Lifecycle events that can affect external select safety."""
 
     EXCHANGE_ABORT = "exchange_abort"
+    CHANNEL_CLOSE = "channel_close"
     CHANNEL_RESET = "channel_reset"
     SYSTEM_RESET = "system_reset"
     SESSION_CHANGE = "session_change"

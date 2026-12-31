@@ -13,6 +13,12 @@ Programs import `SMBus` and `SpiDev` from `openhidbus`, so the package can be
 installed alongside `smbus2` and `spidev`. It is not a drop-in replacement:
 unsupported calls fail explicitly instead of being emulated.
 
+The bundled HIDAPI backend currently supports read-only discovery and
+information, but not channel Output. It cannot prove Input/Output initiation
+ordering or establish a clean traffic boundary with valid channel sequence
+history, so `bus_io=True`, the I²C/SPI facades and CLI bus commands fail closed.
+Explicit reset remains caller-directed.
+
 See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
 for implementation and verification gaps.
 
@@ -48,45 +54,21 @@ ohbp device list
 ohbp device info
 ```
 
-Read register `0x10` of the device at `0x50` on I²C channel 0 at 100 kHz:
-
-```sh
-ohbp i2cget --i2c-rate-hz 100000 0 0x50 0x10
-```
-
-The same read in Python. The bus number is the adapter's I²C channel number:
-
-```python
-from openhidbus import SMBus
-
-with SMBus(0) as bus:
-    value = bus.read_byte_data(0x50, 0x10)
-```
-
-An SPI exchange on channel 0, chip select 0:
-
-```python
-from openhidbus import SpiDev
-
-with SpiDev(0, 0, cs_polarity_mask=0x00) as spi:
-    spi.mode = 0
-    spi.max_speed_hz = 1_000_000
-    response = spi.xfer2([0x9F, 0x00, 0x00, 0x00])
-```
+The I²C/SPI APIs and CLI frontends are present but currently refuse bus
+operations. Do not use them against hardware until the bundled backend can
+prove the required output-ordering and clean-boundary guarantees.
 
 When more than one adapter is connected, select one with `--device PATH` in
 the CLI or `adapter=` in Python.
 
 ## Safety
 
-* Only one program may use an adapter at a time. The library cannot stop
-  other software, including WebHID clients, from opening it.
-* Like `i2c-tools` and `spidev_test`, a new session does not know what earlier
-  programs did. If an earlier program may have left a request unfinished, its
-  response could be mistaken for a new result. Before requesting more bus
-  work, establish that old host-buffered traffic cannot arrive and check the
-  affected peripherals. Resetting or replugging the adapter alone does not
-  establish those facts or prove that the board is physically safe.
+* The library cannot stop other software, including WebHID clients, from
+  opening an adapter. Exclusive ownership is separate from host-queue proof.
+* A new session, reset or replug alone does not prove that earlier Output
+  cannot arrive, buffered Input cannot reach a new request, or channel sequence
+  history is known. The bundled backend cannot establish that clean boundary,
+  so it blocks channel Output rather than treating caller acceptance as proof.
 * Accessing a peripheral can change its state, even for a read. Choose bus
   rates that are safe for every attached device.
 * Address probes (`write_quick`, `read_quick`, `i2cdetect`) can upset some
@@ -94,33 +76,20 @@ the CLI or `adapter=` in Python.
   block the bus. Only probe buses whose devices tolerate it.
 * For SPI, a wrong chip-select polarity mask can select the wrong peripheral.
   Check the polarity of every select on the channel, including unused ones.
-* Operations are never split, retried or reset automatically. When the outcome
-  of an operation is unknown, check the peripheral before deciding what to do.
+* Operations are never split, retried or reset automatically. When a future
+  backend reports unknown completion, check the peripheral before deciding
+  what to do.
 * `ohbp device reset` reboots the adapter and interrupts every channel. Use it
   only when no prior reset can still arrive and a board-wide reset is safe.
 
-## I²C with `SMBus`
+## I²C and SPI APIs
 
-`SMBus(bus)`, `SMBus(bus=N)` and `open(bus)` open I²C channel `bus` of the
-connected adapter; `/dev/i2c-N` is accepted as channel N. With several
-adapters, pass `adapter=` with a selector from `discover_adapters()` or an
-open adapter. `SMBus` uses the channel's current clock rate; to set the rate,
-open the channel explicitly:
-
-```python
-from openhidbus import SMBus, open_adapter
-from openhidbus.i2c import open_i2c_channel
-
-with open_adapter(unverified_bus_io=True) as adapter:
-    channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
-    with SMBus(channel) as bus:
-        value = bus.read_byte_data(0x50, 0x10)
-```
-
-`open_adapter()` without arguments opens a read-only session for discovery and
-status; `unverified_bus_io=True` enables bus access with the risk described
-under [Safety](#safety). `SMBus` and `SpiDev` objects that open the same
-adapter share one session, which closes when the last of them closes.
+The native channels, `SMBus` and `SpiDev` expose the bounded API profiles, but
+the current backend does not admit their Output. `open_adapter()` is
+read-only. `open_adapter(bus_io=True)` requests channel access and fails with
+`UnsupportedOperationError` until the backend proves both required safety
+guarantees. Compatibility facades that open an adapter internally fail the
+same way.
 
 Discovery and opening share a 10-second budget. On `HidDiscoveryTimeout`,
 the `completion` future observes late work and cleanup; it may remain pending

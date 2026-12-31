@@ -116,11 +116,14 @@ def test_i2c_channel_without_rate_uses_reported_clock():
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
 
 
-@pytest.mark.parametrize("unverified", [False, True])
-def test_i2c_ready_channel_without_rate_does_not_send_clock(unverified):
+def test_i2c_ready_channel_without_rate_does_not_send_clock():
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
     adapter = ReportAdapter(i2c_info=info)
-    adapter._channels = HidChannels(adapter, unverified=unverified)
+    adapter._channels = HidChannels(
+        adapter,
+        supports_output_input_initiation_ordering=True,
+        supports_clean_traffic_boundary=True,
+    )
 
     open_i2c_channel(adapter, 0).transfer(0x50, b"\x10", 0)
 

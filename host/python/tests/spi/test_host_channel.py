@@ -417,11 +417,14 @@ def test_spidev_without_speed_uses_reported_clock_and_settings():
     assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
 
 
-@pytest.mark.parametrize("unverified", [False, True])
-def test_spidev_ready_channel_without_speed_does_not_send_clock(unverified):
+def test_spidev_ready_channel_without_speed_does_not_send_clock():
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=0, settings=0)
     adapter = ReportAdapter(spi_info=info)
-    adapter._channels = HidChannels(adapter, unverified=unverified)
+    adapter._channels = HidChannels(
+        adapter,
+        supports_output_input_initiation_ordering=True,
+        supports_clean_traffic_boundary=True,
+    )
     channel = HidSpiChannel(adapter, info, info.capabilities.cs_high, no_external_selects=True)
 
     with SpiDev(channel, 0) as spi:
@@ -503,10 +506,10 @@ def test_spi_external_select_uses_caller_coordinator():
         external_select_coordinator=coordinator,
     )
 
-    result = channel.exchange(0, 0, False, False, None, b"\x9f", 1)
+    result = channel.exchange(0, 2, False, False, None, b"\x9f", 1)
 
     assert result.data == b"\xa5"
-    assert coordinator.prepared == [SpiSelectSelection(0, False)]
+    assert coordinator.prepared == [SpiSelectSelection(0, False, 2)]
     cleanup = channel.external_select_cleanup
     assert cleanup is not None
     cleanup.result(timeout=2)
@@ -517,7 +520,11 @@ def test_spi_external_select_uses_caller_coordinator():
     assert outcome.error is None
     assert not outcome.not_submitted
     assert not outcome.completion_unknown
+    assert outcome.attribution == "verified"
     channel.close()
+    assert coordinator.events == [SpiSelectEvent.CHANNEL_CLOSE]
+    channel.close()
+    assert coordinator.events == [SpiSelectEvent.CHANNEL_CLOSE]
 
 
 def test_spi_external_select_preparation_failure_is_not_submitted():
@@ -558,6 +565,7 @@ def test_spi_external_select_preparation_failure_is_not_submitted():
     assert adapter.commands == []
     assert len(coordinator.outcomes) == 1
     assert coordinator.outcomes[0].not_submitted
+    assert coordinator.outcomes[0].attribution == "unverified"
     assert SpiSelectEvent.EXCHANGE_ABORT in coordinator.events
 
 
@@ -566,6 +574,7 @@ def test_spi_external_select_cleanup_does_not_withhold_exchange_result():
         def __init__(self):
             self.started = Event()
             self.release = Event()
+            self.events = []
 
         def prepare_exchange(self, selection):
             pass
@@ -575,7 +584,7 @@ def test_spi_external_select_cleanup_does_not_withhold_exchange_result():
             assert self.release.wait(timeout=2)
 
         def notify(self, event):
-            pass
+            self.events.append(event)
 
     info = replace(
         SpiInfo.from_report(_identity(), 0, spi_info_report()),
@@ -594,6 +603,8 @@ def test_spi_external_select_cleanup_does_not_withhold_exchange_result():
     result = channel.exchange(0, 0, False, False, None, b"\x9f", 1)
     assert result.data == b"\xa5"
     assert coordinator.started.wait(timeout=2)
+    adapter._channels.notify_lifecycle("session_change")
+    assert coordinator.events == [SpiSelectEvent.SESSION_CHANGE]
     cleanup = channel.external_select_cleanup
     assert cleanup is not None and not cleanup.done()
     with pytest.raises(UnsupportedOperationError, match="cleanup is still pending"):

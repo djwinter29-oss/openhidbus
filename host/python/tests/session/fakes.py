@@ -21,7 +21,11 @@ class ReportAdapter:
         self.feature_reads = []
         self.reset_status = 0
         self.identity = _identity()
-        self._channels = HidChannels(self)
+        self._channels = HidChannels(
+            self,
+            supports_output_input_initiation_ordering=True,
+            supports_clean_traffic_boundary=True,
+        )
 
     def channel(self, report_id, max_message_size, operation_ms):
         return self._channels.channel(report_id, max_message_size, operation_ms)
