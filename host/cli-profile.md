@@ -24,9 +24,10 @@ the [host architecture](../docs/design/host-architecture.md#errors-and-recovery)
 - Permit adapter-path and channel selection needed to open the device.
 
 The CLI does not expose Channel Reset, automatic recovery, cross-process
-handover, failure-time INFO diagnostics, history options, board-safety
-assertion workflows or external-select coordination. `device reset` is a
-separate explicit action, not an automatic recovery response.
+handover, failure-time INFO diagnostics, unverified-sequence options,
+board-safety assertion workflows or external-select coordination.
+`device reset` is a separate explicit action, not an automatic recovery
+response.
 
 ## Command shape
 

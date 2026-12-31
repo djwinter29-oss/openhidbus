@@ -17,6 +17,8 @@ import pytest
 
 from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
+from openhidbus.backends import hidapi_backend as connection
+from openhidbus.backends import hidapi_discovery as discovery
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -26,8 +28,8 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.session import connection, discovery, native
-from openhidbus.session.reset import SystemResetAuthorization
+from openhidbus.backends import native
+from openhidbus.backends.reset import SystemResetAuthorization
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
 from tests.backends.fakes import FakeHidDevice, install_fake_hid
 
@@ -160,7 +162,7 @@ def test_ordinary_discovery_reports_late_factory_failure(monkeypatch):
     assert any("late factory failure" in str(error) for error in failures)
 
 
-@pytest.mark.parametrize("operation", [discovery.open_session, discover_adapters])
+@pytest.mark.parametrize("operation", [discovery.open_backend, discover_adapters])
 def test_raw_session_and_listing_bound_binding_loading(monkeypatch, operation):
     install_fake_hid(monkeypatch)
     monkeypatch.setattr(connection, "_DISCOVERY_TIMEOUT_S", 0.1)
@@ -316,7 +318,7 @@ def test_native_binding_of_any_version_uses_process_owner(monkeypatch, version):
         assert len(devices) == 2
         expected = "hidraw" if sys.platform == "linux" else "hid"
         assert module_names == [expected, expected]
-        assert adapter._session._diagnostic_device is devices[1]
+        assert adapter._backend._diagnostic_device is devices[1]
         assert all(device.path == b"hid-path-0" for device in devices)
     assert all(device.closed for device in devices)
 
@@ -354,7 +356,7 @@ def test_single_open_path_uses_nonblocking_reader_for_failure_diagnostics(monkey
     monkeypatch.setattr(discovery, "ProcessHidDevice", factory)
 
     with open_adapter() as adapter:
-        assert adapter._session._diagnostic_device is device
+        assert adapter._backend._diagnostic_device is device
         assert adapter.diagnostic_feature_report(0x20)[0] == 0x20
 
     assert diagnostic_reads == [0x20]
@@ -385,14 +387,14 @@ def test_single_open_bus_session_uses_idle_only_diagnostics(monkeypatch):
 def test_adapter_close_passes_native_wait_timeout(monkeypatch):
     install_fake_hid(monkeypatch)
     adapter = open_adapter()
-    original_close = adapter._session.close
+    original_close = adapter._backend.close
     calls = []
 
     def close(*, native_wait_timeout=None):
         calls.append(native_wait_timeout)
         original_close(native_wait_timeout=native_wait_timeout)
 
-    monkeypatch.setattr(adapter._session, "close", close)
+    monkeypatch.setattr(adapter._backend, "close", close)
     adapter.close(native_wait_timeout=0.25)
     assert calls == [0.25]
 
@@ -447,7 +449,7 @@ def test_process_hidapi_system_reset_is_admitted_on_each_platform(
 
     with open_adapter() as adapter:
         outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
-        device = adapter._session._device
+        device = adapter._backend._device
         assert outcome.accepted is True
         assert device.feature_output == [bytes((0x02, 0x01)) + bytes(62)]
         assert device.output == []
@@ -1012,7 +1014,7 @@ def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
     ],
 )
 def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, platform, clock_name):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     calls = []
     clock = SimpleNamespace(
@@ -1022,7 +1024,7 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
     )
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(connection, "time", clock)
-    assert connection.HidSession._boottime() == 42.5
+    assert connection.HidApiBackend._boottime() == 42.5
     assert calls == [getattr(clock, clock_name)]
 
 
@@ -1036,7 +1038,7 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
 def test_windows_deadline_clock_uses_query_performance_counter(
     monkeypatch, monotonic_implementation
 ):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     def clock_info(name):
         return SimpleNamespace(
@@ -1057,11 +1059,11 @@ def test_windows_deadline_clock_uses_query_performance_counter(
             perf_counter=lambda: 42.5,
         ),
     )
-    assert connection.HidSession._boottime() == 42.5
+    assert connection.HidApiBackend._boottime() == 42.5
 
 
 def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
@@ -1075,20 +1077,20 @@ def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
         ),
     )
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
-        connection.HidSession._boottime()
+        connection.HidApiBackend._boottime()
 
 
 def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(connection, "time", SimpleNamespace(clock_gettime=lambda _: 1.0))
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive"):
-        connection.HidSession._boottime()
+        connection.HidApiBackend._boottime()
 
 
 def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     def unavailable():
         raise OSError("clock unavailable")
@@ -1105,18 +1107,18 @@ def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
         ),
     )
     with pytest.raises(UnsupportedOperationError, match="suspend-inclusive") as caught:
-        connection.HidSession._boottime()
+        connection.HidApiBackend._boottime()
     assert isinstance(caught.value.__cause__, OSError)
 
 
 def test_native_deadline_clock_advances():
-    from openhidbus.session.connection import HidSession
+    from openhidbus.backends.hidapi_backend import HidApiBackend
 
     if sys.platform not in ("linux", "win32", "darwin"):
         pytest.skip("platform has no configured deadline clock")
-    start = HidSession._boottime()
+    start = HidApiBackend._boottime()
     time.sleep(0.01)
-    assert HidSession._boottime() > start
+    assert HidApiBackend._boottime() > start
 
 
 @pytest.mark.parametrize("allowance", [True, 0, 1000, -1, 1.5, 0x1_0000_0000])
@@ -1128,11 +1130,11 @@ def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allow
 
 
 def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
-    from openhidbus.session.connection import HidSession
+    from openhidbus.backends.hidapi_backend import HidApiBackend
 
     module = install_fake_hid(monkeypatch)
     ticks = iter((0.0, 0.0, 0.0, 2.0))
-    monkeypatch.setattr(HidSession, "_boottime", staticmethod(lambda: next(ticks)))
+    monkeypatch.setattr(HidApiBackend, "_boottime", staticmethod(lambda: next(ticks)))
     with open_adapter(bus_io=True, total_wait_allowance_ms=1001) as adapter:
         channel = adapter._channel(0x21, 64, 100)
         with pytest.raises(CompletionUnknownError) as caught:

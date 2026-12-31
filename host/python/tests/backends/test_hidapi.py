@@ -8,19 +8,20 @@ from types import SimpleNamespace
 
 import pytest
 
+from openhidbus.backends import hidapi_discovery as discovery
+from openhidbus.backends.hidapi_discovery import open_backend
 from openhidbus.errors import NotFoundError, TransportError, UnsupportedOperationError
-from openhidbus.session import discovery, open_session
 from tests.backends.fakes import install_fake_hid
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
     module = install_fake_hid(monkeypatch, (b"hid-a", b"hid-b"))
     with pytest.raises(ValueError, match="multiple OHBP adapters"):
-        open_session()
-    with open_session("hid-a") as adapter:
+        open_backend()
+    with open_backend("hid-a") as adapter:
         assert adapter.selector == "hid-a"
     with pytest.raises(NotFoundError, match="not found"):
-        open_session("path:6869642d61")
+        open_backend("path:6869642d61")
     assert len(module.opened) == 1
 
 
@@ -30,7 +31,7 @@ def test_invalid_or_unrelated_hid_interfaces_are_not_opened(monkeypatch):
         {"path": b"other", "usage_page": 1, "usage": 2}
     ]
     with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
-        open_session()
+        open_backend()
     assert not module.opened
 
 
@@ -41,7 +42,7 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
         {"path": path, "usage_page": 0, "usage": 0}
     ]
     with pytest.raises(NotFoundError, match="no OHBP HID interfaces"):
-        open_session()
+        open_backend()
     assert not module.opened
 
 
@@ -49,7 +50,7 @@ def test_zero_usage_interfaces_are_not_candidates(monkeypatch, path):
 def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, expected):
     from types import ModuleType, SimpleNamespace
 
-    from openhidbus.session import discovery
+    from openhidbus.backends import hidapi_discovery as discovery
 
     for name in ("hid", "hidraw"):
         monkeypatch.setitem(sys.modules, name, ModuleType(name))
@@ -60,8 +61,8 @@ def test_load_hid_prefers_hidapi_hidraw_backend_on_linux(monkeypatch, platform, 
 def test_load_hid_does_not_use_libusb_hid_module_on_linux(monkeypatch):
     from types import ModuleType, SimpleNamespace
 
+    from openhidbus.backends import hidapi_discovery as discovery
     from openhidbus.errors import UnsupportedOperationError
-    from openhidbus.session import discovery
 
     monkeypatch.setitem(sys.modules, "hid", ModuleType("hid"))
     monkeypatch.setitem(sys.modules, "hidraw", None)
@@ -74,7 +75,7 @@ def test_load_hid_locates_unimported_binding_without_importing_it(monkeypatch):
     from importlib.machinery import ModuleSpec
     from types import SimpleNamespace
 
-    from openhidbus.session import discovery
+    from openhidbus.backends import hidapi_discovery as discovery
 
     def no_import(name):
         raise AssertionError(f"{name} was imported in the host process")
@@ -111,7 +112,7 @@ def test_load_hid_sends_an_imported_native_binding_to_the_owner(monkeypatch):
 
 
 def test_load_hid_reports_missing_binding(monkeypatch):
-    from openhidbus.session import discovery
+    from openhidbus.backends import hidapi_discovery as discovery
 
     for name in ("hid", "hidraw"):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -133,7 +134,7 @@ def test_hid_os_failures_are_reported_as_transport_errors(monkeypatch, stage):
     else:
         setattr(module, stage, fail)
     with pytest.raises(TransportError) as caught:
-        open_session()
+        open_backend()
     assert caught.value.__cause__ is failure
     if stage == "open":
         assert module.handle.closed
@@ -162,7 +163,7 @@ def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
     monkeypatch.setattr(module.handle, "open_path", fail_open)
     monkeypatch.setattr(module.handle, "close", fail_close)
     with pytest.raises(TransportError, match=message) as caught:
-        open_session()
+        open_backend()
     assert caught.value.__cause__ is failure
     (close_error,) = caught.value.cleanup_errors
     assert isinstance(close_error, TransportError)

@@ -13,6 +13,18 @@ from time import monotonic, sleep
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
+from openhidbus.backends.hidapi_backend import (
+    HidApiBackend,
+    _check_discovery_deadline,
+    _DiscoveryDeadlineExpired,
+    _new_discovery_deadline,
+)
+from openhidbus.backends.hidapi_discovery import (
+    HidDiscoveryTimeout,
+    _discover_selectors,
+    _open_backend_with_deadline,
+    discover_selectors,
+)
 from openhidbus.codecs import SystemStatus, _AdapterRebootingError
 from openhidbus.errors import (
     NotFoundError,
@@ -24,21 +36,9 @@ from openhidbus.errors import (
     _evidence,
 )
 from openhidbus.i2c import I2cInfo
-from openhidbus.session.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
-from openhidbus.session.connection import (
-    HidSession,
-    _check_discovery_deadline,
-    _DiscoveryDeadlineExpired,
-    _new_discovery_deadline,
-)
-from openhidbus.session.discovery import (
-    HidDiscoveryTimeout,
-    _discover_selectors,
-    _open_session_with_deadline,
-    discover_selectors,
-)
-from openhidbus.session.native import DeadlineOperation
-from openhidbus.session.reset import (
+from openhidbus.backends.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
+from openhidbus.backends.native import DeadlineOperation
+from openhidbus.backends.reset import (
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
@@ -51,13 +51,13 @@ class _ResetRecoveryExpired(TransportError):
 
 
 class HidAdapter:
-    """Full adapter facade over a raw HID session."""
+    """Full adapter facade over an opened HID backend."""
 
-    def __init__(self, session: HidSession) -> None:
-        self._session = session
+    def __init__(self, backend: HidApiBackend) -> None:
+        self._backend = backend
         self._reset_recovery_active = Lock()
-        self.identity = session.identity
-        self._information = AdapterInformation(session)
+        self.identity = backend.identity
+        self._information = AdapterInformation(backend)
         status = self._information.status
         eligible = frozenset(
             [0x21 + 2 * channel for channel in status.i2c_infos]
@@ -75,18 +75,18 @@ class HidAdapter:
                 if info.state in (1, 2)
             ]
         )
-        session._complete_discovery(eligible, unresolved_resets)
+        backend._complete_discovery(eligible, unresolved_resets)
 
     @property
     def selector(self) -> str:
-        return self._session.selector
+        return self._backend.selector
 
     @property
     def status(self) -> AdapterStatus:
         return self._information.status
 
     def __enter__(self) -> "HidAdapter":
-        if self._session.closed:
+        if self._backend.closed:
             raise ValueError("adapter is closed")
         return self
 
@@ -105,7 +105,7 @@ class HidAdapter:
 
     def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized reboot and keep Output fenced."""
-        return self._session.request_system_reset(authorization)
+        return self._backend.request_system_reset(authorization)
 
     def wait_for_system_reset(
         self, outcome: SystemResetOutcome, timeout: float = 5.0
@@ -217,17 +217,17 @@ class HidAdapter:
         return self._information.feature_report(report_id)
 
     def diagnostic_feature_report(self, report_id: int) -> bytes:
-        return self._session.diagnostic_feature_report(report_id)
+        return self._backend.diagnostic_feature_report(report_id)
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
-        return self._session.channel(report_id, max_message_size, operation_ms)
+        return self._backend.channel(report_id, max_message_size, operation_ms)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
         """Close the adapter, optionally bounding native I/O and close coordination waits."""
         if native_wait_timeout is None:
-            self._session.close()
+            self._backend.close()
         else:
-            self._session.close(native_wait_timeout=native_wait_timeout)
+            self._backend.close(native_wait_timeout=native_wait_timeout)
 
 
 class _ResetRecovery:
@@ -321,7 +321,7 @@ def _acquire_facade_adapter(adapter: str | None, deadline: float) -> tuple[HidAd
         with entry.opening:
             _check_discovery_deadline(deadline)
             current = entry.adapter
-            if current is None or current._session.closed:
+            if current is None or current._backend.closed:
                 current = _open_adapter_with_deadline(
                     key,
                     True,
@@ -403,7 +403,7 @@ def _open_adapter_with_deadline(
     deadline: float,
 ) -> HidAdapter:
     for attempt in range(3):
-        session = _open_session_with_deadline(
+        backend = _open_backend_with_deadline(
             selector,
             bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
@@ -411,13 +411,13 @@ def _open_adapter_with_deadline(
             retain_discovery_deadline=True,
         )
         try:
-            return HidAdapter(session)
+            return HidAdapter(backend)
         except SessionMismatchError as exc:
-            _cleanup_preserving_error(session.close, exc)
+            _cleanup_preserving_error(backend.close, exc)
             if attempt == 2 or exc.cleanup_errors:
                 raise
-            selector = session.selector
+            selector = backend.selector
         except BaseException as exc:
-            _cleanup_preserving_error(session.close, exc)
+            _cleanup_preserving_error(backend.close, exc)
             raise
     raise AssertionError("unreachable discovery retry")

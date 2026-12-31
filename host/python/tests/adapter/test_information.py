@@ -200,7 +200,7 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
 
         monkeypatch.setattr(module.handle, "get_feature_report", delayed_read)
         info = adapter.i2c_info(0)
-        channel = adapter._channel(0x21, info.capabilities.max_message_size, info.operation_ms)
+        second: Thread | None = None
 
         def read():
             try:
@@ -208,7 +208,7 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
             except BaseException as exc:
                 errors.append(exc)
 
-        def operate():
+        def operate(channel):
             with channel.operation():
                 operation_started.set()
 
@@ -217,14 +217,18 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
         first.start()
         try:
             assert read_started.wait(timeout=2)
+            channel = adapter._channel(
+                0x21, info.capabilities.max_message_size, info.operation_ms
+            )
+            second = Thread(target=operate, args=(channel,))
             second.start()
             assert not operation_started.wait(timeout=0.05)
         finally:
             allow_read.set()
             first.join(timeout=3)
-            if second.ident is not None:
+            if second is not None and second.ident is not None:
                 second.join(timeout=3)
-        assert not first.is_alive() and not second.is_alive()
+        assert not first.is_alive() and (second is None or not second.is_alive())
         assert not errors
         assert operation_started.is_set()
 

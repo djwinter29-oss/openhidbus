@@ -18,7 +18,7 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.session.requests import _Pending, _Request
+from openhidbus.backends.requests import _Pending, _Request
 
 
 def _require_recovered(status: int) -> None:

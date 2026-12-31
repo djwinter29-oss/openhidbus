@@ -322,15 +322,19 @@ session only when the caller independently attests that all four safety
 boundaries are satisfied. Each later session requires a new authorization;
 a failed open consumes it. This also applies after a reset: do not attest
 that a reset is resolved until independent evidence establishes it. Handover
-does not transfer channel history or verify a returning adapter; the next
-session must still select an appropriate history policy and satisfy its reset
-and board-safety requirements. The guard-aware `HidSession.OpenAfterSystemReset`
-overload retains the lock and fence while rediscovering, including across
-read-only attempts, and returns a guarded session. It requires the caller to
-establish every handover assurance before the call; discovery itself does not
-establish board continuity, physical safety or exclusion of old traffic.
-Channel I/O remains disabled until explicitly enabled with an appropriate
-history policy.
+retains only the cooperative ownership lock and fence; it does not transfer
+sequence state or other channel state, and it is not a channel-session
+handover. Before channel Output, the next session must establish a new
+protocol session and a clean host-traffic boundary, as well as satisfy its
+reset and board-safety requirements. The guard-aware
+`HidSession.OpenAfterSystemReset` overload retains the lock and fence while
+rediscovering, including across read-only attempts, and returns a guarded
+session. It requires the caller to
+establish every ownership-guard assurance before the call; discovery itself
+does not establish board continuity, physical safety or exclusion of old
+traffic. Channel I/O remains disabled until the required protocol-session
+and traffic-boundary checks are satisfied. The implementation's opt-in to
+unverified sequence history is outside the current host target.
 
 For an accepted reset, `HidSession.BeginResetRecovery` can rediscover while the
 reset boundary is still unresolved. It returns a `ResetRecoverySession` that
@@ -367,8 +371,9 @@ other platforms and filesystems need independent validation.
 - Prevent other software, including WebHID clients, from using the adapter
   concurrently. The optional guard coordinates only participating clients.
 - Opening and reading information do not send channel Output or reset the
-  adapter. Enabling unverified I/O also sends neither, but later bus operations
-  can affect peripherals.
+  adapter. The implementation's unverified-I/O opt-in also sends neither, but
+  later bus operations can affect peripherals; that opt-in is outside the
+  current host target.
 - A new session, matching session ID or successful discovery does not prove
   earlier requests or responses are absent. With unverified history, even a
   successful-looking response may be stale.

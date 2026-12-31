@@ -7,10 +7,10 @@ from dataclasses import dataclass, replace
 from threading import RLock
 
 from openhidbus.backends.hidapi import InvalidFeatureReportError
+from openhidbus.backends.hidapi_backend import HidApiBackend
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import SessionMismatchError
 from openhidbus.i2c import I2cInfo
-from openhidbus.session.connection import HidSession
 from openhidbus.spi import SpiInfo
 
 
@@ -28,10 +28,10 @@ class AdapterStatus:
 class AdapterInformation:
     """Read and retain information from one existing HID session."""
 
-    def __init__(self, session: HidSession) -> None:
-        self._session = session
+    def __init__(self, backend: HidApiBackend) -> None:
+        self._backend = backend
         self._cache_lock = RLock()
-        self.identity = session.identity
+        self.identity = backend.identity
         self._i2c_infos: dict[int, I2cInfo] = {}
         self._spi_infos: dict[int, SpiInfo] = {}
         self._i2c_baselines: dict[int, I2cInfo] = {}
@@ -87,15 +87,15 @@ class AdapterInformation:
 
     def read_system_status(self) -> SystemStatus:
         """Read fresh reboot status without issuing a reset or channel command."""
-        return SystemStatus.from_report(self._session.feature_report(0x02))
+        return SystemStatus.from_report(self._backend.feature_report(0x02))
 
     def feature_report(self, report_id: int) -> bytes:
-        with self._session.info_operation(report_id):
+        with self._backend.info_operation(report_id):
             try:
-                report = self._session.feature_report(report_id)
+                report = self._backend.feature_report(report_id)
             except InvalidFeatureReportError:
                 self._record_invalid(report_id)
-                self._session.invalidate_info(report_id)
+                self._backend.invalidate_info(report_id)
                 raise
             unusable = changed = unresolved_reset = False
             with self._cache_lock:
@@ -108,9 +108,9 @@ class AdapterInformation:
                         (report_id - 0x40) // 2, report
                     )
             if unusable:
-                self._session.invalidate_info(report_id, unresolved_reset=unresolved_reset)
+                self._backend.invalidate_info(report_id, unresolved_reset=unresolved_reset)
             elif changed:
-                self._session.invalidate_info(report_id, if_no_pending=True)
+                self._backend.invalidate_info(report_id, if_no_pending=True)
             return report
 
     def _update_i2c_locked(self, channel: int, report: bytes) -> tuple[bool, bool, bool]:
@@ -138,7 +138,7 @@ class AdapterInformation:
         except SessionMismatchError as exc:
             self._i2c_infos.pop(channel, None)
             self._unavailable_i2c.add(channel)
-            self._session.fail_identity(exc)
+            self._backend.fail_identity(exc)
             raise
         except ValueError:
             self._i2c_infos.pop(channel, None)
@@ -179,7 +179,7 @@ class AdapterInformation:
         except SessionMismatchError as exc:
             self._spi_infos.pop(channel, None)
             self._unavailable_spi.add(channel)
-            self._session.fail_identity(exc)
+            self._backend.fail_identity(exc)
             raise
         except ValueError:
             self._spi_infos.pop(channel, None)

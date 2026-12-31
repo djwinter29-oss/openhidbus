@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from openhidbus.backends import hidapi_backend as backend
+from openhidbus.backends import hidapi_discovery as discovery
+from openhidbus.backends.hidapi_discovery import _create_device, _open_diagnostic_handle
 from openhidbus.errors import TransportError
-from openhidbus.session import connection, discovery
-from openhidbus.session.discovery import _create_device, _open_diagnostic_handle
-from openhidbus.session.native import NativeWorkerBusyError
+from openhidbus.backends.native import NativeWorkerBusyError
 
 
 class _Role:
@@ -116,15 +117,15 @@ def test_late_enumeration_error_is_retained_when_call_returns_before_timeout_is_
         raise failure
 
     monkeypatch.setattr(discovery, "monotonic", lambda: now[0])
-    monkeypatch.setattr(connection, "monotonic", lambda: now[0])
+    monkeypatch.setattr(backend, "monotonic", lambda: now[0])
     monkeypatch.setattr(discovery, "_load_hid", lambda: object())
     monkeypatch.setattr(discovery, "_enumerate", enumerate_late)
     monkeypatch.setattr(discovery, "NativeCallPool", Pool)
     with pytest.raises(TransportError, match="after the discovery deadline") as caught:
-        discovery._open_session_with_deadline(
+        discovery._open_backend_with_deadline(
             None,
             bus_io=False,
-            total_wait_allowance_ms=connection.DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+            total_wait_allowance_ms=backend.DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
             deadline=1.0,
             retain_discovery_deadline=True,
         )

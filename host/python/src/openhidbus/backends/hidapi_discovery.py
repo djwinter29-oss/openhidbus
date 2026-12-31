@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""HID adapter discovery and session opening."""
+"""HIDAPI backend discovery and opening."""
 
 import sys
 from collections.abc import Callable
@@ -27,6 +27,13 @@ from openhidbus.backends.hidapi import (
     read_report_descriptor,
     select_candidate,
 )
+from openhidbus.backends.hidapi_backend import (
+    _DISCOVERY_TIMEOUT_S,
+    HidApiBackend,
+    _check_discovery_deadline,
+    _close_devices,
+    _new_discovery_deadline,
+)
 from openhidbus.backends.hidapi_process import ProcessHidDevice
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
@@ -36,18 +43,11 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.session.channels import (
+from openhidbus.backends.channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     validate_total_wait_allowance,
 )
-from openhidbus.session.connection import (
-    _DISCOVERY_TIMEOUT_S,
-    HidSession,
-    _check_discovery_deadline,
-    _close_devices,
-    _new_discovery_deadline,
-)
-from openhidbus.session.native import DeadlineOperation, NativeCallPool
+from openhidbus.backends.native import DeadlineOperation, NativeCallPool
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")
@@ -170,12 +170,12 @@ def discover_selectors() -> tuple[str, ...]:
     ).wait()
 
 
-def open_session(
+def open_backend(
     selector: str | None = None,
     *,
     bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-) -> HidSession:
+) -> HidApiBackend:
     """Open read-only or request channel I/O when the backend can prove it safe."""
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(bus_io, bool):
@@ -183,33 +183,33 @@ def open_session(
     deadline = _new_discovery_deadline()
     return DeadlineOperation(
         deadline,
-        lambda: _open_session_with_deadline(
+        lambda: _open_backend_with_deadline(
             selector,
             bus_io=bus_io,
             total_wait_allowance_ms=total_wait_allowance_ms,
             deadline=deadline,
             retain_discovery_deadline=False,
         ),
-        lambda session: session.close(),
+        lambda backend: backend.close(),
         HidDiscoveryTimeout,
         name="HID discovery",
     ).wait()
 
 
-def _open_session_with_deadline(
+def _open_backend_with_deadline(
     selector: str | None,
     *,
     bus_io: bool,
     total_wait_allowance_ms: int,
     deadline: float,
     retain_discovery_deadline: bool,
-) -> HidSession:
+) -> HidApiBackend:
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(bus_io, bool):
         raise ValueError("bus_io must be a boolean")
     _check_discovery_deadline(deadline)
     if bus_io:
-        HidSession._boottime()
+        HidApiBackend._boottime()
         _check_discovery_deadline(deadline)
     hid_module = _load_hid()
     _check_discovery_deadline(deadline)
@@ -356,7 +356,7 @@ def _open_candidate(
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     retain_discovery_deadline: bool = False,
     native_pool: NativeCallPool,
-) -> HidSession:
+) -> HidApiBackend:
     _check_discovery_deadline(deadline)
     pool = native_pool
     device: HidDevice | None = None
@@ -407,7 +407,7 @@ def _open_candidate(
         raise
     assert device is not None
     try:
-        return HidSession(
+        return HidApiBackend(
             device,
             identity,
             candidate.path,

@@ -11,6 +11,7 @@ from openhidbus.adapter.facade import (
     discover_adapters,
     open_adapter,
 )
+from openhidbus.backends.hidapi_discovery import HidDiscoveryTimeout
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -34,8 +35,7 @@ from openhidbus.i2c import (
     SMBus,
     i2c_msg,
 )
-from openhidbus.session.discovery import HidDiscoveryTimeout
-from openhidbus.session.reset import (
+from openhidbus.backends.reset import (
     ChannelResetAuthorization,
     ChannelResetResult,
     SystemResetAuthorization,

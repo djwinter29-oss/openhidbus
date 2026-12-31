@@ -10,6 +10,7 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
+from openhidbus.backends.hidapi_backend import HidApiBackend
 from openhidbus.backends.hidapi_process import HidProcessBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
@@ -23,7 +24,6 @@ from openhidbus.i2c import SMBus
 from openhidbus.i2c.commands import I2cClock, I2cTransfer
 from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.session.connection import HidSession
 from openhidbus.spi import SpiDev
 from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.commands import SpiClock
@@ -34,7 +34,7 @@ from tests.fixtures import (
     identity_report,
     spi_info_report,
 )
-from tests.session.fakes import ReportAdapter, _identity
+from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
@@ -1693,7 +1693,7 @@ def test_session_close_waits_for_active_native_io(operation):  # noqa: C901 - th
             self.closed.set()
 
     device = BlockingDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     failures = []
 
     def invoke():
@@ -1744,7 +1744,7 @@ def test_session_close_failure_is_not_retried_or_hidden():
             raise OSError("close failed")
 
     device = FailedCloseDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     for _ in range(2):
         with pytest.raises(TransportError, match="failed to close"):
             session.close()
@@ -1760,7 +1760,7 @@ def test_session_close_with_zero_timeout_closes_idle_handle():
             self.closed = True
 
     device = IdleDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
 
     session.close(native_wait_timeout=0)
 
@@ -1784,7 +1784,7 @@ def test_diagnostic_feature_read_has_independent_native_capacity():
             return None
 
     device = BlockingFeatureDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     blocked = Thread(target=lambda: session.feature_report(0x01))
     blocked.start()
     try:
@@ -1798,7 +1798,7 @@ def test_diagnostic_feature_read_has_independent_native_capacity():
 
 
 def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     class BlockingWriteDevice:
         def __init__(self):
@@ -1815,7 +1815,7 @@ def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
 
     monkeypatch.setattr(connection, "_NATIVE_WRITE_TIMEOUT_S", 0.05)
     device = BlockingWriteDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     with pytest.raises(TimeoutError, match="exceeded"):
         session._write_report(b"\x21" + bytes(63))
     assert device.started.is_set()
@@ -1825,7 +1825,7 @@ def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
 
 @pytest.mark.parametrize("timeout", [-1, True, float("inf"), float("nan"), 10**400, "1"])
 def test_session_close_rejects_invalid_native_wait_timeout(timeout):
-    session = HidSession(object(), _identity(), b"fake")
+    session = HidApiBackend(object(), _identity(), b"fake")
     with pytest.raises(ValueError, match="native_wait_timeout"):
         session.close(native_wait_timeout=timeout)
     assert not session.closed
@@ -1848,7 +1848,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
             self.closed = True
 
     device = BlockingDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     results = []
     worker = Thread(target=lambda: results.append(session._write_report(b"\x21" + bytes(63))))
     worker.start()
@@ -1895,8 +1895,8 @@ def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
             self.closed = True
 
     device = BlockingDevice()
-    monkeypatch.setattr(HidSession, "_boottime", staticmethod(lambda: 0.0))
-    session = HidSession(device, _identity(), b"fake", bus_io=True)
+    monkeypatch.setattr(HidApiBackend, "_boottime", staticmethod(lambda: 0.0))
+    session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
     session._complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 64, 100)
     failures = []
@@ -1937,7 +1937,7 @@ def test_session_close_timeout_does_not_wait_for_concurrent_close():
             assert self.release.wait(timeout=2)
 
     device = BlockingCloseDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     closer = Thread(target=session.close)
     closer.start()
     try:
@@ -1969,7 +1969,7 @@ def test_interrupted_session_close_can_be_completed_after_native_io(monkeypatch)
             self.closed = True
 
     device = BlockingDevice()
-    session = HidSession(device, _identity(), b"fake")
+    session = HidApiBackend(device, _identity(), b"fake")
     worker = Thread(target=lambda: session._read_report(64, 100))
     worker.start()
     try:
@@ -2516,7 +2516,7 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
             return None
 
     device = RecordingDevice()
-    session = HidSession(device, _identity(), b"fake", bus_io=True)
+    session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
     session._complete_discovery(frozenset({0x21}), frozenset())
     channel = session.channel(0x21, 75, 100)
     capabilities = I2cCapabilities(65, 65, 75)

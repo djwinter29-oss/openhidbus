@@ -44,11 +44,10 @@ src/openhidbus/
   codecs.py       shared report, stream and Device Identity codecs
   errors.py       exception types and channel-operation error handling
   cli/            the ohbp command (arguments, commands, reporting, config file)
-  adapter/        open_adapter(), the shared facade session registry, status
+  adapter/        open_adapter(), the shared facade adapter registry, status
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
-  session/        discovery, connection, request tracking, deadlines, reset
-  backends/       HIDAPI transport, descriptor checks, HID process owner
+  backends/       opened HIDAPI backend, channel runtime, discovery, transport and HID process owner
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -71,20 +70,22 @@ Current-contract vectors are in `tests/vectors/`.
 ## How it works
 
 ```text
-CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► session ──► backend ──► HID process owner
-          (adapter/facade.py)        (host_channel.py)     (session/)  (backends/hidapi.py)
+CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HID process owner
+          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/)
 ```
 
 * **Layering.** Dependencies point to the right only. The CLI uses the public
-  library and never imports `session` or `backends`. Session and backend
-  modules never import the bus packages, facades or CLI. Codecs use no HID,
+  library and never imports backend internals. Backend modules never import
+  the bus packages, facades or CLI. Codecs use no HID,
   clocks, threads or policy, so they work without `hidapi`.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
   channel INFO and reads reset status last. `open_adapter()` is read-only;
   `bus_io=True` requests channel access and is refused unless the backend proves
-  both Output/Input initiation ordering and a clean traffic boundary with valid
-  channel sequence history. The bundled backend proves neither. A shared
+  both Output/Input initiation ordering and a clean traffic boundary for the
+  active session. The last-sent sequence is transient to the active channel
+  context and is not transferred between owners. The bundled backend proves
+  neither. A shared
   10-second deadline covers binding
   lookup, enumeration, selection and opening. On timeout, `HidDiscoveryTimeout`
   exposes a non-cancellable `completion` future for retained late work and
@@ -110,12 +111,12 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► ses
   so Ctrl-C reaches only the host. Output, Input, management and diagnostic
   calls each have a reserved worker; a busy worker rejects new work instead of
   queueing it.
-* **Facade sessions.** `SMBus` and `SpiDev` objects that open the same adapter
-  share one session through a reference-counted registry in
-  `adapter/facade.py`, with one open lock per selector. Facades opened without
+* **Shared facades.** `SMBus` and `SpiDev` objects that open the same adapter
+  share one opened backend and protocol session through a reference-counted
+  registry in `adapter/facade.py`, with one open lock per selector. Facades opened without
   `adapter=` enumerate each time, so a newly attached second adapter is
   reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
-  for the session to close; at interpreter shutdown it skips the close, and
+  for the backend to close; at interpreter shutdown it skips the close, and
   the owner process exits when its pipe closes.
 
 ## Rules for changes

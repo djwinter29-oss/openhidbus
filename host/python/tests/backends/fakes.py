@@ -112,11 +112,11 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     # An owner process cannot import this in-memory module, so tests that mark
     # it as a native binding enumerate it in-process instead.
     monkeypatch.setattr(
-        "openhidbus.session.discovery._enumerate_in_owner",
+        "openhidbus.backends.hidapi_discovery._enumerate_in_owner",
         lambda name: enumerate_candidates(sys.modules[name]),
     )
     monkeypatch.setattr(
-        "openhidbus.session.connection.time",
+        "openhidbus.backends.hidapi_backend.time",
         SimpleNamespace(
             CLOCK_BOOTTIME=1,
             CLOCK_MONOTONIC_RAW=2,

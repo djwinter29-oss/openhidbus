@@ -410,7 +410,7 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
 @pytest.mark.parametrize("blocked_stage", ["write", "reopen"])
 def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage):
     from openhidbus.adapter import facade
-    from openhidbus.session import connection
+    from openhidbus.backends import hidapi_backend as connection
 
     module = install_fake_hid(monkeypatch)
     entered = threading.Event()

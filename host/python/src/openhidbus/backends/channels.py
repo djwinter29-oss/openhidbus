@@ -19,11 +19,11 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.session.requests import _ExchangeWaiter, _Request
-from openhidbus.session.tracking import _RequestTracker, _require_recovered
+from openhidbus.backends.requests import _ExchangeWaiter, _Request
+from openhidbus.backends.tracking import _RequestTracker, _require_recovered
 
 if TYPE_CHECKING:
-    from openhidbus.session.connection import HidSession
+    from openhidbus.backends.hidapi_backend import HidApiBackend
 
 
 _READ_SLICE_MS = 20
@@ -62,23 +62,23 @@ def _require_output_safety(ordering: bool, clean_boundary: bool) -> None:
 
 
 class HidChannels:
-    """Generic shared Input/Output dispatcher for one direct HID session."""
+    """Generic shared Input/Output dispatcher for one direct HID backend."""
 
     def __init__(
         self,
-        adapter: "HidSession",
+        backend: "HidApiBackend",
         *,
         supports_output_input_initiation_ordering: bool = False,
         supports_clean_traffic_boundary: bool = False,
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
-        self._adapter = adapter
+        self._backend = backend
         self._supports_output_input_initiation_ordering = supports_output_input_initiation_ordering
         self._supports_clean_traffic_boundary = supports_clean_traffic_boundary
         self._total_wait_allowance_ms = total_wait_allowance_ms
         self._tracker = _RequestTracker()
-        self._channel_locks: dict[int, RLock] = {}
+        self._unbound_info_locks: dict[int, RLock] = {}
         self._write_lock = Lock()
         self._read_lock = Lock()
         self._waiters_lock = Lock()
@@ -95,7 +95,7 @@ class HidChannels:
         self._channels: dict[int, HidChannel] = {}
         self._advertised_ids = frozenset(
             data_id
-            for ids in (adapter.identity.i2c_report_ids(), adapter.identity.spi_report_ids())
+            for ids in (backend.identity.i2c_report_ids(), backend.identity.spi_report_ids())
             for _, data_id in ids
         )
         self._unresolved_delivery: set[int] = set()
@@ -118,8 +118,16 @@ class HidChannels:
             if previous is not None:
                 previous._validate_limits(max_message_size, operation_ms)
                 return previous
-            self._channel_locks.setdefault(report_id, RLock())
-            channel = HidChannel(self, report_id, max_message_size, operation_ms)
+            lock = self._unbound_info_locks.pop(report_id, None)
+            if lock is None:
+                lock = RLock()
+            channel = HidChannel(
+                self,
+                report_id,
+                max_message_size,
+                operation_ms,
+                lock,
+            )
             with self._waiters_lock:
                 self._tracker.register(report_id, max_message_size)
                 if self._session_failed:
@@ -131,7 +139,15 @@ class HidChannels:
     def info_operation(self, report_id: int) -> Iterator[None]:
         """Order a channel INFO observation with its bus operations."""
         with self._registration_lock:
-            lock = self._channel_locks.setdefault(report_id, RLock())
+            channel = self._channels.get(report_id)
+            if channel is not None:
+                lock = channel._lock
+            else:
+                unbound_lock = self._unbound_info_locks.get(report_id)
+                if unbound_lock is None:
+                    unbound_lock = RLock()
+                    self._unbound_info_locks[report_id] = unbound_lock
+                lock = unbound_lock
         with lock:
             yield
 
@@ -230,7 +246,7 @@ class HidChannels:
         self._require_single_output(frames)
         with self._write_lock:
             total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
-            deadline = self._adapter._boottime() + total_wait
+            deadline = self._backend._boottime() + total_wait
             with self._waiters_lock:
                 waiter.deadline = deadline
             for frame in frames:
@@ -240,7 +256,7 @@ class HidChannels:
                     if waiter.event.is_set():
                         break
                     if waiter.output_started and self._expire_waiter_locked(
-                        report_id, waiter, self._adapter._boottime()
+                        report_id, waiter, self._backend._boottime()
                     ):
                         break
                     waiter.output_started = True
@@ -251,7 +267,7 @@ class HidChannels:
                 self._submit_frame(report_id, waiter, frame, deadline, end_frame)
                 if end_frame:
                     with self._waiters_lock:
-                        completed_at = self._adapter._boottime()
+                        completed_at = self._backend._boottime()
                         waiter.end_completed = True
                         if not waiter.event.is_set():
                             if completed_at >= deadline:
@@ -289,7 +305,7 @@ class HidChannels:
             self._mark_end_invoked(report_id, waiter)
 
         on_start: Callable[[], None] | None = mark_started if end_frame else None
-        written = self._adapter._write_report_with_deadline(
+        written = self._backend._write_report_with_deadline(
             frame,
             deadline,
             on_start=on_start,
@@ -395,7 +411,7 @@ class HidChannels:
         self._handoff_pending += 1
         try:
             while self._active_read is not None:
-                remaining = deadline - self._adapter._boottime()
+                remaining = deadline - self._backend._boottime()
                 if remaining <= 0:
                     return
                 self._read_idle.wait(min(remaining, _READ_SLICE_MS / 1000))
@@ -406,7 +422,7 @@ class HidChannels:
 
     def _await_response(self, report_id: int, waiter: _ExchangeWaiter, deadline: float) -> object:
         while not waiter.event.is_set():
-            remaining = deadline - self._adapter._boottime()
+            remaining = deadline - self._backend._boottime()
             if remaining <= 0:
                 return self._expire_response(report_id, waiter)
             try:
@@ -419,14 +435,14 @@ class HidChannels:
                     if waiter.event.is_set():
                         continue
                     if not acquired_immediately:
-                        remaining = deadline - self._adapter._boottime()
+                        remaining = deadline - self._backend._boottime()
                         if remaining <= 0:
                             continue
                     if self._held_input is None:
                         self._read_slice(remaining, deadline)
                     if self._held_input is not None:
                         raw, read_number = self._held_input
-                        observed_at = self._adapter._boottime()
+                        observed_at = self._backend._boottime()
                         self._held_input = None
                         self._dispatch_input(raw, read_number, observed_at)
                         self.notify_session_failure()
@@ -460,7 +476,7 @@ class HidChannels:
         """Perform one bounded Input read; the caller holds the read lock."""
         with self._waiters_lock:
             while self._handoff_pending:
-                wait_s = deadline - self._adapter._boottime()
+                wait_s = deadline - self._backend._boottime()
                 if wait_s <= 0:
                     break
                 self._read_idle.wait(min(wait_s, _READ_SLICE_MS / 1000))
@@ -469,7 +485,7 @@ class HidChannels:
             self._active_read = read_number
         try:
             timeout_ms = min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
-            raw = self._adapter._read_report_with_deadline(64, timeout_ms, deadline)
+            raw = self._backend._read_report_with_deadline(64, timeout_ms, deadline)
             if raw:
                 self._held_input = (bytes(raw), read_number)
         finally:
@@ -547,7 +563,7 @@ class HidChannels:
             return
         commit_at = None
         if observed_at is not None or (waiter.end_completed and report_id in self._info_checks):
-            commit_at = self._adapter._boottime()
+            commit_at = self._backend._boottime()
             if self._expire_waiter_locked(report_id, waiter, commit_at):
                 return
         waiter.result = response
@@ -641,7 +657,7 @@ class HidChannels:
         clock_error = None
         if any(self._waiters[report_id].deadline is not None for report_id in affected):
             try:
-                observed_at = self._adapter._boottime()
+                observed_at = self._backend._boottime()
             except UnsupportedOperationError as exc:
                 clock_error = exc
         for report_id in affected:
@@ -807,7 +823,7 @@ class HidChannels:
         with self._waiters_lock:
             deadline = self._initial_info_deadlines.pop(report_id, None)
             if deadline is None:
-                deadline = self._adapter._boottime() + _INFO_VERIFICATION_S
+                deadline = self._backend._boottime() + _INFO_VERIFICATION_S
             self._info_verifications[report_id] = deadline
         try:
             return self.checked_info_read(report_id, verify)
@@ -828,12 +844,12 @@ class HidChannels:
     def check_info_deadline(self, report_id: int) -> None:
         with self._waiters_lock:
             deadline = self._info_verifications.get(report_id)
-        if deadline is not None and self._adapter._boottime() >= deadline:
+        if deadline is not None and self._backend._boottime() >= deadline:
             raise TransportError("post-command INFO verification deadline expired")
 
 
 class HidChannel:
-    """One independently serialized stream on a shared HID session."""
+    """One shared API context for an independently serialized channel."""
 
     def __init__(
         self,
@@ -841,6 +857,7 @@ class HidChannel:
         report_id: int,
         max_message_size: int,
         operation_ms: int,
+        lock: RLock,
     ) -> None:
         if not isinstance(operation_ms, int) or isinstance(operation_ms, bool) or operation_ms < 0:
             raise ValueError("invalid operation time limit")
@@ -848,12 +865,13 @@ class HidChannel:
         self.report_id = report_id
         self.max_message_size = max_message_size
         self.operation_ms = operation_ms
+        self._lock = lock
         self._fixed_settings: dict[str, object] = {}
         self._bus_state: object | None = None
         self._lifecycle_callbacks: dict[object, Callable[[object], None]] = {}
 
     def bind_setting(self, name: str, value: object) -> None:
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             if name in self._fixed_settings and self._fixed_settings[name] != value:
                 raise ValueError(f"conflicting channel setting: {name}")
             self._fixed_settings[name] = value
@@ -865,7 +883,7 @@ class HidChannel:
             self._lifecycle_callbacks.setdefault(key, callback)
 
     def shared_bus_state(self, initial: object) -> object:
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             if self._bus_state is None:
                 self._bus_state = initial
             return self._bus_state
@@ -881,7 +899,7 @@ class HidChannel:
         verify_info: Callable[[object], None] | None = None,
         recovery_reset: bool = False,
     ) -> object:
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             return self._owner.exchange(
                 self.report_id,
                 self.operation_ms,
@@ -902,7 +920,7 @@ class HidChannel:
     @contextmanager
     def operation(self) -> Iterator[None]:
         """Serialize a preparation sequence and its final bus exchange."""
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             with self._owner._waiters_lock:
                 if self._owner._closed:
                     raise TransportError("HID session is closed")
@@ -916,7 +934,7 @@ class HidChannel:
                     self._owner._active_channel_operations -= 1
 
     def confirm_info(self, verify: Callable[[], object]) -> None:
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             self._owner.confirm_info(self.report_id, verify)
 
     def checked_info_read(self, read: Callable[[], _Snapshot]) -> _Snapshot:
@@ -939,7 +957,7 @@ class HidChannel:
         )
 
     def recover(self, read_status: Callable[[], None], observed: int) -> int:
-        with self._owner._channel_locks[self.report_id]:
+        with self._lock:
             return self._owner.recover(self.report_id, read_status, observed)
 
     def fail_session(self, cause: Exception) -> None:

@@ -17,7 +17,7 @@ from openhidbus.backends.hidapi import read_feature_report, read_report_descript
 from openhidbus.backends.hidapi_process import ProcessHidDevice
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.i2c import open_i2c_channel
-from openhidbus.session.reset import (
+from openhidbus.backends.reset import (
     ChannelResetAuthorization,
     SystemResetAuthorization,
 )

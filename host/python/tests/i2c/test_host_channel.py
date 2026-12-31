@@ -19,11 +19,11 @@ from openhidbus.errors import (
 from openhidbus.i2c import I2cAddress, SMBus
 from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.session.channels import HidChannels
+from openhidbus.backends.channels import HidChannels
 from tests.fixtures import (
     i2c_info_report,
 )
-from tests.session.fakes import ReportAdapter, _identity
+from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():

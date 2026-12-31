@@ -541,7 +541,7 @@ assuming the bytes are retained data.
 | LC-049 | A response-bearing request is interrupted by session end, accepted System Reset or an adapter-side transport failure that prevents its response before `operation_ms` | The old response need not be prepared or delivered |
 | LC-050 | A clock or reset returns `OK`, and the host wants to send another request on that channel. INFO then confirms, or separately fails to confirm, the expected session, state and committed clock, plus the retained settings after an SPI reset | Read INFO before the next request. A transfer or exchange may proceed only if INFO confirms these values and a ready state; otherwise wait until the channel is recovered and confirmed. For example, `OK` for a reset does not override a following INFO read that reports state 1 |
 | LC-053 | A `DUPLICATE` response follows an earlier possible copy of the same operation whose outcome is unknown | The present copy did not execute; the operation remains completion unknown and is not replayed automatically |
-| LC-054 | A fake adapter injects a valid `DUPLICATE` response for a new owner's request after clean handover. The earlier operation is known to be unrelated | The new request did not execute; its outcome is not made unknown by the earlier request |
+| LC-054 | In a defensive test, a current-context request receives a valid `DUPLICATE` response because its `seq` matches the adapter's last answered request | The current request did not execute. Do not retry it automatically; retain the earlier operation's outcome and use a different nonzero `seq` for a later request |
 | LC-055 | A response to an assigned command has status `UNKNOWN_COMMAND` | Reject it as an invalid response and treat it as a transport failure |
 | LC-056 | An unassigned command with a nonzero, non-duplicate `seq` receives `UNKNOWN_COMMAND` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response |
 | LC-057 | An unassigned command repeats the last answered `seq` and receives `DUPLICATE` with matching `seq`, `cmd` and `target`, zero counts and no data | Accept the rejection as a valid response; duplicate checking precedes command checking |
@@ -555,7 +555,7 @@ assuming the bytes are retained data.
 | LC-069 | INFO read overlaps a state and counter commit for a completed command | Return either complete before-snapshot or complete after-snapshot; never mix state, clock and counters |
 | LC-071 | A counter update and a state transition occur while an INFO read is copying counters | The reader receives a consistent snapshot from some point during the read, including any valid intermediate snapshot if the events were published separately |
 | LC-073 | INFO read overlaps a wrapping counter commit. Test controls/faults/discards from `0xffff` to zero and transactions/TX/RX bytes from `0xffffffff` to zero | Return either the complete pre-wrap or complete post-wrap snapshot; never a mixed generation. No counter saturates |
-| LC-076 | In a defensive host test, inject a matching `DUPLICATE` response for the first outstanding request after handover | This request did not run. Preserve any earlier unknown outcome; do not replay it automatically. Use a different nonzero `seq` for the next request. This test does not authorize guessing the previous sequence |
+| LC-076 | In a defensive host test, inject a matching `DUPLICATE` response for an outstanding request in the active channel context | This request did not run. Preserve any earlier unknown outcome; do not replay it automatically. Use a different nonzero `seq` for a later request. This test does not authorize sending when active sequence state is unknown |
 | LC-080 | Compare controlled I²C transfers, and separately SPI exchanges, with the same defined counter events but different payloads, supported device addresses or target settings, and no unrelated events | Counter deltas match the defined events and are the same across each pair. A counter coincidentally equal to a payload, address or target setting is not a failure; these cases alone do not prove privacy for all inputs |
 | LC-082 | A channel has a prepared response whose final frame has not been committed; one new Output report arrives on it, with no other discards | Drop the Output without a response, increment `counter_discards` once and preserve the prepared response. INFO reads remain consistent and can reflect the new counter value while the response is pending |
 | LC-083 | Shared hardware becomes unsafe after a reset prepares its `OK` response, before the first frame is sent | Channels go to state 1; the prepared `OK` is still sent. See the steps below |
@@ -978,39 +978,34 @@ Reset is in progress. RC-049 covers the interval before reboot detach.
 | US-048 | Initial `SET_CONFIGURATION` configures the interface, or one USB reset is followed by initial configuration | Start exactly one session for that configuration; do not end it because of the same request |
 | US-049 | A session change is detected while requests on other channels are unresolved and old Input is buffered | Stop all channels, report unresolved requests as completion unknown and repeat discovery. Do not claim discovery alone excludes old traffic |
 | US-050 | INFO shows unexpected state 3 after a clock was set in the host's expected session | Treat a session change as possible, stop all channels and repeat discovery |
-| US-051 | A new owner reopens the interface after a crash; the earlier request or response may still arrive, and INFO has the same `session_id` | Do not claim matching INFO excludes earlier traffic. The user decides whether to request an operation |
-| US-052 | A host has exclusive ownership, establishes a new session, but cannot exclude an earlier queued write or buffered response | Do not claim a new session alone excludes host-buffered traffic. The user decides whether to request an operation |
-| US-053 | A new owner has exclusive ownership, has excluded stale traffic and knows the last `seq` on a synchronized channel or knows it was unused this session. Include the inhibited-channel and SPI reset variations below | After discovery, complete pending INFO checks and honor session restrictions before sending any channel request. If eligible, the first request, including any recovery command, uses a nonzero `seq` different from the preceding request's if there was one |
+| US-051 | A new owner reopens the interface after a crash; the earlier request or response may still arrive, and INFO has the same `session_id` | Do not claim matching INFO excludes earlier traffic. Block channel Output; sequence state is not imported from the previous owner |
+| US-052 | A host has exclusive ownership, establishes a new session, but cannot exclude an earlier queued write or buffered response | Do not claim a new session alone excludes host-buffered traffic. Block channel Output until the backend proves that old traffic is excluded |
+| US-053 | Exercise sequence and recovery state in one active channel context, then attempt continuation from a new owner without that context. Include the clock-history and SPI-reset cases below | Keep sequence values distinct within the active context. Do not transfer sequence state, pending checks or restrictions; after context loss, require a new protocol session and backend-proven clean host-traffic boundary, then validate current INFO |
 | US-054 | An executing operation continues during suspend | Count its execution, including any wait for a free I²C bus, and its cleanup and response preparation time toward `operation_ms`; preserve any prepared response until resume |
 | US-055 | USB suspends with 5 ms remaining, after a complete request is accepted but before execution. Test before and during validation | Preserve the request, channel busy state and 5 ms deadline. Resume validation or processing after USB resumes; discard only if the normal validation rules require it. Do not report `BUS_TIMEOUT` solely from suspend. US-054 covers time that does count |
 | US-056 | Suspend occurs after a partial Output message has been accepted and the session remains active | Preserve the assembly state, channel boundary and remaining reports until resume |
 | US-057 | Output has arrived but is unprocessed, and a response is partly sent, when the session ends | Send no old response and publish no old state, clock or counters in the new session; the first request in the new session gets only its own response |
 | US-058 | Suspend causes an executing clock or channel reset command to be aborted. No other failure occurred first. Test each command, then resume USB | Prepare `BUS_TIMEOUT` with zero counts if cleanup is safe, otherwise `INTERNAL`. `INTERNAL` leaves state 1. With `BUS_TIMEOUT`, a reset leaves state 1; a clock command keeps the previous committed clock and state, or MAY use state 1 if that clock, the SPI settings or the routing can't be confirmed. Preserve the prepared response until resume unless the session ends; do not execute the command again on resume |
 | US-059 | During suspend, the adapter loses session, channel state or an unsent response that it must preserve | Detach and reattach instead of resuming the old session. The new session has cleared counters and sends no old response; if the adapter stayed powered, `session_id` differs |
-| US-060 | A user requests another operation after an earlier request or response may still arrive | Document that old work may execute and old responses may be mistaken for the new result, including apparent success. Validate discovery and requests; report detected failures without automatic replay. Do not claim that matching IDs or sequence selection establish synchronization |
-| US-061 | When the earlier sequence is unknown, the first `seq` matches the adapter's last answered request | Report `DUPLICATE`; do not automatically resend the request. Its earlier operation's outcome remains unknown |
+| US-060 | A user requests another operation after an earlier request or response may still arrive | Block channel Output until a new protocol session and a backend-proven clean host-traffic boundary are established. User authorization, matching IDs and sequence choice do not override the missing boundary; never replay the earlier operation automatically |
+| US-061 | In a defensive adapter/host test, an injected request with unknown prior sequence matches the adapter's last answered request | The adapter reports `DUPLICATE`; do not automatically resend it. This defensive case does not authorize a host to submit a request when its active sequence context is unknown |
 
-**US-053 inhibited-channel handover.** Give the new owner identical state-1
-INFO in two runs. Before inhibition, the previous owner successfully set the
-startup rate in one run and successfully reset an unclocked channel in the
-other. Both add one control. With trusted history, a safe, successful reset
-and no later fault, verify state 0 in the first run and 3 in the second.
-Withhold the history in a third run: in verified mode the host leaves the channel
-unused or starts a new session and excludes old traffic, without a trial channel
-reset. A user-requested operation with unknown history follows US-060.
+**US-053 active-session clock history.** Keep the same active owner and
+channel context. In two runs, inhibit a channel after a successful clock set
+in one run and after resetting an unclocked channel in the other. Following a
+safe successful channel reset with no later fault, verify state 0 in the first
+run and state 3 in the second. If the context is lost, do not transfer the
+clock or sequence history to a new owner; block use until a new protocol
+session and clean traffic boundary are established.
 
-**US-053 SPI reset handover.** Use a clocked SPI channel with nondefault
-settings. Give the new owner same-session, state-0 INFO with the expected
-clock. Test separately:
-
-- The previous owner already detected changed settings after reset `OK`.
-  Even if INFO now matches the pre-reset settings, send no channel request
-  for the rest of this session, including corrective `SET_CONFIG`.
-- Ownership changes after reset `OK` but before the INFO check. With trusted
-  pre-reset settings, verify fresh INFO against them before any channel
-  request. Allow normal use on a match; a mismatch bars use for the rest of
-  the session. Without the pre-reset snapshot or reliable eligibility history,
-  leave the channel unused or start a new session and exclude old traffic.
+**US-053 SPI reset checks.** Keep one active owner and channel context for a
+clocked SPI channel with nondefault settings. If the host has already detected
+changed settings after reset `OK`, a later INFO match with pre-reset settings
+does not permit further channel requests in that session, including corrective
+`SET_CONFIG`. If the INFO check is still pending, compare fresh INFO with the
+known pre-reset settings before any later request; allow use only on a match.
+If the active context is lost, do not transfer those checks to a new owner;
+establish a new protocol session and clean traffic boundary first.
 
 ### Clock and recovery
 

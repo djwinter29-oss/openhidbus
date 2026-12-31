@@ -23,13 +23,13 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.session.channels import (
+from openhidbus.backends.channels import (
     HidChannel,
     _control_execution_failed,
     _control_rejected_before_execution,
 )
-from openhidbus.session.lifetime import ChannelLifetime
-from openhidbus.session.reset import (
+from openhidbus.backends.lifetime import ChannelLifetime
+from openhidbus.backends.reset import (
     ChannelResetAuthorization,
     ChannelResetResult,
 )

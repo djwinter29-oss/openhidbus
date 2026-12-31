@@ -13,7 +13,7 @@ from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
 from openhidbus.spi.channel import SpiClockResult, SpiConfigResult, SpiSettings
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import spi_info_report
-from tests.session.fakes import ReportAdapter, _identity
+from tests.backends.channel_fakes import ReportAdapter, _identity
 from tests.spi.fakes import FakeSpiChannel
 
 

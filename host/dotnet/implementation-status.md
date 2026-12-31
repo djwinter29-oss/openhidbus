@@ -67,15 +67,17 @@ traffic boundary. Explicitly enabling unverified history does not prove that
 old Input or Output is excluded and does not override the backend's ordering
 capability gate. See the [README](README.md#opening-a-bus-session).
 
-A stronger, trusted handover within the same device session is optional and
-not implemented: it would transfer verified channel history, pending checks
-and restrictions to the next owner. The optional cooperative guard coordinates
-only clients using the same guard; it does not transfer this state, exclude
-other software or prove physical board identity. Guarded reset rediscovery and
-fenced-file reacquisition provide read-only inspection until the caller
-establishes the required recovery and board-continuity assurances. A verified
-restart is a separate path and requires the documented reset and removal
-evidence.
+The host target does not transfer sequence history, pending checks or
+restrictions to another owner. The optional cooperative guard coordinates only
+clients using the same guard; it does not transfer channel state, exclude
+other software or prove physical board identity. The public
+`EnableUnverifiedBusIo` option remains an implementation divergence: it can
+permit unknown sequence history with an ordering-capable custom backend, but
+does not establish the required clean traffic boundary. Guarded reset
+rediscovery and fenced-file reacquisition provide read-only inspection until
+the caller establishes the required recovery and board-continuity assurances.
+A verified restart is a separate path and requires the documented reset and
+removal evidence.
 
 ### Comparison with Python
 
@@ -85,7 +87,7 @@ requirements are met.
 | Area | Python implementation and limit |
 | --- | --- |
 | External SPI selects | Python provides a [coordinator interface](../python/src/openhidbus/spi/channel.py) and invokes preparation, cleanup and lifecycle callbacks in its [SPI channel](../python/src/openhidbus/spi/host_channel.py). Preparation and lifecycle notification are synchronous; `finish_exchange` is retained asynchronous cleanup and may overlap lifecycle callbacks. The coordinator receives the requested mode and correlated-response attribution, but the library cannot establish physical pin state, cross-session continuity or bounded callback completion. |
-| Fragmented Output | Python [sends fragments and coordinates END with Input](../python/src/openhidbus/session/channels.py), but records END handoff before invoking the native worker. That is not evidence that the bundled .NET backend orders Input with actual submission initiation or supplies its required delivery evidence. Copying the flag alone would not satisfy the backend contract. |
+| Fragmented Output | Python [sends fragments and coordinates END with Input](../python/src/openhidbus/backends/channels.py), but records END handoff before invoking the native worker. That is not evidence that the bundled .NET backend orders Input with actual submission initiation or supplies its required delivery evidence. Copying the flag alone would not satisfy the backend contract. |
 
 ## Verification gaps
 

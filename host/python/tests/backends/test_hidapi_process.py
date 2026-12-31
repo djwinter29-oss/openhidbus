@@ -19,7 +19,7 @@ from openhidbus.backends.hidapi_process import (
     ProcessHidDevice,
 )
 from openhidbus.errors import UnsupportedOperationError
-from openhidbus.session.native import NativeCallWorker
+from openhidbus.backends.native import NativeCallWorker
 
 
 def test_blocked_native_call_cannot_hold_host_timeout_arbiter():
@@ -193,7 +193,7 @@ def test_owner_enumerates_and_returns_only_selection_fields():
 def test_native_discovery_never_calls_the_binding_in_the_host(monkeypatch):
     from importlib import import_module
 
-    from openhidbus.session import discovery
+    from openhidbus.backends import hidapi_discovery as discovery
 
     module = import_module("tests.backends.process_device")
 

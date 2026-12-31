@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Raw HID session, lifetime, and generic channel access."""
+"""Opened HIDAPI backend handle and shared device lifecycle."""
 
 import sys
 import time
@@ -30,15 +30,15 @@ from openhidbus.errors import (
     _attach,
     _cleanup_preserving_error,
 )
-from openhidbus.session.channels import (
+from openhidbus.backends.channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     HidChannel,
     HidChannels,
     _require_output_safety,
     validate_total_wait_allowance,
 )
-from openhidbus.session.native import NativeCallPool
-from openhidbus.session.reset import SystemResetAuthorization, SystemResetOutcome
+from openhidbus.backends.native import NativeCallPool
+from openhidbus.backends.reset import SystemResetAuthorization, SystemResetOutcome
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "
@@ -90,7 +90,7 @@ def _close_devices(devices: tuple[HidFeatureDevice, ...]) -> None:
         raise errors[0]
 
 
-class HidSession:
+class HidApiBackend:
     """Opened HID interface with validated identity and generic streams."""
 
     def __init__(
@@ -138,7 +138,7 @@ class HidSession:
         self._channels: HidChannels | None = None
         self._eligible_report_ids: frozenset[int] = frozenset()
 
-    def __enter__(self) -> "HidSession":
+    def __enter__(self) -> "HidApiBackend":
         if self._closed:
             raise ValueError("adapter is closed")
         return self

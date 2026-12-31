@@ -18,7 +18,7 @@ Numbers marked *unmeasured* are starting points, not test results.
 - [Reading results](#reading-results)
 - [Handling failures](#handling-failures)
 - [Detecting a session change](#detecting-a-session-change)
-- [Sharing and handover](#sharing-and-handover)
+- [Sharing and ownership](#sharing-and-ownership)
 - [Recovery](#recovery)
 - [Access and logging](#access-and-logging)
 
@@ -274,11 +274,11 @@ select is inactive and its trigger is disarmed before allowing another
 exchange. Disarmed means delayed clocks, queued Output and pending actions
 cannot reassert select without a new preparation.
 
-An accepted response with unverified history may be stale and cannot alone
-establish that this exchange has stopped, regardless of its status. The
-caller may receive that response under the chosen history policy, but select
-cleanup still needs independent board-specific evidence or the uncertain
-completion procedure below.
+Do not accept a response when the active channel context or clean traffic
+boundary is unknown. A response that cannot be attributed is not evidence that
+this exchange has stopped, regardless of its status. Select cleanup still
+needs independent board-specific evidence or the uncertain completion
+procedure below.
 
 After uncertain completion or a committed `INTERNAL` response, the exchange may
 still be clocking. Immediately deasserting select, or disarming a trigger that
@@ -292,19 +292,19 @@ inactive and disarmed. If safety or cleanup cannot be confirmed, report that
 alongside the original outcome and block exchanges and SPI configuration
 changes. A cleanup timeout does not prove that a pending action was cancelled.
 
-Carry physical uncertainty across disconnect, close, handover and session
+Carry physical uncertainty across disconnect, close, owner change and session
 change; reopening does not disarm hardware. Before a new owner exchanges,
 changes SPI configuration or requests an SPI channel reset, it needs
 trustworthy board-specific evidence that
 external selects are inactive and disarmed, with no pending action able to
-rearm them. Evidence may come from a verified handover, an independent select
-owner, or a trusted board declaration that no external selects exist. An
-unknown history, INFO or a new session alone is not such evidence. Keep the
-affected operations blocked if the evidence is unavailable. Before a reset,
+rearm them. Evidence may come from an independent select owner or a trusted
+board declaration that no external selects exist. An unknown history, INFO or
+a new session alone is not such evidence. Keep affected operations blocked if
+the evidence is unavailable. Before a reset,
 coordinate with the select owner when one exists and keep the assurance valid
 through reset. If there is no reachable owner or valid evidence, do not submit
 the reset. This does not replace the protocol's other reset and recovery
-conditions. An attempted handover is not verified while select can remain
+conditions. An owner change is not safe while select can remain
 asserted or be rearmed.
 
 Even after disarming, do not prepare a new external selection while earlier
@@ -340,12 +340,15 @@ Do not split exchanges or emulate holding a select across requests.
 **Limits.** Check requests against INFO before sending. The adapter discards an
 oversized message without a response.
 
-**Sequence state.** Allow one outstanding request per channel. Retain its last
-sent `seq`, including after `DUPLICATE`, and choose a different nonzero value,
-for example incrementing and wrapping from `0xffff` to 1. The
-[adapter's check](openhidbus-protocol.md#sequence-numbers) does not replace
-this check. Preserve history across [handover](#sharing-and-handover);
-recovery does not resolve a timed-out operation.
+**Sequence state.** Allow one outstanding request per channel. Keep only the
+last sent `seq` in the active channel context, including after `DUPLICATE`, and
+choose a different nonzero value, for example incrementing and wrapping from
+`0xffff` to 1. The [adapter's check](openhidbus-protocol.md#sequence-numbers)
+does not replace this check. Do not persist or transfer the sequence value
+across protocol sessions, handles or owners. If the context is lost while the
+same protocol session may continue, do not send another request until a new
+session has reset adapter-side sequence state and the backend has excluded old
+host-buffered traffic. Recovery does not resolve a timed-out operation.
 
 **Output order.** Submit a channel's fragments in index order and ensure the
 adapter cannot receive them out of order or more than once. A backend must
@@ -379,7 +382,8 @@ response. First ask whether a current or stale END could have completed this
 request before the adapter produced the response. If evidence excludes that
 possibility, the response cannot be its result: report a transport failure.
 An END that may arrive later does not make the earlier response attributable.
-Otherwise, commit the validated response under the chosen history policy.
+Otherwise, commit the validated response only when it matches the active
+channel context and clean traffic boundary.
 Keep tracking any write that can still arrive, and do not release the channel
 for another request until the ordering and recovery rules permit it.
 
@@ -390,9 +394,9 @@ request as completion unknown. Delivery evidence may be reported separately;
 it does not replace that outcome. Retain the provisional response and
 unresolved write evidence for possible internal reconciliation in the same
 session, but do not later present the response as the caller's result. Expose
-any backend call that cannot be bounded. A response committed with unverified
-history can still be stale; this procedure does not establish stream
-synchronization.
+any backend call that cannot be bounded. A response without known sequence
+state for the active session or a clean traffic boundary cannot be committed;
+this procedure does not establish stream synchronization.
 
 If a provisional `OK` for a clock, channel reset or SPI configuration could
 belong to the request, block further channel requests while its attribution
@@ -514,7 +518,7 @@ sum of ceil(max_message_size / 60) over outstanding requests
 
 While requests are in flight, buffered frames plus the most that can still
 arrive must fit the queue. Count each frame once, and include other possible
-reports, such as recovery and handover traffic.
+reports, such as recovery and ownership-transition traffic.
 
 This check does not prove lossless handling. If the capacity or buffered traffic
 is unknown, one request per interface reduces pressure but cannot guarantee that
@@ -648,9 +652,10 @@ On a session change:
    new session starts with board defaults.
 
 A matching `session_id` or a higher `seq` does not prove that old traffic is
-gone. The user decides whether to proceed or request a new session.
+gone. If sequence state is unknown, block Output until a new protocol session
+and a backend-proven clean host-traffic boundary are established.
 
-## Sharing and handover
+## Sharing and ownership
 
 The adapter can't tell programs apart, so only one should own the interface at a
 time. Independent HID clients, including browser applications using WebHID,
@@ -659,61 +664,46 @@ deployment must prevent competing access; OS permissions or exclusive opens
 can help where supported, but must not be assumed. Conflicting access can
 disrupt requests and responses or leave outcomes uncertain.
 
-A new owner can continue with verified history in the current session only if:
+A host library keeps the last sent sequence only in its active channel context.
+It is volatile state: do not persist or export it, and do not transfer it to a
+new handle or owner. Facades sharing the same active Backend/channel context
+use the same value. A new owner or process without that context must not
+continue channel I/O in the existing protocol session.
 
-- no request from an earlier owner is unanswered or still waiting to be sent;
-- no Input from an earlier owner can be mistaken for its own;
-- for each channel it will use, it knows the previous request's `seq` or can
-  establish that no request has been sent in this session; and
-- the channels it uses have had no transport failure and it can establish
-  their [eligibility and pending INFO checks](openhidbus-protocol.md#usb-sessions).
+If active sequence state is lost or the prior owner may have sent a request,
+block channel Output until a new protocol session resets adapter-side sequence
+state and the backend proves that old host-buffered Output and Input are
+excluded. A new session, matching `session_id`, quiet time, empty Input or
+matching message IDs alone does not establish that boundary. Do not send a
+trial request, guess the prior sequence, or let caller authorization override
+the missing state or traffic boundary. If a safe boundary cannot be proved,
+leave the channel unavailable. A potentially executed earlier operation
+remains completion unknown and is never replayed automatically.
 
-It then checks each channel's state and clock and, on SPI, its
-[settings](#spi-configuration), which an earlier owner may have changed. If
-sequence history is unknown, start a new session and exclude old traffic, or
-leave that channel unused. Do not send a trial request to discover the last
-`seq`: it could execute. If the user directs an operation with unknown history,
-stale traffic or an earlier operation may be mistaken for the current one.
-Randomizing the initial `seq` can reduce repeated sequence
-collisions, but does not establish synchronization or rule out a collision.
-
-Options, simplest first:
-
-| Method | Suits |
-| --- | --- |
-| Start a new session and exclude old traffic | Any case, including an unknown earlier owner |
-| Keep one process open that serves all clients (a broker) | Several programs, or frequent short commands |
-| Clean handover | Programs that run one after another and cooperate |
-| Verified takeover | Taking over after a crash when sequence history is known and earlier traffic can be excluded |
-
-**Clean handover.** The earlier owner has valid responses to every request,
-no queued Output and no transport failure. Pass that evidence through a
-trusted handover, together with each channel's sequence history, whether a
-clock command succeeded this session, any session-long restriction and any
-pending [INFO verification](openhidbus-protocol.md#channel-states).
-
-For a pending check, pass the command and expected session, state and clock.
-Include the accepted settings for `SET_CONFIG` or the verified pre-reset
-settings for an SPI reset. Compare fresh INFO against those values before
-the next channel request. A known SPI reset mismatch still bars use for the
-rest of the session; do not send corrective `SET_CONFIG`. If the history
-needed to establish eligibility is missing, the user decides whether to
-proceed or establish a new session.
+The library does not transfer sequence history or support cross-process
+handover. This does not remove other active-session channel state: pending INFO
+checks, clock/configuration expectations and restrictions remain governed by
+their normal completion and fencing rules, but are not transferred to a new
+owner.
+Physical board safety, including external-select state, must be independently
+established before reuse.
 
 **Inhibited channels.** State 1 hides whether the clock was set. Even a
-successful clock command can leave `clock_hz` at the startup rate. Use trusted
-clock history to [verify a successful reset](#preparing-a-channel): expect
-state 0 if set, otherwise 3, absent a later fault. If that history is unknown,
-leave the inhibited channel unused or start a new session and exclude old
-traffic. Do not reset it to guess its history.
+successful clock command can leave `clock_hz` at the startup rate. Within the
+active session, use tracked clock history to
+[verify a successful reset](#preparing-a-channel): expect state 0 if set,
+otherwise 3, absent a later fault. If that active-session history is lost,
+do not infer it from INFO or a new owner; establish a new protocol session and
+clean traffic boundary, or leave the channel unused. Do not reset it to guess
+its history.
 
-**Verifying history.** Under exclusive access, a backend can establish a
-stronger boundary by excluding outstanding or arriving earlier requests and
-mistakable earlier Input. Quiet time, empty Input and matching IDs are
-insufficient: `operation_ms` bounds preparation, not delivery.
-Independently tracked other-channel requests need not finish first. A new
-session alone does not exclude host-buffered traffic; unresolved earlier
-operations remain completion unknown and are not replayed.
+**Establishing a clean traffic boundary.** Under exclusive access, a backend
+must exclude outstanding or arriving earlier requests and mistakable earlier
+Input. Quiet time, empty Input and matching IDs are insufficient:
+`operation_ms` bounds preparation, not delivery. Independently tracked
+other-channel requests need not finish first. A new session alone does not
+exclude host-buffered traffic or restore lost host sequence state; unresolved
+earlier operations remain completion unknown and are not replayed.
 
 ## Recovery
 

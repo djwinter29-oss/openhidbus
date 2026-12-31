@@ -17,7 +17,7 @@ from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import i2c_info_report, identity_report
 from tests.i2c.fakes import FakeI2cChannel
-from tests.session.fakes import ReportAdapter, _identity
+from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 def command(tool, *args):

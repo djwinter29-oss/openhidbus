@@ -9,10 +9,14 @@ host behavior. See the [system design](architecture.md) and
 and current evidence.
 
 The target has no cross-process handover or persistent recovery history. A
-backend must prove Input/Output initiation ordering before sending any channel
-Output. It must also establish a clean host-traffic boundary at first use and
-after uncertain work or handle replacement; otherwise channel Output remains
-unavailable. Backend-specific conformance still requires verification.
+channel context keeps only its volatile last-sent sequence for the active
+protocol session; it does not persist or transfer sequence history. A new
+protocol session starts with no adapter-side sequence history, but old
+host-buffered traffic must still be excluded before reuse. A backend must prove
+Input/Output initiation ordering before sending any channel Output. It must
+also establish a clean host-traffic boundary at first use and after uncertain
+work or handle replacement; otherwise channel Output remains unavailable.
+Backend-specific conformance still requires verification.
 
 ## Contents
 
@@ -37,10 +41,12 @@ unavailable. Backend-specific conformance still requires verification.
 
 There is no session manager. AdapterControl and channel APIs use one Backend.
 Each `(Backend, channel report ID)` has one shared transient context for its
-lock, sequence, response slot, channel state and fence; every facade for that
-channel reuses it. The Backend owns the device and shared endpoint I/O. No
-global pending-request map is needed. A second Backend opened on the same
-physical interface has independent state; the caller or deployment must ensure
+lock, last-sent sequence, response slot, channel state and fence; every facade
+for that channel reuses it. The sequence value is discarded when that protocol
+session/context ends and is never persisted or transferred to another Backend.
+The Backend owns the device and shared endpoint I/O. No global
+pending-request map is needed. A second Backend opened on the same physical
+interface has independent state; the caller or deployment must ensure
 exclusive ownership across all handles and processes.
 
 | Component | Responsibility |
@@ -57,6 +63,11 @@ One mutex per channel covers request preparation through required checks. All
 facades share it, so calls on one channel serialize while independent channels
 may run concurrently when hardware permits. Do not use an adapter-wide
 transaction lock.
+
+The shared channel API context owns this mutex; every facade for the same
+`(Backend, channel report ID)` reuses that context. The Backend separately
+coordinates shared HID writes, Input routing and lifecycle/reset admission.
+Those transport locks must not become a second channel transaction lock.
 
 Capture each operation's requested clock and SPI settings at admission. Hold
 the channel mutex through any required setting commands, INFO confirmation and
@@ -97,11 +108,13 @@ refuse all channel Output. It may separately refuse multi-report requests when
 it cannot guarantee ordered, exactly-once fragment delivery.
 
 The report ID selects a channel, not a request. Tuple matching cannot prove
-freshness while old traffic is possible. Keep sequence history for the current
-session; unknown history or a missing/failed correlation blocks reuse until a
-clean boundary is established. After `DUPLICATE`, the next `seq` must still
-differ from the last sent value. The host reference defines detailed
-[request](../reference/openhidbus-host.md#sending-requests) and
+freshness while old traffic is possible. Keep the last-sent sequence only in
+the active channel context; after `DUPLICATE`, the next `seq` must still differ
+from it. If that context is lost while the same protocol session may continue,
+block Output until a new protocol session and a backend-proven clean host-
+traffic boundary are established. A new session resets adapter-side sequence
+state, but does not by itself clear host-side queues. The host reference
+defines detailed [request](../reference/openhidbus-host.md#sending-requests) and
 [response](../reference/openhidbus-host.md#reading-results) handling.
 
 ### Opening and ownership
@@ -279,8 +292,8 @@ suspend and reconnect for each claimed platform.
 | Normal channel state | Verify ordinary operations use the current validated INFO state and limits without a fresh INFO read or setting comparison before every exchange; required error checkpoints still read INFO before more work. |
 | Per-operation settings | Verify each transfer uses its captured settings, and its preparation, INFO confirmation and dependent transfer remain under one channel gate. Conflicting calls through other facades must not interleave; standalone setters do not reserve values. |
 | Shared Input | Interleave responses for different channels; verify the reader dispatches by report ID and each channel validates its active request correlation. |
-| Sequence state | Verify nonzero `seq` values differ from the last sent value, including after `DUPLICATE`; unknown history blocks Output until a clean session is established. |
-| Initial open and owner change | Begin with unknown earlier ownership; verify Output remains blocked until exclusive ownership and backend-guaranteed host-queue isolation are both established. |
+| Sequence state | Verify nonzero `seq` values differ from the active context's last sent value, including after `DUPLICATE`; do not persist or transfer it. If the context is lost, block Output until a new protocol session and a clean host-traffic boundary are established. |
+| Initial open and owner change | Begin with unknown earlier ownership; verify Output remains blocked until exclusive ownership and backend-guaranteed host-queue isolation are established. If the active protocol session's sequence state is unknown, require a new protocol session before Output. |
 | Shared Output | Submit concurrent calls; verify report writes and each request's fragments are ordered and delivered at most once. |
 | Input queue and loss | Exercise full, unknown-capacity and reported-overflow cases; fence every channel whose response may have been lost. |
 | Suspend and deadlines | Exercise suspend/resume and blocked native calls; preserve the response budget and total-wait limit without treating backend timeout as delivery proof. |
