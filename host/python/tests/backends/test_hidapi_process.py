@@ -18,8 +18,8 @@ from openhidbus.backends.hidapi_process import (
     HidProcessError,
     ProcessHidDevice,
 )
-from openhidbus.errors import UnsupportedOperationError
 from openhidbus.backends.native import NativeCallWorker
+from openhidbus.errors import UnsupportedOperationError
 
 
 def test_blocked_native_call_cannot_hold_host_timeout_arbiter():

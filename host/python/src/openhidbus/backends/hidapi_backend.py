@@ -11,6 +11,13 @@ from threading import TIMEOUT_MAX, Condition, Lock
 from time import monotonic
 from typing import cast
 
+from openhidbus.backends.channels import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    HidChannel,
+    HidChannels,
+    _require_output_safety,
+    validate_total_wait_allowance,
+)
 from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
@@ -22,6 +29,8 @@ from openhidbus.backends.hidapi import (
     read_feature_report,
     read_report_descriptor,
 )
+from openhidbus.backends.native import NativeCallPool
+from openhidbus.backends.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -30,15 +39,6 @@ from openhidbus.errors import (
     _attach,
     _cleanup_preserving_error,
 )
-from openhidbus.backends.channels import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    HidChannel,
-    HidChannels,
-    _require_output_safety,
-    validate_total_wait_allowance,
-)
-from openhidbus.backends.native import NativeCallPool
-from openhidbus.backends.reset import SystemResetAuthorization, SystemResetOutcome
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "

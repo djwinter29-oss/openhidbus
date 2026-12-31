@@ -13,6 +13,7 @@ from time import monotonic, sleep
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
+from openhidbus.backends.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
 from openhidbus.backends.hidapi_backend import (
     HidApiBackend,
     _check_discovery_deadline,
@@ -25,6 +26,12 @@ from openhidbus.backends.hidapi_discovery import (
     _open_backend_with_deadline,
     discover_selectors,
 )
+from openhidbus.backends.native import DeadlineOperation
+from openhidbus.backends.reset import (
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+)
 from openhidbus.codecs import SystemStatus, _AdapterRebootingError
 from openhidbus.errors import (
     NotFoundError,
@@ -36,13 +43,6 @@ from openhidbus.errors import (
     _evidence,
 )
 from openhidbus.i2c import I2cInfo
-from openhidbus.backends.channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
-from openhidbus.backends.native import DeadlineOperation
-from openhidbus.backends.reset import (
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-)
 from openhidbus.spi import SpiInfo
 
 

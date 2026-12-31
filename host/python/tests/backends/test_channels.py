@@ -29,12 +29,12 @@ from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.commands import SpiClock
 from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
+from tests.backends.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
     identity_report,
     spi_info_report,
 )
-from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 @pytest.mark.parametrize("bus", ["i2c", "spi"])

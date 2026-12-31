@@ -12,6 +12,10 @@ from sys import modules as _imported_modules
 from time import monotonic
 from typing import TypeVar, cast
 
+from openhidbus.backends.channels import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    validate_total_wait_allowance,
+)
 from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
@@ -35,6 +39,7 @@ from openhidbus.backends.hidapi_backend import (
     _new_discovery_deadline,
 )
 from openhidbus.backends.hidapi_process import ProcessHidDevice
+from openhidbus.backends.native import DeadlineOperation, NativeCallPool
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
     OpenHidBusError,
@@ -43,11 +48,6 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.backends.channels import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    validate_total_wait_allowance,
-)
-from openhidbus.backends.native import DeadlineOperation, NativeCallPool
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")

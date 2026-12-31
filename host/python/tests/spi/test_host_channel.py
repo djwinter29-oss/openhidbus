@@ -9,6 +9,7 @@ from threading import Event
 import pytest
 
 from openhidbus import ChannelResetAuthorization
+from openhidbus.backends.channels import HidChannels
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -17,7 +18,6 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.backends.channels import HidChannels
 from openhidbus.spi import SpiDev
 from openhidbus.spi.channel import (
     SpiConfigResult,
@@ -28,10 +28,10 @@ from openhidbus.spi.channel import (
 )
 from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
+from tests.backends.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     spi_info_report,
 )
-from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 def test_spi_first_use_configures_clock_and_keeps_exchange_single():

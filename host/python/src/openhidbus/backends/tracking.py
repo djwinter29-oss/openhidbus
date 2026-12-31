@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from threading import Lock
 
+from openhidbus.backends.requests import _Pending, _Request
 from openhidbus.codecs import (
     ResponseReassembler,
     StreamHeader,
@@ -18,7 +19,6 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.backends.requests import _Pending, _Request
 
 
 def _require_recovered(status: int) -> None:

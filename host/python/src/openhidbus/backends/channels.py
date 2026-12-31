@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from threading import Condition, Lock, RLock
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
+from openhidbus.backends.requests import _ExchangeWaiter, _Request
+from openhidbus.backends.tracking import _RequestTracker, _require_recovered
 from openhidbus.codecs import fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -19,8 +21,6 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.backends.requests import _ExchangeWaiter, _Request
-from openhidbus.backends.tracking import _RequestTracker, _require_recovered
 
 if TYPE_CHECKING:
     from openhidbus.backends.hidapi_backend import HidApiBackend

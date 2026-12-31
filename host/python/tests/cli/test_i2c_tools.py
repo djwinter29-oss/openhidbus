@@ -13,11 +13,11 @@ from openhidbus.cli import app as cli
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
 from openhidbus.i2c.channel import I2cClockResult
+from tests.backends.channel_fakes import ReportAdapter, _identity
 from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import i2c_info_report, identity_report
 from tests.i2c.fakes import FakeI2cChannel
-from tests.backends.channel_fakes import ReportAdapter, _identity
 
 
 def command(tool, *args):

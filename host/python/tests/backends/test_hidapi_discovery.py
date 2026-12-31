@@ -8,8 +8,8 @@ import pytest
 from openhidbus.backends import hidapi_backend as backend
 from openhidbus.backends import hidapi_discovery as discovery
 from openhidbus.backends.hidapi_discovery import _create_device, _open_diagnostic_handle
-from openhidbus.errors import TransportError
 from openhidbus.backends.native import NativeWorkerBusyError
+from openhidbus.errors import TransportError
 
 
 class _Role:

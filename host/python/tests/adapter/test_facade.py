@@ -19,6 +19,8 @@ from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
 from openhidbus.backends import hidapi_backend as connection
 from openhidbus.backends import hidapi_discovery as discovery
+from openhidbus.backends import native
+from openhidbus.backends.reset import SystemResetAuthorization
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -28,8 +30,6 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.backends import native
-from openhidbus.backends.reset import SystemResetAuthorization
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
 from tests.backends.fakes import FakeHidDevice, install_fake_hid
 

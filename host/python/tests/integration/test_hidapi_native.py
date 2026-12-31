@@ -15,12 +15,12 @@ from openhidbus.backends.descriptor import (
 )
 from openhidbus.backends.hidapi import read_feature_report, read_report_descriptor
 from openhidbus.backends.hidapi_process import ProcessHidDevice
-from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
-from openhidbus.i2c import open_i2c_channel
 from openhidbus.backends.reset import (
     ChannelResetAuthorization,
     SystemResetAuthorization,
 )
+from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
+from openhidbus.i2c import open_i2c_channel
 from openhidbus.spi import open_spi_channel
 
 _SELECTOR = os.environ.get("OPENHIDBUS_HID_PATH")
