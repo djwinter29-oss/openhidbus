@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
-"""Generic HID interface search criteria."""
+"""Generic HID transport interface search criteria."""
 
 from dataclasses import dataclass
 

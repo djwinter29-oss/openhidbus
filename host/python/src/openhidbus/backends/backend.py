@@ -28,8 +28,8 @@ from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi import (
-    HidDevice,
+from openhidbus.backends.hid_transport import (
+    _HidDevice as HidDevice,
 )
 from openhidbus.backends.native import NativeCallPool, NativeWorkerBusyError
 from openhidbus.backends.reports import read_feature_report, read_report_descriptor

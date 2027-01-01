@@ -9,10 +9,10 @@ from collections.abc import Iterable, Mapping
 from importlib import import_module
 from typing import Protocol, cast
 
-from openhidbus.backends.hidapi.errors import HidApiBindingError
+from openhidbus.backends.hid_transport.errors import HidApiBindingError
 
 
-class HidDevice(Protocol):
+class _HidDevice(Protocol):
     def open_path(self, path: bytes) -> None: ...
 
     def get_feature_report(self, report_id: int, max_length: int) -> Iterable[int]: ...
@@ -29,9 +29,14 @@ class HidDevice(Protocol):
 
 
 class HidHandle:
-    """Opened HID interface; delegates native calls without retries or policy."""
+    """Opened HID interface; delegates native calls without retries or policy.
 
-    def __init__(self, device: HidDevice) -> None:
+    Callers serialize all operations, including close, on one handle.
+    Repeated close is not guaranteed idempotent; do not reuse a handle after
+    attempting to close it, even if close raises.
+    """
+
+    def __init__(self, device: _HidDevice) -> None:
         self._device = device
 
     def read(self, size: int, timeout_ms: int = 0) -> bytes:
@@ -53,15 +58,15 @@ class HidHandle:
         self._device.close()
 
 
-class HidApiBinding(Protocol):
+class _HidApiBinding(Protocol):
     def enumerate(
         self, vendor_id: int = 0, product_id: int = 0
     ) -> Iterable[Mapping[str, object]]: ...
 
-    def device(self) -> HidDevice: ...
+    def device(self) -> _HidDevice: ...
 
 
-def _load_binding() -> HidApiBinding:
+def _load_binding() -> _HidApiBinding:
     """Load the available cross-platform Python HIDAPI binding."""
     if sys.platform == "linux":
         binding_name = "hidraw"
@@ -81,20 +86,20 @@ def _load_binding() -> HidApiBinding:
             f"The {binding_name} Python HIDAPI binding is incomplete",
             incomplete=True,
         )
-    return cast(HidApiBinding, binding)
+    return cast(_HidApiBinding, binding)
 
 
 def _enumerate_devices(
-    hid_module: HidApiBinding,
+    hid_module: _HidApiBinding,
     vendor_id: int = 0,
     product_id: int = 0,
 ) -> Iterable[Mapping[str, object]]:
     return hid_module.enumerate(vendor_id, product_id)
 
 
-def _create_binding_device(hid_module: HidApiBinding) -> HidDevice:
+def _create_binding_device(hid_module: _HidApiBinding) -> _HidDevice:
     return hid_module.device()
 
 
-def _open_device(device: HidDevice, path: bytes) -> None:
+def _open_device(device: _HidDevice, path: bytes) -> None:
     device.open_path(path)

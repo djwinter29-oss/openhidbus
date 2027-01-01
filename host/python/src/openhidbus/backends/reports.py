@@ -3,7 +3,7 @@
 """OHBP Feature-report validation above the raw HIDAPI adapter."""
 
 from openhidbus.backends.api import InvalidFeatureReportError
-from openhidbus.backends.hidapi import HidDevice
+from openhidbus.backends.hid_transport import _HidDevice as HidDevice
 from openhidbus.codecs import normalize_report
 from openhidbus.errors import TransportError
 
@@ -20,9 +20,7 @@ def read_feature_report(device: HidDevice, report_id: int) -> bytes:
     try:
         return normalize_report(raw, report_id)
     except (TransportError, ValueError) as exc:
-        raise InvalidFeatureReportError(
-            f"invalid HID Feature report 0x{report_id:02x}"
-        ) from exc
+        raise InvalidFeatureReportError(f"invalid HID Feature report 0x{report_id:02x}") from exc
 
 
 def read_report_descriptor(device: HidDevice) -> bytes:

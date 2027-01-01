@@ -26,17 +26,21 @@ from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi import (
-    HidApiBinding,
+from openhidbus.backends.hid_transport import (
     HidApiBindingError,
     HidApiEnumerationError,
-    HidDevice,
     HidFilter,
     HidInterface,
     _create_binding_device,
     _load_binding,
     _open_interface_on_device,
     search_interfaces,
+)
+from openhidbus.backends.hid_transport import (
+    _HidApiBinding as HidApiBinding,
+)
+from openhidbus.backends.hid_transport import (
+    _HidDevice as HidDevice,
 )
 from openhidbus.backends.native import DeadlineOperation, NativeCallPool
 from openhidbus.backends.reports import read_feature_report, read_report_descriptor

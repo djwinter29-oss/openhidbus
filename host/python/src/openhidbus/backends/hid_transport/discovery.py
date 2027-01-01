@@ -8,14 +8,14 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from openhidbus.backends.hidapi.errors import HidApiEnumerationError
-from openhidbus.backends.hidapi.filters import HidFilter
-from openhidbus.backends.hidapi.transport import (
-    HidApiBinding,
-    HidDevice,
+from openhidbus.backends.hid_transport.errors import HidApiEnumerationError
+from openhidbus.backends.hid_transport.filters import HidFilter
+from openhidbus.backends.hid_transport.transport import (
     HidHandle,
     _create_binding_device,
     _enumerate_devices,
+    _HidApiBinding,
+    _HidDevice,
     _load_binding,
     _open_device,
 )
@@ -76,7 +76,7 @@ def _matches_filter(entry: Mapping[str, object], name: str, value: int | None) -
 
 
 def enumerate_interfaces(
-    hid_module: HidApiBinding,
+    hid_module: _HidApiBinding,
     *,
     vendor_id: int = 0,
     product_id: int = 0,
@@ -119,13 +119,13 @@ def enumerate_interfaces(
     return interfaces
 
 
-def _open_interface_on_device(device: HidDevice, interface: HidInterface) -> None:
+def _open_interface_on_device(device: _HidDevice, interface: HidInterface) -> None:
     """Open one enumerated interface on an already-created binding device."""
     _open_device(device, interface.path)
 
 
 def search_interfaces(
-    filters: HidFilter | None = None, *, binding: HidApiBinding | None = None
+    filters: HidFilter | None = None, *, binding: _HidApiBinding | None = None
 ) -> list[HidInterface]:
     """List unopened HID interfaces without interpreting their protocol."""
     if filters is not None and not isinstance(filters, HidFilter):
@@ -143,7 +143,7 @@ def search_interfaces(
     return [interface for interface in interfaces if interface.selector == criteria.selector]
 
 
-def open_interface(interface: HidInterface, *, binding: HidApiBinding | None = None) -> HidHandle:
+def open_interface(interface: HidInterface, *, binding: _HidApiBinding | None = None) -> HidHandle:
     """Create and open a module-owned handle; the caller owns its close().
 
     Native calls are synchronous and have no bounded-wait guarantee.

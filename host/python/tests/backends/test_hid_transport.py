@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Selection behavior through the public adapter entry point."""
+"""Generic HID transport and OHBP adapter selection."""
 
 import sys
 from types import ModuleType, SimpleNamespace
@@ -10,7 +10,7 @@ import pytest
 
 from openhidbus.backends import discovery
 from openhidbus.backends.discovery import open_backend
-from openhidbus.backends.hidapi import (
+from openhidbus.backends.hid_transport import (
     HidFilter,
     HidHandle,
     HidInterface,
@@ -151,7 +151,7 @@ def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
 
 def test_candidate_selection_rejects_unusable_paths_and_entries():
     from openhidbus.backends.discovery import enumerate_candidates, select_candidate
-    from openhidbus.backends.hidapi import HidInterface
+    from openhidbus.backends.hid_transport import HidInterface
 
     class Module:
         def enumerate(self, vendor_id=0, product_id=0):

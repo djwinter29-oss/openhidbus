@@ -48,7 +48,7 @@ src/openhidbus/
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
   backends/       public contract, OHBP-aware discovery and shared channel runtime
-    hidapi/       leaf adapter for the Python HIDAPI binding
+    hid_transport/ leaf wrapper for the Python HIDAPI binding
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -72,7 +72,7 @@ Current-contract vectors are in `tests/vectors/`.
 
 ```text
 CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HIDAPI binding
-          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/hidapi/)
+          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/hid_transport/)
 ```
 
 * **Layering.** Dependencies point to the right only. The CLI uses the public
@@ -82,7 +82,7 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
 * **Backend API.** `backends/api.py` defines the typed opened-backend and
   channel contracts; `backends/__init__.py` is their supported package entry
   point. OHBP-aware discovery, report validation and the opened backend live in
-  `backends/`. The private `backends/hidapi/` facade exposes generic interface
+  `backends/`. The private `backends/hid_transport/` facade exposes generic interface
   records, `HidFilter`, `search_interfaces()` and `open_interface()`; it does not
   import from its parent package or know OHBP identifiers. Binding loading and
   device creation are internal plumbing.
@@ -123,12 +123,18 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
   for the backend to close; at interpreter shutdown it skips the close.
 
-### Generic HIDAPI interface API
+### Generic HID transport API
 
-The private HIDAPI package owns generic discovery and native handle lifetime:
+The private `hid_transport` package wraps the external HIDAPI binding and owns
+generic discovery and native handle lifetime:
+
+Its supported surface is `HidFilter`, `HidInterface`, `HidHandle`,
+`search_interfaces`, `open_interface`, `HidApiBindingError` and
+`HidApiEnumerationError`. Native binding/device protocols and setup helpers
+are private backend plumbing, not caller APIs.
 
 ```python
-from openhidbus.backends.hidapi import HidFilter, open_interface, search_interfaces
+from openhidbus.backends.hid_transport import HidFilter, open_interface, search_interfaces
 
 interfaces = search_interfaces(HidFilter(vendor_id=0x1209))
 if interfaces:
@@ -152,6 +158,20 @@ error. These calls are synchronous and provide no bounded-wait guarantee.
 Callers do not need `load_binding` or `create_device`. The OHBP backend keeps
 its separately controlled binding/create/open stages inside its bounded
 workers so late handles and cleanup remain tracked.
+
+**Concurrency and closing are caller responsibilities.** The thin wrapper
+does not add locks or a closed-state tracker. Serialize all operations on one
+handle, including reads, writes, Feature operations and closing. Stop admitting
+new operations and wait for any in-flight call to finish before closing; do
+not use concurrent close to interrupt a blocking read. Use a finite read timeout
+when the binding supports it, but this does not guarantee a bounded caller wait
+or cancellation of native work.
+
+Do not assume repeated `close()` is safe or idempotent. Arrange one close attempt,
+normally in `finally`, and do not reuse the handle afterward. If close raises,
+the native resource state is unknown; the wrapper does not hide the failure,
+retry cleanup or guarantee release. These rules apply to direct `HidHandle`
+use; the OHBP backend separately manages serialization and bounded cleanup.
 
 Use `open_adapter()` for OHBP access: it applies OHBP selection and validates
 Device Identity and report layout. Raw HID access is not an alternative way
@@ -318,6 +338,10 @@ runs in
   Python does not currently claim multi-report Output support.
 - Passing an opt-in test is evidence only for the recorded fixture, firmware,
   backend and operating system.
+- Visible HID device nodes or successful native enumeration do not establish
+  an exclusive, prepared OHBP fixture. Hardware validation requires an
+  explicitly selected adapter; do not automatically open an enumerated device
+  or enable transfer/reset confirmations to fill an evidence gap.
 - Unit tests use fakes. The [transfer vectors](tests/vectors) check exact I²C
   and SPI request and response bytes, including malformed correlation,
   status, length and progress cases, but only at codec level. The
