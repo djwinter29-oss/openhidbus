@@ -6,15 +6,16 @@
 from collections import deque
 from dataclasses import replace
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 from openhidbus._channels import HidChannels
-from openhidbus.ohbp import AdapterHandle
+from openhidbus.ohbp import Adapter
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.ohbp.reports import DeviceIdentity
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
-class ReportAdapter(AdapterHandle):
+class ReportAdapter(Adapter):
     def __init__(self, i2c_info=None, spi_info=None):
         self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
         self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}
@@ -22,7 +23,9 @@ class ReportAdapter(AdapterHandle):
         self.commands = []
         self.feature_reads = []
         self.reset_status = 0
-        super().__init__(_identity())
+        super().__init__(
+            SimpleNamespace(identity=_identity(), complete_discovery=lambda **kwargs: None)
+        )
         self._channels = HidChannels(
             self,
             supports_output_input_initiation_ordering=True,

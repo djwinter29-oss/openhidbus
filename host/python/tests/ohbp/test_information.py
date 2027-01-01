@@ -8,16 +8,15 @@ from threading import Event, Thread
 
 import pytest
 
-from openhidbus import SystemStatus
+from openhidbus import SystemStatus, open_adapter
 from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
+    UnsupportedOperationError,
 )
-from openhidbus.ohbp._adapter import open_adapter
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.ohbp.i2c_host_channel import HidI2cChannel
-from openhidbus.ohbp.spi_channel import SpiSettings
-from openhidbus.ohbp.spi_host_channel import HidSpiChannel
+from openhidbus.ohbp.i2c_channel import HidI2cChannel
+from openhidbus.ohbp.spi_channel import HidSpiChannel, SpiSettings
 from tests.backend.fakes import install_fake_hid
 
 
@@ -396,14 +395,16 @@ def test_unusable_public_info_blocks_subsequent_bus_output(monkeypatch, report_i
                 adapter.feature_report(report_id)
         else:
             adapter.feature_report(report_id)
-        with pytest.raises(ValueError if state == 0xFF else TransportError):
+        with pytest.raises(
+            ValueError if state == 0xFF else (TransportError, UnsupportedOperationError)
+        ):
             operation()
         assert module.handle.output == []
 
 
 @pytest.mark.parametrize("restore_before_operation", [False, True])
 @pytest.mark.parametrize("via_channel", [False, True])
-def test_public_info_clock_drift_requires_new_clock_preparation(
+def test_public_info_clock_validation_uses_latest_validated_rate(
     monkeypatch, restore_before_operation, via_channel
 ):
     module = install_fake_hid(monkeypatch)
@@ -439,6 +440,7 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
     )
     with open_adapter(bus_io=True) as adapter:
         channel = HidI2cChannel(adapter, adapter.get_i2c_info(0), rate_hz=100_000)
+        channel.set_clock(100_000)
         channel.transfer(0x50, b"\x10", 0)
         channel.transfer(0x50, b"\x11", 0)
         changed = bytearray(module.handle.features[0x20])
@@ -455,12 +457,18 @@ def test_public_info_clock_drift_requires_new_clock_preparation(
                 channel.read_info()
             else:
                 adapter.feature_report(0x20)
+        if not restore_before_operation:
+            with pytest.raises(UnsupportedOperationError, match="rate does not match"):
+                channel.transfer(0x50, b"\x20", 0)
+            channel.set_clock(100_000)
         channel.transfer(0x50, b"\x20", 0)
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
-    assert commands == [0x21, 0x20, 0x20, 0x21, 0x20]
+    assert commands == (
+        [0x21, 0x20, 0x20, 0x20] if restore_before_operation else [0x21, 0x20, 0x20, 0x21, 0x20]
+    )
 
 
-def test_public_info_drift_during_pending_clock_check_requires_repreparation(monkeypatch):
+def test_matching_public_info_drift_preserves_pending_clock_confirmation(monkeypatch):
     module = install_fake_hid(monkeypatch)
     responses = deque()
 
@@ -501,8 +509,17 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
 
         monkeypatch.setattr(channel._transport, "confirm_info", interrupt)
         with pytest.raises(KeyboardInterrupt):
-            channel.transfer(0x50, b"\x10", 0)
+            channel.set_clock(100_000)
         monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
+        confirmed = []
+        checked_info_read = channel._transport.checked_info_read
+
+        def verify_info(read):
+            snapshot = checked_info_read(read)
+            confirmed.append(snapshot.clock_hz)
+            return snapshot
+
+        monkeypatch.setattr(channel._transport, "checked_info_read", verify_info)
         info = bytearray(module.handle.features[0x20])
         info[8:12] = (400_000).to_bytes(4, "little")
         module.handle.features[0x20] = bytes(info)
@@ -511,11 +528,12 @@ def test_public_info_drift_during_pending_clock_check_requires_repreparation(mon
         module.handle.features[0x20] = bytes(info)
         adapter.feature_report(0x20)
         channel.transfer(0x50, b"\x20", 0)
+        assert confirmed == [100_000]
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
-    assert commands == [0x21, 0x21, 0x20]
+    assert commands == [0x21, 0x20]
 
 
-def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation(monkeypatch):
+def test_public_info_drift_during_pending_spi_clock_check_requires_verification(monkeypatch):
     module = install_fake_hid(monkeypatch)
     responses = deque()
 
@@ -552,6 +570,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
     )
     with open_adapter(bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.get_spi_info(0), 0, no_external_selects=True)
+        channel.set_config(SpiSettings(0))
         confirm_info = channel._transport.confirm_info
 
         def interrupt_clock(verify):
@@ -561,7 +580,7 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
 
         monkeypatch.setattr(channel._transport, "confirm_info", interrupt_clock)
         with pytest.raises(KeyboardInterrupt):
-            channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
+            channel.set_clock(1_000_000)
         monkeypatch.setattr(channel._transport, "confirm_info", confirm_info)
         info = bytearray(module.handle.features[0x40])
         info[8:12] = (500_000).to_bytes(4, "little")
@@ -572,11 +591,13 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_repreparation
         adapter.feature_report(0x40)
         channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
-    assert commands == [0x43, 0x41, 0x41, 0x40]
+    assert commands == [0x43, 0x41, 0x40]
 
 
 @pytest.mark.parametrize("restore_before_operation", [False, True])
-def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_before_operation):
+def test_public_spi_settings_drift_requires_explicit_configuration(
+    monkeypatch, restore_before_operation
+):
     module = install_fake_hid(monkeypatch)
     responses = deque()
 
@@ -613,6 +634,8 @@ def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_b
     )
     with open_adapter(bus_io=True) as adapter:
         channel = HidSpiChannel(adapter, adapter.get_spi_info(0), 0, no_external_selects=True)
+        channel.set_config(SpiSettings(0))
+        channel.set_clock(1_000_000)
         channel.exchange(0, 0, False, False, 1_000_000, b"\x10", 0, settings=SpiSettings(0))
         channel.exchange(0, 0, False, False, 1_000_000, b"\x11", 0, settings=SpiSettings(0))
         changed = bytearray(module.handle.features[0x40])
@@ -623,12 +646,16 @@ def test_public_spi_settings_drift_requires_repreparation(monkeypatch, restore_b
             changed[31] = 0
             module.handle.features[0x40] = bytes(changed)
             adapter.feature_report(0x40)
+        if not restore_before_operation:
+            with pytest.raises(UnsupportedOperationError, match="settings do not match"):
+                channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
+            channel.set_config(SpiSettings(0))
         channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
     expected = [0x43, 0x41, 0x40, 0x40]
     if not restore_before_operation:
         expected.append(0x43)
-    assert commands == [*expected, 0x41, 0x40]
+    assert commands == [*expected, 0x40]
 
 
 @pytest.mark.parametrize("report_id", [0x20, 0x40])

@@ -10,7 +10,6 @@ import pytest
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.i2c import SMBus
-from openhidbus.ohbp.i2c_channel import I2cClockResult
 from openhidbus.ohbp.i2c_commands import I2cTransferResult
 from openhidbus.ohbp.i2c_info import I2cInfo
 from openhidbus.ohbp.reports import DeviceIdentity
@@ -143,7 +142,7 @@ def test_i2cdetect_reports_output_write_failure_once(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("state", [0, 3])
-def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
+def test_i2cdetect_does_not_implicitly_set_clock(monkeypatch, capsys, state):
     class Adapter(ReportAdapter):
         selector = "adapter"
 
@@ -158,23 +157,22 @@ def test_i2cdetect_uses_reported_clock_before_probe(monkeypatch, capsys, state):
     adapter = Adapter(i2c_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
 
-    assert (
-        cli.main(
-            [
-                "i2cdetect",
-                "-y",
-                "0",
-                "--start-address",
-                "0x08",
-                "--end-address",
-                "0x08",
-            ]
-        )
-        == 0
+    status = cli.main(
+        [
+            "i2cdetect",
+            "-y",
+            "0",
+            "--start-address",
+            "0x08",
+            "--end-address",
+            "0x08",
+        ]
     )
-    assert adapter.commands == ([0x21, 0x20] if state == 3 else [0x20])
+    assert status == (0 if state == 0 else 1)
+    assert adapter.commands == ([] if state == 3 else [0x20])
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
-    assert capsys.readouterr().err == ""
+    error = capsys.readouterr().err
+    assert ("I2C channel is not Ready" in error) if state == 3 else error == ""
 
 
 def test_i2cdetect_scans_with_write_probes_and_formats_found_addresses(monkeypatch, capsys):
@@ -704,16 +702,40 @@ def test_i2c_failed_read_preserves_partial_data_and_unknown_write_count(monkeypa
 def test_i2c_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
     channel = FakeI2cChannel()
     error = DeviceError(0x09, 0)
-    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
-    error.confirmed_clock_result = I2cClockResult(0, 400_000, info)
     channel.response = error
     monkeypatch.setattr(cli, "open_adapter", lambda selector, **kwargs: FakeAdapter(i2c=channel))
 
     assert cli.main(command("i2cget", "0x50")) == 1
     assert (
-        "earlier I2C clock response accepted 400000 Hz and INFO confirmed it"
+        "earlier I2C clock response accepted 100000 Hz and INFO confirmed it"
         in capsys.readouterr().err
     )
+
+
+def test_i2c_explicit_rate_is_checked_after_configuration(monkeypatch, capsys):
+    class Adapter(ReportAdapter):
+        selector = "adapter"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def i2c_set_clock(self, channel, rate_hz):
+            result = super().i2c_set_clock(channel, rate_hz)
+            self.i2c_infos[channel] = replace(self.i2c_infos[channel], clock_hz=400_000)
+            return result
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = Adapter(i2c_info=info)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+
+    assert cli.main(command("i2cget", "0x50")) == 1
+    assert adapter.commands == [0x21]
+    error = capsys.readouterr().err
+    assert "rate does not match current INFO" in error
+    assert "earlier I2C clock response accepted 100000 Hz and INFO confirmed it" in error
 
 
 def test_i2c_transport_failure_reports_unknown_completion(monkeypatch, capsys):

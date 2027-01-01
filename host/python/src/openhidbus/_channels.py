@@ -14,13 +14,21 @@ from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar
 
 from openhidbus.errors import (
     CompletionUnknownError,
+    DeviceError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
     _attach,
+    _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.ohbp.codec import ResponseReassembler, StreamHeader, fragment_message
+from openhidbus.ohbp.codec import (
+    ResponseReassembler,
+    StreamHeader,
+    control_execution_failed,
+    control_rejected_before_execution,
+    fragment_message,
+)
 
 if TYPE_CHECKING:
     from openhidbus.backend import HidApiBackend
@@ -86,7 +94,6 @@ class _StreamRequest:
 
     message: bytes
     seq: int
-    requires_info: bool = False
 
     def encode(self) -> bytes:
         return self.seq.to_bytes(2, "little") + self.message[2:]
@@ -186,7 +193,6 @@ class HidChannels:
         self._info_checks: dict[int, Callable[[], object]] = {}
         self._info_verifications: dict[int, float] = {}
         self._initial_info_deadlines: dict[int, float] = {}
-        self._info_drift: set[int] = set()
         self._channels: dict[int, HidChannel] = {}
         self._advertised_ids = frozenset(
             data_id
@@ -801,10 +807,7 @@ class HidChannels:
                 self._unresolved_channel_recovery.add(report_id)
             if report_id in self._channels:
                 if if_no_pending and self._request_has_pending_info(report_id):
-                    if report_id not in self._info_verifications:
-                        self._info_drift.add(report_id)
                     return
-                self._info_drift.add(report_id)
                 if self._request_recovery_state(report_id) is not None:
                     return
                 error = CompletionUnknownError("channel invalidated; completion is unknown")
@@ -1159,7 +1162,7 @@ class HidChannel:
         self.operation_ms = operation_ms
         self._lock = lock
         self._fixed_settings: dict[str, object] = {}
-        self._bus_state: object | None = None
+        self._blocked_reason: str | None = None
         self._info_observer: Callable[[bytes], None] | None = None
         self._lifecycle_callbacks: dict[object, Callable[[object], None]] = {}
 
@@ -1169,18 +1172,24 @@ class HidChannel:
                 raise ValueError(f"conflicting channel setting: {name}")
             self._fixed_settings[name] = value
 
+    def has_setting(self, name: str) -> bool:
+        with self._lock:
+            return name in self._fixed_settings
+
+    def block(self, reason: str) -> None:
+        """Fence this channel for the session without losing the original outcome."""
+        with self._lock:
+            self._blocked_reason = reason
+
+    def _require_unblocked(self) -> None:
+        if self._blocked_reason is not None:
+            raise UnsupportedOperationError(self._blocked_reason)
+
     def bind_lifecycle(self, key: object, callback: Callable[[object], None]) -> None:
         with self._owner._waiters_lock:
             if self._lifecycle_callbacks and key not in self._lifecycle_callbacks:
                 raise ValueError("a channel already has a different lifecycle coordinator")
             self._lifecycle_callbacks.setdefault(key, callback)
-
-    def shared_bus_state(self, initial: object) -> object:
-        """Return shared bus state; None observes without binding a new state."""
-        with self._lock:
-            if self._bus_state is None:
-                self._bus_state = initial
-            return self._bus_state
 
     def bind_info_observer(self, observer: Callable[[bytes], None]) -> None:
         """Bind the bus observer once for this shared channel context."""
@@ -1205,6 +1214,7 @@ class HidChannel:
         recovery_reset: bool = False,
     ) -> object:
         with self._lock:
+            self._require_unblocked()
             return self._owner.exchange(
                 self.report_id,
                 self.operation_ms,
@@ -1212,6 +1222,58 @@ class HidChannel:
                 verify_info,
                 recovery_reset=recovery_reset,
             )
+
+    def control(
+        self,
+        make_request: Callable[[int], _Request],
+        verify_info: Callable[[object], _Snapshot],
+        verify_failure: Callable[[], None],
+    ) -> _Snapshot:
+        """Submit one explicit control and retain its mandatory INFO verification."""
+        verified: list[_Snapshot] = []
+
+        def verify(result: object) -> None:
+            verified.append(verify_info(result))
+
+        def check_failure() -> None:
+            try:
+                verify_failure()
+            except BaseException:
+                self.block("control failure: previous settings are not confirmed")
+                raise
+
+        def record_failure(result: object, error: BaseException, not_submitted: bool) -> None:
+            status = result[0] if isinstance(result, tuple) and len(result) == 2 else result
+            if control_execution_failed(status):
+                _cleanup_preserving_error(check_failure, error, action="Control failure INFO check")
+            elif (
+                not not_submitted and status != 0 and not control_rejected_before_execution(status)
+            ):
+                self.block("control outcome is unknown; channel cannot be reused")
+
+        try:
+            result = self.exchange(make_request, verify_info=verify)
+        except BaseException as error:
+            record_failure(
+                _evidence(error, "request_result"),
+                error,
+                bool(_evidence(error, "request_not_submitted")),
+            )
+            raise
+        status = result[0] if isinstance(result, tuple) and len(result) == 2 else result
+        if type(status) is not int:
+            self.block("control outcome is unknown; channel cannot be reused")
+            raise TransportError("invalid channel control result")
+        if status:
+            failure = DeviceError(status, 0)
+            record_failure(result, failure, False)
+            raise failure
+        try:
+            self.confirm_info(lambda: verify(result))
+        except BaseException as error:
+            _attach(error, "control_result", result)
+            raise
+        return verified[-1]
 
     def validate_request(self, make_request: Callable[[int], _Request]) -> None:
         """Reject a request that the backend cannot submit safely."""
@@ -1224,8 +1286,9 @@ class HidChannel:
 
     @contextmanager
     def operation(self) -> Iterator[None]:
-        """Serialize a preparation sequence and its final bus exchange."""
+        """Serialize a fresh INFO check and its dependent control or transfer."""
         with self._lock:
+            self._require_unblocked()
             with self._owner._waiters_lock:
                 if self._owner._closed:
                     raise TransportError("HID session is closed")
@@ -1248,21 +1311,15 @@ class HidChannel:
     def generation(self) -> int:
         return self._owner._request_generation(self.report_id)
 
-    def take_info_drift(self) -> bool:
-        with self._owner._waiters_lock:
-            if self.report_id not in self._owner._info_drift:
-                return False
-            self._owner._info_drift.remove(self.report_id)
-            return True
-
     def observe_info(self, *, unresolved_reset: bool = False) -> None:
-        """Invalidate cached state after an external INFO observation."""
+        """Invalidate stream recovery state after an external INFO observation."""
         self._owner.invalidate_observed_channel(
             self.report_id, if_no_pending=True, unresolved_reset=unresolved_reset
         )
 
     def recover(self, read_status: Callable[[], None], observed: int) -> int:
         with self._lock:
+            self._require_unblocked()
             return self._owner.recover(self.report_id, read_status, observed)
 
     def fail_session(self, cause: Exception) -> None:
@@ -1275,31 +1332,16 @@ class HidChannel:
 def _exchange_stream(
     transport: HidChannel,
     command_stream: bytes,
-    read_info: Callable[[], bytes],
-    *,
-    requires_info: bool,
 ) -> bytes:
     def make_request(seq: int) -> _StreamRequest:
-        return _StreamRequest(command_stream, seq, requires_info)
+        return _StreamRequest(command_stream, seq)
 
     transport.validate_request(make_request)
     with transport.operation():
-        if requires_info:
-            read_info()
         response = transport.exchange(make_request)
         if not isinstance(response, bytes):
             raise TransportError("invalid raw channel response")
         status = StreamHeader.decode(response).status
         if status in (0x13, 0x14):
             transport.invalidate()
-        elif requires_info and status == 0:
-
-            def check_info() -> None:
-                read_info()
-
-            try:
-                transport.confirm_info(check_info)
-            except Exception as exc:
-                _attach(exc, "request_result", response)
-                raise
         return response

@@ -5,7 +5,6 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -18,36 +17,41 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import I2cMessage, SMBus, i2c_msg
-from openhidbus.ohbp import AdapterHandle, get_adapter
-from openhidbus.ohbp._adapter import (
+from openhidbus.ohbp import (
+    Adapter,
     AdapterStatus,
-    HidAdapter,
-    discover_adapters,
-    open_adapter,
-)
-from openhidbus.ohbp.i2c_address import I2cAddress
-from openhidbus.ohbp.i2c_channel import I2cChannel, I2cClockResult
-from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransferResult
-from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
-from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
-from openhidbus.ohbp.reset import (
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-)
-from openhidbus.ohbp.spi_channel import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    DeviceIdentity,
+    I2cAddress,
+    I2cCapabilities,
+    I2cChannel,
+    I2cClock,
+    I2cClockResult,
+    I2cInfo,
+    I2cTransferResult,
+    SpiCapabilities,
     SpiChannel,
+    SpiClock,
     SpiClockResult,
     SpiConfigResult,
+    SpiConfiguration,
+    SpiExchange,
     SpiExchangeResult,
     SpiExternalSelectCoordinator,
+    SpiInfo,
     SpiSelectEvent,
     SpiSelectOutcome,
     SpiSelectSelection,
     SpiSettings,
+    SpiTransferResult,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemStatus,
+    discover_adapters,
+    get_adapter,
+    open_adapter,
 )
-from openhidbus.ohbp.spi_commands import SpiClock, SpiConfiguration, SpiExchange, SpiTransferResult
-from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 from openhidbus.spi import SpiDev
 
 try:
@@ -58,14 +62,13 @@ except PackageNotFoundError:
 __all__ = [
     "__version__",
     "AdapterStatus",
-    "AdapterHandle",
+    "Adapter",
     "CompletionUnknownError",
     "ChannelResetAuthorization",
     "ChannelResetResult",
     "DeviceError",
     "NotFoundError",
     "DeviceIdentity",
-    "HidAdapter",
     "HidDiscoveryTimeout",
     "I2cAddress",
     "I2cCapabilities",
@@ -98,7 +101,6 @@ __all__ = [
     "SystemStatus",
     "SystemResetAuthorization",
     "SystemResetOutcome",
-    "SystemResetRecoveryTimeout",
     "TransportError",
     "UnsupportedOperationError",
     "discover_adapters",

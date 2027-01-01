@@ -3,10 +3,8 @@
 
 """Caller evidence and outcomes for an explicit adapter-wide reset."""
 
-from concurrent.futures import Future
 from dataclasses import dataclass
 
-from openhidbus.errors import TransportError
 from openhidbus.ohbp.reports import DeviceIdentity
 
 
@@ -27,11 +25,3 @@ class SystemResetOutcome:
     selector: str | None = None
     prior_identity: DeviceIdentity | None = None
     error: BaseException | None = None
-
-
-class SystemResetRecoveryTimeout(TransportError):
-    """Restart was not confirmed in time; observe late cleanup through completion."""
-
-    def __init__(self, completion: Future[None]) -> None:
-        super().__init__("System Reset restart was not confirmed in time")
-        self.completion = completion

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
-from openhidbus.ohbp._adapter import HidAdapter
+from openhidbus.ohbp import Adapter
 
 _MAX_CONFIGURATION_BYTES = 64 * 1024
 # The schema nests three levels; the parser's own recursion limit is
@@ -166,7 +166,7 @@ def _apply_settings(args: argparse.Namespace) -> _Settings | None:
 
 
 def _validate_settings_adapter(
-    settings: _Settings | None, adapter: HidAdapter, declared: list[int]
+    settings: _Settings | None, adapter: Adapter, declared: list[int]
 ) -> None:
     if any(channel < 0 or channel >= adapter.identity.spi_count for channel in declared):
         raise ValueError("external-select declaration references an unadvertised SPI channel")

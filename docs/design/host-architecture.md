@@ -53,7 +53,7 @@ exclusive ownership across all handles and processes.
 | --- | --- |
 | Language API | Adapt supported I²C/SPI operations to language and SMBus/SpiDev-style calling conventions. |
 | AdapterControl | Select/open the adapter, consume decoded information and authorize explicit adapter-wide reset/re-identification. |
-| OHBP | Encode/decode Feature reports and channel messages; provide descriptive information and protocol-facing channel operations, preparation, confirmation and recovery. |
+| OHBP | Encode/decode Feature reports and channel messages; provide descriptive information, transaction validation, explicit controls and their confirmation. |
 | Backend | Own one HID interface and coordinate shared report I/O. |
 
 These are logical responsibilities, not a required module layout. Wire codecs
@@ -76,8 +76,12 @@ coordinates shared HID writes, Input routing and lifecycle/reset admission.
 Those transport locks must not become a second channel transaction lock.
 
 Capture each operation's requested clock and SPI settings at admission. Hold
-the channel mutex through any required setting commands, INFO confirmation and
-the dependent transfer. A standalone `set_clock` or `set_config` call changes
+the channel mutex through validation and the dependent transfer. The Python
+binding reads fresh INFO for every transaction and never configures implicitly;
+I²C rates are exact expectations and SPI speeds are ceilings on the current
+clock. Supplied SPI settings must match INFO. Other bindings that combine
+configuration with a transfer keep its setting commands and mandatory INFO
+checks under that same mutex. A standalone `set_clock` or `set_config` changes
 channel state but does not reserve it for a later call; callers that compose a
 setter and a separate transfer must coordinate with other users of that
 channel.
@@ -134,22 +138,38 @@ Other host APIs and the CLI retain their single-candidate default.
 The path is a selector, not authentication. Adapter status uses only reports
 `0x01` and `0x02`; channel INFO is separate.
 
-Python exposes operations through one `AdapterHandle`: decoded device and
+Python exposes operations through one `Adapter`: decoded device and
 channel information, adapter reset, I²C read/write/write-read and SPI operations.
+It is a concrete hardware object, not an abstract handle plus a HID subclass.
+Device Identity belongs to it directly; its name derives from reported metadata.
 Raw reports and channel objects are implementation details. INFO is fresh and
 includes named peer statistics; private channel engines are reused without
 duplicating backend request state. SMBus/SpiDev wrappers call this handle and
 do not close its engines when the adapter was supplied by the caller.
 SPI board/select safety is explicitly bound before transfers and cannot be
 replaced within the handle. The OHBP package also owns adapter acquisition,
-backend binding and authorized reset/re-identification in private modules,
+backend binding and authorized reset submission in private modules,
 without a separate adapter package. These implement the logical AdapterControl
-responsibility; the public entry point exports only `get_adapter` and
-`AdapterHandle`. Wire codecs remain independent of I/O and board policy.
+responsibility. Python consumers import acquisition helpers, `Adapter` and
+supported model/interface types from `openhidbus.ohbp`, never its implementation
+modules or private engines. SMBus/SpiDev use public INFO and adapter operations,
+including explicit uncertainty fencing without reset or replay. Backend/framing
+plumbing and white-box tests may use internal wire helpers.
+Wire codecs remain independent of I/O and board policy.
+Python's acquisition factory reuses one live adapter per hardware selector
+within the process. Per-device creation locks prevent duplicate opens; other
+devices can open independently. Repeated default acquisition reuses the first
+default-selected adapter. Closed objects are reopened, but a live failed or
+reset-fenced object is not automatically replaced. Cache reuse does not prove
+connectivity, physical safety or exclusive access by other processes.
+Wrappers borrow adapters and do not close shared hardware; explicit adapter
+close/context exit affects all borrowers. No reference counts are involved.
+Reset re-identification and restart confirmation are explicit caller workflows,
+not an embedded recovery supervisor.
 
-Each channel reads INFO before its first Output and at protocol-required
-checkpoints. Ordinary operations use the latest validated state and limits;
-they do not reread INFO before every exchange. Read INFO before a settings
+Each binding validates INFO at its documented admission points and at
+protocol-required checkpoints. Python reads fresh INFO for every transaction
+and requires Ready; this does not replace stream correlation. Read INFO before a settings
 command and after each successful clock or SPI configuration command. A failed
 post-check blocks the next channel request but does not undo the command.
 Read INFO before further work after `BUS_TIMEOUT` or `BUS_ERROR`. Channel
@@ -244,7 +264,8 @@ API. Validate the address, requested transfer shape, current channel limits
 and any required clock before Output. Provide a per-channel `set_clock(rate_hz)`
 control for callers who need to select the channel rate outside the
 compatibility facade. It does not reserve the rate for a later transfer; use
-the transfer's per-call rate when the rate must be atomic with that operation.
+the transfer's per-call rate as an expectation checked under its channel gate.
+The Python binding rejects a mismatch instead of implicitly changing the rate.
 See the
 [protocol's I²C contract](../reference/openhidbus-protocol.md#i²c) and the
 [host channel-preparation guidance](../reference/openhidbus-host.md#preparing-a-channel).
@@ -257,8 +278,13 @@ current channel capabilities. Provide per-channel `set_clock(ceiling_hz)` and
 `set_config(settings)` controls for protocol settings not covered by the
 compatibility facade. `set_config` supplies the complete SPI channel
 configuration because the protocol replaces it atomically. Configuration does
-not reserve settings for a later exchange; use per-operation settings when the
-configuration must be atomic with an exchange. One API call must preserve the
+not reserve settings for a later exchange; per-operation settings can assert
+the expected configuration under the channel gate. Python rejects mismatches
+without reconfiguration. Its speed argument constrains the current clock;
+it does not select the highest realizable rate for a new ceiling. That selection
+belongs to the explicit clock setter, not a cached preparation decision.
+Explicit setters still send
+and confirm their command. One API call must preserve the
 protocol's exchange and select boundaries; reject unsupported multi-segment or
 held-select semantics rather than approximating them. See the
 [protocol's SPI contract](../reference/openhidbus-protocol.md#spi) and the
@@ -309,11 +335,11 @@ suspend and reconnect for each claimed platform.
 
 | Area | Check |
 | --- | --- |
-| Same-channel calls | Start concurrent bus and configuration calls on one channel; verify each operation's preparation, INFO checks and dependent transfer remain indivisible. A standalone setter followed by a separate transfer is not one atomic operation. |
+| Same-channel calls | Start concurrent bus and configuration calls on one channel; verify each call's INFO checks and Output remain indivisible. A standalone setter followed by a separate transfer is not one atomic operation. |
 | Shared channel context | Create multiple facades for the same Backend/channel; verify they share one mutex, sequence allocator, active slot and fence. |
 | Independent channels | Hold one channel's response; verify a different channel can submit and receive its own correlated response. |
-| Normal channel state | Verify ordinary operations use the current validated INFO state and limits without a fresh INFO read or setting comparison before every exchange; required error checkpoints still read INFO before more work. |
-| Per-operation settings | Verify each transfer uses its captured settings, and its preparation, INFO confirmation and dependent transfer remain under one channel gate. Conflicting calls through other facades must not interleave; standalone setters do not reserve values. |
+| Normal channel state | Verify operations validate current INFO and limits at their binding's documented checkpoints. Python reads fresh INFO and requires Ready for every transaction; no INFO read substitutes for transport synchronization. |
+| Per-operation settings | Verify captured expectations are checked under the transfer's channel gate. Python rejects mismatches without clock/configuration Output. Bindings with composite preparation keep it under that gate; standalone setters do not reserve values. |
 | Shared Input | Interleave responses for different channels; verify the reader dispatches by report ID and each channel validates its active request correlation. |
 | Sequence state | Verify nonzero `seq` values differ from the active context's last sent value, including after `DUPLICATE`; do not persist or transfer it. If the context is lost, block Output until a new protocol session and a clean host-traffic boundary are established. |
 | Initial open and owner change | Begin with unknown earlier ownership; verify Output remains blocked until exclusive ownership and backend-guaranteed host-queue isolation are established. If the active protocol session's sequence state is unknown, require a new protocol session before Output. |

@@ -11,7 +11,7 @@ from typing import Literal
 
 from openhidbus.errors import DeviceError, _evidence
 from openhidbus.i2c import I2cMessage, SMBus
-from openhidbus.ohbp.i2c_commands import I2cTransferResult
+from openhidbus.ohbp import I2cTransferResult
 
 
 @dataclass(frozen=True)

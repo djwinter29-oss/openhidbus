@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Ji Dong
 # Copyright (c) 2027 Ji Dong
 
 """The OHBP operation surface of an already-opened adapter."""
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING
 
@@ -17,39 +18,55 @@ from openhidbus.errors import (
 )
 from openhidbus.ohbp.i2c_address import I2cAddress
 from openhidbus.ohbp.i2c_info import I2cInfo
-from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus, validate_system_reset
+from openhidbus.ohbp.reports import (
+    SYSTEM_RESET_PAYLOAD,
+    DeviceIdentity,
+    SystemStatus,
+    validate_system_reset,
+)
+from openhidbus.ohbp.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.ohbp.spi_info import SpiInfo
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
 
     from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult, HidChannel
-    from openhidbus.ohbp.i2c_channel import I2cClockResult
+    from openhidbus.backend import HidApiBackend
+    from openhidbus.ohbp.i2c_channel import HidI2cChannel, I2cClockResult
     from openhidbus.ohbp.i2c_commands import I2cTransferResult
-    from openhidbus.ohbp.i2c_host_channel import HidI2cChannel
-    from openhidbus.ohbp.reset import SystemResetAuthorization, SystemResetOutcome
     from openhidbus.ohbp.spi_channel import (
+        HidSpiChannel,
         SpiClockResult,
         SpiConfigResult,
         SpiExchangeResult,
         SpiExternalSelectCoordinator,
         SpiSettings,
     )
-    from openhidbus.ohbp.spi_host_channel import HidSpiChannel
 
 
-class AdapterHandle(ABC):
+@dataclass(frozen=True)
+class AdapterStatus:
+    """Opened identity and fresh System Reset status, without channel INFO."""
+
+    identity: DeviceIdentity
+    system_status: SystemStatus
+
+
+class Adapter:
     """One opened adapter with decoded information and I2C/SPI operations.
 
-    Private channel engines are retained for this handle's lifetime. They share
-    backend correlation, preparation and recovery rather than reopening per call.
-    The opened implementation owns I/O and adapter-wide reset authorization.
+    Channel bindings are retained for this handle's lifetime, without caching
+    readiness, clocks or configuration. The backend owns stream correlation.
+    This object owns the hardware binding, identity and adapter-wide reset.
     """
 
     def __init__(
         self,
-        identity: DeviceIdentity,
+        backend: HidApiBackend,
+        *,
+        auto_bus_io: bool = False,
     ) -> None:
+        identity = backend.identity
         if (
             not isinstance(identity, DeviceIdentity)
             or any(
@@ -61,12 +78,14 @@ class AdapterHandle(ABC):
             or not 1 <= identity.session_id <= 0xFFFF
         ):
             raise ValueError("invalid opened Device Identity")
+        self._backend = backend
         self.identity = identity
         self._i2c_engines: list[HidI2cChannel | None] = [None] * identity.i2c_count
         self._spi_engines: list[HidSpiChannel | None] = [None] * identity.spi_count
         self._i2c_engine_locks = tuple(Lock() for _ in range(identity.i2c_count))
         self._spi_engine_locks = tuple(Lock() for _ in range(identity.spi_count))
         self._protocol_closed = False
+        backend.complete_discovery(auto_bus_io=auto_bus_io)
 
     def get_device_info(self) -> DeviceIdentity:
         """Read identity without silently adopting another session or report layout."""
@@ -86,6 +105,7 @@ class AdapterHandle(ABC):
             error = SessionMismatchError("Device Identity changed; rediscovery is required")
             self._fail_identity(error)
             raise error
+        self.identity = identity
         return identity
 
     def _read_system_status(self) -> SystemStatus:
@@ -111,7 +131,7 @@ class AdapterHandle(ABC):
             raise
 
     def _i2c_channel(self, channel: int) -> HidI2cChannel:
-        from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
+        from openhidbus.ohbp.i2c_channel import open_i2c_channel
 
         self._channel_report_ids(channel, spi=False)
         with self._i2c_engine_locks[channel]:
@@ -136,7 +156,7 @@ class AdapterHandle(ABC):
         external_select_coordinator: SpiExternalSelectCoordinator | None = None,
     ) -> None:
         """Bind immutable board/select safety before operating an SPI channel."""
-        from openhidbus.ohbp.spi_host_channel import HidSpiChannel
+        from openhidbus.ohbp.spi_channel import HidSpiChannel
 
         self._channel_report_ids(channel, spi=True)
         if type(expected_cs_high) is not int or not 0 <= expected_cs_high <= 0xFF:
@@ -195,6 +215,14 @@ class AdapterHandle(ABC):
         return self._i2c_channel(channel).transfer_result(
             address, write, read_length, rate_hz=rate_hz
         )
+
+    def i2c_setup(self, channel: int) -> None:
+        """Bind validated channel limits without configuring the device."""
+        self._i2c_channel(channel)
+
+    def i2c_invalidate(self, channel: int) -> None:
+        """Fence uncertain channel work without resetting or replaying it."""
+        self._i2c_channel(channel).invalidate()
 
     def i2c_read(
         self,
@@ -336,6 +364,10 @@ class AdapterHandle(ABC):
     def spi_set_clock(self, channel: int, ceiling_hz: int) -> SpiClockResult:
         return self._spi_channel(channel).set_clock(ceiling_hz)
 
+    def spi_invalidate(self, channel: int) -> None:
+        """Fence uncertain channel work without changing select ownership."""
+        self._spi_channel(channel).invalidate()
+
     def spi_set_config(self, channel: int, settings: SpiSettings) -> SpiConfigResult:
         return self._spi_channel(channel).set_config(settings)
 
@@ -354,27 +386,11 @@ class AdapterHandle(ABC):
 
     def device_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized adapter reset; acceptance does not confirm restart."""
-        return self._reset_device(authorization)
-
-    def _reset_device(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
-        raise UnsupportedOperationError("adapter reset is not supported by this implementation")
-
-    def wait_for_device_reset(
-        self, outcome: SystemResetOutcome, timeout: float = 5.0
-    ) -> AdapterHandle:
-        """Re-identify after accepted reset without repeating its write."""
-        raise UnsupportedOperationError("reset recovery is not supported by this implementation")
+        return self._write_adapter_feature(SYSTEM_RESET_PAYLOAD, authorization=authorization)
 
     def _read_adapter_feature(self) -> bytes:
         """Read the fixed adapter Feature report, including its report ID."""
         return self._read_feature(0x01)
-
-    def _write_adapter_feature(self, payload: bytes) -> object:
-        """Validate System Reset wire bytes; the implementation controls authorization."""
-        if not isinstance(payload, bytes) or len(payload) != 63:
-            raise ValueError("adapter Feature payload must contain 63 bytes")
-        validate_system_reset(payload)
-        return self._write_feature(0x02, payload)
 
     def _read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes:
         """Read an advertised I2C channel's canonical INFO Feature report."""
@@ -414,35 +430,96 @@ class AdapterHandle(ABC):
         report_id = self._channel_report_ids(channel, spi=spi)[1]
         return self._exchange_stream(report_id, command_stream)
 
-    @abstractmethod
-    def _read_feature(self, report_id: int, *, diagnostic: bool = False) -> bytes: ...
-
-    @abstractmethod
-    def _write_feature(self, report_id: int, payload: bytes) -> object: ...
-
     def _exchange_stream(self, report_id: int, command_stream: bytes) -> bytes:
         if report_id >= 0x41:
-            from openhidbus.ohbp.spi_host_channel import _exchange_spi_stream
+            from openhidbus.ohbp.spi_channel import _exchange_spi_stream
 
             return _exchange_spi_stream(self, (report_id - 0x41) // 2, command_stream)
-        from openhidbus.ohbp.i2c_host_channel import _exchange_i2c_stream
+        from openhidbus.ohbp.i2c_channel import _exchange_i2c_stream
 
         return _exchange_i2c_stream(self, (report_id - 0x21) // 2, command_stream)
 
-    @abstractmethod
-    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
-
-    @abstractmethod
-    def _existing_channel(self, report_id: int) -> HidChannel | None: ...
-
-    @abstractmethod
-    def _fail_identity(self, error: SessionMismatchError) -> None: ...
-
-    @abstractmethod
-    def close(self, *, native_wait_timeout: float | None = None) -> None: ...
-
-    def __enter__(self) -> AdapterHandle:
-        return self
-
     def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
+
+    @property
+    def selector(self) -> str:
+        return self._backend.selector
+
+    @property
+    def name(self) -> str:
+        """Reported board/MCU name, falling back to the hardware selector."""
+        return self.identity.board_name or self.identity.mcu_name or self.selector
+
+    @property
+    def closed(self) -> bool:
+        return self._backend.closed
+
+    @property
+    def status(self) -> AdapterStatus:
+        return AdapterStatus(self.identity, self._read_system_status())
+
+    def __enter__(self) -> Adapter:
+        if self._backend.closed:
+            raise ValueError("adapter is closed")
+        return self
+
+    def _write_adapter_feature(
+        self, payload: bytes, *, authorization: SystemResetAuthorization | None = None
+    ) -> SystemResetOutcome:
+        if not isinstance(payload, bytes) or len(payload) != 63:
+            raise ValueError("adapter Feature payload must contain 63 bytes")
+        validate_system_reset(payload)
+        if not isinstance(authorization, SystemResetAuthorization):
+            raise ValueError("validated System Reset authorization is required")
+        if not authorization.no_prior_reset_can_arrive:
+            raise UnsupportedOperationError(
+                "System Reset requires exclusion of every prior reset write"
+            )
+        if not authorization.board_wide_reset_safe:
+            raise UnsupportedOperationError(
+                "System Reset requires board-wide physical safety evidence"
+            )
+        with self._backend._reset_submission():
+            identity = self._backend.identity
+            try:
+                written = self._backend._write_feature_report(b"\x02" + payload)
+                if written != 64:
+                    raise OSError("short HID Feature write")
+            except BaseException as error:
+                return SystemResetOutcome(None, identity.session_id, self.selector, identity, error)
+            return SystemResetOutcome(True, identity.session_id, self.selector, identity)
+
+    def _write_feature(self, report_id: int, payload: bytes) -> object:
+        raise UnsupportedOperationError(
+            "raw adapter Feature writes are not admitted; use an authorized adapter operation"
+        )
+
+    def _read_feature(self, report_id: int, *, diagnostic: bool = False) -> bytes:
+        read = self.diagnostic_feature_report if diagnostic else self.feature_report
+        return read(report_id)
+
+    def feature_report(self, report_id: int) -> bytes:
+        return self._backend.feature_report(report_id)
+
+    def diagnostic_feature_report(self, report_id: int) -> bytes:
+        return self._backend.diagnostic_feature_report(report_id)
+
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
+        return self._backend.channel(report_id, max_message_size, operation_ms)
+
+    def _existing_channel(self, report_id: int) -> HidChannel | None:
+        return self._backend.existing_channel(report_id)
+
+    def _fail_identity(self, error: SessionMismatchError) -> None:
+        self._backend.fail_identity(error)
+
+    def close(self, *, native_wait_timeout: float | None = None) -> None:
+        try:
+            if native_wait_timeout is None:
+                self._backend.close()
+            else:
+                self._backend.close(native_wait_timeout=native_wait_timeout)
+        finally:
+            if self._backend.closed:
+                self._protocol_closed = True

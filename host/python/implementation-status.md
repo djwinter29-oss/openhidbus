@@ -13,12 +13,23 @@ its checks. Verification gaps are listed separately below.
 | Area | Scope |
 | --- | --- |
 | Application and CLI | Read-only discovery and information work. I²C and SPI CLI frontends are present but fail closed because the bundled backend cannot prove safe channel Output. The CLI does not coordinate other processes. |
-| OHBP API and codecs | `ohbp/__init__.py` exports only `get_adapter` and `AdapterHandle`. The handle provides decoded `get_device_info`, fresh I²C/SPI INFO with named statistics, adapter reset/re-identification and direct I²C/SPI operations. Raw report methods and channel engines are private. Engines are retained per channel, without duplicating backend request state; per-channel creation locks prevent duplicate initialization. SPI setup explicitly binds immutable board/select safety. Identity/session/layout changes fence the old handle. Reset evidence/outcome models live in `ohbp/reset.py`; wire codecs remain independent of I/O and application modules. |
-| OHBP acquisition and adapter control | Private `ohbp/_adapter.py` binds `HidAdapter` to backend I/O and owns adapter status, authorized reset/re-identification and shared wrapper acquisition; `ohbp/_discovery.py` owns selection and opening. The separate adapter package is removed without a shim; the OHBP entry point still exports only `get_adapter` and `AdapterHandle`. `get_adapter()` selects the first matching candidate or returns `None` only for no match; opening, validation and timeout failures raise, without trying another candidate or retrying failed session validation. Exact selectors avoid unstable enumeration order. Opening reads identity/reset status without scanning channel INFO; it enables channel I/O only if the backend proves both safety guarantees, otherwise information remains available. Adapter-control `open_adapter()` and the CLI retain the single-candidate default. The adapter-wide INFO cache and `refresh()` scan remain removed. Physical recovery remains unverified. |
-| Language API | The `i2c/` and `spi/` packages retain bounded `smbus2`- and `spidev`-style wrappers, argument/return conventions and message objects. Wrappers and CLI bus operations use the unified handle, without parsing reports. Closing a wrapper leaves a supplied adapter's engine usable; internally acquired adapters remain shared and close with their last wrapper. Default wrapper selection uses the first candidate; explicit selectors remain supported. Unsupported operations are rejected rather than split or emulated. See the [API profiles](../api-profiles.md) for intentional differences. |
-| Channel execution | OHBP native channels own bus preparation, confirmation, raw command-family checks, INFO observation and protocol recovery. `_channels.py` coordinates backend shared Input dispatch, framing, deadlines, failure reporting and recovery restrictions. Each existing `HidChannel` owns its request state and sequence; the separate request tracker, second channel map and duplicated limits remain removed. Channel access is enabled only when the backend proves Output/Input initiation ordering and a clean traffic boundary for the active session. Sequence history is not transferred between owners. Callers must separately ensure exclusive ownership; `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither traffic guarantee, so channel requests are refused before sequence reservation or Output. |
+| OHBP API and codecs | `ohbp/__init__.py` exports acquisition helpers, supported model/interface types and one concrete `Adapter`. CLI, wrappers, error annotations and root exports use this public boundary; native engines and wire plumbing remain internal. Backend/framing implementation and white-box tests may use internal helpers. The abstract handle/HID subclass pair is removed without aliases. The adapter directly owns report `0x01` identity, a metadata-derived name, report `0x02` reset, stateless I²C/SPI transactions and explicit controls. Bus interfaces/execution are consolidated in their channel modules. Immutable bindings and transport correlation, pending INFO checks, uncertainty fences and SPI cleanup remain; there are no mutable preparation caches. Wire codecs remain pure. |
+| OHBP acquisition and adapter control | `_discovery.py` owns a process-local factory keyed by hardware selector, with per-device creation locks and one bounded deadline per acquisition. Repeated calls reuse the live object; closed objects are reopened. Failed acquisition is not cached, and failed/reset-fenced live objects are not automatically replaced. Reuse does not read Feature reports or establish connectivity. Explicit mode/wait-policy conflicts are rejected. `get_adapter()` retains first-match/absence semantics; `open_adapter()` and the CLI retain the single-candidate default. Reset authorization, exact wire bytes, one submission and unknown-outcome reporting are unchanged. |
+| Language API | `SMBus` and `SpiDev` borrow the factory adapter or an explicitly supplied adapter. Closing or collecting a wrapper never closes shared hardware; standalone supplied channels remain wrapper-owned. Explicit adapter close/context exit affects all borrowers. There are no reference counts or leases. Wrappers retain preferences/result metadata, not preparation state; SPI opening only binds board/select safety. The CLI explicitly configures clocks/profile and passes expectations to transactions. Unsupported calls remain rejected. See the [API profiles](../api-profiles.md). |
+| Channel execution | OHBP native channels own fresh INFO validation, explicit control confirmation, transaction-family checks and bus-specific recovery validation. `_channels.py` coordinates shared Input dispatch, framing, deadlines and uncertainty fences, without unused INFO-drift tracking. Each `HidChannel` owns its request state and sequence. Channel access requires backend proof of Output/Input initiation ordering and a clean traffic boundary; sequence history is not transferred between owners. `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither guarantee, so requests are refused before sequence reservation or Output. |
 | Backend | `backend.py` directly implements `HidApiBackend` and remains separate from OHBP acquisition and reset policy. The separate adapter package, runtime, umbrella forwarding API and backend/channel contract layer are removed, not retained as aliases. The backend fences shared I/O during reset submission. `_hid_io.py` retains bounded native calls and late cleanup. HIDAPI is a required dependency and is imported and called in-process; Linux selects hidraw and other platforms select the HID binding. Native calls cannot be cancelled and are not process-isolated. The bundled backend declares both required channel-Output guarantees unavailable. Available HIDAPI bus type and interface metadata is inspected. |
 | SPI selection | `spi_setup` accepts a caller-supplied external-select coordinator and supplies the selected line, active polarity and SPI mode. Verified attribution means the peer response was correlated, not that physical SPI activity has stopped; `INTERNAL` may remain physically active. Session lifecycle events are reported. Cleanup runs as retained asynchronous work exposed through `get_spi_cleanup`, including after close; later work is refused while pending or failed. The library treats successful cleanup as caller evidence that select is inactive and disarmed; it cannot observe physical pins. |
+
+I²C execution now uses `Adapter` directly, one shared-channel binding
+path and centralized INFO/control-outcome validation. Its redundant
+clock-confirmed flag is removed: transactions check fresh INFO and use the
+current rate only when it meets any supplied exact-rate expectation. Standalone clock
+setters still send and verify their command. Clock uncertainty, failed-control
+checks, required INFO checkpoints and one-transaction semantics remain.
+SMBus ordinary handle-backed operations use one public `i2c_transfer` path.
+Wrappers read capabilities through public INFO, bind through public setup and
+fence malformed results through explicit adapter invalidation. They never obtain
+native engines; independently supplied channel objects remain supported.
 
 The public API no longer offers unverified-history opt-in or same-session
 handover. Exclusive ownership does not prove that earlier host-buffered
@@ -50,6 +61,85 @@ board state across owners.
 Earlier results below retain their original provenance; descriptions of
 earlier package ownership are historical, not the current layout.
 
+- The public-consumer boundary passed 1,107 tests with 8 skipped and 94.47%
+  coverage (92% required), including wheel/sdist smoke checks. CLI, wrappers,
+  error annotations and root exports import OHBP APIs through its entry point.
+  Structural tests reject submodule imports and private adapter access in
+  consumers. Public-only adapter doubles verify wrapper transfers, probes,
+  counted reads, preferences, malformed-result fencing and borrowed ownership.
+  Standalone-channel failure handling retains its native invalidation callback.
+  Ruff, formatting and mypy passed; Pylance checked facade/wrapper syntax and
+  resolved the facade's explicit public exports. No hardware was tested;
+  backend/framing plumbing and white-box tests retain intentional internal
+  access, and bundled-backend Output restrictions remain.
+- The single-adapter factory passed 1,102 tests with 8 skipped and 94.47%
+  coverage (92% required), including wheel/sdist smoke checks. The exported
+  concrete `Adapter` replaces the abstract/concrete pair without aliases.
+  Report `0x01` metadata and its derived name belong directly to that object;
+  reset retains exact wire validation, authorization and one-write semantics.
+  Focused tests verify cached reuse without Feature reads or enumeration,
+  closed-object reopening, distinct device selectors, concurrent cold calls
+  producing one open, independent-device opening and acquisition-setting
+  conflicts. Wrappers borrow the factory object and do not close shared
+  hardware, including during finalization or failed channel opening.
+  Ruff, formatting, mypy, Pylance syntax and the resolved constructor-signature
+  check passed. Added local documentation links and whitespace were checked. No hardware was
+  tested; the process-local registry does not establish cross-process
+  ownership, connectivity or physical safety. Bus Output restrictions remain.
+- Stateless transaction consolidation passed 1,096 tests with 8 skipped and
+  94.55% coverage (92% required), including wheel/sdist smoke checks.
+  Adapter implementation and handle are consolidated in `handle.py`; native
+  I²C/SPI interfaces and execution share their respective channel modules.
+  Three redundant implementation modules and mutable preparation caches are
+  removed. Focused tests verify fresh INFO, Ready admission, explicit controls,
+  exact I²C rate and SPI ceiling/settings checks, pending confirmation,
+  uncertainty fencing, no replay and retained external-select cleanup.
+  Two CLI regressions first demonstrated transactions accepting changed clocks
+  after explicit configuration; the CLI now passes the requested expectations
+  into its wrappers and reports earlier confirmed controls on later failure.
+  Obsolete automatic-preparation and cached-state cases were retired, without
+  lowering the coverage threshold. Ruff, formatting, mypy, Pylance syntax and
+  resolved SPI/raw-helper signature checks passed; added local documentation
+  links and whitespace were checked. No hardware fixture was opened, and the
+  bundled backend's Output restrictions remain unchanged.
+- SPI simplification passed 1,125 tests with 8 skipped and 94.59% coverage
+  (92% required), including wheel/sdist smoke checks. Native SPI execution
+  shrank from 926 to 879 lines; SpiDev already used one handle-backed transfer
+  path and needed no further changes. The duplicated adapter interface and
+  current-clock flag are removed; channel binding, settings comparisons,
+  immutable INFO checks and control-failure classification are shared.
+  A focused regression first demonstrated an unnecessary clock command for
+  an explicitly requested rate equal to validated current INFO. Transfers now
+  reuse that clock, while different ceilings and standalone setters retain
+  their command/confirmation behavior. Tests also verify that pending INFO
+  checks precede the next transfer and that INFO observers cannot hide
+  settings drift during clock confirmation. External-select coordination,
+  retained cleanup, transaction boundaries and uncertain-control restrictions
+  remain tested. Ruff, formatting, mypy and Pylance syntax checks passed.
+  No hardware fixture was opened.
+- I²C simplification passed 1,123 tests with 8 skipped and 94.64% coverage
+  (92% required), including wheel/sdist smoke checks. Native I²C execution
+  shrank from 559 to 505 lines; together with SMBus, the two files shrank
+  from 1,006 to 947 lines. The duplicated adapter interface, channel-binding
+  code and clock-confirmed flag are removed. Matching validated clocks are
+  reused without another clock command; standalone setters still execute
+  explicitly. Focused tests verify current-rate reuse and that pending
+  post-command INFO confirmation still precedes the next transfer.
+  Transaction shapes, capabilities, partial progress, reset authorization
+  and uncertain-clock restrictions remain tested. Ruff, formatting, mypy
+  and Pylance syntax/signature checks passed. No hardware fixture was opened.
+- Adapter simplification passed 1,121 tests with 8 skipped and 94.66%
+  coverage (92% required), including wheel/sdist smoke checks. The adapter
+  binding shrank from 470 to 115 lines; adapter plus discovery shrank from
+  878 to 599 lines, rather than merely relocating the old framework.
+  Global wrapper sharing, reference counting, reset polling and the automatic
+  recovery API are removed. Tests for those retired flows were removed;
+  focused cases verify independent wrapper ownership, supplied-handle reuse,
+  one enumeration, no validation retry, cleanup-failure propagation and
+  reset acceptance without rediscovery. Reset authorization, exact wire
+  bytes, uncertainty, Output fencing and retained native cleanup remain
+  tested. Ruff, formatting and mypy passed. No hardware fixture was opened;
+  the opt-in reset test now checks submission only, not physical recovery.
 - Merging the adapter package into OHBP passed 1,153 tests with 8 skipped
   and 94.75% coverage (92% required), including wheel/sdist smoke checks.
   Acquisition, adapter status, backend binding and reset/re-identification

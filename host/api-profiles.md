@@ -20,8 +20,10 @@ rejects unsupported operations rather than approximating bus semantics.
 - Configuration changes only that channel, is serialized with its operations
   and does not reserve settings for a later call.
 - When a transfer depends on a particular clock or SPI configuration, provide
-  those values with the transfer so preparation and the dependent operation
-  share one channel gate. A standalone setter followed by another call is not
+  expected values with the transfer so validation and the dependent operation
+  share one channel gate. Bindings that combine setting commands with a
+  transfer must keep those commands and their INFO checks under the same gate.
+  A standalone setter followed by another call is not
   a composite atomic operation; callers must coordinate that sequence.
 - Native channel handles may expose an explicit caller-requested Channel
   Reset; never invoke it automatically, and do not add reset methods to
@@ -53,8 +55,26 @@ are defined in the [host architecture](../docs/design/host-architecture.md#error
 The Python binding uses the `openhidbus` import name and mirrors bounded
 portions of [`smbus2`](https://smbus2.readthedocs.io/en/latest/api.html) and
 [`spidev`](https://github.com/doceme/py-spidev/blob/v3.8/README.md); this is
-not a drop-in compatibility promise. Per-channel settings methods are listed
-in the shared boundary above, separate from `SMBus` and `SpiDev`.
+not a drop-in compatibility promise. Import adapter acquisition, supported models
+and interface types from `openhidbus.ohbp`. Python consumers use public adapter
+operations, not native channel engines. Configure explicitly with
+`Adapter.i2c_set_clock`, `Adapter.spi_set_clock` and `Adapter.spi_set_config`,
+separate from `SMBus` and `SpiDev`.
+
+Python transactions do not configure channels implicitly. Configure clocks and
+SPI settings through the adapter handle first. Each transaction reads fresh
+INFO under the channel gate and requires Ready, while transport correlation
+and uncertainty checks remain mandatory. An I²C `rate_hz` is an expected exact
+current rate. SPI `max_speed_hz` and per-transfer speeds constrain the current
+clock without selecting a new rate; use the explicit clock setter to select
+the highest realizable rate under a ceiling. Supplied SPI settings must match
+current INFO. Reject mismatches before bus activity instead of reconfiguring.
+Separate setters do not reserve values for a future transfer.
+
+The Python adapter factory reuses one live object per hardware selector within
+the process. Wrappers borrow that object; closing a wrapper does not close the
+adapter. Explicit adapter close affects all borrowers, and later acquisition
+reopens it. Reuse does not establish connectivity or coordinate other processes.
 
 <a id="python-smbus2"></a>
 

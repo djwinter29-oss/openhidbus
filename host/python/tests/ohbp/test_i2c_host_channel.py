@@ -20,12 +20,22 @@ from openhidbus.errors import (
 from openhidbus.i2c import SMBus
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.ohbp.i2c_address import I2cAddress
-from openhidbus.ohbp.i2c_host_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
+from openhidbus.ohbp.i2c_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
 from openhidbus.ohbp.i2c_info import I2cInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
 )
+
+
+@pytest.mark.parametrize("state,rate", [(3, None), (0, 400_000)])
+def test_i2c_transfer_never_prepares_clock_implicitly(state, rate):
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=state)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = HidI2cChannel(adapter, info, rate_hz=None)
+    with pytest.raises(UnsupportedOperationError):
+        channel.transfer(0x50, b"\x10", 0, rate_hz=rate)
+    assert adapter.commands == []
 
 
 def test_i2c_channel_reads_through_named_adapter_operation():
@@ -45,10 +55,12 @@ def test_i2c_channel_reads_through_named_adapter_operation():
     assert adapter.named_reads == [(0, False), (0, True)]
 
 
-def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
+def test_i2c_explicit_clock_then_single_transfer():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = ReportAdapter(i2c_info=info)
-    result = HidI2cChannel(adapter, info, rate_hz=100_000).transfer(0x50, b"\x10", 0)
+    channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    channel.set_clock(100_000)
+    result = channel.transfer(0x50, b"\x10", 0)
 
     assert result == b""
     assert adapter.commands == [0x21, 0x20]
@@ -73,6 +85,7 @@ def test_native_i2c_explicit_address_mode_changes_wire_target():
     adapter = AddressAdapter(i2c_info=info)
     channel = HidI2cChannel(adapter, info, rate_hz=100_000)
 
+    channel.set_clock(100_000)
     for address in (0x50, I2cAddress.seven_bit(0x50), I2cAddress.ten_bit(0x50)):
         assert channel.transfer(address, b"\x10", 0) == b""
 
@@ -109,7 +122,7 @@ def test_native_i2c_rejects_fragmented_output_before_preparation():
     assert adapter.commands == []
 
 
-def test_native_i2c_per_operation_rate_overrides_handle_default_once():
+def test_native_i2c_per_operation_rate_validates_explicit_configuration():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = ReportAdapter(i2c_info=info)
     channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
@@ -118,9 +131,13 @@ def test_native_i2c_per_operation_rate_overrides_handle_default_once():
         channel.probe_write(0x50, rate_hz=0)
     assert adapter.commands == []
 
+    channel.set_clock(400_000)
     result = channel.transfer_result(0x50, b"\x10", 1, rate_hz=400_000)
     assert (result.status, result.write_count, result.read_data) == (0, 1, b"\x00")
     assert adapter.i2c_infos[0].clock_hz == 400_000
+    with pytest.raises(UnsupportedOperationError, match="rate does not match"):
+        channel.transfer(0x50, b"\x10", 0)
+    channel.set_clock(100_000)
     assert channel.transfer(0x50, b"\x10", 0) == b""
     assert adapter.i2c_infos[0].clock_hz == 100_000
     assert adapter.commands == [0x21, 0x20, 0x21, 0x20]
@@ -130,6 +147,7 @@ def test_i2c_channel_without_rate_uses_reported_clock():
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=3)
     adapter = ReportAdapter(i2c_info=info)
     channel = open_i2c_channel(adapter, 0)
+    channel.set_clock(info.clock_hz)
     channel.transfer(0x50, b"\x10", 0)
     assert adapter.commands == [0x21, 0x20]
     assert adapter.i2c_infos[0].clock_hz == info.clock_hz
@@ -192,7 +210,9 @@ def test_i2c_channel_without_rate_follows_later_clock_change():
     adapter = ReportAdapter(i2c_info=info)
     current = open_i2c_channel(adapter, 0)
     configured = open_i2c_channel(adapter, 0, rate_hz=400_000)
+    current.set_clock(info.clock_hz)
     current.transfer(0x50, b"\x10", 0)
+    configured.set_clock(400_000)
     configured.transfer(0x50, b"\x20", 0)
     current.transfer(0x50, b"\x30", 0)
     assert adapter.i2c_infos[0].clock_hz == 400_000
@@ -210,11 +230,14 @@ def test_standalone_i2c_clock_is_verified_but_does_not_reserve_handle_rate():
     assert result.info == adapter.i2c_infos[0]
     assert adapter.commands == [0x21]
     assert adapter.i2c_infos[0].clock_hz == 400_000
-    assert adapter.feature_reads == [0x20]
+    assert adapter.feature_reads == [0x20, 0x20]
 
     channel.set_clock(400_000)
     assert adapter.commands == [0x21, 0x21]
 
+    with pytest.raises(UnsupportedOperationError, match="rate does not match"):
+        channel.transfer(0x50, b"\x10", 0)
+    channel.set_clock(100_000)
     channel.transfer(0x50, b"\x10", 0)
     assert adapter.commands == [0x21, 0x21, 0x21, 0x20]
     assert adapter.i2c_infos[0].clock_hz == 100_000
@@ -234,7 +257,7 @@ def test_standalone_i2c_clock_preserves_result_when_info_check_fails():
         fail_info = True
 
         def feature_report(self, report_id):
-            if self.fail_info:
+            if self.fail_info and self.commands:
                 raise OSError("INFO unavailable")
             return super().feature_report(report_id)
 
@@ -265,9 +288,9 @@ def test_standalone_i2c_unknown_clock_outcome_blocks_reuse(rate_hz):
     channel = HidI2cChannel(adapter, info, rate_hz=rate_hz)
     with pytest.raises(CompletionUnknownError):
         channel.set_clock(400_000)
-    with pytest.raises(UnsupportedOperationError, match="clock outcome is unknown"):
+    with pytest.raises(UnsupportedOperationError, match="control outcome is unknown"):
         channel.set_clock(400_000)
-    with pytest.raises(UnsupportedOperationError, match="clock outcome is unknown"):
+    with pytest.raises(UnsupportedOperationError, match="control outcome is unknown"):
         channel.transfer(0x50, b"\x10", 0)
     assert adapter.commands == [0x21]
 
@@ -339,6 +362,7 @@ def test_native_i2c_write_probe_is_explicit_and_capability_checked():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = CaptureAdapter(info)
     channel = HidI2cChannel(adapter, info, rate_hz=100_000)
+    channel.set_clock(100_000)
     result = channel.probe_write(0x50)
     assert result.status == result.write_count == 0
     assert result.read_data == b""
@@ -364,6 +388,7 @@ def test_i2c_handles_share_confirmed_channel_state():
     first = HidI2cChannel(adapter, info, rate_hz=100_000)
     second = HidI2cChannel(adapter, info, rate_hz=100_000)
 
+    first.set_clock(100_000)
     assert first.transfer(0x50, b"\x10", 0) == b""
     assert second.transfer(0x50, b"\x20", 0) == b""
     assert adapter.commands == [0x21, 0x20, 0x20]
@@ -395,17 +420,44 @@ def test_i2c_rejects_changed_stretch_limit_during_recovery():
     assert adapter.commands == []
 
 
-def test_i2c_handles_prepare_their_own_rate_even_when_info_is_ready():
+def test_i2c_handles_validate_their_own_rate_without_preparing():
     info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
     adapter = ReportAdapter(i2c_info=info)
     first = HidI2cChannel(adapter, info, rate_hz=100_000)
     second = HidI2cChannel(adapter, info, rate_hz=400_000)
 
     first.transfer(0x50, b"\x10", 0)
+    with pytest.raises(UnsupportedOperationError, match="rate does not match"):
+        second.transfer(0x50, b"\x20", 0)
+    second.set_clock(400_000)
     second.transfer(0x50, b"\x20", 0)
+    with pytest.raises(UnsupportedOperationError, match="rate does not match"):
+        first.transfer(0x50, b"\x30", 0)
+    first.set_clock(100_000)
     first.transfer(0x50, b"\x30", 0)
-    assert adapter.commands == [0x21, 0x20, 0x21, 0x20, 0x21, 0x20]
+    assert adapter.commands == [0x20, 0x21, 0x20, 0x21, 0x20]
     assert adapter.i2c_infos[0].clock_hz == 100_000
+
+
+def test_i2c_explicit_matching_rate_reuses_validated_current_clock():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0, rate_hz=info.clock_hz)
+
+    assert channel.transfer(0x50, b"\x10", 0, rate_hz=info.clock_hz) == b""
+    assert adapter.commands == [0x20]
+    assert adapter.feature_reads == [0x20, 0x20]
+
+
+def test_i2c_matching_rate_is_reused_after_a_fresh_info_observation():
+    info = replace(I2cInfo.from_report(_identity(), 0, i2c_info_report()), state=0)
+    adapter = ReportAdapter(i2c_info=info)
+    channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
+    adapter.i2c_infos[0] = replace(info, clock_hz=100_000)
+    channel.read_info()
+
+    channel.transfer(0x50, b"\x10", 0)
+    assert adapter.commands == [0x20]
 
 
 def test_conflicting_i2c_session_snapshot_fails_the_shared_session():
@@ -461,7 +513,7 @@ def _resettable_i2c_channel(state=1):
 def test_i2c_reset_guards_send_no_output(prepare, authorization, error, message):
     adapter, channel = _resettable_i2c_channel()
     if prepare == "unknown":
-        channel._state.clock_outcome_unknown = True
+        channel._transport.block("control outcome is unknown; old traffic is not excluded")
     elif prepare is not None:
         state = {"resetting": 2, "ready": 0, "unconfigured": 3}[prepare]
         adapter.i2c_infos[0] = replace(adapter.i2c_infos[0], state=state)

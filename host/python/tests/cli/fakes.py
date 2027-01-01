@@ -6,24 +6,38 @@
 from types import SimpleNamespace
 
 from openhidbus.errors import UnsupportedOperationError, _cleanup_preserving_error
-from openhidbus.ohbp import AdapterHandle
+from openhidbus.ohbp import Adapter
 from openhidbus.ohbp.i2c_commands import I2cTransferResult
 from openhidbus.ohbp.reports import DeviceIdentity
 
 
-class FakeAdapter(AdapterHandle):
+class FakeAdapter(Adapter):
+    selector = "adapter"
+
     def __init__(self, *, i2c=None, spi=None):
         self._i2c = i2c
         self._spi = spi
-        self.closed = 0
+        self.close_calls = 0
+        self.i2c_set_clock_rates = []
+        self.spi_set_clock_rates = []
+        self.spi_set_config_values = []
         self.selector = "adapter"
-        super().__init__(DeviceIdentity(None, None, None, 1, 1, 42))
+        super().__init__(
+            SimpleNamespace(
+                identity=DeviceIdentity(None, None, None, 1, 1, 42),
+                complete_discovery=lambda **kwargs: None,
+            )
+        )
 
     def __enter__(self):
         return self
 
     def get_device_info(self):
         return self.identity
+
+    @property
+    def closed(self) -> bool:
+        return bool(self.close_calls)
 
     def __exit__(self, exc_type, exc_value, traceback):
         _cleanup_preserving_error(self.close, exc_value)
@@ -42,8 +56,16 @@ class FakeAdapter(AdapterHandle):
 
     def get_i2c_info(self, channel, *, diagnostic=False):
         return SimpleNamespace(
-            capabilities=self._i2c_channel(channel).capabilities, clock_hz=400_000
+            capabilities=self._i2c_channel(channel).capabilities,
+            clock_hz=getattr(self._i2c_channel(channel), "current_clock_hz", 400_000),
         )
+
+    def i2c_set_clock(self, channel, rate_hz):
+        from openhidbus.ohbp.i2c_channel import I2cClockResult
+
+        self.i2c_set_clock_rates.append(rate_hz)
+        self._i2c_channel(channel).current_clock_hz = rate_hz
+        return I2cClockResult(0, rate_hz, self.get_i2c_info(channel))
 
     def i2c_transfer(self, channel, address, write, read_length, *, rate_hz=None):
         data = self._i2c_channel(channel).transfer(address, write, read_length, rate_hz=rate_hz)
@@ -60,6 +82,22 @@ class FakeAdapter(AdapterHandle):
         assert no_external_selects
         self._spi_channel(channel).board_polarity_mask = expected_cs_high
 
+    def spi_set_config(self, channel, settings):
+        from openhidbus.ohbp.spi_channel import SpiConfigResult
+
+        self.spi_set_config_values.append(settings)
+        return SpiConfigResult(0, settings, self.get_spi_info(channel))
+
+    def spi_set_clock(self, channel, ceiling_hz):
+        from openhidbus.ohbp.spi_channel import SpiClockResult
+
+        self.spi_set_clock_rates.append(ceiling_hz)
+        channel_handle = self._spi_channel(channel)
+        channel_handle.current_clock_hz = ceiling_hz
+        info = self.get_spi_info(channel)
+        actual = getattr(info, "clock_hz", ceiling_hz)
+        return SpiClockResult(0, actual, info)
+
     def get_spi_info(self, channel):
         assert channel == 0
         if self._spi is None:
@@ -67,7 +105,7 @@ class FakeAdapter(AdapterHandle):
         return SimpleNamespace(capabilities=self._spi.capabilities)
 
     def close(self):
-        self.closed += 1
+        self.close_calls += 1
         for channel in (self._i2c, self._spi):
             if channel is not None:
                 channel.close()

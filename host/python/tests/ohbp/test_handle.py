@@ -4,19 +4,25 @@
 """OHBP derives report mappings and exposes decoded Feature information."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from openhidbus.errors import NotFoundError, SessionMismatchError, UnsupportedOperationError
-from openhidbus.ohbp import AdapterHandle
+from openhidbus.ohbp import Adapter
 from openhidbus.ohbp.reports import DeviceIdentity
 from tests.backend.channel_fakes import ReportAdapter
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
-class ReportHandle(AdapterHandle):
+class ReportHandle(Adapter):
     def __init__(self, identity=None):
-        super().__init__(identity or DeviceIdentity.from_report(identity_report()))
+        super().__init__(
+            SimpleNamespace(
+                identity=identity or DeviceIdentity.from_report(identity_report()),
+                complete_discovery=lambda **kwargs: None,
+            )
+        )
         self.reads = []
         self.writes = []
         self.exchanges = []
@@ -83,11 +89,12 @@ def test_invalid_adapter_feature_commands_are_rejected_before_writing(command):
     assert handle.writes == []
 
 
-def test_valid_adapter_feature_command_reaches_the_write_policy():
+def test_valid_adapter_feature_command_still_requires_reset_authorization():
     handle = ReportHandle()
     payload = b"\x01" + bytes(62)
-    assert handle._write_adapter_feature(payload) == 64
-    assert handle.writes == [(0x02, payload)]
+    with pytest.raises(ValueError, match="authorization"):
+        handle._write_adapter_feature(payload)
+    assert handle.writes == []
 
 
 @pytest.mark.parametrize("payload", [bytearray(63), b"short"])
@@ -154,7 +161,7 @@ def test_opened_handle_provides_protocol_channels_and_correlated_transfers(bus):
     if bus == "i2c":
         from openhidbus.ohbp.i2c_info import I2cInfo
 
-        info = I2cInfo.from_report(identity, 0, i2c_info_report())
+        info = replace(I2cInfo.from_report(identity, 0, i2c_info_report()), state=0)
         adapter = ReportAdapter(i2c_info=info)
         assert adapter.i2c_write_read(0, 0x50, b"\x10", 1) == b"\x00"
         channel = adapter._i2c_channel(0)
@@ -167,7 +174,7 @@ def test_opened_handle_provides_protocol_channels_and_correlated_transfers(bus):
         channel = adapter._spi_channel(0)
         result = adapter.spi_transfer(0, 0, b"\x10", 1)
         assert result.data == b"\xa5"
-    assert type(channel).__module__ == f"openhidbus.ohbp.{bus}_host_channel"
+    assert type(channel).__module__ == f"openhidbus.ohbp.{bus}_channel"
     channel.close()
 
 
@@ -178,13 +185,16 @@ def test_handle_spi_open_requires_board_safety_before_reading_info():
     assert handle.reads == handle.writes == handle.exchanges == []
 
 
-def test_i2c_operations_and_wrappers_share_engine_without_redundant_info_or_close():
+def test_i2c_operations_and_wrappers_share_binding_but_read_fresh_info():
     from openhidbus.i2c import SMBus
     from openhidbus.ohbp.i2c_info import I2cInfo
 
     adapter = ReportAdapter(
-        i2c_info=I2cInfo.from_report(
-            DeviceIdentity.from_report(identity_report()), 0, i2c_info_report()
+        i2c_info=replace(
+            I2cInfo.from_report(
+                DeviceIdentity.from_report(identity_report()), 0, i2c_info_report()
+            ),
+            state=0,
         )
     )
     assert adapter.i2c_write(0, 0x50, b"\x10") == 1
@@ -194,7 +204,7 @@ def test_i2c_operations_and_wrappers_share_engine_without_redundant_info_or_clos
         assert wrapper.read_byte_data(0x50, 0x10) == 0
     assert adapter.i2c_read(0, 0x50, 1) == b"\x00"
     assert adapter._i2c_channel(0) is engine
-    assert len(adapter.feature_reads) == reads
+    assert len(adapter.feature_reads) >= reads + 2
     assert adapter.commands[-3:] == [0x20, 0x20, 0x20]
 
 

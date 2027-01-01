@@ -9,18 +9,18 @@ from importlib.util import find_spec
 
 import pytest
 
+from openhidbus import open_adapter
 from openhidbus._channels import ChannelResetAuthorization
 from openhidbus._hid_io import read_feature_report, read_report_descriptor
-from openhidbus.ohbp._adapter import open_adapter
 from openhidbus.ohbp._discovery import _load_hid
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
+from openhidbus.ohbp.i2c_channel import open_i2c_channel
 from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.ohbp.reset import SystemResetAuthorization
-from openhidbus.ohbp.spi_host_channel import open_spi_channel
+from openhidbus.ohbp.spi_channel import open_spi_channel
 
 _SELECTOR = os.environ.get("OPENHIDBUS_HID_PATH")
 _CLOCK_CONFIRMED = os.environ.get("OPENHIDBUS_CONFIRM_CLOCK_CHANGE") == "1"
@@ -119,16 +119,14 @@ def test_hidapi_process_performs_confirmed_i2c_transfer():
     write = bytes.fromhex(values["OPENHIDBUS_I2C_WRITE_HEX"])
     read_length = int(values["OPENHIDBUS_I2C_READ_LENGTH"], 0)
     expected = bytes.fromhex(values["OPENHIDBUS_I2C_EXPECTED_HEX"])
+    requested_rate = os.environ.get("OPENHIDBUS_I2C_RATE_HZ")
+    rate_hz = int(requested_rate, 0) if requested_rate else None
     assert len(expected) == read_length
     with open_adapter(_SELECTOR, bus_io=True) as adapter:
-        i2c = open_i2c_channel(
-            adapter,
-            channel,
-            rate_hz=int(values["OPENHIDBUS_I2C_RATE_HZ"], 0)
-            if os.environ.get("OPENHIDBUS_I2C_RATE_HZ")
-            else None,
-        )
+        i2c = open_i2c_channel(adapter, channel, rate_hz=rate_hz)
         try:
+            if rate_hz is not None:
+                i2c.set_clock(rate_hz)
             assert i2c.transfer(address, write, read_length) == expected
         finally:
             i2c.close()
@@ -163,6 +161,7 @@ def test_hidapi_process_performs_confirmed_spi_exchange():
             no_external_selects=True,
         )
         try:
+            spi.set_clock(int(values["OPENHIDBUS_SPI_SPEED_HZ"], 0))
             result = spi.exchange(
                 chip_select,
                 0,
@@ -221,21 +220,12 @@ def test_hidapi_process_performs_confirmed_channel_reset(bus):
 
 
 @pytest.mark.skipif(_SELECTOR is None, reason="set OPENHIDBUS_HID_PATH")
-def test_hidapi_process_confirms_system_reset_and_reconnect():
+def test_hidapi_process_submits_authorized_system_reset():
     _skip_without_binding()
     assert _SELECTOR is not None
-    values = _confirmed(
-        "OPENHIDBUS_CONFIRM_SYSTEM_RESET",
-        ("OPENHIDBUS_RESET_TIMEOUT",),
-    )
+    _confirmed("OPENHIDBUS_CONFIRM_SYSTEM_RESET", ())
     with open_adapter(_SELECTOR) as adapter:
         prior_identity = adapter.identity
         outcome = adapter.device_reset(SystemResetAuthorization(True, True))
-        returned = adapter.wait_for_device_reset(
-            outcome,
-            timeout=float(values["OPENHIDBUS_RESET_TIMEOUT"]),
-        )
-        with returned:
-            assert returned.identity.session_id != prior_identity.session_id
-            assert returned.identity.i2c_count == prior_identity.i2c_count
-            assert returned.identity.spi_count == prior_identity.spi_count
+        assert outcome.accepted is True
+        assert outcome.prior_identity == prior_identity

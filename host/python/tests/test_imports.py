@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from openhidbus import (
-    AdapterHandle,
+    Adapter,
     DeviceIdentity,
     I2cCapabilities,
     I2cChannel,
@@ -32,7 +32,7 @@ from openhidbus import (
     spi,
 )
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
-from openhidbus.ohbp import AdapterHandle as ProtocolAdapterHandle
+from openhidbus.ohbp import Adapter as ProtocolAdapter
 from openhidbus.ohbp import (
     i2c_channel,
     i2c_commands,
@@ -49,7 +49,7 @@ from openhidbus.spi.spidev import SpiDev as LayeredSpiDev
 
 
 def test_public_package_exports():
-    assert AdapterHandle is ProtocolAdapterHandle
+    assert Adapter is ProtocolAdapter
     assert SMBus is LayeredSMBus is i2c.SMBus
     assert I2cCapabilities is ProtocolI2cCapabilities
     assert I2cChannel is i2c_channel.I2cChannel
@@ -170,14 +170,31 @@ def test_runtime_package_and_separate_request_tracker_are_removed():
 
 
 def test_adapter_implementation_is_in_ohbp_without_a_separate_package():
-    from openhidbus import AdapterStatus, HidAdapter
+    from openhidbus import Adapter, AdapterStatus
 
     source_root = Path(__file__).parents[1] / "src" / "openhidbus"
     assert not (source_root / "adapter").exists()
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("openhidbus.adapter")
-    assert HidAdapter.__module__ == "openhidbus.ohbp._adapter"
-    assert AdapterStatus.__module__ == "openhidbus.ohbp._adapter"
+    assert Adapter.__module__ == "openhidbus.ohbp.handle"
+    assert AdapterStatus.__module__ == "openhidbus.ohbp.handle"
+
+
+def test_adapter_has_no_recovery_framework_or_implicit_sharing():
+    from openhidbus import ohbp
+    from openhidbus.ohbp import handle
+
+    assert not hasattr(ohbp.Adapter, "wait_for_device_reset")
+    for name in (
+        "_ResetRecovery",
+        "_SharedAdapter",
+        "_shared",
+        "_facade_adapter",
+        "_release_facade_adapter",
+        "get_adapter",
+        "open_adapter",
+    ):
+        assert not hasattr(handle, name)
 
 
 def test_ohbp_codecs_have_only_pure_dependencies():
@@ -233,13 +250,19 @@ def test_ohbp_codecs_have_only_pure_dependencies():
 
 def test_ohbp_facade_exposes_descriptive_information_not_codec_plumbing():
     from openhidbus import ohbp
-    from openhidbus.ohbp._adapter import HidAdapter
+    from openhidbus.ohbp.handle import Adapter
 
-    assert set(ohbp.__all__) == {"get_adapter", "AdapterHandle"}
-    assert ohbp.AdapterHandle.__module__ == "openhidbus.ohbp.handle"
+    assert {"get_adapter", "open_adapter", "discover_adapters", "Adapter"} <= set(ohbp.__all__)
+    assert all(getattr(ohbp, name) is not None for name in ohbp.__all__)
+    assert ohbp.DeviceIdentity is DeviceIdentity
+    assert ohbp.I2cCapabilities is I2cCapabilities
+    assert ohbp.SpiSettings is SpiSettings
+    with pytest.raises(AttributeError):
+        _ = ohbp.unknown_public_api
+    assert ohbp.Adapter.__module__ == "openhidbus.ohbp.handle"
     assert not hasattr(ohbp, "read_report_declarations")
     assert not hasattr(ohbp, "ResponseReassembler")
-    assert not hasattr(ohbp.AdapterHandle, "_submit_reset")
+    assert not hasattr(ohbp.Adapter, "_submit_reset")
     for name in (
         "get_device_info",
         "get_i2c_info",
@@ -248,20 +271,75 @@ def test_ohbp_facade_exposes_descriptive_information_not_codec_plumbing():
         "i2c_read",
         "i2c_write",
         "i2c_write_read",
+        "i2c_setup",
+        "i2c_invalidate",
         "spi_setup",
         "spi_read",
         "spi_write",
         "spi_transfer",
+        "spi_invalidate",
     ):
-        assert getattr(HidAdapter, name) is getattr(ohbp.AdapterHandle, name)
-        assert name in ohbp.AdapterHandle.__dict__
+        assert getattr(Adapter, name) is getattr(ohbp.Adapter, name)
+        assert name in ohbp.Adapter.__dict__
     for name in (
         "read_adapter_feature",
         "send_i2c_channel",
         "open_i2c_channel",
         "open_spi_channel",
     ):
-        assert not hasattr(ohbp.AdapterHandle, name)
+        assert not hasattr(ohbp.Adapter, name)
+
+
+def test_consumers_use_only_the_public_ohbp_api():
+    source_root = Path(__file__).parents[1] / "src" / "openhidbus"
+    implementation = {"backend.py", "_hid_io.py", "_channels.py"}
+    violations = []
+    for path in source_root.rglob("*.py"):
+        relative = path.relative_to(source_root)
+        if relative.parts[0] in {"ohbp", "hid_transport"} or str(relative) in implementation:
+            continue
+        package = ".".join(("openhidbus", *relative.parts[:-1]))
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                modules = [
+                    importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+                ]
+                if modules[0] == "openhidbus.ohbp":
+                    from openhidbus import ohbp
+
+                    for alias in node.names:
+                        if alias.name not in ohbp.__all__:
+                            violations.append(f"{relative}:{node.lineno}: {alias.name}")
+            else:
+                modules = []
+            for module in modules:
+                if module.startswith("openhidbus.ohbp."):
+                    violations.append(f"{relative}:{node.lineno}: {module}")
+            if isinstance(node, ast.Attribute) and (
+                node.attr
+                in {
+                    "_i2c_channel",
+                    "_spi_channel",
+                    "_backend",
+                    "_i2c_engines",
+                    "_spi_engines",
+                    "_i2c_engine_locks",
+                    "_spi_engine_locks",
+                }
+                or node.attr.startswith("_")
+                and not node.attr.startswith("__")
+                and (
+                    isinstance(node.value, ast.Name)
+                    and node.value.id == "adapter"
+                    or isinstance(node.value, ast.Attribute)
+                    and node.value.attr in {"adapter", "_handle"}
+                )
+            ):
+                violations.append(f"{relative}:{node.lineno}: {node.attr}")
+    assert not violations, "Use the OHBP public facade: " + ", ".join(violations)
 
 
 def test_ohbp_handle_does_not_import_application_execution():
@@ -277,7 +355,7 @@ def test_ohbp_handle_does_not_import_application_execution():
         for module in modules:
             assert not module.startswith("openhidbus.") or (
                 module.startswith("openhidbus.ohbp.")
-                or module in ("openhidbus.errors", "openhidbus._channels")
+                or module in ("openhidbus.errors", "openhidbus._channels", "openhidbus.backend")
             ), module
 
 
@@ -286,7 +364,7 @@ def test_ohbp_backend_dependencies_are_confined_to_adapter_and_discovery():
     for path in protocol_root.glob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         allowed = {"openhidbus.errors", "openhidbus._channels"}
-        if path.name in ("_adapter.py", "_discovery.py"):
+        if path.name in ("handle.py", "_discovery.py"):
             allowed.update({"openhidbus.backend", "openhidbus._hid_io"})
         if path.name == "_discovery.py":
             allowed.add("openhidbus.hid_transport")

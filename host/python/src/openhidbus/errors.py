@@ -10,10 +10,7 @@ from concurrent.futures import CancelledError, Future
 from typing import TYPE_CHECKING, Literal, TypeVar, overload
 
 if TYPE_CHECKING:
-    from openhidbus.ohbp.i2c_channel import I2cClockResult
-    from openhidbus.ohbp.i2c_info import I2cInfo
-    from openhidbus.ohbp.spi_channel import SpiClockResult, SpiConfigResult
-    from openhidbus.ohbp.spi_info import SpiInfo
+    from openhidbus.ohbp import I2cClockResult, I2cInfo, SpiClockResult, SpiConfigResult, SpiInfo
 
 _logger = logging.getLogger(__name__)
 

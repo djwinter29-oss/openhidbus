@@ -42,7 +42,8 @@ def test_saved_i2c_settings_require_board_confirmation_and_reach_channel(
     assert opened == []
     assert app.main(["i2cget", "--config", config, "--confirm-board", "-y", "0", "0x50"]) == 0
     assert opened == [None]
-    assert channel.rates == [400000]
+    assert adapter.i2c_set_clock_rates == [400000]
+    assert channel.rates == [400_000]
     assert len(channel.calls) == 1
 
 
@@ -60,7 +61,8 @@ def test_cli_rate_overrides_saved_rate_without_using_board_settings(tmp_path, mo
     assert (
         app.main(["i2cget", "--config", config, "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 0
     )
-    assert adapter._i2c.rates == [100000]
+    assert adapter.i2c_set_clock_rates == [100000]
+    assert adapter._i2c.rates == [100_000]
 
 
 def test_saved_spi_settings_require_confirmation_and_must_match_cli(tmp_path, monkeypatch):

@@ -7,7 +7,7 @@ from collections.abc import Iterator, Sequence
 from itertools import repeat
 
 from openhidbus.i2c.validation import _byte, _length
-from openhidbus.ohbp.i2c_address import _address
+from openhidbus.ohbp import I2cAddress
 
 
 class I2cMessage:
@@ -18,7 +18,7 @@ class I2cMessage:
     """
 
     def __init__(self, address: int, data: bytes, *, reading: bool):
-        self._address = _address(address)
+        self._address = I2cAddress.seven_bit(address).value
         if not isinstance(data, bytes):
             raise ValueError("message data must be bytes")
         if not isinstance(reading, bool):
@@ -35,7 +35,7 @@ class I2cMessage:
         above the channel limit is rejected without allocating it.
         """
         message = cls.__new__(cls)
-        message._address = _address(address)
+        message._address = I2cAddress.seven_bit(address).value
         message._length = _length(length)
         message._data = None
         message._reading = True

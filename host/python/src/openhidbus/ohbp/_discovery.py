@@ -7,6 +7,8 @@
 import json
 import sys
 from collections.abc import Callable
+from concurrent.futures import Future
+from threading import Lock
 from time import monotonic
 from typing import TypeVar
 
@@ -32,6 +34,7 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
     _attach,
+    _cleanup_preserving_error,
     _evidence,
 )
 from openhidbus.hid_transport import (
@@ -51,6 +54,7 @@ from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
+from openhidbus.ohbp.handle import Adapter
 from openhidbus.ohbp.reports import DeviceIdentity, _validate_reset_ready
 
 _Device = TypeVar("_Device")
@@ -60,6 +64,10 @@ _USAGE_PAGE = 0xFF4F
 _USAGE = 0x4842
 _BUS_TYPE_UNKNOWN = 0
 _BUS_TYPE_USB = 1
+_adapters: dict[str, Adapter] = {}
+_adapter_lock = Lock()
+_opening: dict[str, Lock] = {}
+_default_selector: str | None = None
 
 
 def enumerate_candidates(hid_module: HidApiBinding) -> list[HidInterface]:
@@ -86,17 +94,25 @@ def _selector(interface: HidInterface) -> str:
         raise TransportError(str(exc)) from exc
 
 
-def select_candidate(candidates: list[HidInterface], selector: str | None) -> HidInterface:
+class _NoMatchingAdapter(NotFoundError):
+    """Enumeration found no matching interface, rather than a failed open."""
+
+
+def select_candidate(
+    candidates: list[HidInterface], selector: str | None, *, first_match: bool = False
+) -> HidInterface:
     if selector is not None:
         matches = [candidate for candidate in candidates if _selector(candidate) == selector]
         if len(matches) == 1:
             return matches[0]
+        if not matches:
+            raise _NoMatchingAdapter("selected OHBP HID interface was not found")
         raise NotFoundError("selected OHBP HID interface was not found")
-    if len(candidates) == 1:
+    if candidates and (first_match or len(candidates) == 1):
         _selector(candidates[0])
         return candidates[0]
     if not candidates:
-        raise NotFoundError("no OHBP HID interfaces were found")
+        raise _NoMatchingAdapter("no OHBP HID interfaces were found")
     selectors = ", ".join(json.dumps(_selector(candidate)) for candidate in candidates)
     raise ValueError(
         f"multiple OHBP adapters found; select one with --device or adapter= ({selectors})"
@@ -143,6 +159,130 @@ def discover_selectors() -> tuple[str, ...]:
     ).wait()
 
 
+def get_adapter(selector: str | None = None) -> Adapter | None:
+    """Open the first match; only absence returns None."""
+    try:
+        return _acquire_adapter(selector, first_match=True)
+    except _NoMatchingAdapter as error:
+        if _evidence(error, "cleanup_errors"):
+            raise
+        return None
+
+
+def open_adapter(
+    selector: str | None = None,
+    *,
+    bus_io: bool = False,
+    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+) -> Adapter:
+    """Open the only candidate or an exact selector, without retrying failed validation."""
+    adapter = _acquire_adapter(
+        selector,
+        first_match=False,
+        bus_io=bus_io,
+        total_wait_allowance_ms=total_wait_allowance_ms,
+    )
+    assert adapter is not None
+    return adapter
+
+
+def _acquire_adapter(
+    selector: str | None,
+    *,
+    first_match: bool,
+    bus_io: bool = False,
+    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+) -> Adapter:
+    global _default_selector
+    if selector is not None and (not isinstance(selector, str) or not selector):
+        raise ValueError("adapter selector must be a nonempty string")
+    validate_total_wait_allowance(total_wait_allowance_ms)
+    if not isinstance(bus_io, bool):
+        raise ValueError("bus_io must be a boolean")
+    deadline = _new_discovery_deadline()
+    if bus_io:
+        HidApiBackend._boottime()
+    with _adapter_lock:
+        key = selector if selector is not None else _default_selector if first_match else None
+        adapter = _adapters.get(key) if key is not None else None
+        if adapter is not None and not adapter.closed:
+            _check_cached_adapter(adapter, bus_io, total_wait_allowance_ms, first_match)
+            return adapter
+    selection = DeadlineOperation(
+        deadline,
+        lambda: _select_candidate_until(selector, deadline, first_match=first_match),
+        lambda selected: selected[2].close(lambda: None),
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    )
+    hid_module, candidate, pool = selection.wait()
+    selection.completion.result()
+    key = _selector(candidate)
+    with _adapter_lock:
+        gate = _opening.setdefault(key, Lock())
+    if not gate.acquire(timeout=max(0.0, deadline - monotonic())):
+        completion: Future[None] = Future()
+        error = HidDiscoveryTimeout(completion)
+        _cleanup_failed_open(pool, lambda: None, error)
+        failures = _evidence(error, "cleanup_errors")
+        if failures:
+            completion.set_exception(failures[0])
+        else:
+            completion.set_result(None)
+        raise error
+    try:
+        with _adapter_lock:
+            adapter = _adapters.get(key)
+        if adapter is not None and not adapter.closed:
+            pool.close(lambda: None)
+            pool.wait_closed(None)
+            _check_cached_adapter(adapter, bus_io, total_wait_allowance_ms, first_match)
+        else:
+
+            def acquire() -> Adapter:
+                backend = _open_candidate(
+                    hid_module,
+                    candidate,
+                    deadline,
+                    bus_io=bus_io,
+                    total_wait_allowance_ms=total_wait_allowance_ms,
+                    retain_discovery_deadline=True,
+                    native_pool=pool,
+                )
+                try:
+                    return Adapter(backend, auto_bus_io=first_match)
+                except BaseException as exc:
+                    _cleanup_preserving_error(backend.close, exc)
+                    raise
+
+            adapter = DeadlineOperation(
+                deadline,
+                acquire,
+                lambda opened: opened.close(),
+                HidDiscoveryTimeout,
+                name="HID discovery",
+            ).wait()
+            with _adapter_lock:
+                _adapters[key] = adapter
+        if selector is None and first_match:
+            with _adapter_lock:
+                _default_selector = key
+        return adapter
+    finally:
+        gate.release()
+
+
+def _check_cached_adapter(
+    adapter: Adapter, bus_io: bool, total_wait_allowance_ms: int, first_match: bool
+) -> None:
+    if bus_io and not adapter._backend._bus_io:
+        raise UnsupportedOperationError(
+            "cached adapter is information-only; close it before requesting bus I/O"
+        )
+    if not first_match and total_wait_allowance_ms != adapter._backend._total_wait_allowance_ms:
+        raise ValueError("cached adapter has a different total wait allowance; close it first")
+
+
 def open_backend(
     selector: str | None = None,
     *,
@@ -176,6 +316,7 @@ def open_backend_until(
     total_wait_allowance_ms: int,
     deadline: float,
     retain_discovery_deadline: bool,
+    first_match: bool = False,
 ) -> HidApiBackend:
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(bus_io, bool):
@@ -184,6 +325,24 @@ def open_backend_until(
     if bus_io:
         HidApiBackend._boottime()
         _check_discovery_deadline(deadline)
+    hid_module, candidate, native_pool = _select_candidate_until(
+        selector, deadline, first_match=first_match
+    )
+    return _open_candidate(
+        hid_module,
+        candidate,
+        deadline,
+        bus_io=bus_io,
+        total_wait_allowance_ms=total_wait_allowance_ms,
+        retain_discovery_deadline=retain_discovery_deadline,
+        native_pool=native_pool,
+    )
+
+
+def _select_candidate_until(
+    selector: str | None, deadline: float, *, first_match: bool = False
+) -> tuple[HidApiBinding, HidInterface, NativeCallPool]:
+    _check_discovery_deadline(deadline)
     hid_module = _load_hid()
     _check_discovery_deadline(deadline)
     native_pool = NativeCallPool()
@@ -202,16 +361,8 @@ def open_backend_until(
             _DISCOVERY_TIMEOUT_S,
             remaining=lambda: deadline - monotonic(),
         )
-        candidate = select_candidate(candidates, selector)
-        return _open_candidate(
-            hid_module,
-            candidate,
-            deadline,
-            bus_io=bus_io,
-            total_wait_allowance_ms=total_wait_allowance_ms,
-            retain_discovery_deadline=retain_discovery_deadline,
-            native_pool=native_pool,
-        )
+        candidate = select_candidate(candidates, selector, first_match=first_match)
+        return hid_module, candidate, native_pool
     except BaseException as exc:
         _attach(exc, "_ohbp_discovery_failure", True)
         if not native_pool.closed:

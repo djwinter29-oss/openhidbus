@@ -34,6 +34,7 @@ class FakeHidDevice:
 
     def open_path(self, path):
         self.path = path
+        self.closed = False
 
     def get_report_descriptor(self):
         descriptor = bytearray.fromhex("06 4f ff 0a 42 48 a1 01 15 00 26 ff 00 75 08")
@@ -105,6 +106,11 @@ class FakeHidModule(ModuleType):
 
 
 def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
+    from openhidbus.ohbp import _discovery
+
+    monkeypatch.setattr(_discovery, "_adapters", {})
+    monkeypatch.setattr(_discovery, "_default_selector", None)
+    monkeypatch.setattr(_discovery, "_opening", {})
     module = FakeHidModule(paths)
     monkeypatch.setitem(sys.modules, "hid", module)
     monkeypatch.setitem(sys.modules, "hidraw", module)

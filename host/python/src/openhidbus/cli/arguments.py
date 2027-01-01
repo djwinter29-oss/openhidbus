@@ -4,7 +4,6 @@
 """Argument parsing for the command-line frontend."""
 
 import argparse
-import math
 
 from openhidbus import __version__
 
@@ -83,16 +82,6 @@ def _selector(value: str) -> str:
     return value
 
 
-def _seconds(value: str) -> float:
-    try:
-        seconds = float(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected a number of seconds") from exc
-    if not math.isfinite(seconds) or not 0 < seconds <= 60:
-        raise argparse.ArgumentTypeError("timeout must be greater than 0 and at most 60 s")
-    return seconds
-
-
 def _spi_payload(value: str) -> bytes:
     result = bytearray()
     index = 0
@@ -133,7 +122,8 @@ def _parser() -> argparse.ArgumentParser:
         help="reboot the adapter with one System Reset request",
         description=(
             "Request one firmware System Reset. The adapter interrupts every channel, "
-            "reboots and re-enumerates on USB; the command waits for it to return."
+            "reboots and re-enumerates on USB. Acceptance does not confirm restart; "
+            "re-identify the adapter before using it again."
         ),
     )
     _single_options(reset)
@@ -141,12 +131,6 @@ def _parser() -> argparse.ArgumentParser:
         "--device",
         type=_selector,
         help="HID path selector; omit only when one OHBP adapter is present",
-    )
-    reset.add_argument(
-        "--timeout",
-        type=_seconds,
-        default=5.0,
-        help="seconds to wait for the adapter to return (default: 5)",
     )
     reset.add_argument(
         "-y",
