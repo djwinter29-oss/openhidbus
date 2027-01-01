@@ -6,9 +6,24 @@
 from dataclasses import dataclass, field
 from threading import Event
 
-from openhidbus.codecs import ResponseReassembler, StreamHeader
+from openhidbus.adapter.runtime.api import Request as _Request
 from openhidbus.errors import CompletionUnknownError
-from openhidbus.ohbp.api import Request as _Request
+from openhidbus.ohbp.codec import ResponseReassembler, StreamHeader
+
+
+@dataclass(frozen=True)
+class _StreamRequest:
+    """Raw command template with its sequence assigned by the active channel."""
+
+    message: bytes
+    seq: int
+    requires_info: bool = False
+
+    def encode(self) -> bytes:
+        return self.seq.to_bytes(2, "little") + self.message[2:]
+
+    def parse_response(self, message: bytes) -> bytes:
+        return message
 
 
 @dataclass

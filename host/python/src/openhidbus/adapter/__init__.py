@@ -9,9 +9,12 @@ from openhidbus.adapter.facade import (
     discover_adapters,
     open_adapter,
 )
+from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
 
 __all__ = [
     "AdapterStatus",
+    "DeviceIdentity",
+    "SystemStatus",
     "HidAdapter",
     "discover_adapters",
     "open_adapter",

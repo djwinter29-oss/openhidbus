@@ -12,7 +12,20 @@ from threading import TIMEOUT_MAX, Condition, Lock
 from time import monotonic
 from typing import cast
 
-from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
+from openhidbus.adapter.runtime.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    DiscoveryDeadlineExpired,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+)
+from openhidbus.adapter.runtime.channels import (
+    HidChannel,
+    HidChannels,
+    _require_output_safety,
+    validate_total_wait_allowance,
+)
+from openhidbus.adapter.runtime.native import NativeCallPool, NativeWorkerBusyError
+from openhidbus.adapter.runtime.reports import read_feature_report, read_report_descriptor
 from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
@@ -23,24 +36,9 @@ from openhidbus.errors import (
 from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
-from openhidbus.ohbp.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    DiscoveryDeadlineExpired,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-)
-from openhidbus.ohbp.channels import (
-    HidChannel,
-    HidChannels,
-    _require_output_safety,
-    validate_total_wait_allowance,
-)
-from openhidbus.ohbp.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
-from openhidbus.ohbp.native import NativeCallPool, NativeWorkerBusyError
-from openhidbus.ohbp.reports import read_feature_report, read_report_descriptor
+from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
+from openhidbus.adapter.reports import _validate_reset_ready
+from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "
@@ -230,7 +228,9 @@ class HidApiBackend:
             self._read_report_descriptor,
             _NATIVE_FEATURE_TIMEOUT_S,
         )
-        validate_report_declarations(read_report_declarations(raw), self.identity)
+        validate_report_declarations(
+            read_report_declarations(raw), self.identity.report_declarations()
+        )
         self._write_discovery_done = True
 
     def _read_report_descriptor(self) -> bytes:

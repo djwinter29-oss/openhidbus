@@ -9,7 +9,21 @@ from collections.abc import Callable
 from time import monotonic
 from typing import TypeVar
 
-from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
+from openhidbus.adapter.runtime.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    HidDiscoveryTimeout,
+    InvalidFeatureReportError,
+)
+from openhidbus.adapter.runtime.backend import (
+    _DISCOVERY_TIMEOUT_S,
+    HidApiBackend,
+    _check_discovery_deadline,
+    _close_devices,
+    _new_discovery_deadline,
+)
+from openhidbus.adapter.runtime.channels import validate_total_wait_allowance
+from openhidbus.adapter.runtime.native import DeadlineOperation, NativeCallPool
+from openhidbus.adapter.runtime.reports import read_feature_report, read_report_descriptor
 from openhidbus.errors import (
     NotFoundError,
     OpenHidBusError,
@@ -34,25 +48,9 @@ from openhidbus.hid_transport import (
 from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
-from openhidbus.ohbp.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    HidDiscoveryTimeout,
-    InvalidFeatureReportError,
-)
-from openhidbus.ohbp.backend import (
-    _DISCOVERY_TIMEOUT_S,
-    HidApiBackend,
-    _check_discovery_deadline,
-    _close_devices,
-    _new_discovery_deadline,
-)
-from openhidbus.ohbp.channels import validate_total_wait_allowance
-from openhidbus.ohbp.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
-from openhidbus.ohbp.native import DeadlineOperation, NativeCallPool
-from openhidbus.ohbp.reports import read_feature_report, read_report_descriptor
+from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.adapter.reports import _validate_reset_ready
+from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")
@@ -381,7 +379,9 @@ def _identify_opened(
         declarations = _adapter_report(lambda: read_report_declarations(raw))
     identity = _discover(pool, device, deadline, check_ready=not bus_io)
     if declarations is not None:
-        _adapter_report(lambda: validate_report_declarations(declarations, identity))
+        _adapter_report(
+            lambda: validate_report_declarations(declarations, identity.report_declarations())
+        )
     _check_discovery_deadline(deadline)
     return identity
 

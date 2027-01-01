@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus.codecs import StreamHeader, fragment_message
+from openhidbus.adapter.runtime.channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -17,13 +17,30 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import I2cAddress, SMBus
-from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel
+from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.info import I2cInfo
-from openhidbus.ohbp.channels import HidChannels
+from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
 )
-from tests.ohbp.channel_fakes import ReportAdapter, _identity
+
+
+def test_i2c_channel_reads_through_named_adapter_operation():
+    class CaptureAdapter(ReportAdapter):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.named_reads = []
+
+        def read_i2c_channel_feature(self, channel, *, diagnostic=False):
+            self.named_reads.append((channel, diagnostic))
+            return super().read_i2c_channel_feature(channel, diagnostic=diagnostic)
+
+    info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
+    adapter = CaptureAdapter(i2c_info=info)
+    open_i2c_channel(adapter, 0, rate_hz=100_000)
+    read_i2c_info(adapter, 0, diagnostic=True)
+    assert adapter.named_reads == [(0, False), (0, True)]
 
 
 def test_i2c_first_use_sets_and_verifies_clock_before_single_transfer():
@@ -453,15 +470,25 @@ def test_i2c_reset_guards_send_no_output(prepare, authorization, error, message)
     assert adapter.commands == []
 
 
-def test_i2c_reset_device_status_is_reported_without_confirmation():
+def test_i2c_reset_device_status_is_reported_without_confirmation(monkeypatch):
     adapter, channel = _resettable_i2c_channel()
     adapter.reset_status = 5
+    sends = []
+    send = channel._transport.exchange
+
+    def capture(make_request, **kwargs):
+        sends.append(kwargs)
+        return send(make_request, **kwargs)
+
+    monkeypatch.setattr(channel._transport, "exchange", capture)
 
     with pytest.raises(DeviceError) as caught:
         channel.reset(ChannelResetAuthorization(True, True, clock_was_set=True))
 
     assert caught.value.status == 5
     assert adapter.commands == [0x22]
+    assert sends[0]["recovery_reset"] is True
+    assert callable(sends[0]["verify_info"])
 
 
 def test_i2c_reset_rejects_post_reset_info_that_contradicts_history():

@@ -10,7 +10,12 @@ from contextlib import contextmanager
 from threading import Condition, Lock, RLock
 from typing import TYPE_CHECKING, NoReturn, TypeVar
 
-from openhidbus.codecs import fragment_message
+from openhidbus.adapter.runtime.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+)
+from openhidbus.adapter.runtime.api import Request as _Request
+from openhidbus.adapter.runtime.requests import _ExchangeWaiter
+from openhidbus.adapter.runtime.tracking import _RequestTracker, _require_recovered
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
@@ -19,15 +24,10 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.ohbp.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-)
-from openhidbus.ohbp.api import Request as _Request
-from openhidbus.ohbp.requests import _ExchangeWaiter
-from openhidbus.ohbp.tracking import _RequestTracker, _require_recovered
+from openhidbus.ohbp.codec import fragment_message
 
 if TYPE_CHECKING:
-    from openhidbus.ohbp.backend import HidApiBackend
+    from openhidbus.adapter.runtime.backend import HidApiBackend
 
 
 _READ_SLICE_MS = 20

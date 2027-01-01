@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,33 +18,217 @@ import pytest
 
 from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
-from openhidbus.codecs import StreamHeader, fragment_message
+from openhidbus.adapter.runtime import backend as connection
+from openhidbus.adapter.runtime import discovery, native
+from openhidbus.adapter.runtime.native import NativeWorkerBusyError
+from openhidbus.adapter.runtime.reset import SystemResetAuthorization
 from openhidbus.errors import (
     CompletionUnknownError,
+    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
-from openhidbus.ohbp import backend as connection
-from openhidbus.ohbp import discovery, native
-from openhidbus.ohbp.native import NativeWorkerBusyError
-from openhidbus.ohbp.reset import SystemResetAuthorization
+from openhidbus.ohbp import AdapterHandle
+from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
-from tests.ohbp.fakes import FakeHidDevice, install_fake_hid
+from tests.adapter.runtime.fakes import FakeHidDevice, install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):
     module = install_fake_hid(monkeypatch)
     with open_adapter() as adapter:
         assert isinstance(adapter, HidAdapter)
+        assert isinstance(adapter, AdapterHandle)
         assert adapter.identity.session_id == 42
         assert adapter.identity.i2c_count == 2
         assert adapter.identity.spi_count == 1
         assert adapter.selector == "hid-path-0"
         assert module.handle.path == b"hid-path-0"
     assert module.handle.closed
+
+
+@pytest.mark.parametrize(
+    ("paths", "error", "message"),
+    [
+        ((), NotFoundError, "no OHBP HID interfaces"),
+        ((b"hid-path-0", b"hid-path-1"), ValueError, "multiple OHBP adapters"),
+    ],
+)
+def test_open_without_selector_requires_exactly_one_adapter(monkeypatch, paths, error, message):
+    module = install_fake_hid(monkeypatch, paths)
+    with pytest.raises(error, match=message):
+        open_adapter()
+    assert module.opened == []
+
+
+def test_explicit_selector_opens_requested_adapter_among_multiple(monkeypatch):
+    module = install_fake_hid(monkeypatch, (b"hid-path-0", b"hid-path-1"))
+    with open_adapter("hid-path-1") as adapter:
+        assert adapter.selector == "hid-path-1"
+        assert module.handle.path == b"hid-path-1"
+        assert adapter.read_adapter_feature() == module.handle.features[0x01]
+    assert module.handle.closed
+
+
+def test_named_feature_reads_use_identity_report_mapping(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter() as adapter:
+        assert adapter.read_adapter_feature() == module.handle.features[0x01]
+        assert adapter.read_system_status() == 0
+        assert adapter.read_i2c_channel_feature(1) == module.handle.features[0x22]
+        assert adapter.read_spi_channel_feature(0) == module.handle.features[0x40]
+        assert adapter.read_i2c_channel_feature(0, diagnostic=True) == module.handle.features[0x20]
+        with pytest.raises(NotFoundError, match="not advertised"):
+            adapter.read_spi_channel_feature(1)
+        with pytest.raises(ValueError, match="invalid"):
+            adapter.read_i2c_channel_feature(True)
+
+
+def test_named_feature_write_cannot_bypass_reset_authorization(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    payload = b"\x01" + bytes(62)
+    with open_adapter() as adapter:
+        with pytest.raises(ValueError, match="authorization"):
+            adapter.write_adapter_feature(payload)
+        with pytest.raises(ValueError, match="payload"):
+            adapter.write_adapter_feature(
+                bytes(63), authorization=SystemResetAuthorization(True, True)
+            )
+        assert module.handle.feature_output == []
+        outcome = adapter.write_adapter_feature(
+            payload, authorization=SystemResetAuthorization(True, True)
+        )
+        assert outcome.accepted is True
+        assert module.handle.feature_output == [b"\x02" + payload]
+
+
+@pytest.mark.parametrize("spi", [False, True])
+def test_channel_send_rejects_factories_and_mutable_input_before_output(monkeypatch, spi):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter(bus_io=True) as adapter:
+        send = adapter.send_spi_channel if spi else adapter.send_i2c_channel
+        for command_stream in (lambda seq: I2cClock(seq, 100_000), bytearray(10)):
+            with pytest.raises(ValueError, match="command_stream must be bytes"):
+                send(0, command_stream)
+        assert module.handle.output == []
+
+
+@pytest.mark.parametrize("spi", [False, True])
+def test_raw_channel_send_assigns_sequence_and_returns_wire_response(monkeypatch, spi):
+    module = install_fake_hid(monkeypatch)
+    responses = deque()
+    command = 0x40 if spi else 0x20
+    command_stream = StreamHeader(99, command, 0, 1, 1, 0).encode() + b"x"
+
+    def write(report):
+        module.handle.output.append(bytes(report))
+        header = StreamHeader.decode(report[4 : 4 + report[3]])
+        response = StreamHeader(header.seq, header.cmd, 0, 1, 1, header.target).encode() + b"Q"
+        responses.extend(fragment_message(report[0], response, 256))
+        return len(report)
+
+    module.handle.write = write
+    module.handle.read = lambda size, timeout_ms: responses.popleft()
+    with open_adapter(bus_io=True) as adapter:
+        send = adapter.send_spi_channel if spi else adapter.send_i2c_channel
+        response = send(0, command_stream)
+        header = StreamHeader.decode(response)
+        assert header.seq != 99
+        assert header.cmd == command
+        assert response[10:] == b"Q"
+        assert len(module.handle.output) == 1
+        assert module.handle.output[0][0] == (0x41 if spi else 0x21)
+        assert StreamHeader.decode(command_stream).seq == 99
+
+
+@pytest.mark.parametrize("spi", [False, True])
+def test_raw_channel_send_rejects_reset_and_wrong_family_before_output(monkeypatch, spi):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter(bus_io=True) as adapter:
+        send = adapter.send_spi_channel if spi else adapter.send_i2c_channel
+        for command in (0x42, 0x20) if spi else (0x22, 0x40):
+            with pytest.raises(ValueError, match="invalid channel command"):
+                send(0, StreamHeader(1, command, 0, 0, 0, 0).encode())
+        with pytest.raises(TransportError, match="short"):
+            send(0, b"")
+        assert module.handle.output == []
+
+
+def test_raw_channel_send_preserves_read_only_output_refusal(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter() as adapter, pytest.raises(UnsupportedOperationError):
+        adapter.send_i2c_channel(0, StreamHeader(1, 0x20, 0, 0, 0, 0).encode())
+    assert module.handle.output == []
+
+
+@pytest.mark.parametrize("status", [0x13, 0x14])
+def test_raw_channel_failure_returns_peer_status_and_fences_further_output(monkeypatch, status):
+    module = install_fake_hid(monkeypatch)
+    responses = deque()
+
+    def write(report):
+        module.handle.output.append(bytes(report))
+        header = StreamHeader.decode(report[4 : 4 + report[3]])
+        response = StreamHeader(header.seq, header.cmd, status, 0, 0, 0).encode()
+        responses.extend(fragment_message(0x21, response, 256))
+        return len(report)
+
+    module.handle.write = write
+    module.handle.read = lambda size, timeout_ms: responses.popleft()
+    with open_adapter(bus_io=True) as adapter:
+        command_stream = StreamHeader(99, 0x20, 0, 0, 0, 0).encode()
+        assert StreamHeader.decode(adapter.send_i2c_channel(0, command_stream)).status == status
+        with pytest.raises(TransportError):
+            adapter.send_i2c_channel(0, command_stream)
+        assert len(module.handle.output) == 1
+
+
+@pytest.mark.parametrize("post_check_fails", [False, True])
+def test_raw_clock_confirms_info_and_preserves_response_on_failure(monkeypatch, post_check_fails):
+    module = install_fake_hid(monkeypatch)
+    responses = deque()
+    clock_bytes = (400_000).to_bytes(4, "little")
+    response = b""
+
+    def write(report):
+        nonlocal response
+        module.handle.output.append(bytes(report))
+        header = StreamHeader.decode(report[4 : 4 + report[3]])
+        response = StreamHeader(header.seq, 0x21, 0, 0, 0, 0).encode() + clock_bytes
+        feature = bytearray(module.handle.features[0x20])
+        feature[8:12] = clock_bytes
+        module.handle.features[0x20] = bytes(feature)
+        responses.extend(fragment_message(0x21, response, 256))
+        return len(report)
+
+    module.handle.write = write
+    module.handle.read = lambda size, timeout_ms: responses.popleft()
+    with open_adapter(bus_io=True) as adapter:
+        read = module.handle.get_feature_report
+        info_reads = 0
+
+        def read_feature(report_id, size):
+            nonlocal info_reads
+            if report_id == 0x20:
+                info_reads += 1
+                if post_check_fails and info_reads == 2:
+                    raise OSError("post-command INFO unavailable")
+            return read(report_id, size)
+
+        module.handle.get_feature_report = read_feature
+        command_stream = StreamHeader(99, 0x21, 0, 0, 0, 0).encode() + clock_bytes
+        if post_check_fails:
+            with pytest.raises(TransportError) as caught:
+                adapter.send_i2c_channel(0, command_stream)
+            assert caught.value.request_result == response
+        else:
+            assert adapter.send_i2c_channel(0, command_stream) == response
+            assert adapter.i2c_info(0).clock_hz == 400_000
+        assert info_reads == 2
+        assert len(module.handle.output) == 1
 
 
 @pytest.mark.parametrize("stage", ["binding", "factory", "open", "cleanup"])
@@ -962,7 +1147,7 @@ def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
     ],
 )
 def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, platform, clock_name):
-    from openhidbus.ohbp import backend as connection
+    from openhidbus.adapter.runtime import backend as connection
 
     calls = []
     clock = SimpleNamespace(
@@ -986,7 +1171,7 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
 def test_windows_deadline_clock_uses_query_performance_counter(
     monkeypatch, monotonic_implementation
 ):
-    from openhidbus.ohbp import backend as connection
+    from openhidbus.adapter.runtime import backend as connection
 
     def clock_info(name):
         return SimpleNamespace(
@@ -1011,7 +1196,7 @@ def test_windows_deadline_clock_uses_query_performance_counter(
 
 
 def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
-    from openhidbus.ohbp import backend as connection
+    from openhidbus.adapter.runtime import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
@@ -1029,7 +1214,7 @@ def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
 
 
 def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
-    from openhidbus.ohbp import backend as connection
+    from openhidbus.adapter.runtime import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(connection, "time", SimpleNamespace(clock_gettime=lambda _: 1.0))
@@ -1038,7 +1223,7 @@ def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
 
 
 def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
-    from openhidbus.ohbp import backend as connection
+    from openhidbus.adapter.runtime import backend as connection
 
     def unavailable():
         raise OSError("clock unavailable")
@@ -1060,7 +1245,7 @@ def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
 
 
 def test_native_deadline_clock_advances():
-    from openhidbus.ohbp.backend import HidApiBackend
+    from openhidbus.adapter.runtime.backend import HidApiBackend
 
     if sys.platform not in ("linux", "win32", "darwin"):
         pytest.skip("platform has no configured deadline clock")
@@ -1078,7 +1263,7 @@ def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allow
 
 
 def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
-    from openhidbus.ohbp.backend import HidApiBackend
+    from openhidbus.adapter.runtime.backend import HidApiBackend
 
     module = install_fake_hid(monkeypatch)
     ticks = iter((0.0, 0.0, 0.0, 2.0))
@@ -1578,7 +1763,7 @@ def test_finalizer_bounds_the_shared_session_close(monkeypatch):
 def test_compatibility_facades_left_open_at_exit_shut_down_cleanly():
     code = (
         "import pytest\n"
-        "from tests.ohbp.fakes import install_fake_hid\n"
+        "from tests.adapter.runtime.fakes import install_fake_hid\n"
         "from openhidbus import SMBus, SpiDev\n"
         "install_fake_hid(pytest.MonkeyPatch())\n"
         "bus, spi = SMBus(0), SpiDev(0, 0)\n"
@@ -1624,7 +1809,7 @@ def test_opening_one_shared_adapter_does_not_delay_another(monkeypatch):
 
 
 def read_spi_info_from_features(handle):
-    from openhidbus.codecs import DeviceIdentity
+    from openhidbus.adapter.reports import DeviceIdentity
     from openhidbus.spi import SpiInfo
 
     identity = DeviceIdentity.from_report(handle.features[0x01])

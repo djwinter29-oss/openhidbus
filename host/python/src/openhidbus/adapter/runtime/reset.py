@@ -6,8 +6,8 @@
 from concurrent.futures import Future
 from dataclasses import dataclass
 
-from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import TransportError
+from openhidbus.adapter.reports import DeviceIdentity
 
 
 class SystemResetRecoveryTimeout(TransportError):

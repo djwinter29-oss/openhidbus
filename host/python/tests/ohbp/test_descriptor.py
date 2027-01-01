@@ -5,20 +5,22 @@
 
 import pytest
 
-from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import TransportError
+from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
+from tests.adapter.runtime.fakes import FakeHidDevice
 from tests.fixtures import identity_report
-from tests.ohbp.fakes import FakeHidDevice
 
 
 def test_descriptor_declarations_match_validated_identity():
     descriptor = bytes(FakeHidDevice().get_report_descriptor())
     declarations = read_report_declarations(descriptor)
-    validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+    validate_report_declarations(
+        declarations, DeviceIdentity.from_report(identity_report()).report_declarations()
+    )
 
 
 @pytest.mark.parametrize(
@@ -38,7 +40,9 @@ def test_descriptor_mismatch_identifies_report(change, message):
     else:
         declarations[(11, 0x42)] = 0x06
     with pytest.raises(TransportError, match=message):
-        validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+        validate_report_declarations(
+            declarations, DeviceIdentity.from_report(identity_report()).report_declarations()
+        )
 
 
 @pytest.mark.parametrize(
@@ -61,7 +65,9 @@ def test_malformed_or_mismatched_declarations_are_rejected(original, replacement
     assert altered != descriptor
     with pytest.raises(TransportError):
         declarations = read_report_declarations(altered)
-        validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+        validate_report_declarations(
+            declarations, DeviceIdentity.from_report(identity_report()).report_declarations()
+        )
 
 
 _BASE = bytes(FakeHidDevice().get_report_descriptor())
@@ -132,5 +138,7 @@ def test_descriptor_accepts_windows_reconstructed_layout():
 
     declarations = read_report_declarations(bytes(descriptor))
 
-    validate_report_declarations(declarations, DeviceIdentity.from_report(identity_report()))
+    validate_report_declarations(
+        declarations, DeviceIdentity.from_report(identity_report()).report_declarations()
+    )
     assert declarations == read_report_declarations(_BASE)

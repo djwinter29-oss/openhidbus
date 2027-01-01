@@ -10,14 +10,14 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
-from openhidbus.codecs import DeviceIdentity
 from openhidbus.i2c import I2cInfo, I2cTransferResult, SMBus, open_i2c_channel
 from openhidbus.i2c.channel import I2cClockResult
+from openhidbus.adapter.reports import DeviceIdentity
+from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
+from tests.adapter.runtime.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import i2c_info_report, identity_report
 from tests.i2c.fakes import FakeI2cChannel
-from tests.ohbp.channel_fakes import ReportAdapter, _identity
-from tests.ohbp.fakes import install_fake_hid
 
 
 def command(tool, *args):

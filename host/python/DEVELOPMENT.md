@@ -41,13 +41,13 @@ Before changing behavior, read the governing documents:
 ```text
 src/openhidbus/
   __init__.py     public API exports and __version__
-  codecs.py       shared report, stream and Device Identity codecs
   errors.py       exception types and channel-operation error handling
   cli/            the ohbp command (arguments, commands, reporting, config file)
   adapter/        open_adapter(), the shared facade adapter registry, status
+    runtime/      opened HID backend, discovery, deadlines and channel execution
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
-  ohbp/           protocol contracts, discovery and shared channel runtime
+  ohbp/           AdapterHandle protocol API, pure codecs and descriptor parsing
   hid_transport/  leaf wrapper for the Python HIDAPI binding
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
@@ -71,24 +71,66 @@ Current-contract vectors are in `tests/vectors/`.
 ## How it works
 
 ```text
-CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HIDAPI binding
-          (adapter/facade.py)        (host_channel.py)     (ohbp/)          (hid_transport/)
+CLI -> SMBus / SpiDev -> I2C / SPI channels -> HidAdapter -> HID runtime -> HID transport
+        (bus packages)   (host_channel.py)    (adapter/)   (adapter/runtime/) (hid_transport/)
+                              |                 |
+                              +---- OHBP codecs-+
+                                     (ohbp/)
 ```
 
-* **Layering.** Dependencies point to the right only. The CLI uses the public
-  library and never imports protocol internals. OHBP modules never import
-  the bus packages, facades or CLI. Codecs use no HID,
-  clocks, threads or policy, so they work without `hidapi`.
-* **OHBP API.** `ohbp/api.py` defines the typed opened-backend and
-  channel contracts; `ohbp/__init__.py` is their supported package entry
-  point. OHBP-aware discovery, report validation and the opened backend live in
-  `ohbp/`. The sibling `hid_transport/` facade exposes generic interface
+* **Layering.** The CLI uses the public library and never imports runtime
+  internals. `ohbp/__init__.py` advertises `AdapterHandle`, `DeviceIdentity`
+  and `SystemStatus`, not descriptor/reassembly plumbing. `ohbp/handle.py`
+  owns the six operations and report mapping. It defines the protocol
+  interface of an opened handle; private execution hooks and lifetime are
+  implemented by `HidAdapter` in the higher layer. The handle has no
+  application/runtime imports at execution time, discovery or settings state.
+  `codec.py` and `descriptor.py` remain pure and can be used directly by
+  implementation modules. Bus packages own command encoding, response
+  interpretation, capability checks and explicit bus configuration.
+* **Adapter I/O.** Import `AdapterHandle` from `openhidbus.ohbp`. The handle
+  returned by higher-layer `open_adapter()` implements its six operations:
+  `read_adapter_feature`, `write_adapter_feature`,
+  `read_i2c_channel_feature`, `send_i2c_channel`,
+  `read_spi_channel_feature`, `send_spi_channel`. Channel IDs are indexes into
+  validated Device Identity, not caller-supplied report IDs. The opened handle
+  owns one connection and its channel contexts. `read_adapter_feature()` reads
+  fixed Device Identity; `read_system_status()` reads fixed reset status.
+  Neither adapter read requires a report ID. Reads return canonical reports
+  including their ID byte. Adapter writes take a 63-byte
+  payload without the report ID; the only writable adapter Feature is an
+  explicitly authorized System Reset. Device Identity remains read-only.
+  Raw channel sends take a complete command stream with a valid common header,
+  replace its sequence with the runtime's allocated sequence, and return the
+  correlated response bytes. The caller remains responsible for bus-specific
+  payload semantics, board/select safety and interpreting peer status and
+  counts. Public sends accept only `(channel, command_stream)` and return
+  `bytes`, without request factories, verification callbacks or recovery
+  flags. Successful raw clock/configuration commands perform required INFO
+  confirmation; failed
+  confirmation preserves response bytes as `request_result` on the exception.
+  `BUS_TIMEOUT` and `BUS_ERROR` fence the channel for bus-level recovery.
+  Raw sends cannot bypass channel-reset authorization: use the bus reset API.
+  Bus implementations use private shared-channel execution for their typed
+  command parsing, INFO verification and authorized reset preparation; none of
+  that machinery is exposed through the byte-stream send methods.
+* **Runtime boundary.** `HidAdapter` supplies the protocol handle's private
+  Feature I/O, reset admission and stream execution hooks. `adapter/runtime/api.py`
+  defines the opened-backend and
+  shared-channel contracts. Discovery, native waits, live request correlation,
+  shared Input dispatch and explicit reset admission live in `adapter/runtime/`,
+  not OHBP. This is the existing execution machinery, not a new manager.
+  The sibling `hid_transport/` facade exposes generic interface
   records, `HidFilter`, `search_interfaces()` and `open_interface()`; it does not
   import from other OpenHIDBus packages or know OHBP identifiers. Binding loading and
   device creation are internal plumbing.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
-  channel INFO and reads reset status last. `open_adapter()` is read-only;
+  channel INFO and reads reset status last. With no selector, `open_adapter()`
+  requires exactly one candidate: none raises `NotFoundError`, multiple
+  candidates raise an ambiguity error before a handle is opened. An explicit
+  selector opens that candidate. The opened handle and OHBP codecs do not
+  discover or select another adapter. `open_adapter()` is read-only;
   `bus_io=True` requests channel access and is refused unless the backend proves
   both Output/Input initiation ordering and a clean traffic boundary for the
   active session. The last-sent sequence is transient to the active channel
@@ -155,7 +197,7 @@ short or negative results. `close` delegates to the native handle. Native
 exceptions propagate unchanged and no call is retried. A failed
 open closes the created handle; a cleanup failure is chained to the original
 error. These calls are synchronous and provide no bounded-wait guarantee.
-Callers do not need `load_binding` or `create_device`. The OHBP backend keeps
+Callers do not need `load_binding` or `create_device`. The adapter runtime keeps
 its separately controlled binding/create/open stages inside its bounded
 workers so late handles and cleanup remain tracked.
 
@@ -171,7 +213,7 @@ Do not assume repeated `close()` is safe or idempotent. Arrange one close attemp
 normally in `finally`, and do not reuse the handle afterward. If close raises,
 the native resource state is unknown; the wrapper does not hide the failure,
 retry cleanup or guarantee release. These rules apply to direct `HidHandle`
-use; the OHBP backend separately manages serialization and bounded cleanup.
+use; the adapter runtime separately manages serialization and bounded cleanup.
 
 Use `open_adapter()` for OHBP access: it applies OHBP selection and validates
 Device Identity and report layout. Raw HID access is not an alternative way
@@ -567,6 +609,6 @@ caller-supplied code. An implementation must follow the
 | Failure and recovery | Keep peer status and reliable progress. Treat transport failure or a lost or invalid response as unknown completion, invalidate the channel so every user sees it, and never retry or reset implicitly. Raise `UnsupportedOperationError` only before submission and `DeviceError` only for a valid peer response. |
 
 `DeviceIdentity.from_report`, `I2cInfo.from_report`, `SpiInfo.from_report`,
-`I2cTransfer`, `SpiExchange` and `openhidbus.codecs` handle protocol bytes. They
+`I2cTransfer`, `SpiExchange` and `openhidbus.ohbp` handle protocol bytes. They
 do not establish descriptor validity, a clean session, clock state or safe
 delivery. A reassembly or correlation failure must invalidate the channel.

@@ -7,19 +7,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from threading import Lock
 
-from openhidbus.codecs import (
-    ResponseReassembler,
-    StreamHeader,
-    fragment_message,
-)
+from openhidbus.adapter.runtime.api import Request as _Request
+from openhidbus.adapter.runtime.requests import _Pending
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.api import Request as _Request
-from openhidbus.ohbp.requests import _Pending
+from openhidbus.ohbp.codec import ResponseReassembler, StreamHeader, fragment_message
 
 
 def _require_recovered(status: int) -> None:

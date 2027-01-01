@@ -7,8 +7,9 @@ from collections import deque
 from dataclasses import replace
 from time import monotonic, sleep
 
-from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
-from openhidbus.ohbp.channels import HidChannels
+from openhidbus.adapter.runtime.channels import HidChannels
+from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
@@ -31,6 +32,14 @@ class ReportAdapter:
         return self._channels.channel(report_id, max_message_size, operation_ms)
 
     _channel = channel
+
+    def read_i2c_channel_feature(self, channel, *, diagnostic=False):
+        read = self.diagnostic_feature_report if diagnostic else self.feature_report
+        return read(self.identity.i2c_report_ids()[channel][0])
+
+    def read_spi_channel_feature(self, channel, *, diagnostic=False):
+        read = self.diagnostic_feature_report if diagnostic else self.feature_report
+        return read(self.identity.spi_report_ids()[channel][0])
 
     def feature_report(self, report_id):
         self.feature_reads.append(report_id)

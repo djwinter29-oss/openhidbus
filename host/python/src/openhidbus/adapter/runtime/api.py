@@ -1,22 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Typed contracts and shared values exposed by the OHBP package."""
+"""Internal execution contracts and shared values for adapter operations."""
 
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import AbstractContextManager
 from typing import Protocol, TypeVar
 
-from openhidbus.codecs import DeviceIdentity
-from openhidbus.errors import SessionMismatchError, TransportError, _attach
-from openhidbus.ohbp.reset import (
+from openhidbus.adapter.runtime.reset import (
     ChannelResetAuthorization,
     ChannelResetResult,
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
 )
+from openhidbus.errors import SessionMismatchError, TransportError, _attach
+from openhidbus.adapter.reports import DeviceIdentity
 
 DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
 _Snapshot = TypeVar("_Snapshot")

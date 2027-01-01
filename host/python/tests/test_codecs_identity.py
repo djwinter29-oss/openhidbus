@@ -3,7 +3,7 @@
 
 import pytest
 
-from openhidbus.codecs import DeviceIdentity
+from openhidbus.adapter.reports import DeviceIdentity
 from tests.fixtures import IDENTITY, identity_report
 
 

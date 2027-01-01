@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from openhidbus.adapter.runtime import backend, discovery
+from openhidbus.adapter.runtime.discovery import _create_device
+from openhidbus.adapter.runtime.native import NativeWorkerBusyError
 from openhidbus.errors import TransportError
-from openhidbus.ohbp import backend, discovery
-from openhidbus.ohbp.discovery import _create_device
-from openhidbus.ohbp.native import NativeWorkerBusyError
 
 
 class _Role:

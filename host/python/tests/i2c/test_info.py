@@ -7,8 +7,8 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import SessionMismatchError
-from openhidbus.codecs import DeviceIdentity
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.adapter.reports import DeviceIdentity
 from tests.fixtures import IDENTITY, i2c_info_report, identity_report
 
 

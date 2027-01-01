@@ -11,7 +11,14 @@ from openhidbus.adapter.facade import (
     discover_adapters,
     open_adapter,
 )
-from openhidbus.codecs import DeviceIdentity, SystemStatus
+from openhidbus.adapter.runtime import (
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    HidDiscoveryTimeout,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -34,14 +41,8 @@ from openhidbus.i2c import (
     SMBus,
     i2c_msg,
 )
-from openhidbus.ohbp import (
-    ChannelResetAuthorization,
-    ChannelResetResult,
-    HidDiscoveryTimeout,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-)
+from openhidbus.ohbp import AdapterHandle
+from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
 from openhidbus.spi import (
     SpiCapabilities,
     SpiChannel,
@@ -69,6 +70,7 @@ except PackageNotFoundError:
 __all__ = [
     "__version__",
     "AdapterStatus",
+    "AdapterHandle",
     "CompletionUnknownError",
     "ChannelResetAuthorization",
     "ChannelResetResult",

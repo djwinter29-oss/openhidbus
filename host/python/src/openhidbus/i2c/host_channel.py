@@ -9,7 +9,18 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
 
-from openhidbus.codecs import DeviceIdentity
+from openhidbus.adapter.runtime import (
+    BackendChannel,
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
+from openhidbus.adapter.runtime import (
+    control_execution_failed as _control_execution_failed,
+)
+from openhidbus.adapter.runtime import (
+    control_rejected_before_execution as _control_rejected_before_execution,
+)
 from openhidbus.errors import (
     DeviceError,
     NotFoundError,
@@ -29,26 +40,13 @@ from openhidbus.i2c.commands import (
 )
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.i2c.validation import I2cAddress
-from openhidbus.ohbp import (
-    BackendChannel,
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
-from openhidbus.ohbp import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.ohbp import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
+from openhidbus.adapter.reports import DeviceIdentity
 
 
 class I2cHidAdapter(Protocol):
     identity: DeviceIdentity
 
-    def feature_report(self, report_id: int) -> bytes: ...
-
-    def diagnostic_feature_report(self, report_id: int) -> bytes: ...
+    def read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
     def _channel(
         self, report_id: int, max_message_size: int, operation_ms: int
@@ -61,8 +59,8 @@ def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = Fa
         raise ValueError("invalid I2C channel")
     if channel >= adapter.identity.i2c_count:
         raise NotFoundError("I2C channel is not advertised")
-    read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
-    return I2cInfo.from_report(adapter.identity, channel, read(0x20 + 2 * channel))
+    report = adapter.read_i2c_channel_feature(channel, diagnostic=diagnostic)
+    return I2cInfo.from_report(adapter.identity, channel, report)
 
 
 def open_i2c_channel(

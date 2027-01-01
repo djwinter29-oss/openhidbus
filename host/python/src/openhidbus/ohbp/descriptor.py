@@ -5,7 +5,6 @@
 
 from dataclasses import dataclass, field
 
-from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import TransportError
 
 
@@ -125,18 +124,9 @@ def read_report_declarations(raw: bytes) -> dict[tuple[int, int], int]:
 
 
 def validate_report_declarations(
-    reports: dict[tuple[int, int], int], identity: DeviceIdentity
+    reports: dict[tuple[int, int], int], expected: dict[tuple[int, int], int]
 ) -> None:
-    """Compare report declarations with the validated channel counts."""
-    expected: dict[tuple[int, int], int] = {(11, 1): 4, (11, 2): 7}
-    for channel in range(identity.i2c_count):
-        expected[(11, 0x20 + 2 * channel)] = 5
-        expected[(9, 0x21 + 2 * channel)] = 2
-        expected[(8, 0x21 + 2 * channel)] = 3
-    for channel in range(identity.spi_count):
-        expected[(11, 0x40 + 2 * channel)] = 6
-        expected[(9, 0x41 + 2 * channel)] = 2
-        expected[(8, 0x41 + 2 * channel)] = 3
+    """Compare parsed declarations with the supplied advertised report layout."""
     for report_type, report_id in sorted(reports.keys() | expected.keys()):
         key = (report_type, report_id)
         actual_usage = reports.get(key)
@@ -155,4 +145,4 @@ def validate_report_declarations(
             detail = (
                 f"{report_name} has usage 0x{actual_usage:02x}; expected 0x{expected_usage:02x}"
             )
-        raise TransportError(f"HID report declarations do not match Device Identity: {detail}")
+        raise TransportError(f"HID report declarations do not match advertised mapping: {detail}")

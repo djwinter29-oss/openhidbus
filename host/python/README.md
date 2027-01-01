@@ -19,6 +19,13 @@ ordering or establish a clean traffic boundary with valid channel sequence
 history, so `bus_io=True`, the I²C/SPI facades and CLI bus commands fail closed.
 Explicit reset remains caller-directed.
 
+The `ohbp` package exports `AdapterHandle`, the opened-handle protocol API
+with the six adapter/channel operations. `open_adapter()` returns a
+`HidAdapter` implementing that interface; shared HID execution safeguards
+live in the adapter runtime. Wire codecs and descriptor parsing are separate
+implementation modules, not the advertised package API.
+These low-level sends do not bypass the bundled backend's Output refusal.
+
 See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
 for implementation and verification gaps.
 
@@ -53,6 +60,35 @@ from the adapter:
 ohbp device list
 ohbp device info
 ```
+
+The equivalent named Feature operations are available in Python:
+
+```python
+from openhidbus import open_adapter
+from openhidbus.ohbp import AdapterHandle
+
+adapter: AdapterHandle
+with open_adapter() as adapter:
+    identity_report = adapter.read_adapter_feature()
+    reset_status = adapter.read_system_status()
+    if adapter.identity.i2c_count:
+        channel_report = adapter.read_i2c_channel_feature(0)
+```
+
+`open_adapter()` opens the only adapter when no selector is supplied. It
+raises `NotFoundError` if none are found, and reports ambiguity if several
+are found. Use `open_adapter(selector)` to select explicitly. Discovery and
+automatic selection belong to this opening layer, not the OHBP codecs.
+
+The opened handle hides fixed adapter report IDs. Its channel sends accept
+only `send_i2c_channel(channel, command_stream)` and
+`send_spi_channel(channel, command_stream)`, returning response bytes; no
+request factories, verification callbacks or recovery flags are required.
+`write_adapter_feature(payload, authorization=...)` targets the fixed System
+Reset report and still requires explicit reset authorization.
+
+See the [development guide](DEVELOPMENT.md#how-it-works) for the six low-level
+methods, raw command-stream semantics and reset authorization.
 
 The I²C/SPI APIs and CLI frontends are present but currently refuse bus
 operations. Do not use them against hardware until the bundled backend can

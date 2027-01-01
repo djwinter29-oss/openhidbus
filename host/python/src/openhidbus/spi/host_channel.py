@@ -11,7 +11,18 @@ from functools import partial
 from threading import Lock, Thread, local
 from typing import Literal, NoReturn, Protocol
 
-from openhidbus.codecs import DeviceIdentity
+from openhidbus.adapter.runtime import (
+    BackendChannel,
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
+from openhidbus.adapter.runtime import (
+    control_execution_failed as _control_execution_failed,
+)
+from openhidbus.adapter.runtime import (
+    control_rejected_before_execution as _control_rejected_before_execution,
+)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -23,18 +34,7 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.ohbp import (
-    BackendChannel,
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
-from openhidbus.ohbp import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.ohbp import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
+from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.spi.channel import (
     SpiChannel,
     SpiClockResult,
@@ -59,9 +59,7 @@ from openhidbus.spi.info import SpiCapabilities, SpiInfo
 class SpiHidAdapter(Protocol):
     identity: DeviceIdentity
 
-    def feature_report(self, report_id: int) -> bytes: ...
-
-    def diagnostic_feature_report(self, report_id: int) -> bytes: ...
+    def read_spi_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
     def _channel(
         self, report_id: int, max_message_size: int, operation_ms: int
@@ -74,8 +72,8 @@ def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = Fa
         raise ValueError("invalid SPI channel")
     if channel >= adapter.identity.spi_count:
         raise NotFoundError("SPI channel is not advertised")
-    read = adapter.diagnostic_feature_report if diagnostic else adapter.feature_report
-    return SpiInfo.from_report(adapter.identity, channel, read(0x40 + 2 * channel))
+    report = adapter.read_spi_channel_feature(channel, diagnostic=diagnostic)
+    return SpiInfo.from_report(adapter.identity, channel, report)
 
 
 def open_spi_channel(

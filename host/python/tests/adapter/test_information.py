@@ -10,15 +10,15 @@ import pytest
 
 from openhidbus import SystemStatus
 from openhidbus.adapter import open_adapter
-from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
 )
 from openhidbus.i2c.host_channel import HidI2cChannel
+from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.host_channel import HidSpiChannel
-from tests.ohbp.fakes import install_fake_hid
+from tests.adapter.runtime.fakes import install_fake_hid
 
 
 def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):

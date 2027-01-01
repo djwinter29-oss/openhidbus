@@ -10,17 +10,18 @@ from importlib.util import find_spec
 import pytest
 
 from openhidbus.adapter import open_adapter
-from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
+from openhidbus.adapter.runtime.discovery import _load_hid
+from openhidbus.adapter.runtime.reports import read_feature_report, read_report_descriptor
+from openhidbus.adapter.runtime.reset import (
+    ChannelResetAuthorization,
+    SystemResetAuthorization,
+)
 from openhidbus.i2c import open_i2c_channel
+from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
+from openhidbus.adapter.reports import _validate_reset_ready
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
-)
-from openhidbus.ohbp.discovery import _load_hid
-from openhidbus.ohbp.reports import read_feature_report, read_report_descriptor
-from openhidbus.ohbp.reset import (
-    ChannelResetAuthorization,
-    SystemResetAuthorization,
 )
 from openhidbus.spi import open_spi_channel
 
@@ -57,7 +58,7 @@ def test_hidapi_binding_discovers_exclusive_adapter():
         device.open_path(os.fsencode(_SELECTOR))
         reports = read_report_declarations(read_report_descriptor(device))
         identity = DeviceIdentity.from_report(read_feature_report(device, 0x01))
-        validate_report_declarations(reports, identity)
+        validate_report_declarations(reports, identity.report_declarations())
         assert identity.i2c_count or identity.spi_count
         reset_report = read_feature_report(device, 0x02)
         assert SystemStatus.from_report(reset_report) is SystemStatus.READY

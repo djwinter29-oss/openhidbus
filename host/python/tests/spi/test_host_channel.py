@@ -9,7 +9,7 @@ from threading import Event
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus.codecs import StreamHeader, fragment_message
+from openhidbus.adapter.runtime.channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -17,7 +17,7 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.channels import HidChannels
+from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.spi import SpiDev
 from openhidbus.spi.channel import (
     SpiConfigResult,
@@ -26,12 +26,28 @@ from openhidbus.spi.channel import (
     SpiSelectSelection,
     SpiSettings,
 )
-from openhidbus.spi.host_channel import HidSpiChannel
+from openhidbus.spi.host_channel import HidSpiChannel, read_spi_info
 from openhidbus.spi.info import SpiInfo
+from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     spi_info_report,
 )
-from tests.ohbp.channel_fakes import ReportAdapter, _identity
+
+
+def test_spi_channel_reads_through_named_adapter_operation():
+    class CaptureAdapter(ReportAdapter):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.named_reads = []
+
+        def read_spi_channel_feature(self, channel, *, diagnostic=False):
+            self.named_reads.append((channel, diagnostic))
+            return super().read_spi_channel_feature(channel, diagnostic=diagnostic)
+
+    info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
+    adapter = CaptureAdapter(spi_info=info)
+    read_spi_info(adapter, 0, diagnostic=True)
+    assert adapter.named_reads == [(0, True)]
 
 
 def test_spi_first_use_configures_clock_and_keeps_exchange_single():
@@ -975,15 +991,25 @@ def test_spi_reset_guards_send_no_output(prepare, authorization, error, message)
     assert adapter.commands == []
 
 
-def test_spi_reset_device_status_is_reported_without_confirmation():
+def test_spi_reset_device_status_is_reported_without_confirmation(monkeypatch):
     adapter, channel = _resettable_spi_channel()
     adapter.reset_status = 5
+    sends = []
+    send = channel._transport.exchange
+
+    def capture(make_request, **kwargs):
+        sends.append(kwargs)
+        return send(make_request, **kwargs)
+
+    monkeypatch.setattr(channel._transport, "exchange", capture)
 
     with pytest.raises(DeviceError) as caught:
         channel.reset(_AUTHORIZATION(True, True, True))
 
     assert caught.value.status == 5
     assert adapter.commands == [0x42]
+    assert sends[0]["recovery_reset"] is True
+    assert callable(sends[0]["verify_info"])
 
 
 def test_spi_reset_rejects_post_reset_info_that_contradicts_history():
