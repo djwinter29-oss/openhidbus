@@ -249,6 +249,10 @@ class HidApiBackend:
         if self._closed:
             raise TransportError("HID session is closed")
         if self._channels is None:
+            _require_output_safety(
+                self._supports_output_input_initiation_ordering,
+                self._supports_clean_traffic_boundary,
+            )
             raise UnsupportedOperationError(_BUS_IO_LIMITATION)
         if report_id not in self._data_report_ids:
             raise ValueError("data report is not advertised by Device Identity")
@@ -257,11 +261,18 @@ class HidApiBackend:
     def existing_channel(self, report_id: int) -> HidChannel | None:
         return self._channels.existing_channel(report_id) if self._channels is not None else None
 
-    def complete_discovery(self) -> None:
+    def complete_discovery(self, *, auto_bus_io: bool = False) -> None:
         if self._closed:
             raise ValueError("adapter is closed")
         _validate_reset_ready(self._read_feature(0x02))
         _check_discovery_deadline(self._discovery_deadline)
+        if auto_bus_io and (
+            self._supports_output_input_initiation_ordering
+            and self._supports_clean_traffic_boundary
+        ):
+            self._complete_protocol_write_discovery()
+            _check_discovery_deadline(self._discovery_deadline)
+            self._bus_io = True
         if self._bus_io:
             _require_output_safety(
                 self._supports_output_input_initiation_ordering,

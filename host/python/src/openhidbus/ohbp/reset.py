@@ -1,22 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
-# Copyright (c) 2027 Ji Dong
 
-"""Adapter status and caller-directed reset authorization and recovery."""
+"""Caller evidence and outcomes for an explicit adapter-wide reset."""
 
 from concurrent.futures import Future
 from dataclasses import dataclass
 
 from openhidbus.errors import TransportError
-from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
-
-
-@dataclass(frozen=True)
-class AdapterStatus:
-    """Opened identity and a fresh System Reset status, without channel INFO."""
-
-    identity: DeviceIdentity
-    system_status: SystemStatus
+from openhidbus.ohbp.reports import DeviceIdentity
 
 
 @dataclass(frozen=True)

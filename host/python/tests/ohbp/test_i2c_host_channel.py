@@ -34,9 +34,9 @@ def test_i2c_channel_reads_through_named_adapter_operation():
             super().__init__(**kwargs)
             self.named_reads = []
 
-        def read_i2c_channel_feature(self, channel, *, diagnostic=False):
+        def _read_i2c_channel_feature(self, channel, *, diagnostic=False):
             self.named_reads.append((channel, diagnostic))
-            return super().read_i2c_channel_feature(channel, diagnostic=diagnostic)
+            return super()._read_i2c_channel_feature(channel, diagnostic=diagnostic)
 
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = CaptureAdapter(i2c_info=info)

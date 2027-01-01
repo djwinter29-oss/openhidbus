@@ -11,15 +11,15 @@ import pytest
 
 from openhidbus._channels import ChannelResetAuthorization
 from openhidbus._hid_io import read_feature_report, read_report_descriptor
-from openhidbus.adapter import open_adapter
-from openhidbus.adapter.discovery import _load_hid
-from openhidbus.adapter.reports import SystemResetAuthorization
+from openhidbus.ohbp._adapter import open_adapter
+from openhidbus.ohbp._discovery import _load_hid
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
 from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
 from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
+from openhidbus.ohbp.reset import SystemResetAuthorization
 from openhidbus.ohbp.spi_host_channel import open_spi_channel
 
 _SELECTOR = os.environ.get("OPENHIDBUS_HID_PATH")
@@ -230,8 +230,8 @@ def test_hidapi_process_confirms_system_reset_and_reconnect():
     )
     with open_adapter(_SELECTOR) as adapter:
         prior_identity = adapter.identity
-        outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
-        returned = adapter.wait_for_system_reset(
+        outcome = adapter.device_reset(SystemResetAuthorization(True, True))
+        returned = adapter.wait_for_device_reset(
             outcome,
             timeout=float(values["OPENHIDBUS_RESET_TIMEOUT"]),
         )

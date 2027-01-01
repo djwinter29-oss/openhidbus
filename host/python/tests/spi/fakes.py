@@ -25,7 +25,20 @@ class FakeSpiChannel:
         self.response = None
         self.current_clock_hz = 100_000
 
-    def exchange(self, chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length):
+    def exchange(
+        self,
+        chip_select,
+        mode,
+        lsb_first,
+        cs_high,
+        speed_hz,
+        write,
+        read_length,
+        *,
+        half_duplex=False,
+        fill=0,
+        settings=None,
+    ):
         self.calls.append((chip_select, mode, lsb_first, cs_high, speed_hz, write, read_length))
         if isinstance(self.response, Exception):
             raise self.response

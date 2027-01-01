@@ -20,7 +20,7 @@ from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 from openhidbus.spi.validation import _data, _speed
 
 if TYPE_CHECKING:
-    from openhidbus.adapter.facade import HidAdapter
+    from openhidbus.ohbp import AdapterHandle
 
 
 def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
@@ -57,13 +57,13 @@ class SpiDev:
     """spidev-style SPI device on a channel of an OpenHIDBus adapter.
 
     ``SpiDev(bus, client)`` or :meth:`open` opens SPI channel ``bus`` of the
-    only adapter on the system and uses chip select ``client``; pass
+    first adapter on the system and uses chip select ``client``; pass
     ``adapter=`` (a selector or an open
-    :class:`~openhidbus.adapter.HidAdapter`) when several are present. Like
+    :class:`~openhidbus.ohbp.AdapterHandle`) to select a particular adapter. Like
     Linux spidev, the channel is assumed to have no external selects, and the
     adapter's current chip-select polarity is used unless
     ``cs_polarity_mask=`` gives the board wiring. An explicitly supplied
-    channel can also be wrapped. The instance owns the channel, and any
+    channel can also be wrapped. The instance owns that channel, and any
     adapter it opened. Without a speed, an exchange uses the reported clock.
     """
 
@@ -78,6 +78,8 @@ class SpiDev:
         "_cshigh",
         "_polarity_mask",
         "_adapter",
+        "_handle",
+        "_bus",
         "_adapter_choice",
         "_polarity_choice",
         "_release",
@@ -88,12 +90,14 @@ class SpiDev:
         bus: SpiChannel | int | None = None,
         client: int | None = None,
         *,
-        adapter: "HidAdapter | str | None" = None,
+        adapter: "AdapterHandle | str | None" = None,
         cs_polarity_mask: int | None = None,
     ):
         channel, chip_select = bus, client
         self._channel: SpiChannel | None = None
-        self._adapter: HidAdapter | None = None
+        self._adapter: AdapterHandle | None = None
+        self._handle: AdapterHandle | None = None
+        self._bus = 0
         self._adapter_choice = adapter
         self._polarity_choice = cs_polarity_mask
         self._chip_select = 0
@@ -157,16 +161,16 @@ class SpiDev:
             channel, adapter = self._channel, self._adapter
             self._channel = self._adapter = None
             try:
-                if channel is not None:
+                if channel is not None and self._handle is None:
                     channel.close()
             finally:
+                self._handle = None
                 if adapter is not None:
                     self._release(adapter, finalizing=finalizing)
 
     def open(self, bus: int, device: int) -> None:
         """Open SPI channel ``bus`` of the selected adapter with chip select ``device``."""
-        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.ohbp.spi_host_channel import open_spi_channel, read_spi_info
+        from openhidbus.ohbp._adapter import _facade_adapter, _release_facade_adapter
 
         for value, name in ((bus, "bus"), (device, "device")):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -177,18 +181,19 @@ class SpiDev:
         try:
             mask = self._polarity_choice
             if mask is None:
-                mask = read_spi_info(adapter, bus).capabilities.cs_high
-            channel = open_spi_channel(adapter, bus, mask, no_external_selects=True)
-            try:
-                self._bind(channel, device)
-            except BaseException as exc:
-                _cleanup_preserving_error(channel.close, exc)
-                raise
+                mask = adapter.get_spi_info(bus).capabilities.cs_high
+            adapter.spi_setup(bus, mask, no_external_selects=True)
+            channel = adapter._spi_channel(bus)
+            self._handle = adapter
+            self._bus = bus
+            self._bind(channel, device)
         except BaseException as exc:
             if owned:
                 _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
             raise
         self._adapter = adapter if owned else None
+        self._handle = adapter
+        self._bus = bus
         self._release = _release_facade_adapter
         self._closed = False
         self._speed_hz = 0
@@ -341,14 +346,26 @@ class SpiDev:
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
             result = _run_channel_operation(
-                lambda: channel.exchange(
-                    self._chip_select,
-                    self._mode,
-                    self._lsbfirst,
-                    self._cshigh,
-                    speed,
-                    write,
-                    read_length,
+                lambda: (
+                    self._handle.spi_transfer(
+                        self._bus,
+                        self._chip_select,
+                        write,
+                        read_length,
+                        mode=self._mode,
+                        lsb_first=self._lsbfirst,
+                        speed_hz=speed,
+                    )
+                    if self._handle is not None
+                    else channel.exchange(
+                        self._chip_select,
+                        self._mode,
+                        self._lsbfirst,
+                        self._cshigh,
+                        speed,
+                        write,
+                        read_length,
+                    )
                 ),
                 channel.invalidate,
             )

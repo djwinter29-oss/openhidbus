@@ -46,9 +46,9 @@ from openhidbus.ohbp.reports import DeviceIdentity
 class I2cHidAdapter(Protocol):
     identity: DeviceIdentity
 
-    def read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
+    def _read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
-    def read_i2c_info(self, channel: int, *, diagnostic: bool = False) -> I2cInfo: ...
+    def get_i2c_info(self, channel: int, *, diagnostic: bool = False) -> I2cInfo: ...
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
@@ -59,7 +59,7 @@ class I2cHidAdapter(Protocol):
 
 def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False) -> I2cInfo:
     """Read current decoded INFO through the opened OHBP handle."""
-    return adapter.read_i2c_info(channel, diagnostic=diagnostic)
+    return adapter.get_i2c_info(channel, diagnostic=diagnostic)
 
 
 def open_i2c_channel(
@@ -154,7 +154,7 @@ def _exchange_i2c_stream(adapter: I2cHidAdapter, channel: int, command_stream: b
     return _exchange_stream(
         transport,
         command_stream,
-        partial(adapter.read_i2c_channel_feature, channel),
+        partial(adapter._read_i2c_channel_feature, channel),
         requires_info=header.cmd == 0x21,
     )
 

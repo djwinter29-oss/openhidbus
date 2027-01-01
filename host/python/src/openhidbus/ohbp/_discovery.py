@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Ji Dong
 # Copyright (c) 2027 Ji Dong
 
-"""HIDAPI backend discovery and opening."""
+"""OHBP interface discovery, validation and backend opening."""
 
 import json
 import sys

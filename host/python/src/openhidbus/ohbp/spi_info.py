@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 
 from openhidbus.errors import SessionMismatchError
-from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp.reports import ChannelStatistics, DeviceIdentity
 
 
 @dataclass(frozen=True)
@@ -72,7 +72,7 @@ class SpiInfo:
     settings: int
     word_delay_us: int
     post_transfer_delay_us: int
-    counters: tuple[int, ...]
+    statistics: ChannelStatistics
 
     @classmethod
     def from_report(cls, identity: DeviceIdentity, channel: int, report: bytes) -> "SpiInfo":
@@ -103,7 +103,7 @@ class SpiInfo:
         controls = struct.unpack_from("<H", report, 34)[0]
         transactions, tx_bytes, rx_bytes = struct.unpack_from("<III", report, 36)
         faults, discards = struct.unpack_from("<HH", report, 48)
-        counters = (controls, faults, transactions, tx_bytes, rx_bytes, discards)
+        statistics = ChannelStatistics(controls, faults, transactions, tx_bytes, rx_bytes, discards)
 
         modes = (features >> 4) & 0x0F
         if (
@@ -156,5 +156,5 @@ class SpiInfo:
             settings,
             word_delay_us,
             post_transfer_delay_us,
-            counters,
+            statistics,
         )

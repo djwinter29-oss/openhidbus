@@ -28,7 +28,9 @@ def test_i2c_info_and_capabilities():
     assert info.capabilities.count_prefixed_read
     assert info.capabilities.read_direction_probe
     assert (info.clock_hz, info.operation_ms, info.session_id) == (100000, 100, 42)
-    assert info.counters == (1, 2, 3, 4, 5, 6)
+    assert vars(info.statistics) == dict(
+        controls=1, faults=2, transactions=3, tx_bytes=4, rx_bytes=5, discards=6
+    )
 
 
 @pytest.mark.parametrize(

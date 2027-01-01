@@ -41,9 +41,9 @@ def test_spi_channel_reads_through_named_adapter_operation():
             super().__init__(**kwargs)
             self.named_reads = []
 
-        def read_spi_channel_feature(self, channel, *, diagnostic=False):
+        def _read_spi_channel_feature(self, channel, *, diagnostic=False):
             self.named_reads.append((channel, diagnostic))
-            return super().read_spi_channel_feature(channel, diagnostic=diagnostic)
+            return super()._read_spi_channel_feature(channel, diagnostic=diagnostic)
 
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
     adapter = CaptureAdapter(spi_info=info)

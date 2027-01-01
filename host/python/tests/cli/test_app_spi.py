@@ -11,7 +11,6 @@ from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.ohbp.spi_channel import SpiClockResult, SpiConfigResult, SpiSettings
 from openhidbus.ohbp.spi_commands import SpiTransferResult
-from openhidbus.ohbp.spi_host_channel import open_spi_channel
 from openhidbus.ohbp.spi_info import SpiInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.cli.fakes import FakeAdapter
@@ -43,10 +42,9 @@ def command(*extra):
 
 def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
     channel = FakeSpiChannel()
-    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
-    monkeypatch.setattr(
-        cli, "read_spi_info", lambda selected, index: SimpleNamespace(clock_hz=200_000)
-    )
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+    monkeypatch.setattr(adapter, "get_spi_info", lambda index: SimpleNamespace(clock_hz=200_000))
     args = command()
     index = args.index("-s")
     del args[index : index + 2]
@@ -71,7 +69,6 @@ def test_spi_three_wire_full_duplex_is_rejected_without_output(monkeypatch, caps
     info = replace(info, state=0, settings=2, capabilities=replace(info.capabilities, cs_high=0))
     adapter = Adapter(spi_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
-    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
 
     assert cli.main(command()) == 1
     error = capsys.readouterr().err
@@ -124,7 +121,6 @@ def test_spi_uses_reported_clock_before_exchange(monkeypatch, capsys, state):
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state, settings=0)
     adapter = Adapter(spi_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
-    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
     assert (
         cli.main(
             [
@@ -159,7 +155,7 @@ def test_spi_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
     def invalid_info(*args):
         raise ValueError("invalid SPI INFO")
 
-    monkeypatch.setattr(cli, "read_spi_info", invalid_info)
+    monkeypatch.setattr(adapter, "get_spi_info", invalid_info)
     args = command()
     index = args.index("-s")
     del args[index : index + 2]

@@ -6,17 +6,6 @@
 from importlib.metadata import PackageNotFoundError, version
 
 from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
-from openhidbus.adapter.facade import (
-    AdapterStatus,
-    HidAdapter,
-    discover_adapters,
-    open_adapter,
-)
-from openhidbus.adapter.reports import (
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -29,12 +18,23 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import I2cMessage, SMBus, i2c_msg
-from openhidbus.ohbp import AdapterHandle
+from openhidbus.ohbp import AdapterHandle, get_adapter
+from openhidbus.ohbp._adapter import (
+    AdapterStatus,
+    HidAdapter,
+    discover_adapters,
+    open_adapter,
+)
 from openhidbus.ohbp.i2c_address import I2cAddress
 from openhidbus.ohbp.i2c_channel import I2cChannel, I2cClockResult
 from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransferResult
 from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
 from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
+from openhidbus.ohbp.reset import (
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+)
 from openhidbus.ohbp.spi_channel import (
     SpiChannel,
     SpiClockResult,
@@ -102,6 +102,7 @@ __all__ = [
     "TransportError",
     "UnsupportedOperationError",
     "discover_adapters",
+    "get_adapter",
     "i2c_msg",
     "open_adapter",
 ]

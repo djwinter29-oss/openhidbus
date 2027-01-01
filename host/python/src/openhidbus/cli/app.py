@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import Any, TextIO, TypeVar, cast
 
 from openhidbus import SystemResetAuthorization, SystemResetRecoveryTimeout
-from openhidbus.adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.cli.arguments import _parser
 from openhidbus.cli.configuration import (
     _apply_settings,
@@ -36,19 +35,15 @@ from openhidbus.cli.reporting import (
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
-    NotFoundError,
     OpenHidBusError,
     TransportError,
     UnsupportedOperationError,
-    _cleanup_preserving_error,
     _evidence,
 )
 from openhidbus.i2c import SMBus
+from openhidbus.ohbp._adapter import HidAdapter, discover_adapters, open_adapter
 from openhidbus.ohbp.i2c_commands import I2cTransferResult
-from openhidbus.ohbp.i2c_host_channel import open_i2c_channel, read_i2c_info
-from openhidbus.ohbp.spi_channel import SpiChannel
 from openhidbus.ohbp.spi_commands import SpiTransferResult
-from openhidbus.ohbp.spi_host_channel import open_spi_channel, read_spi_info
 from openhidbus.spi import SpiDev
 
 _BUS_COMMANDS = ("i2cget", "i2cset", "i2ctransfer", "i2cdetect", "spidev_test")
@@ -140,14 +135,14 @@ def _open_bus_adapter(args: argparse.Namespace) -> HidAdapter:
 def _i2c_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
     if args.i2c_rate_hz is not None:
         return int(args.i2c_rate_hz)
-    read_i2c_info(adapter, args.channel)
+    adapter.get_i2c_info(args.channel)
     return None
 
 
 def _spi_rate(adapter: HidAdapter, args: argparse.Namespace) -> int | None:
     if args.max_speed is not None:
         return int(args.max_speed)
-    read_spi_info(adapter, args.channel)
+    adapter.get_spi_info(args.channel)
     return None
 
 
@@ -174,7 +169,7 @@ def _validate_spi_options(args: argparse.Namespace) -> None:
 
 
 def _print_device_info(adapter: HidAdapter) -> None:
-    identity = adapter.identity
+    identity = adapter.get_device_info()
     version = identity.firmware_version
     print(f"adapter: {json.dumps(adapter.selector)}")
     print(f"board: {identity.board_name or 'not reported'}")
@@ -185,7 +180,7 @@ def _print_device_info(adapter: HidAdapter) -> None:
     print(f"SPI channels: {identity.spi_count}")
     for channel, (info_id, data_id) in enumerate(identity.i2c_report_ids()):
         try:
-            info = adapter.i2c_info(channel)
+            info = adapter.get_i2c_info(channel)
         except ValueError:
             print(f"I2C {channel}: unavailable (invalid INFO)")
             continue
@@ -204,7 +199,7 @@ def _print_device_info(adapter: HidAdapter) -> None:
         print(f"  stretch_ms: {info.stretch_ms}; operation_ms: {info.operation_ms}")
     for channel, (info_id, data_id) in enumerate(identity.spi_report_ids()):
         try:
-            spi_info = adapter.spi_info(channel)
+            spi_info = adapter.get_spi_info(channel)
         except ValueError:
             print(f"SPI {channel}: unavailable (invalid INFO)")
             continue
@@ -246,7 +241,7 @@ def _system_reset(args: argparse.Namespace) -> int:
     if not _confirm_system_reset(args):
         return 1
     with open_adapter(args.device) as adapter:
-        outcome = adapter.request_system_reset(SystemResetAuthorization(True, True))
+        outcome = adapter.device_reset(SystemResetAuthorization(True, True))
         if outcome.accepted is not True:
             error = outcome.error
             detail = f" ({type(error).__name__})" if error is not None else ""
@@ -260,7 +255,7 @@ def _system_reset(args: argparse.Namespace) -> int:
             )
             return 1
         try:
-            returned = adapter.wait_for_system_reset(outcome, timeout=args.timeout)
+            returned = adapter.wait_for_device_reset(outcome, timeout=args.timeout)
         except (OpenHidBusError, OSError) as exc:
             cause = f" ({exc.__cause__})" if exc.__cause__ is not None else ""
             detail = str(exc) or "return deadline expired"
@@ -339,12 +334,12 @@ def _run_i2cdetect(args: argparse.Namespace, settings: _Settings | None, state: 
         return 1
     with _open_bus_adapter(args) as adapter:
         _validate_settings_adapter(settings, adapter, args.no_external_selects)
-        i2c_channel = open_i2c_channel(adapter, args.channel, rate_hz=_i2c_rate(adapter, args))
-        with SMBus(i2c_channel) as bus:
+        with SMBus(args.channel, adapter=adapter, rate_hz=_i2c_rate(adapter, args)) as bus:
+            capabilities = adapter.get_i2c_info(args.channel).capabilities
             supported = (
-                i2c_channel.capabilities.probe
+                capabilities.probe
                 if args.probe_mode == "write"
-                else i2c_channel.capabilities.read_direction_probe
+                else capabilities.read_direction_probe
             )
             if not supported:
                 raise UnsupportedOperationError(
@@ -371,9 +366,7 @@ def _run_i2c(args: argparse.Namespace, settings: _Settings | None, state: _RunSt
         return 1
     with _open_bus_adapter(args) as adapter:
         _validate_settings_adapter(settings, adapter, args.no_external_selects)
-        with SMBus(
-            open_i2c_channel(adapter, args.channel, rate_hz=_i2c_rate(adapter, args))
-        ) as bus:
+        with SMBus(args.channel, adapter=adapter, rate_hz=_i2c_rate(adapter, args)) as bus:
             output = _execute(request, bus)
             if output is not None:
                 print(output)
@@ -388,18 +381,12 @@ def _run_spi(args: argparse.Namespace, settings: _Settings | None, state: _RunSt
     with _open_bus_adapter(args) as adapter:
         _validate_settings_adapter(settings, adapter, args.no_external_selects)
         speed = _spi_rate(adapter, args)
-        channel: SpiChannel = open_spi_channel(
-            adapter,
+        with SpiDev(
             args.channel,
-            args.spi_cs_polarity_mask,
-            no_external_selects=True,
-        )
-        try:
-            spi = SpiDev(channel, args.cs)
-        except (ValueError, NotFoundError) as exc:
-            _cleanup_preserving_error(channel.close, exc)
-            raise
-        with spi:
+            args.cs,
+            adapter=adapter,
+            cs_polarity_mask=args.spi_cs_polarity_mask,
+        ) as spi:
             spi.mode = args.mode
             if speed is not None:
                 spi.max_speed_hz = speed

@@ -46,13 +46,13 @@ src/openhidbus/
   _channels.py    shared Input dispatch and active channel execution/state
   _hid_io.py      bounded native calls and canonical Feature/descriptor reads
   cli/            the ohbp command (arguments, commands, reporting, config file)
-  adapter/        open_adapter(), the shared facade adapter registry, status
-    reports.py    adapter status, reset authorization/outcomes and recovery timeout
-    discovery.py  interface selection, validation and backend opening
   i2c/            SMBus facade, message objects and wrapper argument validation
   spi/            SpiDev facade and wrapper argument validation
-  ohbp/           typed AdapterHandle, wire codecs and native protocol channels
-    reports.py    Device Identity, System Reset status and advertised layout
+  ohbp/           get_adapter(), AdapterHandle, acquisition and private protocol engines
+    _adapter.py   backend binding, adapter status/reset and shared facade registry
+    _discovery.py interface selection, validation and backend opening
+    reports.py    Device Identity, System Reset status, statistics and advertised layout
+    reset.py      reset authorization/outcomes and recovery timeout
     i2c_*.py      I²C INFO, commands, channel interface/execution and address modes
     spi_*.py      SPI INFO, commands, channel interface/execution and select contract
   hid_transport/  leaf wrapper for the Python HIDAPI binding
@@ -70,7 +70,7 @@ OHBP owns the protocol-facing bus modules:
 | `i2c_host_channel.py`, `spi_host_channel.py` | Protocol preparation, confirmation, execution and recovery |
 
 The `i2c/` and `spi/` packages retain the SMBus/SpiDev wrappers and their
-argument/return conventions. They consume OHBP channels and decoded models;
+argument/return conventions. They call the OHBP handle and consume decoded models;
 they do not parse Feature reports or encode channel commands.
 
 Test files are named after the source module they cover; a module may have
@@ -85,64 +85,61 @@ CLI -> SMBus / SpiDev -> OHBP handle / native channels -> HidApiBackend -> HID t
         (i2c/, spi/)              (ohbp/)                 (backend.py)   (hid_transport/)
                                   |
                         adapter selection / authorized reset
-                                (adapter/)
+                         (ohbp/ private implementation)
 ```
 
 * **Layering.** The CLI uses the public library and never imports backend
-  internals. `ohbp/__init__.py` exposes `AdapterHandle` and decoded
-  `DeviceIdentity`, `SystemStatus`, I²C/SPI INFO and capability models, but not
-  descriptor/reassembly plumbing. `ohbp/reports.py` owns adapter wire decoding
+  internals. `ohbp/__init__.py` exposes only `get_adapter` and `AdapterHandle`.
+  Models stay in their named modules; raw reports, channel objects and
+  descriptor/reassembly plumbing are not public handle operations.
+  `ohbp/reports.py` owns adapter wire decoding
   and expected descriptor declarations; bus INFO/command codecs also live in
   OHBP and stay pure. Native OHBP channels own preparation, confirmation,
   capability checks and protocol recovery, with one shared backend context.
-  OHBP does not import adapter or wrapper implementations. `HidAdapter`
+  The entry-point factory lazily delegates acquisition to `ohbp/_adapter.py`;
+  codecs and the handle do not import acquisition execution. Reset models are
+  in `ohbp/reset.py`. The private `HidAdapter` implementation
   supplies backend I/O and adapter-wide reset policy. Wrapper packages preserve
   the SMBus/SpiDev calling and transaction conventions.
-* **Adapter I/O.** Import `AdapterHandle` from `openhidbus.ohbp`. The handle
-  returned by higher-layer `open_adapter()` provides typed `read_identity`,
-  `read_system_status`, `read_i2c_info` and `read_spi_info` methods. It also
-  exposes `open_i2c_channel` and `open_spi_channel`, which return native OHBP
-  channels; SPI opening requires a polarity mask and an explicit
-  no-external-selects declaration or coordinator. The raw operations remain:
-  `read_adapter_feature`, `write_adapter_feature`,
-  `read_i2c_channel_feature`, `send_i2c_channel`,
-  `read_spi_channel_feature`, `send_spi_channel`. Channel indexes and fixed
-  report IDs are derived from the opened, validated Device Identity. Typed
-  reads decode reports in OHBP without replacing that identity snapshot;
-  changed session/layout observations fence the old backend. Raw reads return
-  canonical reports including their ID byte; raw writes take a 63-byte payload.
-  OHBP validates the System Reset wire command. `HidAdapter` overrides its
-  submission to require authorization and preserve reset outcomes. Its private
-  raw-write hook refuses bypass attempts. Board-wide reset authorization and
-  re-identification remain outside OHBP.
+* **Adapter I/O.** `get_adapter()` returns an `AdapterHandle` or `None`.
+  Its `get_device_info`, `get_i2c_info` and `get_spi_info` return decoded,
+  fresh information. Channel INFO includes named statistics; identity keeps
+  the opened snapshot, and changed session/layout observations fence the old
+  backend instead of replacing it. I²C read/write/write-read and SPI operations
+  reuse private engines retained by the handle. Per-channel creation locks
+  prevent duplicate engines, not concurrent work on different channels.
+  Before SPI work, `spi_setup` binds board polarity and external-select safety;
+  it cannot replace that binding. An omitted coordinator on later setup retains
+  the original coordinator. `device_reset` delegates authorization/submission
+  to adapter control; `wait_for_device_reset` explicitly confirms an accepted
+  reset by bounded re-identification. Acceptance is not restart confirmation.
+  Board-specific safety remains caller supplied.
   Backend integrations initialize `AdapterHandle` with decoded, validated
   `DeviceIdentity`, not caller-defined report maps. They supply Feature I/O,
   shared channel access, session-failure invalidation and close hooks.
   The opened adapter owns one connection and its channel contexts.
-  Raw channel sends take a complete command stream with a valid common header,
+  Internal raw channel sends take a complete command stream with a valid common header,
   replace its sequence with the backend's allocated sequence, and return the
   correlated response bytes. The caller remains responsible for bus-specific
   payload semantics, board/select safety and interpreting peer status and
-  counts. Public sends accept only `(channel, command_stream)` and return
-  `bytes`, without request factories, verification callbacks or recovery
-  flags. Successful raw clock/configuration commands perform required INFO
+  counts. Successful raw clock/configuration commands perform required INFO
   confirmation; failed
   confirmation preserves response bytes as `request_result` on the exception.
   `BUS_TIMEOUT` and `BUS_ERROR` fence the channel for bus-level recovery.
   Raw sends cannot bypass channel-reset authorization: use the bus reset API.
   OHBP native channels use private shared-channel execution for their typed
   command parsing, INFO verification and authorized reset preparation; none of
-  that machinery is exposed through the byte-stream send methods.
+  that machinery is a public handle operation.
 * **Direct execution.** `HidAdapter` supplies the protocol handle's private
   Feature I/O, channel access, session invalidation and adapter write policy. It uses the
-  concrete backend and channel handles directly. There is no `adapter/runtime/`
-  package, umbrella forwarding API or separate backend/channel contract layer.
+  concrete backend and channel handles directly. There is no separate `adapter/`
+  package, forwarding shim or separate backend/channel contract layer.
   `backend.py` owns the opened interface; `_channels.py` keeps shared Input
   dispatch and request correlation on the existing active channel handles,
   without a separate request-tracker object or second channel map. Channel
   limits come from those handles, not duplicated tracking records.
   `_hid_io.py` retains bounded native waits and late cleanup.
-  `adapter/discovery.py` owns selection and opening; adapter control owns reset
+  `ohbp/_discovery.py` owns selection and opening; `ohbp/_adapter.py` owns reset
   authorization and outcomes, while the backend fences shared I/O during
   submission. OHBP I²C/SPI channels validate raw command families and apply
   INFO, preparation and recovery policy. Board-specific select callbacks remain
@@ -162,14 +159,15 @@ CLI -> SMBus / SpiDev -> OHBP handle / native channels -> HidApiBackend -> HID t
   scan. Active OHBP channels reuse their existing state for current INFO.
   A shared channel invokes its OHBP-owned INFO observer on normal Feature reads,
   preserving invalidation and session-change checks without a second cache.
-  With no selector, `open_adapter()`
-  requires exactly one candidate: none raises `NotFoundError`, multiple
-  candidates raise an ambiguity error before a handle is opened. An explicit
-  selector opens that candidate. The opened handle and OHBP codecs do not
-  discover or select another adapter. `open_adapter()` is read-only;
-  `bus_io=True` requests channel access and is refused unless the backend proves
-  both Output/Input initiation ordering and a clean traffic boundary for the
-  active session. The last-sent sequence is transient to the active channel
+  With no selector, `get_adapter()` opens the first candidate; an exact selector
+  matches only that path. No match returns `None`; failures raise without
+  skipping a failed candidate or retrying failed session validation.
+  Enumeration order is unstable. The adapter-control `open_adapter()` used
+  by the CLI retains its single-candidate rule; its `bus_io=True` is not a
+  safety override. Public acquisition automatically enables channel access
+  only when the backend proves both Output/Input initiation ordering and a
+  clean traffic boundary. Otherwise information remains available and channel
+  operations raise. The last-sent sequence is transient to the active channel
   context and is not transferred between owners. The bundled backend proves
   neither. A shared 10-second deadline covers binding import, enumeration,
   selection and opening. On timeout, `HidDiscoveryTimeout`
@@ -196,9 +194,11 @@ CLI -> SMBus / SpiDev -> OHBP handle / native channels -> HidApiBackend -> HID t
   those risks.
 * **Shared facades.** `SMBus` and `SpiDev` objects that open the same adapter
   share one opened backend and protocol session through a reference-counted
-  registry in `adapter/facade.py`, with one open lock per selector. Facades opened without
-  `adapter=` enumerate each time, so a newly attached second adapter is
-  reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
+  registry in `ohbp/_adapter.py`, with one open lock per selector. Facades opened without
+  `adapter=` enumerate each time and select the first candidate. An explicit
+  selector avoids unstable enumeration order. Supplied adapters retain their
+  private engines after a wrapper closes; the adapter owns their shared I/O
+  and session lifecycle. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
   for the backend to close; at interpreter shutdown it skips the close.
 
 ### Generic HID transport API
@@ -251,7 +251,7 @@ the native resource state is unknown; the wrapper does not hide the failure,
 retry cleanup or guarantee release. These rules apply to direct `HidHandle`
 use; the opened backend separately manages serialization and bounded cleanup.
 
-Use `open_adapter()` for OHBP access: it applies OHBP selection and validates
+Use `get_adapter()` for OHBP access: it applies OHBP selection and validates
 Device Identity and report layout. Raw HID access is not an alternative way
 to bypass the host's channel-output safety policy.
 
@@ -431,33 +431,40 @@ runs in
 This section is for users of the native API and for maintainers. Everything
 here builds on the README's [Safety](README.md#safety) rules.
 
-### Native I²C channel
+### Handle I²C operations
 
-Open a channel with `open_i2c_channel(adapter, channel, rate_hz=...)` on an
-adapter opened with `bus_io=True`. The bundled backend currently refuses this
-mode because it cannot prove the required Output safety guarantees.
+Acquire one handle with `get_adapter()` and pass the channel number to its
+operations. The bundled backend currently refuses channel Output because it
+cannot prove the required safety guarantees.
 
-* `transfer()` returns the read bytes; `transfer_result()` also returns write
-  progress. An empty transfer is rejected; use `probe_write()` or
-  `probe_read()` for address probes.
-* `read_counted()` performs a count-prefixed read using the advertised
-  capacity and returns Count with the data.
+* `i2c_read` and `i2c_write_read` return bytes; `i2c_write` returns the
+  confirmed write count. `i2c_transfer` returns `I2cTransferResult` with counts
+  and data. Write-read is one combined transaction with a repeated START.
+  Empty transactions are rejected; address probes are explicit `i2c_probe`
+  calls, optionally with `read_direction=True`.
+* `i2c_transfer_counted` performs one count-prefixed transfer and returns
+  Count with the data, within the advertised capacity.
 * Transfer, counted-read and probe calls accept a per-call `rate_hz`. A handle
-  opened with `rate_hz` uses that rate for every call; otherwise it uses the
-  channel's current validated clock.
+  without a rate uses the channel's current validated clock. The SMBus
+  extension `rate_hz=` captures a requested rate for each operation.
 * `I2cAddress.seven_bit(0x50)` and `I2cAddress.ten_bit(0x50)` select the
   address mode; plain integers are seven-bit. Ten-bit operations need
   advertised support; read-direction probes and the facade are seven-bit only.
-* `probe_read()` can leave a target holding SDA low and block the bus, even if
+* A read-direction probe can leave a target holding SDA low and block the bus, even if
   INFO reports ready. An ACK does not identify a device, and an error does not
   prove that none is present. If `BUS_BUSY` persists, stop probing and use a
   board-specific recovery; an adapter or USB reset may not free the bus. See
   the [host guidance](../../docs/reference/openhidbus-host.md#i2c-sentinel-transfers).
 
-### Native SPI channel
+### Handle SPI operations
 
-* `exchange()` is full duplex by default. `half_duplex=True` writes, then
+* `spi_setup(channel, expected_cs_high, ...)` binds the trusted board-wide
+  polarity mask and either no external selects or a supplied coordinator.
+  Transfer methods require this setup; they do not infer physical safety.
+* `spi_transfer()` is full duplex by default. `half_duplex=True` writes, then
   reads, within one select interval; `fill` sets the byte sent while reading.
+  It returns `SpiExchangeResult` with received bytes and committed clock.
+  `spi_read` returns bytes; `spi_write` returns nothing after confirmed success.
 * `SpiSettings` can request three-wire mode and supported delays for one
   exchange. Its polarity mask must match the board declaration given when the
   channel was opened, and a three-wire exchange with both directions must be
@@ -476,11 +483,12 @@ mode because it cannot prove the required Output safety guarantees.
   inactive/disarmed state and no pending reassertion are confirmed. The callback
   runs in retained background cleanup: the bus result is returned without
   waiting for it, and later SPI work is refused while cleanup is pending or
-  failed. Channel-close and session lifecycle notifications may overlap
+  failed. `get_spi_cleanup(channel)` exposes the retained cleanup future,
+  including after handle close. Session lifecycle notifications may overlap
   cleanup; the coordinator must synchronize physical access and preserve
   uncertainty across them. The CLI and `SpiDev` open channels without external
   selects.
-* `board_polarity_mask` is the declared wiring; `capabilities.cs_high`
+* The setup polarity mask is the declared wiring; `capabilities.cs_high`
   reflects the latest validated INFO.
 * `openhidbus.spi.verify_spidev_settings` checks a current INFO snapshot
   against a trusted polarity mask and the automatic-select, four-wire,
@@ -488,7 +496,8 @@ mode because it cannot prove the required Output safety guarantees.
 
 ### Clock, configuration and INFO
 
-* Both channels provide `read_info()`, `set_clock()` and (SPI) `set_config()`.
+* The handle provides `get_i2c_info`, `get_spi_info`, `i2c_set_clock`,
+  `spi_set_clock` and `spi_set_config`.
   Each command is sent once, then verified with INFO, and returns the accepted
   value and that INFO snapshot (`I2cClockResult`, `SpiClockResult`,
   `SpiConfigResult`). None of them reserves the setting for later.
@@ -504,7 +513,7 @@ mode because it cannot prove the required Output safety guarantees.
 * An uncertain clock or configuration outcome blocks the channel for the rest
   of the session instead of replaying the command. So does an Input report
   whose order relative to another channel's END handoff cannot be determined.
-* `adapter.read_system_status()` reads reset status without writing. Once
+* Adapter control reads reset status without writing. Once
   `REBOOTING` is observed, the session blocks Output and requires
   rediscovery, even if `READY` is read later. INFO from another session raises
   `SessionMismatchError`. A change to a channel's fixed capabilities or limits
@@ -608,13 +617,14 @@ logged by type only, without payloads.
 
 The library never resets implicitly, and the host never issues a USB reset.
 
-* **Channel reset.** `ChannelResetAuthorization` requires caller-supplied
+* **Channel reset.** `i2c_reset` and `spi_reset` take `ChannelResetAuthorization`,
+  which requires caller-supplied
   evidence that the history is synchronized and the reset is safe for the
   board, plus the clock history needed to verify the result.
-* **System Reset.** `HidAdapter.request_system_reset` requires board-wide
+* **System Reset.** `device_reset` requires board-wide
   safety and prior-reset exclusion evidence, stops channel Output and writes
   report `0x02` once; a completed write confirms acceptance only.
-  `wait_for_system_reset()` closes the old session and attempts recovery within
+  `wait_for_device_reset()` closes the old session and attempts recovery within
   the given timeout, following a changed path only when exactly one candidate
   is present and retrying discovery failures. At the deadline it raises
   `SystemResetRecoveryTimeout`, even if opening or cleanup is blocked. Its

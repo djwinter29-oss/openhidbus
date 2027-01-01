@@ -10,6 +10,18 @@ from enum import IntEnum
 from openhidbus.errors import OpenHidBusError, TransportError
 
 
+@dataclass(frozen=True)
+class ChannelStatistics:
+    """Peer counters from one INFO snapshot; widths and rollover follow the wire."""
+
+    controls: int
+    faults: int
+    transactions: int
+    tx_bytes: int
+    rx_bytes: int
+    discards: int
+
+
 def _name(raw: bytes) -> str | None:
     name, separator, padding = raw.partition(b"\x00")
     if (separator and any(padding)) or any(not 0x20 <= c <= 0x7E for c in name):

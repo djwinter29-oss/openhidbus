@@ -59,9 +59,9 @@ from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 class SpiHidAdapter(Protocol):
     identity: DeviceIdentity
 
-    def read_spi_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
+    def _read_spi_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
-    def read_spi_info(self, channel: int, *, diagnostic: bool = False) -> SpiInfo: ...
+    def get_spi_info(self, channel: int, *, diagnostic: bool = False) -> SpiInfo: ...
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
@@ -72,7 +72,7 @@ class SpiHidAdapter(Protocol):
 
 def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False) -> SpiInfo:
     """Read current decoded INFO through the opened OHBP handle."""
-    return adapter.read_spi_info(channel, diagnostic=diagnostic)
+    return adapter.get_spi_info(channel, diagnostic=diagnostic)
 
 
 def open_spi_channel(
@@ -183,7 +183,7 @@ def _exchange_spi_stream(adapter: SpiHidAdapter, channel: int, command_stream: b
     return _exchange_stream(
         transport,
         command_stream,
-        partial(adapter.read_spi_channel_feature, channel),
+        partial(adapter._read_spi_channel_feature, channel),
         requires_info=header.cmd != 0x40,
     )
 

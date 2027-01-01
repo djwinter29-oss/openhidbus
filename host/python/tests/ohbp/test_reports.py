@@ -6,7 +6,7 @@
 import pytest
 
 from openhidbus.errors import TransportError
-from openhidbus.ohbp import DeviceIdentity, SystemStatus
+from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
 from tests.fixtures import IDENTITY, identity_report
 
 

@@ -126,9 +126,26 @@ defines detailed [request](../reference/openhidbus-host.md#sending-requests) and
 ### Opening and ownership
 
 The Backend owns one opened HID interface and its Input reader. Discovery may
-select an exact device path; without one, it requires a single candidate. The
-path is a selector, not authentication. Adapter status uses only reports
+select an exact device path. Python's `get_adapter()` selects the first matching
+candidate, or returns `None` only when none matches; opening and validation
+failures raise without skipping to another candidate. Enumeration order is
+unstable, so callers should select explicitly when device choice matters.
+Other host APIs and the CLI retain their single-candidate default.
+The path is a selector, not authentication. Adapter status uses only reports
 `0x01` and `0x02`; channel INFO is separate.
+
+Python exposes operations through one `AdapterHandle`: decoded device and
+channel information, adapter reset, I²C read/write/write-read and SPI operations.
+Raw reports and channel objects are implementation details. INFO is fresh and
+includes named peer statistics; private channel engines are reused without
+duplicating backend request state. SMBus/SpiDev wrappers call this handle and
+do not close its engines when the adapter was supplied by the caller.
+SPI board/select safety is explicitly bound before transfers and cannot be
+replaced within the handle. The OHBP package also owns adapter acquisition,
+backend binding and authorized reset/re-identification in private modules,
+without a separate adapter package. These implement the logical AdapterControl
+responsibility; the public entry point exports only `get_adapter` and
+`AdapterHandle`. Wire codecs remain independent of I/O and board policy.
 
 Each channel reads INFO before its first Output and at protocol-required
 checkpoints. Ordinary operations use the latest validated state and limits;

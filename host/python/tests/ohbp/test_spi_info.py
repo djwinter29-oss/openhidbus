@@ -33,7 +33,9 @@ def test_spi_info_decodes_capabilities_settings_and_counters():
     ) == (2, 2, 16)
     assert info.config_features == 0x1F
     assert (info.settings, info.word_delay_us, info.post_transfer_delay_us) == (3, 5, 10)
-    assert info.counters == (1, 5, 2, 3, 4, 6)
+    assert vars(info.statistics) == dict(
+        controls=1, faults=5, transactions=2, tx_bytes=3, rx_bytes=4, discards=6
+    )
 
 
 @pytest.mark.parametrize(

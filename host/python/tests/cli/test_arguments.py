@@ -410,7 +410,7 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
 @pytest.mark.parametrize("blocked_stage", ["write", "reopen"])
 def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage):
     from openhidbus import backend as connection
-    from openhidbus.adapter import facade
+    from openhidbus.ohbp import _adapter as facade
 
     module = install_fake_hid(monkeypatch)
     entered = threading.Event()
@@ -466,7 +466,7 @@ def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage
 
 
 def test_device_reset_closes_late_return_without_reporting_success(monkeypatch, capsys):
-    from openhidbus.adapter import HidAdapter
+    from openhidbus.ohbp._adapter import HidAdapter
 
     module = install_fake_hid(monkeypatch)
     closed = threading.Event()
@@ -489,8 +489,8 @@ def test_device_reset_closes_late_return_without_reporting_success(monkeypatch, 
 
 
 def test_device_reset_reports_late_cleanup_failure(monkeypatch, capsys):
-    from openhidbus.adapter import HidAdapter
     from openhidbus.errors import TransportError, _attach
+    from openhidbus.ohbp._adapter import HidAdapter
 
     module = install_fake_hid(monkeypatch)
 

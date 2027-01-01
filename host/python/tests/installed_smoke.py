@@ -27,6 +27,8 @@ def check_installed_package(target: Path) -> None:
         raise AssertionError("installed package is missing py.typed")
     if openhidbus.__version__ != version("openhidbus"):
         raise AssertionError("installed __version__ does not match package metadata")
+    if find_spec("openhidbus.adapter") is not None:
+        raise AssertionError("installed package still contains the separate adapter package")
     binding = "hidraw" if sys.platform == "linux" else "hid"
     if find_spec(binding) is None:
         raise AssertionError(f"installed HID binding {binding!r} is missing")

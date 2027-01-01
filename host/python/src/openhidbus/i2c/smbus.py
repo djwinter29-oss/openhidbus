@@ -24,7 +24,7 @@ from openhidbus.ohbp.i2c_channel import I2cChannel
 from openhidbus.ohbp.i2c_commands import I2cTransferResult
 
 if TYPE_CHECKING:
-    from openhidbus.adapter.facade import HidAdapter
+    from openhidbus.ohbp import AdapterHandle
 
 
 def _bus_number(bus: int | str) -> int:
@@ -54,17 +54,19 @@ class _Functionality(IntFlag):
 class SMBus:
     """SMBus-style interface over an I²C channel of an OpenHIDBus adapter.
 
-    ``SMBus(bus)`` or :meth:`open` opens I²C channel ``bus`` of the only
+    ``SMBus(bus)`` or :meth:`open` opens I²C channel ``bus`` of the first
     adapter on the system; pass ``adapter=`` (a selector or an open
-    :class:`~openhidbus.adapter.HidAdapter`) when several are present. An
+    :class:`~openhidbus.ohbp.AdapterHandle`) to select a particular adapter. An
     explicitly supplied channel can also be wrapped. The instance owns the
-    channel, and any adapter it opened, and closes them on exit.
+    explicitly supplied channel, and any adapter it opened, and closes them
+    on exit. A supplied adapter retains its private channel engine.
     """
 
     # Defaults keep close() and finalization safe if __init__ fails early.
     _closed = True
     _channel: "I2cChannel | None" = None
-    _adapter: "HidAdapter | None" = None
+    _adapter: "AdapterHandle | None" = None
+    _handle: "AdapterHandle | None" = None
     #: Always ``None``: the adapter has no OS file descriptor for ioctl calls.
     fd: None = None
 
@@ -74,7 +76,8 @@ class SMBus:
         force: bool = False,
         *,
         bus: int | str | None = None,
-        adapter: "HidAdapter | str | None" = None,
+        adapter: "AdapterHandle | str | None" = None,
+        rate_hz: int | None = None,
     ):
         if bus is not None and channel is not None:
             raise ValueError("specify either channel or bus")
@@ -82,7 +85,10 @@ class SMBus:
         # accepted and ignored, as with smbus2 on an address without a driver.
         self.force = force
         self._channel: I2cChannel | None = None
-        self._adapter: HidAdapter | None = None
+        self._adapter: AdapterHandle | None = None
+        self._handle: AdapterHandle | None = None
+        self._bus = 0
+        self._rate_hz = rate_hz
         self._adapter_choice = adapter
         self._closed = False
         selector = bus if bus is not None else channel
@@ -116,28 +122,30 @@ class SMBus:
             channel, adapter = self._channel, self._adapter
             self._channel = self._adapter = None
             try:
-                if channel is not None:
+                if channel is not None and self._handle is None:
                     channel.close()
             finally:
+                self._handle = None
                 if adapter is not None:
                     self._release(adapter, finalizing=finalizing)
 
     def open(self, bus: int | str) -> None:
         """Open I²C channel ``bus`` (or ``/dev/i2c-N``) of the selected adapter."""
-        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
+        from openhidbus.ohbp._adapter import _facade_adapter, _release_facade_adapter
 
         number = _bus_number(bus)
         if self._channel is not None:
             raise ValueError("bus is already open")
         adapter, owned = _facade_adapter(self._adapter_choice)
         try:
-            channel = open_i2c_channel(adapter, number)
+            channel = adapter._i2c_channel(number)
         except BaseException as exc:
             if owned:
                 _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
             raise
         self._channel = channel
+        self._handle = adapter
+        self._bus = number
         self._adapter = adapter if owned else None
         self._release = _release_facade_adapter
         self._closed = False
@@ -202,9 +210,22 @@ class SMBus:
             raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
             raise UnsupportedOperationError("combined write-read is not supported")
-        result = _run_channel_operation(
-            lambda: channel.transfer(address, write, read_length), channel.invalidate
-        )
+
+        def transfer() -> bytes:
+            if self._handle is None:
+                if self._rate_hz is None:
+                    return channel.transfer(address, write, read_length)
+                return channel.transfer(address, write, read_length, rate_hz=self._rate_hz)
+            if write and read_length:
+                return self._handle.i2c_write_read(
+                    self._bus, address, write, read_length, rate_hz=self._rate_hz
+                )
+            if read_length:
+                return self._handle.i2c_read(self._bus, address, read_length, rate_hz=self._rate_hz)
+            self._handle.i2c_write(self._bus, address, write, rate_hz=self._rate_hz)
+            return b""
+
+        result = _run_channel_operation(transfer, channel.invalidate)
         if not isinstance(result, bytes) or len(result) != read_length:
             self._invalidate_after_invalid_response(
                 channel, "invalid transfer response; completion is unknown"
@@ -239,7 +260,13 @@ class SMBus:
         _address(i2c_addr)
         if not channel.capabilities.probe:
             raise UnsupportedOperationError("address probe is not supported")
-        result = self._special_transfer(lambda channel: channel.probe_write(i2c_addr))
+        result = self._special_transfer(
+            lambda channel: (
+                self._handle.i2c_probe(self._bus, i2c_addr, rate_hz=self._rate_hz)
+                if self._handle is not None
+                else channel.probe_write(i2c_addr)
+            )
+        )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
@@ -253,7 +280,15 @@ class SMBus:
         _address(i2c_addr)
         if not channel.capabilities.read_direction_probe:
             raise UnsupportedOperationError("read-direction probe is not supported")
-        result = self._special_transfer(lambda channel: channel.probe_read(i2c_addr))
+        result = self._special_transfer(
+            lambda channel: (
+                self._handle.i2c_probe(
+                    self._bus, i2c_addr, read_direction=True, rate_hz=self._rate_hz
+                )
+                if self._handle is not None
+                else channel.probe_read(i2c_addr)
+            )
+        )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
@@ -284,8 +319,16 @@ class SMBus:
             raise UnsupportedOperationError("combined write-read is not supported for block reads")
         _check_limit("I2C block write", len(write), "max_write", capabilities.max_write)
         result = self._special_transfer(
-            lambda channel: channel.transfer_counted(
-                address, write, min(256, capabilities.max_read)
+            lambda channel: (
+                self._handle.i2c_transfer_counted(
+                    self._bus,
+                    address,
+                    write,
+                    min(256, capabilities.max_read),
+                    rate_hz=self._rate_hz,
+                )
+                if self._handle is not None
+                else channel.transfer_counted(address, write, min(256, capabilities.max_read))
             )
         )
         if len(result.read_data) > min(256, capabilities.max_read):

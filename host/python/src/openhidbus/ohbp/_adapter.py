@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Full device adapter composed from transport, I²C, and SPI."""
+"""OHBP adapter acquisition, backend binding and authorized reset recovery."""
 
-import json
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
@@ -13,15 +12,6 @@ from time import monotonic, sleep
 
 from openhidbus._channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
 from openhidbus._hid_io import DeadlineOperation
-from openhidbus.adapter.discovery import discover_selectors
-from openhidbus.adapter.discovery import discover_selectors_until as _discover_selectors
-from openhidbus.adapter.discovery import open_backend_until as _open_backend_with_deadline
-from openhidbus.adapter.reports import AdapterStatus as AdapterStatus
-from openhidbus.adapter.reports import (
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-)
 from openhidbus.backend import HidApiBackend, _check_discovery_deadline, _new_discovery_deadline
 from openhidbus.errors import DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired
 from openhidbus.errors import (
@@ -34,14 +24,30 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.ohbp import AdapterHandle
-from openhidbus.ohbp.i2c_info import I2cInfo
+from openhidbus.ohbp._discovery import discover_selectors
+from openhidbus.ohbp._discovery import discover_selectors_until as _discover_selectors
+from openhidbus.ohbp._discovery import open_backend_until as _open_backend_with_deadline
+from openhidbus.ohbp.handle import AdapterHandle
 from openhidbus.ohbp.reports import (
     SYSTEM_RESET_PAYLOAD,
+    DeviceIdentity,
+    SystemStatus,
     _AdapterRebootingError,
     validate_system_reset,
 )
-from openhidbus.ohbp.spi_info import SpiInfo
+from openhidbus.ohbp.reset import (
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+)
+
+
+@dataclass(frozen=True)
+class AdapterStatus:
+    """Opened identity and a fresh System Reset status, without channel INFO."""
+
+    identity: DeviceIdentity
+    system_status: SystemStatus
 
 
 class _ResetRecoveryExpired(TransportError):
@@ -51,11 +57,11 @@ class _ResetRecoveryExpired(TransportError):
 class HidAdapter(AdapterHandle):
     """Full adapter facade over an opened HID backend."""
 
-    def __init__(self, backend: HidApiBackend) -> None:
+    def __init__(self, backend: HidApiBackend, *, auto_bus_io: bool = False) -> None:
         self._backend = backend
         self._reset_recovery_active = Lock()
         super().__init__(backend.identity)
-        backend.complete_discovery()
+        backend.complete_discovery(auto_bus_io=auto_bus_io)
 
     @property
     def selector(self) -> str:
@@ -63,24 +69,18 @@ class HidAdapter(AdapterHandle):
 
     @property
     def status(self) -> AdapterStatus:
-        return AdapterStatus(self.identity, self.read_system_status())
+        return AdapterStatus(self.identity, self._read_system_status())
 
     def __enter__(self) -> "HidAdapter":
         if self._backend.closed:
             raise ValueError("adapter is closed")
         return self
 
-    def i2c_info(self, channel: int) -> I2cInfo:
-        return self.read_i2c_info(channel)
-
-    def spi_info(self, channel: int) -> SpiInfo:
-        return self.read_spi_info(channel)
-
-    def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
+    def _reset_device(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized reboot and keep Output fenced."""
-        return self.write_adapter_feature(SYSTEM_RESET_PAYLOAD, authorization=authorization)
+        return self._write_adapter_feature(SYSTEM_RESET_PAYLOAD, authorization=authorization)
 
-    def write_adapter_feature(
+    def _write_adapter_feature(
         self,
         payload: bytes,
         *,
@@ -117,7 +117,7 @@ class HidAdapter(AdapterHandle):
         read = self.diagnostic_feature_report if diagnostic else self.feature_report
         return read(report_id)
 
-    def wait_for_system_reset(
+    def wait_for_device_reset(
         self, outcome: SystemResetOutcome, timeout: float = 5.0
     ) -> "HidAdapter":
         """Wait for a known accepted reset and return a re-identified adapter."""
@@ -166,7 +166,7 @@ class HidAdapter(AdapterHandle):
                 else:
                     raise TransportError("the adapter has not returned")
                 adapter = _open_adapter_with_deadline(
-                    selector, False, DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, deadline
+                    selector, False, DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, deadline, auto_bus_io=True
                 )
             except (
                 OSError,
@@ -236,10 +236,14 @@ class HidAdapter(AdapterHandle):
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
         """Close the adapter, optionally bounding native I/O and close coordination waits."""
-        if native_wait_timeout is None:
-            self._backend.close()
-        else:
-            self._backend.close(native_wait_timeout=native_wait_timeout)
+        try:
+            if native_wait_timeout is None:
+                self._backend.close()
+            else:
+                self._backend.close(native_wait_timeout=native_wait_timeout)
+        finally:
+            if self._backend.closed:
+                self._protocol_closed = True
 
 
 class _ResetRecovery:
@@ -290,15 +294,15 @@ _shared: dict[str, _SharedAdapter] = {}
 _FINALIZER_CLOSE_WAIT_S = 2.0
 
 
-def _facade_adapter(adapter: "HidAdapter | str | None") -> tuple[HidAdapter, bool]:
+def _facade_adapter(adapter: "AdapterHandle | str | None") -> tuple[AdapterHandle, bool]:
     """Return the adapter for a compatibility facade and whether it is shared.
 
-    Without a selector, the only adapter on the system is used. Facades that
+    Without a selector, the first adapter on the system is used. Facades that
     name the same adapter share one session; release it with
     ``_release_facade_adapter``. Opening one adapter does not delay facades
     that use another.
     """
-    if isinstance(adapter, HidAdapter):
+    if isinstance(adapter, AdapterHandle):
         return adapter, False
     if adapter is not None and not isinstance(adapter, str):
         raise ValueError("adapter must be a selector or an open adapter")
@@ -323,9 +327,6 @@ def _acquire_facade_adapter(adapter: str | None, deadline: float) -> tuple[HidAd
         _check_discovery_deadline(deadline)
         if not selectors:
             raise NotFoundError("no OHBP HID interfaces were found")
-        if len(selectors) > 1:
-            names = ", ".join(json.dumps(selector) for selector in selectors)
-            raise ValueError(f"multiple OHBP adapters found; select one with adapter= ({names})")
         key = selectors[0]
     with _shared_lock:
         entry = _shared.setdefault(key, _SharedAdapter())
@@ -356,7 +357,7 @@ def _acquire_facade_adapter(adapter: str | None, deadline: float) -> tuple[HidAd
         raise
 
 
-def _release_facade_adapter(adapter: HidAdapter, *, finalizing: bool = False) -> None:
+def _release_facade_adapter(adapter: AdapterHandle, *, finalizing: bool = False) -> None:
     """Close a shared facade adapter when its last facade releases it.
 
     A finalizer bounds the close wait so garbage collection cannot hang.
@@ -378,6 +379,34 @@ def _release_facade_adapter(adapter: HidAdapter, *, finalizing: bool = False) ->
 def discover_adapters() -> tuple[str, ...]:
     """List candidate adapter selectors without opening interfaces."""
     return discover_selectors()
+
+
+def get_adapter(selector: str | None = None) -> HidAdapter | None:
+    """Acquire the first match; absence alone returns None."""
+    if selector is not None and (not isinstance(selector, str) or not selector):
+        raise ValueError("adapter selector must be a nonempty string")
+    deadline = _new_discovery_deadline()
+
+    def acquire() -> HidAdapter | None:
+        selectors = _discover_selectors(deadline)
+        _check_discovery_deadline(deadline)
+        if not selectors or selector is not None and selector not in selectors:
+            return None
+        return _open_adapter_with_deadline(
+            selectors[0] if selector is None else selector,
+            False,
+            DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+            deadline,
+            auto_bus_io=True,
+        )
+
+    return DeadlineOperation(
+        deadline,
+        acquire,
+        lambda adapter: adapter.close() if adapter is not None else None,
+        HidDiscoveryTimeout,
+        name="HID discovery",
+    ).wait()
 
 
 def open_adapter(
@@ -417,6 +446,8 @@ def _open_adapter_with_deadline(
     bus_io: bool,
     total_wait_allowance_ms: int,
     deadline: float,
+    *,
+    auto_bus_io: bool = False,
 ) -> HidAdapter:
     for attempt in range(3):
         backend = _open_backend_with_deadline(
@@ -427,10 +458,10 @@ def _open_adapter_with_deadline(
             retain_discovery_deadline=True,
         )
         try:
-            return HidAdapter(backend)
+            return HidAdapter(backend, auto_bus_io=auto_bus_io)
         except SessionMismatchError as exc:
             _cleanup_preserving_error(backend.close, exc)
-            if attempt == 2 or exc.cleanup_errors:
+            if auto_bus_io or attempt == 2 or exc.cleanup_errors:
                 raise
             selector = backend.selector
         except BaseException as exc:

@@ -8,7 +8,7 @@ import struct
 from dataclasses import dataclass
 
 from openhidbus.errors import SessionMismatchError
-from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp.reports import ChannelStatistics, DeviceIdentity
 
 
 @dataclass(frozen=True)
@@ -57,7 +57,7 @@ class I2cInfo:
     clock_hz: int
     stretch_ms: int
     operation_ms: int
-    counters: tuple[int, ...]
+    statistics: ChannelStatistics
     session_id: int
 
     @property
@@ -83,7 +83,7 @@ class I2cInfo:
         controls, faults = struct.unpack_from("<HH", report, 20)
         transactions, tx_bytes, rx_bytes = struct.unpack_from("<III", report, 24)
         discards = struct.unpack_from("<H", report, 36)[0]
-        counters = (controls, faults, transactions, tx_bytes, rx_bytes, discards)
+        statistics = ChannelStatistics(controls, faults, transactions, tx_bytes, rx_bytes, discards)
         limits = I2cCapabilities(
             max_write,
             max_read,
@@ -131,6 +131,6 @@ class I2cInfo:
             clock_hz,
             stretch_ms,
             operation_ms,
-            counters,
+            statistics,
             session_id,
         )

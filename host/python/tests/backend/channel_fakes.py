@@ -53,11 +53,11 @@ class ReportAdapter(AdapterHandle):
     def close(self, *, native_wait_timeout=None):
         pass
 
-    def read_i2c_channel_feature(self, channel, *, diagnostic=False):
+    def _read_i2c_channel_feature(self, channel, *, diagnostic=False):
         read = self.diagnostic_feature_report if diagnostic else self.feature_report
         return read(self.identity.i2c_report_ids()[channel][0])
 
-    def read_spi_channel_feature(self, channel, *, diagnostic=False):
+    def _read_spi_channel_feature(self, channel, *, diagnostic=False):
         read = self.diagnostic_feature_report if diagnostic else self.feature_report
         return read(self.identity.spi_report_ids()[channel][0])
 
