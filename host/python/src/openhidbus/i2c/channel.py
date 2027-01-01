@@ -6,10 +6,7 @@
 from dataclasses import dataclass
 from typing import Protocol
 
-from openhidbus.adapter.runtime import (
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
+from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
 from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.info import I2cCapabilities, I2cInfo
 from openhidbus.i2c.validation import I2cAddress

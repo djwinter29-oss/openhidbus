@@ -3,6 +3,7 @@
 
 """Adapter Feature-report interpretation and advertised report layout."""
 
+from concurrent.futures import Future
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -88,6 +89,14 @@ class SystemStatus(IntEnum):
         return cls(report[1])
 
 
+@dataclass(frozen=True)
+class AdapterStatus:
+    """Adapter identity and a fresh System Reset status, without channel INFO."""
+
+    identity: DeviceIdentity
+    system_status: SystemStatus
+
+
 class _AdapterRebootingError(OpenHidBusError):
     """A valid System Reset status reports an ongoing reboot."""
 
@@ -95,3 +104,30 @@ class _AdapterRebootingError(OpenHidBusError):
 def _validate_reset_ready(report: bytes) -> None:
     if SystemStatus.from_report(report) is SystemStatus.REBOOTING:
         raise _AdapterRebootingError("adapter is rebooting; wait for it to return before using it")
+
+
+@dataclass(frozen=True)
+class SystemResetAuthorization:
+    """Evidence required before an adapter-wide System Reset."""
+
+    no_prior_reset_can_arrive: bool
+    board_wide_reset_safe: bool
+
+
+@dataclass(frozen=True)
+class SystemResetOutcome:
+    """One reset write outcome; acceptance is not restart confirmation."""
+
+    accepted: bool | None
+    prior_session_id: int
+    selector: str | None = None
+    prior_identity: DeviceIdentity | None = None
+    error: BaseException | None = None
+
+
+class SystemResetRecoveryTimeout(TransportError):
+    """Restart was not confirmed in time; observe late cleanup through completion."""
+
+    def __init__(self, completion: Future[None]) -> None:
+        super().__init__("System Reset restart was not confirmed in time")
+        self.completion = completion

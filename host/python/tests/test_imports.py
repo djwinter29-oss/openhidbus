@@ -4,7 +4,10 @@
 """Public package exports refer to the same API types."""
 
 import ast
+import importlib
 from pathlib import Path
+
+import pytest
 
 from openhidbus import (
     AdapterHandle,
@@ -28,10 +31,10 @@ from openhidbus import (
     i2c,
     spi,
 )
+from openhidbus.adapter.reports import DeviceIdentity as LayeredDeviceIdentity
 from openhidbus.i2c import I2cInfo as LayeredI2cInfo
 from openhidbus.i2c.smbus import SMBus as LayeredSMBus
 from openhidbus.ohbp import AdapterHandle as ProtocolAdapterHandle
-from openhidbus.adapter.reports import DeviceIdentity as LayeredDeviceIdentity
 from openhidbus.spi import (
     SpiExchange as LayeredSpiExchange,
 )
@@ -81,19 +84,19 @@ def test_hid_transport_facade_exposes_only_its_supported_surface():
     assert not hasattr(hid_transport, "HidDevice")
 
 
-def test_host_modules_import_runtime_facades_and_wire_codecs():
+def test_host_modules_use_direct_backend_and_wire_codecs():
     source_root = Path(__file__).parents[1] / "src" / "openhidbus"
     protocol_root = source_root / "ohbp"
     transport_root = source_root / "hid_transport"
-    runtime_root = source_root / "adapter" / "runtime"
+    io_owners = {
+        source_root / "backend.py",
+        source_root / "_hid_io.py",
+        source_root / "adapter" / "discovery.py",
+    }
     violations = []
 
     for path in source_root.rglob("*.py"):
-        if (
-            path.is_relative_to(protocol_root)
-            or path.is_relative_to(transport_root)
-            or path.is_relative_to(runtime_root)
-        ):
+        if path.is_relative_to(protocol_root) or path.is_relative_to(transport_root):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -105,7 +108,8 @@ def test_host_modules_import_runtime_facades_and_wire_codecs():
                 continue
             for module in modules:
                 if (
-                    module.startswith("openhidbus.adapter.runtime.")
+                    module == "openhidbus.adapter.runtime"
+                    or module.startswith("openhidbus.adapter.runtime.")
                     or (
                         module.startswith("openhidbus.ohbp.")
                         and module
@@ -114,21 +118,30 @@ def test_host_modules_import_runtime_facades_and_wire_codecs():
                             "openhidbus.ohbp.descriptor",
                         )
                     )
-                    or module == "openhidbus.hid_transport"
-                    or module.startswith("openhidbus.hid_transport.")
+                    or (
+                        path not in io_owners
+                        and (
+                            module == "openhidbus.hid_transport"
+                            or module.startswith("openhidbus.hid_transport.")
+                        )
+                    )
                 ):
                     violations.append(f"{path.relative_to(source_root)}: {module}")
 
-    assert not violations, "Import runtime facades and pure wire codec modules: " + ", ".join(
+    assert not violations, "Use direct backend owners and pure wire codecs: " + ", ".join(
         violations
     )
 
 
-def test_runtime_modules_import_hid_transport_through_its_package_facade():
-    runtime_root = Path(__file__).parents[1] / "src" / "openhidbus" / "adapter" / "runtime"
+def test_backend_modules_import_hid_transport_through_its_package_facade():
+    source_root = Path(__file__).parents[1] / "src" / "openhidbus"
     violations = []
 
-    for path in runtime_root.rglob("*.py"):
+    for path in (
+        source_root / "backend.py",
+        source_root / "_hid_io.py",
+        source_root / "adapter" / "discovery.py",
+    ):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -139,10 +152,25 @@ def test_runtime_modules_import_hid_transport_through_its_package_facade():
                 continue
             for module in modules:
                 if module.startswith("openhidbus.hid_transport."):
-                    violations.append(f"{path.relative_to(runtime_root)}: {module}")
+                    violations.append(f"{path.relative_to(source_root)}: {module}")
 
     assert not violations, "Import HID transport APIs from its package facade: " + ", ".join(
         violations
+    )
+
+
+def test_runtime_package_and_separate_request_tracker_are_removed():
+    source_root = Path(__file__).parents[1] / "src" / "openhidbus"
+    assert not (source_root / "adapter" / "runtime").exists()
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("openhidbus.adapter.runtime")
+    channel_tree = ast.parse((source_root / "_channels.py").read_text(encoding="utf-8"))
+    assert not any(
+        isinstance(node, ast.ClassDef)
+        and node.name == "_RequestTracker"
+        or isinstance(node, ast.Attribute)
+        and node.attr == "_tracker"
+        for node in ast.walk(channel_tree)
     )
 
 
@@ -192,13 +220,16 @@ def test_ohbp_facade_exposes_the_handle_not_codec_plumbing():
     from openhidbus import ohbp
     from openhidbus.adapter import HidAdapter
 
-    assert set(ohbp.__all__) == {"AdapterHandle", "DeviceIdentity", "SystemStatus"}
+    assert set(ohbp.__all__) == {"AdapterHandle"}
     assert ohbp.AdapterHandle.__module__ == "openhidbus.ohbp.handle"
     assert not hasattr(ohbp, "read_report_declarations")
     assert not hasattr(ohbp, "ResponseReassembler")
+    assert not hasattr(ohbp, "DeviceIdentity")
+    assert not hasattr(ohbp, "SystemStatus")
+    assert not hasattr(ohbp.AdapterHandle, "read_system_status")
+    assert not hasattr(ohbp.AdapterHandle, "_submit_reset")
     for name in (
         "read_adapter_feature",
-        "write_adapter_feature",
         "read_i2c_channel_feature",
         "send_i2c_channel",
         "read_spi_channel_feature",
@@ -206,20 +237,12 @@ def test_ohbp_facade_exposes_the_handle_not_codec_plumbing():
     ):
         assert getattr(HidAdapter, name) is getattr(ohbp.AdapterHandle, name)
         assert name in ohbp.AdapterHandle.__dict__
+    assert HidAdapter.write_adapter_feature is not ohbp.AdapterHandle.write_adapter_feature
 
 
 def test_ohbp_handle_does_not_import_application_execution():
     source = Path(__file__).parents[1] / "src" / "openhidbus" / "ohbp" / "handle.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
-    annotation_nodes = {
-        node
-        for guard in ast.walk(tree)
-        if isinstance(guard, ast.If)
-        and isinstance(guard.test, ast.Name)
-        and guard.test.id == "TYPE_CHECKING"
-        for statement in guard.body
-        for node in ast.walk(statement)
-    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
@@ -228,10 +251,9 @@ def test_ohbp_handle_does_not_import_application_execution():
         else:
             continue
         for module in modules:
-            if module.startswith("openhidbus.") and not (
+            assert not module.startswith("openhidbus.") or (
                 module.startswith("openhidbus.ohbp.") or module == "openhidbus.errors"
-            ):
-                assert node in annotation_nodes and module == "openhidbus.adapter.runtime", module
+            ), module
 
 
 def test_hid_transport_modules_do_not_import_the_parent_package():

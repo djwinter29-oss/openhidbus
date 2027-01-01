@@ -5,23 +5,24 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
+from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
 from openhidbus.adapter.facade import (
     AdapterStatus,
     HidAdapter,
     discover_adapters,
     open_adapter,
 )
-from openhidbus.adapter.runtime import (
-    ChannelResetAuthorization,
-    ChannelResetResult,
-    HidDiscoveryTimeout,
+from openhidbus.adapter.reports import (
+    DeviceIdentity,
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
+    SystemStatus,
 )
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    HidDiscoveryTimeout,
     NotFoundError,
     OpenHidBusError,
     SessionMismatchError,
@@ -42,7 +43,6 @@ from openhidbus.i2c import (
     i2c_msg,
 )
 from openhidbus.ohbp import AdapterHandle
-from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
 from openhidbus.spi import (
     SpiCapabilities,
     SpiChannel,

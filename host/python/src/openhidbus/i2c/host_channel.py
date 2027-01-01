@@ -9,18 +9,14 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
 
-from openhidbus.adapter.runtime import (
-    BackendChannel,
+from openhidbus._channels import (
     ChannelLifetime,
     ChannelResetAuthorization,
     ChannelResetResult,
+    HidChannel,
+    _exchange_stream,
 )
-from openhidbus.adapter.runtime import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.adapter.runtime import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
+from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
     NotFoundError,
@@ -40,7 +36,11 @@ from openhidbus.i2c.commands import (
 )
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.i2c.validation import I2cAddress
-from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.ohbp.codec import StreamHeader
+from openhidbus.ohbp.codec import control_execution_failed as _control_execution_failed
+from openhidbus.ohbp.codec import (
+    control_rejected_before_execution as _control_rejected_before_execution,
+)
 
 
 class I2cHidAdapter(Protocol):
@@ -48,9 +48,11 @@ class I2cHidAdapter(Protocol):
 
     def read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> BackendChannel: ...
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
+
+    def _existing_channel(self, report_id: int) -> HidChannel | None: ...
+
+    def _fail_identity(self, error: SessionMismatchError) -> None: ...
 
 
 def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False) -> I2cInfo:
@@ -60,7 +62,11 @@ def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = Fa
     if channel >= adapter.identity.i2c_count:
         raise NotFoundError("I2C channel is not advertised")
     report = adapter.read_i2c_channel_feature(channel, diagnostic=diagnostic)
-    return I2cInfo.from_report(adapter.identity, channel, report)
+    try:
+        return I2cInfo.from_report(adapter.identity, channel, report)
+    except SessionMismatchError as exc:
+        adapter._fail_identity(exc)
+        raise
 
 
 def open_i2c_channel(
@@ -86,6 +92,80 @@ class _I2cState:
     failed_control_info: I2cInfo | None = None
 
 
+def _validate_i2c_info(info: I2cInfo, previous: I2cInfo) -> None:
+    if (
+        info.session_id != previous.session_id
+        or info.capabilities != previous.capabilities
+        or info.stretch_ms != previous.stretch_ms
+        or info.operation_ms != previous.operation_ms
+    ):
+        raise SessionMismatchError("I2C capabilities changed; rediscovery is required")
+    if previous.state == 0 and info.state == 3:
+        raise SessionMismatchError("I2C clock state changed; rediscovery is required")
+
+
+def _observe_i2c_info(
+    identity: DeviceIdentity,
+    channel: int,
+    transport: HidChannel,
+    state: _I2cState,
+    report: bytes,
+) -> None:
+    try:
+        info = I2cInfo.from_report(identity, channel, report)
+        _validate_i2c_info(info, state.info)
+    except SessionMismatchError as exc:
+        transport.fail_session(exc)
+        raise
+    except ValueError:
+        transport.invalidate()
+        raise
+    if info.state in (1, 2):
+        transport.observe_info(unresolved_reset=True)
+        transport.invalidate()
+    elif info.state != state.info.state or info.clock_hz != state.info.clock_hz:
+        transport.observe_info()
+    state.info = info
+
+
+def _i2c_stream_info(adapter: I2cHidAdapter, channel: int) -> I2cInfo:
+    """Use the active channel snapshot, reading INFO only at first use."""
+    transport = adapter._existing_channel(0x21 + 2 * channel)
+    if transport is not None:
+        state = transport.shared_bus_state(None)
+        if isinstance(state, _I2cState):
+            return state.info
+        if state is not None:
+            raise TransportError("channel has incompatible shared state")
+    info = read_i2c_info(adapter, channel)
+    transport = adapter._channel(
+        0x21 + 2 * channel, info.capabilities.max_message_size, info.operation_ms
+    )
+    state = transport.shared_bus_state(_I2cState(info))
+    if not isinstance(state, _I2cState):
+        raise TransportError("channel has incompatible shared state")
+    transport.bind_info_observer(
+        partial(_observe_i2c_info, adapter.identity, channel, transport, state)
+    )
+    return info
+
+
+def _exchange_i2c_stream(adapter: I2cHidAdapter, channel: int, command_stream: bytes) -> bytes:
+    header = StreamHeader.decode(command_stream)
+    if header.status or header.cmd not in (0x20, 0x21):
+        raise ValueError("invalid channel command stream; use the bus API for channel reset")
+    info = _i2c_stream_info(adapter, channel)
+    transport = adapter._channel(
+        0x21 + 2 * channel, info.capabilities.max_message_size, info.operation_ms
+    )
+    return _exchange_stream(
+        transport,
+        command_stream,
+        partial(adapter.read_i2c_channel_feature, channel),
+        requires_info=header.cmd == 0x21,
+    )
+
+
 class HidI2cChannel:
     """Apply I²C clock, transaction, and recovery rules over HID."""
 
@@ -108,17 +188,15 @@ class HidI2cChannel:
         state = self._transport.shared_bus_state(_I2cState(info))
         if not isinstance(state, _I2cState):
             raise TransportError("channel has incompatible shared state")
-        if (
-            state.info.session_id != info.session_id
-            or state.info.capabilities != info.capabilities
-            or state.info.stretch_ms != info.stretch_ms
-        ):
-            error = SessionMismatchError(
-                "I2C identity or capabilities changed; rediscovery is required"
-            )
-            self._transport.fail_session(error)
-            raise error
+        try:
+            _validate_i2c_info(info, state.info)
+        except SessionMismatchError as exc:
+            self._transport.fail_session(exc)
+            raise
         self._state = state
+        self._transport.bind_info_observer(
+            partial(_observe_i2c_info, adapter.identity, info.channel, self._transport, state)
+        )
         self._observed_generation = self._transport.generation()
         if info.state == 1:
             self._transport.observe_info(unresolved_reset=True)
@@ -360,18 +438,13 @@ class HidI2cChannel:
             raise mismatch
 
     def _read_checked_info(self) -> I2cInfo:
+        previous = self._info
         info = read_i2c_info(self._adapter, self._info.channel)
-        if (
-            info.capabilities != self.capabilities
-            or info.stretch_ms != self._info.stretch_ms
-            or info.operation_ms != self._info.operation_ms
-        ):
-            raise SessionMismatchError("I2C capabilities changed; rediscovery is required")
-        if self._info.state == 0 and info.state == 3:
-            raise SessionMismatchError("I2C clock state changed; rediscovery is required")
+        _validate_i2c_info(info, previous)
         return info
 
     def _refresh_status(self) -> None:
+        previous_info = self._info
         info = self._read_checked_info()
         if info.state not in (0, 3):
             error = UnsupportedOperationError("I2C channel is inhibited or resetting")
@@ -386,7 +459,7 @@ class HidI2cChannel:
             )
             error.channel_info = info
             raise error
-        if info.state != self._info.state or info.clock_hz != self._info.clock_hz:
+        if info.state != previous_info.state or info.clock_hz != previous_info.clock_hz:
             self._state.clock_confirmed = False
         self._info = info
 

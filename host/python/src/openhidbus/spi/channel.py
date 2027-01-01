@@ -8,10 +8,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Literal, Protocol
 
-from openhidbus.adapter.runtime import (
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
+from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
 from openhidbus.spi.info import SpiCapabilities, SpiInfo
 
 

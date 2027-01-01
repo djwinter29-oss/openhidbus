@@ -6,8 +6,8 @@
 import struct
 from dataclasses import dataclass
 
-from openhidbus.errors import SessionMismatchError
 from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.errors import SessionMismatchError
 
 
 @dataclass(frozen=True)

@@ -13,11 +13,11 @@ its checks. Verification gaps are listed separately below.
 | Area | Scope |
 | --- | --- |
 | Application and CLI | Read-only discovery and information work. I²C and SPI CLI frontends are present but fail closed because the bundled backend cannot prove safe channel Output. The CLI does not coordinate other processes. |
-| OHBP API and codecs | `ohbp/__init__.py` advertises `AdapterHandle`, `DeviceIdentity` and `SystemStatus`. `ohbp/handle.py` owns the six operations and report mapping; higher-layer `HidAdapter` implements its private I/O/lifetime hooks. Descriptor and framing helpers are no longer exported by the package facade. Pure common codecs and descriptor parsing remain separate implementation modules. Bus packages retain bus-specific request encoding and response interpretation. |
-| Adapter control | The opened `HidAdapter` implements the OHBP `AdapterHandle` API. Adapter reads/writes hide their fixed report IDs; reset status has a purpose-specific read. Public sends accept command bytes and return correlated response bytes, without factories, verification callbacks or recovery flags. Typed bus execution remains private. Adapter writes use the existing authorized one-shot System Reset path; channel reset remains a bus API operation. `open_adapter()` selects the only candidate when no selector is supplied, refuses zero/multiple candidates, and accepts explicit selection. Bounded re-identification is retained. Fake-backed tests cover selection, refusal guards and response correlation; real USB removal/re-enumeration and physical recovery are not established. |
+| OHBP API and codecs | `ohbp/__init__.py` advertises only `AdapterHandle`. Its six raw operations use supplied report mappings and opaque adapter Feature bytes, with no identity model, reset/status interpretation or authorization dependencies. Generic descriptor validation compares supplied declarations. Pure common codecs and descriptor parsing remain separate implementation modules. Bus packages retain bus-specific command interpretation. |
+| Adapter control | `adapter/reports.py` owns Device Identity decoding, reset status and advertised report layout. `HidAdapter` opens without reading channel INFO and exposes only identity/reset status in `AdapterStatus`; the adapter-wide INFO cache and `refresh()` scan are removed. Bus INFO helpers read on demand, and active bus contexts own their validated snapshots and observation checks. The adapter supplies report mappings to OHBP and owns authorized System Reset interpretation, outcomes and bounded re-identification. Its raw-write hook prevents bypassing authorization. Public channel sends remain byte-stream-only; typed bus execution stays private. `open_adapter()` selects the only candidate when no selector is supplied and refuses zero/multiple candidates. Physical recovery remains unverified. |
 | Language API | Native I²C and SPI channels and bounded `smbus2`- and `spidev`-style facades. Unsupported operations are rejected rather than split or emulated. See the [API profiles](../api-profiles.md) for intentional differences. |
-| Channel runtime | `adapter/runtime/` owns validated Identity and INFO admission, per-channel request tracking and framing, deadlines, failure reporting and recovery restrictions. The existing opened backend and helpers were moved out of OHBP without adding a manager. Channel access is enabled only when the backend proves Output/Input initiation ordering and a clean traffic boundary for the active session. The last-sent sequence is kept only in the active channel context and is not transferred between owners. Callers must separately ensure exclusive ownership; `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither traffic guarantee, so channel requests are refused before sequence reservation or Output. |
-| Backend | `HidApiBackend` owns the opened HID interface lifecycle and discovery handoff. HIDAPI is a required dependency and is imported and called in-process; Linux selects hidraw and other platforms select the HID binding. Native calls use bounded caller waits, but cannot be cancelled and are not process-isolated. The bundled backend declares both required channel-Output guarantees unavailable. Available HIDAPI bus type and interface metadata is inspected. |
+| Channel execution | `_channels.py` coordinates shared Input dispatch, framing, deadlines, failure reporting and recovery restrictions. Each existing `HidChannel` owns its request state and sequence; the separate request tracker, second channel map and duplicated limits are removed. I²C/SPI host channels own raw command-family validation and INFO interpretation. Channel access is enabled only when the backend proves Output/Input initiation ordering and a clean traffic boundary for the active session. Sequence history is not transferred between owners. Callers must separately ensure exclusive ownership; `bus_io=True` does not coordinate other processes or establish ownership. The bundled backend proves neither traffic guarantee, so channel requests are refused before sequence reservation or Output. |
+| Backend | `backend.py` directly implements `HidApiBackend`; `adapter/discovery.py` owns selection and opening. The `adapter/runtime/` package, umbrella forwarding API and separate backend/channel contract layer are removed, not retained as aliases. Adapter control owns reset authorization/outcomes, while the backend fences shared I/O during submission. `_hid_io.py` retains bounded native calls and late cleanup. HIDAPI is a required dependency and is imported and called in-process; Linux selects hidraw and other platforms select the HID binding. Native calls cannot be cancelled and are not process-isolated. The bundled backend declares both required channel-Output guarantees unavailable. Available HIDAPI bus type and interface metadata is inspected. |
 | SPI selection | The native API accepts a caller-supplied external-select coordinator and supplies the selected line, active polarity and SPI mode. Verified attribution means the peer response was correlated, not that physical SPI activity has stopped; `INTERNAL` may remain physically active. Channel-close and session lifecycle events are reported. Cleanup runs as retained asynchronous work exposed through `external_select_cleanup`; later work is refused while it is pending or failed. The library treats successful cleanup as caller evidence that select is inactive and disarmed; it cannot observe physical pins. |
 
 The public API no longer offers unverified-history opt-in or same-session
@@ -47,6 +47,26 @@ board state across owners.
 
 ## Verification gaps
 
+- Removal of the adapter runtime package passed 1,118 tests with 8 skipped
+  and 94.92% coverage (92% required), including wheel/sdist smoke checks.
+  Tests exercise direct backend request tracking, sequence wrap, shared Input
+  dispatch, reset admission, raw bus sends and import boundaries; the deleted
+  package cannot be imported. Two tests for the removed tracker-registration
+  API were retired, and a structural-removal test was added. Ruff, formatting
+  and mypy checks passed. Necessary native workers and execution safeguards
+  remain; no hardware fixture was opened and Output restrictions are unchanged.
+- Lazy channel information passed 1,119 tests with 8 skipped and 94.85%
+  coverage (92% required). Opening and adapter status read only adapter
+  Feature reports; unavailable unused channels do not block opening.
+  Tests cover fresh on-demand bus INFO, first-use validation, repeated raw
+  transfers without redundant INFO reads, active-channel capability checks,
+  reset fences and failure propagation. Wheel/sdist smoke, Ruff, formatting
+  and mypy checks passed. No hardware fixture was opened.
+- The adapter-report boundary correction passed 1,115 tests with 8 skipped
+  and 94.83% coverage (92% required). Tests cover supplied OHBP report maps,
+  opaque Feature bytes, adapter-owned report decoding, descriptor validation
+  and refusal of raw writes that would bypass adapter authorization.
+  Wheel/sdist smoke checks, Ruff, formatting and mypy passed.
 - The OHBP public-facade correction passed 1,103 tests with 8 skipped and
   94.80% coverage (92% required). Tests verify that the six methods are
   implemented on the exported OHBP handle, descriptor/reassembly plumbing

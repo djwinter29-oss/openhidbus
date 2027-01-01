@@ -11,7 +11,7 @@ from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
 from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
 from openhidbus.spi.channel import SpiClockResult, SpiConfigResult, SpiSettings
-from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
+from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import spi_info_report
 from tests.spi.fakes import FakeSpiChannel

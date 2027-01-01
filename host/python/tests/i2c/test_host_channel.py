@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus.adapter.runtime.channels import HidChannels
+from openhidbus._channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -20,7 +20,7 @@ from openhidbus.i2c import I2cAddress, SMBus
 from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
+from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
 )

@@ -1,21 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Generic concurrent channel streams sharing one HID interface."""
+"""Direct shared HID channel I/O and per-channel request state."""
 
 from asyncio import CancelledError as AsyncCancelledError
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
 from contextlib import contextmanager
-from threading import Condition, Lock, RLock
-from typing import TYPE_CHECKING, NoReturn, TypeVar
+from dataclasses import dataclass, field
+from threading import Condition, Event, Lock, RLock
+from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar
 
-from openhidbus.adapter.runtime.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-)
-from openhidbus.adapter.runtime.api import Request as _Request
-from openhidbus.adapter.runtime.requests import _ExchangeWaiter
-from openhidbus.adapter.runtime.tracking import _RequestTracker, _require_recovered
 from openhidbus.errors import (
     CompletionUnknownError,
     SessionMismatchError,
@@ -24,15 +20,123 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
-from openhidbus.ohbp.codec import fragment_message
+from openhidbus.ohbp.codec import ResponseReassembler, StreamHeader, fragment_message
 
 if TYPE_CHECKING:
-    from openhidbus.adapter.runtime.backend import HidApiBackend
+    from openhidbus.backend import HidApiBackend
 
-
+DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
 _READ_SLICE_MS = 20
 _INFO_VERIFICATION_S = 5.0
 _Snapshot = TypeVar("_Snapshot")
+
+
+class _Request(Protocol):
+    def encode(self) -> bytes: ...
+
+    def parse_response(self, message: bytes) -> object: ...
+
+
+@dataclass(frozen=True)
+class ChannelResetAuthorization:
+    """Evidence required before a channel reset can be submitted."""
+
+    synchronized_history: bool
+    board_reset_safe: bool
+    clock_was_set: bool
+
+
+@dataclass(frozen=True)
+class ChannelResetResult:
+    """A successful channel-reset result with its required INFO snapshot."""
+
+    status: int
+    channel_info: object
+
+
+class ChannelLifetime:
+    def __init__(self) -> None:
+        self._condition = Condition()
+        self._closed = False
+        self._active = 0
+
+    @contextmanager
+    def operation(self) -> Iterator[None]:
+        with self._condition:
+            if self._closed:
+                raise ValueError("channel handle is closed")
+            self._active += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            while self._active:
+                self._condition.wait()
+
+
+@dataclass(frozen=True)
+class _StreamRequest:
+    """Raw command template with its sequence assigned by the active channel."""
+
+    message: bytes
+    seq: int
+    requires_info: bool = False
+
+    def encode(self) -> bytes:
+        return self.seq.to_bytes(2, "little") + self.message[2:]
+
+    def parse_response(self, message: bytes) -> bytes:
+        return message
+
+
+@dataclass
+class _Pending:
+    request: _Request
+    header: StreamHeader
+    response: ResponseReassembler
+    previous_sequence: int
+    previous_failed: bool
+    previous_recovery_status: int
+
+
+@dataclass
+class _ExchangeWaiter:
+    event: Event = field(default_factory=Event)
+    result: object | None = None
+    error: CompletionUnknownError | None = None
+    deadline: float | None = None
+    output_started: bool = False
+    write_error: Exception | None = None
+    end_handed_off: bool = False
+    end_invoked: bool = False
+    end_completed: bool = False
+    input_during_write: bool = False
+    provisional: bool = False
+    overlapping_read: int | None = None
+
+
+def _require_recovered(status: int) -> None:
+    if status == 0x15:
+        raise UnsupportedOperationError("channel outcome is unknown; recovery is required")
+    if status == 0x0A:
+        raise UnsupportedOperationError("channel was inhibited; recovery is required")
+
+
+@dataclass
+class _RequestState:
+    last_sequence: int
+    pending: _Pending | None = None
+    failed: bool = False
+    info_check_pending: bool = False
+    info_result: object | None = None
+    failure_generation: int = 0
+    recovery_status: int = 0
 
 
 def validate_total_wait_allowance(value: int) -> None:
@@ -68,7 +172,7 @@ class HidChannels:
         self._supports_output_input_initiation_ordering = supports_output_input_initiation_ordering
         self._supports_clean_traffic_boundary = supports_clean_traffic_boundary
         self._total_wait_allowance_ms = total_wait_allowance_ms
-        self._tracker = _RequestTracker()
+        self._request_lock = Lock()
         self._unbound_info_locks: dict[int, RLock] = {}
         self._write_lock = Lock()
         self._read_lock = Lock()
@@ -120,11 +224,15 @@ class HidChannels:
                 lock,
             )
             with self._waiters_lock:
-                self._tracker.register(report_id, max_message_size)
+                with self._request_lock:
+                    self._channels[report_id] = channel
                 if self._session_failed:
-                    self._tracker.fail_channel(report_id)
-                self._channels[report_id] = channel
+                    self._request_fail_channel(report_id)
             return channel
+
+    def existing_channel(self, report_id: int) -> "HidChannel | None":
+        with self._registration_lock:
+            return self._channels.get(report_id)
 
     @contextmanager
     def info_operation(self, report_id: int) -> Iterator[None]:
@@ -159,12 +267,12 @@ class HidChannels:
                 self._supports_output_input_initiation_ordering,
                 self._supports_clean_traffic_boundary,
             )
-            frames = self._tracker.start(report_id, make_request, recovery_reset=recovery_reset)
+            frames = self._request_start(report_id, make_request, recovery_reset=recovery_reset)
             self._info_checks.pop(report_id, None)
             self._initial_info_deadlines.pop(report_id, None)
             if verify_info is not None:
                 self._info_checks[report_id] = lambda: verify_info(
-                    self._tracker.info_result(report_id)
+                    self._request_info_result(report_id)
                 )
             self._waiters[report_id] = waiter
         try:
@@ -175,7 +283,7 @@ class HidChannels:
             except Exception as exc:
                 with self._waiters_lock:
                     if not waiter.output_started and not waiter.event.is_set():
-                        self._tracker.cancel_unsubmitted(report_id)
+                        self._request_cancel_unsubmitted(report_id)
                         self._info_checks.pop(report_id, None)
                         request_not_submitted = True
                         _attach(exc, "request_not_submitted", True)
@@ -222,7 +330,7 @@ class HidChannels:
             raise TransportError("response delivery is unresolved; channel cannot be reused")
         if recovery_reset:
             return
-        _require_recovered(self._tracker.recovery_status(report_id))
+        _require_recovered(self._request_recovery_status(report_id))
         if report_id in self._unresolved_channel_recovery:
             raise TransportError("channel recovery is unresolved; channel cannot be reused")
 
@@ -341,7 +449,7 @@ class HidChannels:
             self._await_interrupted_response(report_id, waiter, waiter.deadline, exc)
         with self._waiters_lock:
             if not waiter.output_started and not waiter.event.is_set():
-                self._tracker.cancel_unsubmitted(report_id)
+                self._request_cancel_unsubmitted(report_id)
                 _attach(exc, "request_not_submitted", True)
             elif waiter.event.is_set() and waiter.error is None:
                 _attach(exc, "request_result", waiter.result)
@@ -505,7 +613,7 @@ class HidChannels:
                     ):
                         return
                     self._admit_input_locked(report_id, waiter, read_number)
-                result = self._tracker.feed(report)
+                result = self._request_feed(report)
                 if result is not None:
                     self._complete_waiter_locked(*result, observed_at)
             except TransportError as exc:
@@ -562,7 +670,7 @@ class HidChannels:
         if (
             committed_at is not None
             and report_id in self._info_checks
-            and self._tracker.has_pending_info(report_id)
+            and self._request_has_pending_info(report_id)
         ):
             self._initial_info_deadlines[report_id] = committed_at + _INFO_VERIFICATION_S
         waiter.event.set()
@@ -590,7 +698,7 @@ class HidChannels:
             self._fail_channel_locked(report_id, error)
 
     def _fail_channel_locked(self, report_id: int, error: CompletionUnknownError) -> None:
-        self._tracker.fail_channel(report_id)
+        self._request_fail_channel(report_id)
         waiter = self._waiters.get(report_id)
         if waiter is not None and not waiter.event.is_set():
             waiter.error = error
@@ -605,7 +713,7 @@ class HidChannels:
         with self._waiters_lock:
             if waiter.event.is_set():
                 return False
-            self._tracker.fail_channel(report_id)
+            self._request_fail_channel(report_id)
             waiter.error = error
             waiter.event.set()
             return True
@@ -626,7 +734,7 @@ class HidChannels:
         self._session_failed = True
         if isinstance(cause, SessionMismatchError):
             self._identity_changed = True
-        self._tracker.fail_all()
+        self._request_fail_all()
         affected = tuple(
             sorted(
                 report_id
@@ -692,12 +800,12 @@ class HidChannels:
             if unresolved_reset:
                 self._unresolved_channel_recovery.add(report_id)
             if report_id in self._channels:
-                if if_no_pending and self._tracker.has_pending_info(report_id):
+                if if_no_pending and self._request_has_pending_info(report_id):
                     if report_id not in self._info_verifications:
                         self._info_drift.add(report_id)
                     return
                 self._info_drift.add(report_id)
-                if self._tracker.recovery_state(report_id) is not None:
+                if self._request_recovery_state(report_id) is not None:
                     return
                 error = CompletionUnknownError("channel invalidated; completion is unknown")
                 error.affected_report_ids = (report_id,)
@@ -754,11 +862,11 @@ class HidChannels:
                 raise SessionMismatchError("session changed; rediscovery is required")
             if report_id in self._unresolved_delivery:
                 raise TransportError("response delivery is unresolved; channel cannot be reused")
-            _require_recovered(self._tracker.recovery_status(report_id))
+            _require_recovered(self._request_recovery_status(report_id))
             if report_id in self._unresolved_channel_recovery:
                 raise TransportError("channel recovery is unresolved; channel cannot be reused")
-            state = self._tracker.recovery_state(report_id)
-            generation = self._tracker.generation(report_id)
+            state = self._request_recovery_state(report_id)
+            generation = self._request_generation(report_id)
             if state is None and generation == observed:
                 return generation
             info_pending = state[1] if state is not None else False
@@ -777,23 +885,23 @@ class HidChannels:
             raise
         with self._waiters_lock:
             if state is not None:
-                self._tracker.recover(report_id, generation, info_pending)
+                self._request_recover(report_id, generation, info_pending)
                 self._info_checks.pop(report_id, None)
                 self._session_failed = False
             else:
-                self._tracker.validate_generation(report_id, generation)
+                self._request_validate_generation(report_id, generation)
             return generation
 
     def confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:
         with self._waiters_lock:
             self._info_checks[report_id] = verify
         try:
-            self._tracker.confirm_info(report_id, lambda: self._verify_info(report_id, verify))
+            self._request_confirm_info(report_id, lambda: self._verify_info(report_id, verify))
         except SessionMismatchError as exc:
             self._fail_session(exc)
             raise
         except Exception:
-            self._tracker.fail_channel(report_id)
+            self._request_fail_channel(report_id)
             raise
         else:
             with self._waiters_lock:
@@ -828,6 +936,207 @@ class HidChannels:
         if deadline is not None and self._backend._boottime() >= deadline:
             raise TransportError("post-command INFO verification deadline expired")
 
+    def _request_start(
+        self,
+        report_id: int,
+        make_request: Callable[[int], _Request],
+        *,
+        recovery_reset: bool = False,
+    ) -> tuple[bytes, ...]:
+        """Reserve a sequence and return Output reports."""
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if channel.failed and not recovery_reset:
+                raise TransportError("channel status must be checked after a transport failure")
+            if not recovery_reset:
+                _require_recovered(channel.recovery_status)
+            if channel.pending is not None:
+                raise ValueError("channel already has an outstanding request")
+            if channel.info_check_pending:
+                raise ValueError("post-command INFO check is required")
+            sequence = channel.last_sequence % 0xFFFF + 1
+            request = make_request(sequence)
+            message = request.encode()
+            try:
+                header = StreamHeader.decode(message)
+            except TransportError as exc:
+                raise ValueError("invalid request message") from exc
+            if header.seq != sequence or header.status:
+                raise ValueError("request has an invalid sequence or status")
+            frames = fragment_message(
+                report_id, message, self._channels[report_id].max_message_size
+            )
+            channel.pending = _Pending(
+                request,
+                header,
+                ResponseReassembler(report_id, self._channels[report_id].max_message_size),
+                channel.last_sequence,
+                channel.failed,
+                channel.recovery_status,
+            )
+            channel.last_sequence = sequence
+            channel.failed = False
+            if recovery_reset:
+                channel.recovery_status = 0
+            return frames
+
+    def _request_feed(self, report: bytes) -> tuple[int, object] | None:
+        """Validate one Input report and return a completed response."""
+        with self._request_lock:
+            if not isinstance(report, bytes) or not report or report[0] not in self._channels:
+                outstanding = self._request_fail_all_locked()
+                if outstanding:
+                    error = CompletionUnknownError(
+                        "Input report has no identifiable channel; "
+                        "outstanding completion is unknown"
+                    )
+                    error.affected_report_ids = outstanding
+                    raise error
+                raise TransportError("Input report has no identifiable channel")
+            report_id = report[0]
+            channel = self._channels[report_id]._request_state
+            if channel.failed:
+                return None
+            pending = channel.pending
+            if pending is None:
+                channel.failed = True
+                channel.failure_generation += 1
+                raise TransportError("unsolicited Input report")
+            try:
+                message = pending.response.feed(report)
+                if message is None:
+                    return None
+                header = StreamHeader.decode(message)
+                if (
+                    header.seq != pending.header.seq
+                    or header.cmd != pending.header.cmd
+                    or header.target != pending.header.target
+                ):
+                    raise TransportError("response does not match request")
+                result = pending.request.parse_response(message)
+            except BaseException as exc:
+                channel.pending = None
+                channel.failed = True
+                channel.failure_generation += 1
+                if not isinstance(exc, Exception):
+                    raise
+                raise CompletionUnknownError("invalid response; completion is unknown") from exc
+            channel.pending = None
+            if header.status in (0x0A, 0x15):
+                channel.recovery_status = header.status
+            channel.info_check_pending = header.status == 0 and getattr(
+                pending.request, "requires_info", False
+            )
+            channel.info_result = result if channel.info_check_pending else None
+            return report_id, result
+
+    def _request_cancel_unsubmitted(self, report_id: int) -> None:
+        """Release a reservation only when no Output was started."""
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if channel.pending is None or channel.failed:
+                raise TransportError("unsubmitted request can no longer be released")
+            channel.last_sequence = channel.pending.previous_sequence
+            channel.failed = channel.pending.previous_failed
+            channel.recovery_status = channel.pending.previous_recovery_status
+            channel.pending = None
+
+    def _request_confirm_info(self, report_id: int, verify: Callable[[], object]) -> None:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if channel.failed:
+                raise TransportError("channel status must be checked after a transport failure")
+            if not channel.info_check_pending:
+                raise ValueError("no INFO check is pending")
+        try:
+            result = verify()
+        except SessionMismatchError as exc:
+            with self._request_lock:
+                exc.affected_report_ids = self._request_fail_all_locked()
+            raise
+        if result is not None:
+            raise ValueError("INFO verifier must return None or raise on failure")
+        with self._request_lock:
+            if channel.failed:
+                raise TransportError("channel status must be checked after a transport failure")
+            channel.info_check_pending = False
+            channel.info_result = None
+
+    def _request_info_result(self, report_id: int) -> object:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if not channel.info_check_pending:
+                raise ValueError("no INFO check is pending")
+            return channel.info_result
+
+    def _request_has_pending_info(self, report_id: int) -> bool:
+        with self._request_lock:
+            return self._request_channel(report_id).info_check_pending
+
+    def _request_recovery_status(self, report_id: int) -> int:
+        with self._request_lock:
+            return self._request_channel(report_id).recovery_status
+
+    def _request_fail_all(self) -> tuple[int, ...]:
+        with self._request_lock:
+            return self._request_fail_all_locked()
+
+    def _request_fail_all_locked(self) -> tuple[int, ...]:
+        outstanding = tuple(
+            report_id
+            for report_id, channel in self._channels.items()
+            if channel._request_state.pending is not None
+        )
+        for channel in self._channels.values():
+            state = channel._request_state
+            state.pending = None
+            state.failed = True
+            state.failure_generation += 1
+        return outstanding
+
+    def _request_fail_channel(self, report_id: int) -> bool:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            outstanding = channel.pending is not None
+            channel.pending = None
+            channel.failed = True
+            channel.failure_generation += 1
+            return outstanding
+
+    def _request_recovery_state(self, report_id: int) -> tuple[int, bool] | None:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if not channel.failed:
+                return None
+            return channel.failure_generation, channel.info_check_pending
+
+    def _request_generation(self, report_id: int) -> int:
+        with self._request_lock:
+            return self._request_channel(report_id).failure_generation
+
+    def _request_validate_generation(self, report_id: int, generation: int) -> None:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if channel.failed or channel.failure_generation != generation:
+                raise TransportError("channel changed while checking status")
+
+    def _request_recover(self, report_id: int, generation: int, info_verified: bool) -> None:
+        with self._request_lock:
+            channel = self._request_channel(report_id)
+            if not channel.failed or channel.failure_generation != generation:
+                raise TransportError("channel changed while checking status")
+            if channel.info_check_pending and not info_verified:
+                raise TransportError("post-command INFO check is still required")
+            channel.info_check_pending = False
+            channel.info_result = None
+            channel.failed = False
+
+    def _request_channel(self, report_id: int) -> _RequestState:
+        try:
+            return self._channels[report_id]._request_state
+        except KeyError as exc:
+            raise ValueError("channel is not registered") from exc
+
 
 class HidChannel:
     """One shared API context for an independently serialized channel."""
@@ -844,11 +1153,14 @@ class HidChannel:
             raise ValueError("invalid operation time limit")
         self._owner = owner
         self.report_id = report_id
+        ResponseReassembler(report_id, max_message_size)
+        self._request_state = _RequestState(0)
         self.max_message_size = max_message_size
         self.operation_ms = operation_ms
         self._lock = lock
         self._fixed_settings: dict[str, object] = {}
         self._bus_state: object | None = None
+        self._info_observer: Callable[[bytes], None] | None = None
         self._lifecycle_callbacks: dict[object, Callable[[object], None]] = {}
 
     def bind_setting(self, name: str, value: object) -> None:
@@ -864,10 +1176,22 @@ class HidChannel:
             self._lifecycle_callbacks.setdefault(key, callback)
 
     def shared_bus_state(self, initial: object) -> object:
+        """Return shared bus state; None observes without binding a new state."""
         with self._lock:
             if self._bus_state is None:
                 self._bus_state = initial
             return self._bus_state
+
+    def bind_info_observer(self, observer: Callable[[bytes], None]) -> None:
+        """Bind the bus observer once for this shared channel context."""
+        with self._lock:
+            if self._info_observer is None:
+                self._info_observer = observer
+
+    def observe_info_report(self, report: bytes) -> None:
+        with self._lock:
+            if self._info_observer is not None:
+                self._info_observer(report)
 
     def _validate_limits(self, max_message_size: int, operation_ms: int) -> None:
         if self.max_message_size != max_message_size or self.operation_ms != operation_ms:
@@ -922,7 +1246,7 @@ class HidChannel:
         return self._owner.checked_info_read(self.report_id, read)
 
     def generation(self) -> int:
-        return self._owner._tracker.generation(self.report_id)
+        return self._owner._request_generation(self.report_id)
 
     def take_info_drift(self) -> bool:
         with self._owner._waiters_lock:
@@ -946,3 +1270,36 @@ class HidChannel:
 
     def invalidate(self) -> None:
         self._owner.invalidate(self.report_id)
+
+
+def _exchange_stream(
+    transport: HidChannel,
+    command_stream: bytes,
+    read_info: Callable[[], bytes],
+    *,
+    requires_info: bool,
+) -> bytes:
+    def make_request(seq: int) -> _StreamRequest:
+        return _StreamRequest(command_stream, seq, requires_info)
+
+    transport.validate_request(make_request)
+    with transport.operation():
+        if requires_info:
+            read_info()
+        response = transport.exchange(make_request)
+        if not isinstance(response, bytes):
+            raise TransportError("invalid raw channel response")
+        status = StreamHeader.decode(response).status
+        if status in (0x13, 0x14):
+            transport.invalidate()
+        elif requires_info and status == 0:
+
+            def check_info() -> None:
+                read_info()
+
+            try:
+                transport.confirm_info(check_info)
+            except Exception as exc:
+                _attach(exc, "request_result", response)
+                raise
+        return response

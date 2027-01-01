@@ -8,8 +8,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from openhidbus.adapter.runtime import discovery
-from openhidbus.adapter.runtime.discovery import open_backend
+from openhidbus.adapter import discovery as discovery
+from openhidbus.adapter.discovery import open_backend
 from openhidbus.errors import NotFoundError, TransportError, UnsupportedOperationError
 from openhidbus.hid_transport import (
     HidFilter,
@@ -19,7 +19,7 @@ from openhidbus.hid_transport import (
     search_interfaces,
     transport,
 )
-from tests.adapter.runtime.fakes import install_fake_hid
+from tests.backend.fakes import install_fake_hid
 
 
 def test_multiple_interfaces_require_explicit_path_selection(monkeypatch):
@@ -150,7 +150,7 @@ def test_failed_open_preserves_close_failure(monkeypatch, platform, message):
 
 
 def test_candidate_selection_rejects_unusable_paths_and_entries():
-    from openhidbus.adapter.runtime.discovery import enumerate_candidates, select_candidate
+    from openhidbus.adapter.discovery import enumerate_candidates, select_candidate
     from openhidbus.hid_transport import HidInterface
 
     class Module:
@@ -168,7 +168,7 @@ def test_candidate_selection_rejects_unusable_paths_and_entries():
 
 
 def test_candidate_selection_inspects_optional_usb_metadata():
-    from openhidbus.adapter.runtime.discovery import enumerate_candidates
+    from openhidbus.adapter.discovery import enumerate_candidates
 
     class Module:
         def enumerate(self, vendor_id=0, product_id=0):
@@ -197,7 +197,7 @@ def test_candidate_selection_inspects_optional_usb_metadata():
 
 
 def test_candidate_selection_rejects_invalid_usb_metadata():
-    from openhidbus.adapter.runtime.discovery import enumerate_candidates
+    from openhidbus.adapter.discovery import enumerate_candidates
 
     class Module:
         def enumerate(self, vendor_id=0, product_id=0):
@@ -215,8 +215,8 @@ def test_candidate_selection_rejects_invalid_usb_metadata():
 
 
 def test_backend_failures_map_to_transport_errors():
-    from openhidbus.adapter.runtime.discovery import enumerate_candidates
-    from openhidbus.adapter.runtime.reports import read_report_descriptor
+    from openhidbus._hid_io import read_report_descriptor
+    from openhidbus.adapter.discovery import enumerate_candidates
 
     class Failing:
         def enumerate(self, vendor_id=0, product_id=0):

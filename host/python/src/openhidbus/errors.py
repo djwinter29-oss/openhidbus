@@ -6,7 +6,7 @@
 import errno
 import logging
 from collections.abc import Callable
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, Future
 from typing import TYPE_CHECKING, Literal, TypeVar, overload
 
 if TYPE_CHECKING:
@@ -310,3 +310,20 @@ def _run_channel_operation(operation: Callable[[], _T], invalidate: Callable[[],
     except BaseException as exc:
         _invalidate_interrupted_channel(invalidate, exc)
         raise
+
+
+class InvalidFeatureReportError(TransportError):
+    """A Feature report has an invalid canonical length or ID."""
+
+
+class DiscoveryDeadlineExpired(TransportError):
+    """An in-progress backend discovery exceeded its deadline."""
+
+
+class HidDiscoveryTimeout(TransportError):
+    """Discovery timed out; completion observes retained late work and cleanup."""
+
+    def __init__(self, completion: Future[None]) -> None:
+        super().__init__("HID adapter discovery deadline expired; cleanup may still be pending")
+        self.completion = completion
+        _attach(self, "_ohbp_discovery_failure", True)

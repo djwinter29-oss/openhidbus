@@ -11,18 +11,14 @@ from functools import partial
 from threading import Lock, Thread, local
 from typing import Literal, NoReturn, Protocol
 
-from openhidbus.adapter.runtime import (
-    BackendChannel,
+from openhidbus._channels import (
     ChannelLifetime,
     ChannelResetAuthorization,
     ChannelResetResult,
+    HidChannel,
+    _exchange_stream,
 )
-from openhidbus.adapter.runtime import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.adapter.runtime import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
+from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -34,7 +30,11 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.ohbp.codec import StreamHeader
+from openhidbus.ohbp.codec import control_execution_failed as _control_execution_failed
+from openhidbus.ohbp.codec import (
+    control_rejected_before_execution as _control_rejected_before_execution,
+)
 from openhidbus.spi.channel import (
     SpiChannel,
     SpiClockResult,
@@ -61,9 +61,11 @@ class SpiHidAdapter(Protocol):
 
     def read_spi_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> BackendChannel: ...
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
+
+    def _existing_channel(self, report_id: int) -> HidChannel | None: ...
+
+    def _fail_identity(self, error: SessionMismatchError) -> None: ...
 
 
 def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False) -> SpiInfo:
@@ -73,7 +75,11 @@ def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = Fa
     if channel >= adapter.identity.spi_count:
         raise NotFoundError("SPI channel is not advertised")
     report = adapter.read_spi_channel_feature(channel, diagnostic=diagnostic)
-    return SpiInfo.from_report(adapter.identity, channel, report)
+    try:
+        return SpiInfo.from_report(adapter.identity, channel, report)
+    except SessionMismatchError as exc:
+        adapter._fail_identity(exc)
+        raise
 
 
 def open_spi_channel(
@@ -105,6 +111,88 @@ class _SpiState:
     clock_ceiling: int | None = None
     preparation_unknown: str | None = None
     failed_control_info: SpiInfo | None = None
+
+
+def _validate_spi_info(info: SpiInfo, previous: SpiInfo) -> None:
+    if (
+        info.session_id != previous.session_id
+        or info.capabilities != replace(previous.capabilities, cs_high=info.capabilities.cs_high)
+        or info.config_features != previous.config_features
+        or info.operation_ms != previous.operation_ms
+    ):
+        raise SessionMismatchError("SPI capabilities changed; rediscovery is required")
+    if previous.state == 0 and info.state == 3:
+        raise SessionMismatchError("SPI clock state changed; rediscovery is required")
+
+
+def _observe_spi_info(
+    identity: DeviceIdentity,
+    channel: int,
+    transport: HidChannel,
+    state: _SpiState,
+    report: bytes,
+) -> None:
+    try:
+        info = SpiInfo.from_report(identity, channel, report)
+        _validate_spi_info(info, state.info)
+    except SessionMismatchError as exc:
+        transport.fail_session(exc)
+        raise
+    except ValueError:
+        transport.invalidate()
+        raise
+    previous = state.info
+    if info.state in (1, 2):
+        transport.observe_info(unresolved_reset=True)
+        transport.invalidate()
+    elif (
+        info.state != previous.state
+        or info.clock_hz != previous.clock_hz
+        or info.capabilities.cs_high != previous.capabilities.cs_high
+        or info.settings != previous.settings
+        or info.word_delay_us != previous.word_delay_us
+        or info.post_transfer_delay_us != previous.post_transfer_delay_us
+    ):
+        transport.observe_info()
+    state.info = info
+
+
+def _spi_stream_info(adapter: SpiHidAdapter, channel: int) -> SpiInfo:
+    """Use the active channel snapshot, reading INFO only at first use."""
+    transport = adapter._existing_channel(0x41 + 2 * channel)
+    if transport is not None:
+        state = transport.shared_bus_state(None)
+        if isinstance(state, _SpiState):
+            return state.info
+        if state is not None:
+            raise TransportError("channel has incompatible shared state")
+    info = read_spi_info(adapter, channel)
+    transport = adapter._channel(
+        0x41 + 2 * channel, info.capabilities.max_message_size, info.operation_ms
+    )
+    state = transport.shared_bus_state(_SpiState(info))
+    if not isinstance(state, _SpiState):
+        raise TransportError("channel has incompatible shared state")
+    transport.bind_info_observer(
+        partial(_observe_spi_info, adapter.identity, channel, transport, state)
+    )
+    return info
+
+
+def _exchange_spi_stream(adapter: SpiHidAdapter, channel: int, command_stream: bytes) -> bytes:
+    header = StreamHeader.decode(command_stream)
+    if header.status or header.cmd not in (0x40, 0x41, 0x43):
+        raise ValueError("invalid channel command stream; use the bus API for channel reset")
+    info = _spi_stream_info(adapter, channel)
+    transport = adapter._channel(
+        0x41 + 2 * channel, info.capabilities.max_message_size, info.operation_ms
+    )
+    return _exchange_stream(
+        transport,
+        command_stream,
+        partial(adapter.read_spi_channel_feature, channel),
+        requires_info=header.cmd != 0x40,
+    )
 
 
 class HidSpiChannel:
@@ -156,18 +244,15 @@ class HidSpiChannel:
         state = self._transport.shared_bus_state(_SpiState(info))
         if not isinstance(state, _SpiState):
             raise TransportError("channel has incompatible shared state")
-        prior = replace(state.info.capabilities, cs_high=info.capabilities.cs_high)
-        if (
-            state.info.session_id != info.session_id
-            or state.info.config_features != info.config_features
-            or prior != info.capabilities
-        ):
-            error = SessionMismatchError(
-                "SPI identity or capabilities changed; rediscovery is required"
-            )
-            self._transport.fail_session(error)
-            raise error
+        try:
+            _validate_spi_info(info, state.info)
+        except SessionMismatchError as exc:
+            self._transport.fail_session(exc)
+            raise
         self._state = state
+        self._transport.bind_info_observer(
+            partial(_observe_spi_info, adapter.identity, info.channel, self._transport, state)
+        )
         self._observed_generation = self._transport.generation()
         if info.state == 1:
             self._transport.observe_info(unresolved_reset=True)
@@ -683,19 +768,13 @@ class HidSpiChannel:
             raise mismatch
 
     def _read_checked_info(self) -> SpiInfo:
+        previous = self._info
         info = read_spi_info(self._adapter, self._info.channel)
-        previous_caps = replace(self.capabilities, cs_high=info.capabilities.cs_high)
-        if (
-            info.capabilities != previous_caps
-            or info.config_features != self._info.config_features
-            or info.operation_ms != self._info.operation_ms
-        ):
-            raise SessionMismatchError("SPI capabilities changed; rediscovery is required")
-        if self._info.state == 0 and info.state == 3:
-            raise SessionMismatchError("SPI clock state changed; rediscovery is required")
+        _validate_spi_info(info, previous)
         return info
 
     def _refresh_status(self) -> None:
+        previous_info = self._info
         info = self._read_checked_info()
         if info.state not in (0, 3):
             error = UnsupportedOperationError("SPI channel is inhibited or resetting")
@@ -716,12 +795,12 @@ class HidSpiChannel:
             error.channel_info = info
             raise error
         if (
-            info.state != self._info.state
-            or info.clock_hz != self._info.clock_hz
-            or info.capabilities.cs_high != self._info.capabilities.cs_high
-            or info.settings != self._info.settings
-            or info.word_delay_us != self._info.word_delay_us
-            or info.post_transfer_delay_us != self._info.post_transfer_delay_us
+            info.state != previous_info.state
+            or info.clock_hz != previous_info.clock_hz
+            or info.capabilities.cs_high != previous_info.capabilities.cs_high
+            or info.settings != previous_info.settings
+            or info.word_delay_us != previous_info.word_delay_us
+            or info.post_transfer_delay_us != previous_info.post_transfer_delay_us
         ):
             self._state.clock_ceiling = None
         self._info = info

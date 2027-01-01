@@ -17,11 +17,12 @@ from types import SimpleNamespace
 import pytest
 
 from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
+from openhidbus import _hid_io as native
+from openhidbus import backend as connection
+from openhidbus._hid_io import NativeWorkerBusyError
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
-from openhidbus.adapter.runtime import backend as connection
-from openhidbus.adapter.runtime import discovery, native
-from openhidbus.adapter.runtime.native import NativeWorkerBusyError
-from openhidbus.adapter.runtime.reset import SystemResetAuthorization
+from openhidbus.adapter import discovery as discovery
+from openhidbus.adapter.reports import SystemResetAuthorization
 from openhidbus.errors import (
     CompletionUnknownError,
     NotFoundError,
@@ -34,7 +35,7 @@ from openhidbus.i2c.commands import I2cClock
 from openhidbus.ohbp import AdapterHandle
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
-from tests.adapter.runtime.fakes import FakeHidDevice, install_fake_hid
+from tests.backend.fakes import FakeHidDevice, install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):
@@ -105,6 +106,14 @@ def test_named_feature_write_cannot_bypass_reset_authorization(monkeypatch):
         assert module.handle.feature_output == [b"\x02" + payload]
 
 
+def test_raw_protocol_feature_write_cannot_bypass_adapter_authorization(monkeypatch):
+    module = install_fake_hid(monkeypatch)
+    with open_adapter() as adapter:
+        with pytest.raises(UnsupportedOperationError, match="authorized adapter operation"):
+            AdapterHandle.write_adapter_feature(adapter, b"\x01" + bytes(62))
+        assert module.handle.feature_output == []
+
+
 @pytest.mark.parametrize("spi", [False, True])
 def test_channel_send_rejects_factories_and_mutable_input_before_output(monkeypatch, spi):
     module = install_fake_hid(monkeypatch)
@@ -133,6 +142,14 @@ def test_raw_channel_send_assigns_sequence_and_returns_wire_response(monkeypatch
     module.handle.write = write
     module.handle.read = lambda size, timeout_ms: responses.popleft()
     with open_adapter(bus_io=True) as adapter:
+        read_feature = module.handle.get_feature_report
+        info_reads = []
+
+        def read(report_id, size):
+            info_reads.append(report_id)
+            return read_feature(report_id, size)
+
+        module.handle.get_feature_report = read
         send = adapter.send_spi_channel if spi else adapter.send_i2c_channel
         response = send(0, command_stream)
         header = StreamHeader.decode(response)
@@ -142,6 +159,11 @@ def test_raw_channel_send_assigns_sequence_and_returns_wire_response(monkeypatch
         assert len(module.handle.output) == 1
         assert module.handle.output[0][0] == (0x41 if spi else 0x21)
         assert StreamHeader.decode(command_stream).seq == 99
+        second = send(0, command_stream)
+        assert StreamHeader.decode(second).seq != header.seq
+        assert second[10:] == b"Q"
+        assert info_reads == [0x40 if spi else 0x20]
+        assert len(module.handle.output) == 2
 
 
 @pytest.mark.parametrize("spi", [False, True])
@@ -214,7 +236,7 @@ def test_raw_clock_confirms_info_and_preserves_response_on_failure(monkeypatch, 
             nonlocal info_reads
             if report_id == 0x20:
                 info_reads += 1
-                if post_check_fails and info_reads == 2:
+                if post_check_fails and info_reads == 3:
                     raise OSError("post-command INFO unavailable")
             return read(report_id, size)
 
@@ -226,8 +248,9 @@ def test_raw_clock_confirms_info_and_preserves_response_on_failure(monkeypatch, 
             assert caught.value.request_result == response
         else:
             assert adapter.send_i2c_channel(0, command_stream) == response
+            assert info_reads == 3
             assert adapter.i2c_info(0).clock_hz == 400_000
-        assert info_reads == 2
+        assert info_reads == (3 if post_check_fails else 4)
         assert len(module.handle.output) == 1
 
 
@@ -1147,7 +1170,7 @@ def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
     ],
 )
 def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, platform, clock_name):
-    from openhidbus.adapter.runtime import backend as connection
+    from openhidbus import backend as connection
 
     calls = []
     clock = SimpleNamespace(
@@ -1171,7 +1194,7 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
 def test_windows_deadline_clock_uses_query_performance_counter(
     monkeypatch, monotonic_implementation
 ):
-    from openhidbus.adapter.runtime import backend as connection
+    from openhidbus import backend as connection
 
     def clock_info(name):
         return SimpleNamespace(
@@ -1196,7 +1219,7 @@ def test_windows_deadline_clock_uses_query_performance_counter(
 
 
 def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
-    from openhidbus.adapter.runtime import backend as connection
+    from openhidbus import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
@@ -1214,7 +1237,7 @@ def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
 
 
 def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
-    from openhidbus.adapter.runtime import backend as connection
+    from openhidbus import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(connection, "time", SimpleNamespace(clock_gettime=lambda _: 1.0))
@@ -1223,7 +1246,7 @@ def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
 
 
 def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
-    from openhidbus.adapter.runtime import backend as connection
+    from openhidbus import backend as connection
 
     def unavailable():
         raise OSError("clock unavailable")
@@ -1245,7 +1268,7 @@ def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
 
 
 def test_native_deadline_clock_advances():
-    from openhidbus.adapter.runtime.backend import HidApiBackend
+    from openhidbus.backend import HidApiBackend
 
     if sys.platform not in ("linux", "win32", "darwin"):
         pytest.skip("platform has no configured deadline clock")
@@ -1263,7 +1286,7 @@ def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allow
 
 
 def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
-    from openhidbus.adapter.runtime.backend import HidApiBackend
+    from openhidbus.backend import HidApiBackend
 
     module = install_fake_hid(monkeypatch)
     ticks = iter((0.0, 0.0, 0.0, 2.0))
@@ -1317,20 +1340,17 @@ def test_discovery_restarts_a_bounded_number_of_times_on_session_change(
     monkeypatch, mismatches, succeeds
 ):
     module = install_fake_hid(monkeypatch)
-    original = module.handle.get_feature_report
+    complete = connection.HidApiBackend.complete_discovery
     attempts = 0
 
-    def read(report_id, length):
+    def finish_discovery(backend):
         nonlocal attempts
-        report = bytes(original(report_id, length))
-        if report_id == 0x20 and attempts < mismatches:
+        if attempts < mismatches:
             attempts += 1
-            changed = bytearray(report)
-            changed[4:6] = (43).to_bytes(2, "little")
-            return changed
-        return report
+            raise SessionMismatchError("session changed during discovery")
+        complete(backend)
 
-    module.handle.get_feature_report = read
+    monkeypatch.setattr(connection.HidApiBackend, "complete_discovery", finish_discovery)
     if succeeds:
         with open_adapter() as adapter:
             assert adapter.identity.session_id == 42
@@ -1359,7 +1379,7 @@ def test_discovery_rejects_late_final_ready_without_admitting_output(monkeypatch
     monkeypatch.setattr(module.handle, "get_feature_report", read)
     with pytest.raises(TransportError, match="discovery deadline expired"):
         open_adapter(bus_io=True)
-    assert reads == [0x01, 0x20, 0x22, 0x40, 0x02]
+    assert reads == [0x01, 0x02]
     assert module.handle.closed
     assert not module.handle.output
 
@@ -1376,17 +1396,24 @@ def test_rediscovery_does_not_renew_elapsed_budget(monkeypatch):
         nonlocal now
         reads.append(report_id)
         report = bytearray(original(report_id, length))
-        if report_id == 0x20:
+        if report_id == 0x02:
             now = connection._DISCOVERY_TIMEOUT_S - 1
-            report[4:6] = (43).to_bytes(2, "little")
         elif report_id == 0x01 and len(module.opened) == 2:
             now += 1
         return report
 
     monkeypatch.setattr(module.handle, "get_feature_report", read)
+    complete = connection.HidApiBackend.complete_discovery
+
+    def finish_discovery(backend):
+        complete(backend)
+        if len(module.opened) == 1:
+            raise SessionMismatchError("session changed during discovery")
+
+    monkeypatch.setattr(connection.HidApiBackend, "complete_discovery", finish_discovery)
     with pytest.raises(TransportError, match="discovery deadline expired"):
         open_adapter(bus_io=True)
-    assert reads == [0x01, 0x20, 0x01]
+    assert reads == [0x01, 0x02, 0x01]
     assert len(module.opened) == 2
     assert module.handle.closed
     assert not module.handle.output
@@ -1486,7 +1513,7 @@ def test_bus_discovery_validates_descriptor_and_reads_reset_status_last(monkeypa
     monkeypatch.setattr(module.handle, "get_feature_report", feature)
     with open_adapter(bus_io=True):
         pass
-    assert calls == ["descriptor", 0x01, 0x20, 0x22, 0x40, 0x02]
+    assert calls == ["descriptor", 0x01, 0x02]
     assert module.handle.output == []
 
 
@@ -1535,9 +1562,9 @@ def test_invalid_info_channel_is_not_admitted_for_raw_output(monkeypatch):
     report[1] = 0xFF
     module.handle.features[0x20] = bytes(report)
     with open_adapter(bus_io=True) as adapter:
-        with pytest.raises(ValueError, match="not advertised"):
-            adapter._channel(0x21, 64, 100)
-        assert adapter._channel(0x23, 64, 100)
+        with pytest.raises(ValueError, match="invalid I2C INFO"):
+            adapter.send_i2c_channel(0, StreamHeader(1, 0x20, 0, 0, 0, 0).encode())
+        assert adapter.i2c_info(1).channel == 1
     assert module.handle.output == []
 
 
@@ -1763,7 +1790,7 @@ def test_finalizer_bounds_the_shared_session_close(monkeypatch):
 def test_compatibility_facades_left_open_at_exit_shut_down_cleanly():
     code = (
         "import pytest\n"
-        "from tests.adapter.runtime.fakes import install_fake_hid\n"
+        "from tests.backend.fakes import install_fake_hid\n"
         "from openhidbus import SMBus, SpiDev\n"
         "install_fake_hid(pytest.MonkeyPatch())\n"
         "bus, spi = SMBus(0), SpiDev(0, 0)\n"

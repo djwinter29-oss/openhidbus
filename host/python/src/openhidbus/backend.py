@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 """Opened HIDAPI backend handle and shared device lifecycle."""
 
@@ -12,21 +13,23 @@ from threading import TIMEOUT_MAX, Condition, Lock
 from time import monotonic
 from typing import cast
 
-from openhidbus.adapter.runtime.api import (
+from openhidbus._channels import (
     DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    DiscoveryDeadlineExpired,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-)
-from openhidbus.adapter.runtime.channels import (
     HidChannel,
     HidChannels,
     _require_output_safety,
     validate_total_wait_allowance,
 )
-from openhidbus.adapter.runtime.native import NativeCallPool, NativeWorkerBusyError
-from openhidbus.adapter.runtime.reports import read_feature_report, read_report_descriptor
+from openhidbus._hid_io import (
+    NativeCallPool,
+    NativeWorkerBusyError,
+    read_feature_report,
+    read_report_descriptor,
+)
+from openhidbus.adapter.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
+    DiscoveryDeadlineExpired,
+    InvalidFeatureReportError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -36,8 +39,6 @@ from openhidbus.errors import (
 from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
-from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
-from openhidbus.adapter.reports import _validate_reset_ready
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 
 _BUS_IO_LIMITATION = (
@@ -129,7 +130,6 @@ class HidApiBackend:
         self._total_wait_allowance_ms = total_wait_allowance_ms
         self._discovery_deadline = discovery_deadline
         self._channels: HidChannels | None = None
-        self._eligible_report_ids: frozenset[int] = frozenset()
 
     def __enter__(self) -> "HidApiBackend":
         if self._closed:
@@ -156,7 +156,16 @@ class HidApiBackend:
         ):
             raise ValueError("invalid Feature report ID")
         with self.info_operation(report_id):
-            report = self._read_feature(report_id)
+            try:
+                report = self._read_feature(report_id)
+            except InvalidFeatureReportError:
+                self.invalidate_info(report_id)
+                raise
+            if report_id + 1 in self._data_report_ids and report[1] in (1, 2):
+                self.invalidate_info(report_id, unresolved_reset=True)
+            channel = self.existing_channel(report_id + 1)
+            if channel is not None:
+                channel.observe_info_report(report)
             if report_id == 0x02 and SystemStatus.from_report(report) is SystemStatus.REBOOTING:
                 self.fail_identity(
                     SessionMismatchError("adapter is rebooting; rediscovery is required")
@@ -173,18 +182,9 @@ class HidApiBackend:
             raise ValueError("invalid Feature report ID")
         return self._read_feature(report_id, diagnostic=True)
 
-    def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
-        """Submit one authorized System Reset Feature write, without replay."""
-        if not isinstance(authorization, SystemResetAuthorization):
-            raise ValueError("validated System Reset authorization is required")
-        if not authorization.no_prior_reset_can_arrive:
-            raise UnsupportedOperationError(
-                "System Reset requires exclusion of every prior reset write"
-            )
-        if not authorization.board_wide_reset_safe:
-            raise UnsupportedOperationError(
-                "System Reset requires board-wide physical safety evidence"
-            )
+    @contextmanager
+    def _reset_submission(self) -> Iterator[None]:
+        """Fence the shared interface for one adapter-authorized reset write."""
         with self._reset_lock:
             if self._closed:
                 raise TransportError("HID session is closed")
@@ -196,30 +196,12 @@ class HidApiBackend:
             if self._channels is not None:
                 self._channels.begin_reset_barrier()
             self._reset_owned = True
-            report = bytearray(64)
-            report[0] = 0x02
-            report[1] = 0x01
-            try:
-                written = self._native_pool.management.invoke(
-                    lambda: self._send_feature_report(bytes(report)),
-                    _NATIVE_FEATURE_TIMEOUT_S,
-                )
-                if written != len(report):
-                    raise OSError("short HID Feature write")
-            except BaseException as exc:
-                return SystemResetOutcome(
-                    None,
-                    self.identity.session_id,
-                    self.selector,
-                    self.identity,
-                    exc,
-                )
-            return SystemResetOutcome(
-                True,
-                self.identity.session_id,
-                self.selector,
-                self.identity,
-            )
+            yield
+
+    def _write_feature_report(self, report: bytes) -> int:
+        return self._native_pool.management.invoke(
+            lambda: self._send_feature_report(report), _NATIVE_FEATURE_TIMEOUT_S
+        )
 
     def _complete_protocol_write_discovery(self) -> None:
         if self._write_discovery_done:
@@ -263,22 +245,18 @@ class HidApiBackend:
             raise TransportError("HID session is closed")
         if self._channels is None:
             raise UnsupportedOperationError(_BUS_IO_LIMITATION)
-        if report_id not in self._eligible_report_ids:
+        if report_id not in self._data_report_ids:
             raise ValueError("data report is not advertised by Device Identity")
         return self._channels.channel(report_id, max_message_size, operation_ms)
 
-    def complete_discovery(
-        self, eligible_report_ids: frozenset[int], unresolved_resets: frozenset[int]
-    ) -> None:
+    def existing_channel(self, report_id: int) -> HidChannel | None:
+        return self._channels.existing_channel(report_id) if self._channels is not None else None
+
+    def complete_discovery(self) -> None:
         if self._closed:
             raise ValueError("adapter is closed")
         _validate_reset_ready(self._read_feature(0x02))
-        if not eligible_report_ids <= self._data_report_ids:
-            raise ValueError("eligible channel is not advertised by Device Identity")
-        if not unresolved_resets <= eligible_report_ids:
-            raise ValueError("unresolved reset belongs to an ineligible channel")
         _check_discovery_deadline(self._discovery_deadline)
-        self._eligible_report_ids = eligible_report_ids
         if self._bus_io:
             _require_output_safety(
                 self._supports_output_input_initiation_ordering,
@@ -292,8 +270,6 @@ class HidApiBackend:
                 supports_clean_traffic_boundary=self._supports_clean_traffic_boundary,
                 total_wait_allowance_ms=self._total_wait_allowance_ms,
             )
-            for report_id in unresolved_resets:
-                self._channels.invalidate_observed_channel(report_id, unresolved_reset=True)
         self._discovery_deadline = None
 
     def fail_identity(self, error: SessionMismatchError) -> None:

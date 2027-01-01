@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 """HIDAPI backend discovery and opening."""
 
@@ -9,22 +10,24 @@ from collections.abc import Callable
 from time import monotonic
 from typing import TypeVar
 
-from openhidbus.adapter.runtime.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    HidDiscoveryTimeout,
-    InvalidFeatureReportError,
+from openhidbus._channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, validate_total_wait_allowance
+from openhidbus._hid_io import (
+    DeadlineOperation,
+    NativeCallPool,
+    read_feature_report,
+    read_report_descriptor,
 )
-from openhidbus.adapter.runtime.backend import (
+from openhidbus.adapter.reports import DeviceIdentity, _validate_reset_ready
+from openhidbus.backend import (
     _DISCOVERY_TIMEOUT_S,
     HidApiBackend,
     _check_discovery_deadline,
     _close_devices,
     _new_discovery_deadline,
 )
-from openhidbus.adapter.runtime.channels import validate_total_wait_allowance
-from openhidbus.adapter.runtime.native import DeadlineOperation, NativeCallPool
-from openhidbus.adapter.runtime.reports import read_feature_report, read_report_descriptor
 from openhidbus.errors import (
+    HidDiscoveryTimeout,
+    InvalidFeatureReportError,
     NotFoundError,
     OpenHidBusError,
     TransportError,
@@ -48,8 +51,6 @@ from openhidbus.hid_transport import (
 from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
-from openhidbus.adapter.reports import DeviceIdentity
-from openhidbus.adapter.reports import _validate_reset_ready
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 
 _Device = TypeVar("_Device")

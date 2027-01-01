@@ -11,37 +11,23 @@ from math import isfinite
 from threading import Lock
 from time import monotonic, sleep
 
-from openhidbus.adapter.information import AdapterInformation
-from openhidbus.adapter.information import AdapterStatus as AdapterStatus
-from openhidbus.adapter.runtime import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    Backend,
-    BackendChannel,
-    DeadlineOperation,
-    HidDiscoveryTimeout,
-    Request,
+from openhidbus._channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, HidChannel
+from openhidbus._hid_io import DeadlineOperation
+from openhidbus.adapter.discovery import discover_selectors
+from openhidbus.adapter.discovery import discover_selectors_until as _discover_selectors
+from openhidbus.adapter.discovery import open_backend_until as _open_backend_with_deadline
+from openhidbus.adapter.reports import AdapterStatus as AdapterStatus
+from openhidbus.adapter.reports import (
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
-    _StreamRequest,
-    discover_selectors,
+    SystemStatus,
+    _AdapterRebootingError,
 )
-from openhidbus.adapter.runtime import (
-    DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired,
-)
-from openhidbus.adapter.runtime import (
-    check_discovery_deadline as _check_discovery_deadline,
-)
-from openhidbus.adapter.runtime import (
-    discover_selectors_until as _discover_selectors,
-)
-from openhidbus.adapter.runtime import (
-    new_discovery_deadline as _new_discovery_deadline,
-)
-from openhidbus.adapter.runtime import (
-    open_backend_until as _open_backend_with_deadline,
-)
+from openhidbus.backend import HidApiBackend, _check_discovery_deadline, _new_discovery_deadline
+from openhidbus.errors import DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired
 from openhidbus.errors import (
+    HidDiscoveryTimeout,
     NotFoundError,
     SessionMismatchError,
     TransportError,
@@ -51,11 +37,10 @@ from openhidbus.errors import (
     _evidence,
 )
 from openhidbus.i2c import I2cInfo
+from openhidbus.i2c.host_channel import _exchange_i2c_stream, read_i2c_info
 from openhidbus.ohbp import AdapterHandle
-from openhidbus.adapter.reports import SystemStatus
-from openhidbus.ohbp.codec import StreamHeader
-from openhidbus.adapter.reports import _AdapterRebootingError
 from openhidbus.spi import SpiInfo
+from openhidbus.spi.host_channel import _exchange_spi_stream, read_spi_info
 
 
 class _ResetRecoveryExpired(TransportError):
@@ -65,30 +50,12 @@ class _ResetRecoveryExpired(TransportError):
 class HidAdapter(AdapterHandle):
     """Full adapter facade over an opened HID backend."""
 
-    def __init__(self, backend: Backend) -> None:
+    def __init__(self, backend: HidApiBackend) -> None:
         self._backend = backend
         self._reset_recovery_active = Lock()
         self.identity = backend.identity
         super().__init__(self.identity.i2c_report_ids(), self.identity.spi_report_ids())
-        self._information = AdapterInformation(backend)
-        status = self._information.status
-        eligible = frozenset(
-            [0x21 + 2 * channel for channel in status.i2c_infos]
-            + [0x41 + 2 * channel for channel in status.spi_infos]
-        )
-        unresolved_resets = frozenset(
-            [
-                0x21 + 2 * channel
-                for channel, info in status.i2c_infos.items()
-                if info.state in (1, 2)
-            ]
-            + [
-                0x41 + 2 * channel
-                for channel, info in status.spi_infos.items()
-                if info.state in (1, 2)
-            ]
-        )
-        backend.complete_discovery(eligible, unresolved_resets)
+        backend.complete_discovery()
 
     @property
     def selector(self) -> str:
@@ -96,7 +63,7 @@ class HidAdapter(AdapterHandle):
 
     @property
     def status(self) -> AdapterStatus:
-        return self._information.status
+        return AdapterStatus(self.identity, self.read_system_status())
 
     def __enter__(self) -> "HidAdapter":
         if self._backend.closed:
@@ -104,14 +71,14 @@ class HidAdapter(AdapterHandle):
         return self
 
     def i2c_info(self, channel: int) -> I2cInfo:
-        return self._information.i2c_info(channel)
+        return read_i2c_info(self, channel)
 
     def spi_info(self, channel: int) -> SpiInfo:
-        return self._information.spi_info(channel)
+        return read_spi_info(self, channel)
 
     def read_system_status(self) -> SystemStatus:
         """Read the adapter's current System Reset status without writing."""
-        return self._information.read_system_status()
+        return SystemStatus.from_report(self._backend.feature_report(0x02))
 
     def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized reboot and keep Output fenced."""
@@ -128,7 +95,23 @@ class HidAdapter(AdapterHandle):
             raise ValueError("invalid System Reset Feature payload")
         if not isinstance(authorization, SystemResetAuthorization):
             raise ValueError("validated System Reset authorization is required")
-        return self._backend.request_system_reset(authorization)
+        if not authorization.no_prior_reset_can_arrive:
+            raise UnsupportedOperationError(
+                "System Reset requires exclusion of every prior reset write"
+            )
+        if not authorization.board_wide_reset_safe:
+            raise UnsupportedOperationError(
+                "System Reset requires board-wide physical safety evidence"
+            )
+        with self._backend._reset_submission():
+            identity = self._backend.identity
+            try:
+                written = self._backend._write_feature_report(b"\x02" + payload)
+                if written != 64:
+                    raise OSError("short HID Feature write")
+            except BaseException as exc:
+                return SystemResetOutcome(None, identity.session_id, self.selector, identity, exc)
+            return SystemResetOutcome(True, identity.session_id, self.selector, identity)
 
     def _write_feature(self, report_id: int, payload: bytes) -> object:
         raise UnsupportedOperationError(
@@ -140,40 +123,9 @@ class HidAdapter(AdapterHandle):
         return read(report_id)
 
     def _exchange_stream(self, report_id: int, command_stream: bytes) -> bytes:
-        spi = report_id >= 0x41
-        channel = (report_id - (0x41 if spi else 0x21)) // 2
-        info = self.spi_info(channel) if spi else self.i2c_info(channel)
-        transport = self._channel(report_id, info.capabilities.max_message_size, info.operation_ms)
-        header = StreamHeader.decode(command_stream)
-        commands = (0x40, 0x41, 0x43) if spi else (0x20, 0x21)
-        if header.status or header.cmd not in commands:
-            raise ValueError("invalid channel command stream; use the bus API for channel reset")
-        requires_info = header.cmd != (0x40 if spi else 0x20)
-
-        def make_request(seq: int) -> Request:
-            return _StreamRequest(command_stream, seq, requires_info)
-
-        transport.validate_request(make_request)
-        with transport.operation():
-            if requires_info:
-                self._read_channel_feature(channel, spi=spi, diagnostic=False)
-            response = transport.exchange(make_request)
-            if not isinstance(response, bytes):
-                raise TransportError("invalid raw channel response")
-            status = StreamHeader.decode(response).status
-            if status in (0x13, 0x14):
-                transport.invalidate()
-            elif requires_info and status == 0:
-
-                def check_info() -> None:
-                    self._read_channel_feature(channel, spi=spi, diagnostic=False)
-
-                try:
-                    transport.confirm_info(check_info)
-                except Exception as exc:
-                    _attach(exc, "request_result", response)
-                    raise
-            return response
+        if report_id >= 0x41:
+            return _exchange_spi_stream(self, (report_id - 0x41) // 2, command_stream)
+        return _exchange_i2c_stream(self, (report_id - 0x21) // 2, command_stream)
 
     def wait_for_system_reset(
         self, outcome: SystemResetOutcome, timeout: float = 5.0
@@ -277,18 +229,20 @@ class HidAdapter(AdapterHandle):
             error.__cause__ = last_error
         raise error
 
-    def refresh(self) -> AdapterStatus:
-        """Read every advertised channel INFO into a facade view."""
-        return self._information.refresh()
-
     def feature_report(self, report_id: int) -> bytes:
-        return self._information.feature_report(report_id)
+        return self._backend.feature_report(report_id)
 
     def diagnostic_feature_report(self, report_id: int) -> bytes:
         return self._backend.diagnostic_feature_report(report_id)
 
-    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> BackendChannel:
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
         return self._backend.channel(report_id, max_message_size, operation_ms)
+
+    def _existing_channel(self, report_id: int) -> HidChannel | None:
+        return self._backend.existing_channel(report_id)
+
+    def _fail_identity(self, error: SessionMismatchError) -> None:
+        self._backend.fail_identity(error)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
         """Close the adapter, optionally bounding native I/O and close coordination waits."""

@@ -21,6 +21,21 @@ class AdapterHandle(ABC):
         i2c_reports: tuple[tuple[int, int], ...],
         spi_reports: tuple[tuple[int, int], ...],
     ) -> None:
+        if not isinstance(i2c_reports, tuple) or not isinstance(spi_reports, tuple):
+            raise ValueError("channel report mappings must be tuples")
+        seen = {0x01, 0x02}
+        for pair in i2c_reports + spi_reports:
+            if (
+                not isinstance(pair, tuple)
+                or len(pair) != 2
+                or any(
+                    type(report_id) is not int or not 1 <= report_id <= 0xFF for report_id in pair
+                )
+                or pair[0] == pair[1]
+                or any(report_id in seen for report_id in pair)
+            ):
+                raise ValueError("invalid or conflicting channel report mapping")
+            seen.update(pair)
         self._i2c_reports = i2c_reports
         self._spi_reports = spi_reports
 

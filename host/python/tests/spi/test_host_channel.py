@@ -9,7 +9,7 @@ from threading import Event
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus.adapter.runtime.channels import HidChannels
+from openhidbus._channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -28,7 +28,7 @@ from openhidbus.spi.channel import (
 )
 from openhidbus.spi.host_channel import HidSpiChannel, read_spi_info
 from openhidbus.spi.info import SpiInfo
-from tests.adapter.runtime.channel_fakes import ReportAdapter, _identity
+from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     spi_info_report,
 )

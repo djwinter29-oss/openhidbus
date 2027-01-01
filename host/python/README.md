@@ -19,11 +19,15 @@ ordering or establish a clean traffic boundary with valid channel sequence
 history, so `bus_io=True`, the I²C/SPI facades and CLI bus commands fail closed.
 Explicit reset remains caller-directed.
 
-The `ohbp` package exports `AdapterHandle`, the opened-handle protocol API
-with the six adapter/channel operations. `open_adapter()` returns a
-`HidAdapter` implementing that interface; shared HID execution safeguards
-live in the adapter runtime. Wire codecs and descriptor parsing are separate
-implementation modules, not the advertised package API.
+The `ohbp` package exports only `AdapterHandle`, the raw opened-handle protocol
+API with six adapter/channel operations. It uses supplied report mappings and
+does not interpret adapter Feature contents. The `adapter` package owns
+`DeviceIdentity`, `SystemStatus` and authorized reset/re-identification.
+`open_adapter()` returns its `HidAdapter` implementation. The backend directly
+owns shared HID execution; there is no adapter runtime package or forwarding
+API. Active channel handles own request state, while bus modules own INFO and
+command interpretation. Bounded native waits, response correlation and explicit
+recovery safeguards remain necessary.
 These low-level sends do not bypass the bundled backend's Output refusal.
 
 See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
@@ -65,12 +69,12 @@ The equivalent named Feature operations are available in Python:
 
 ```python
 from openhidbus import open_adapter
-from openhidbus.ohbp import AdapterHandle
+from openhidbus.adapter import DeviceIdentity, SystemStatus
 
-adapter: AdapterHandle
 with open_adapter() as adapter:
+    identity: DeviceIdentity = adapter.identity
     identity_report = adapter.read_adapter_feature()
-    reset_status = adapter.read_system_status()
+    reset_status: SystemStatus = adapter.read_system_status()
     if adapter.identity.i2c_count:
         channel_report = adapter.read_i2c_channel_feature(0)
 ```
@@ -84,8 +88,21 @@ The opened handle hides fixed adapter report IDs. Its channel sends accept
 only `send_i2c_channel(channel, command_stream)` and
 `send_spi_channel(channel, command_stream)`, returning response bytes; no
 request factories, verification callbacks or recovery flags are required.
-`write_adapter_feature(payload, authorization=...)` targets the fixed System
-Reset report and still requires explicit reset authorization.
+OHBP `write_adapter_feature(payload)` treats the 63-byte Feature contents as
+opaque and returns the transport result. The bundled higher-layer
+`HidAdapter.write_adapter_feature(payload, authorization=...)` interprets that
+report as System Reset and requires explicit authorization. Calling the raw
+protocol writer on this adapter cannot bypass the authorization policy.
+
+Opening an adapter reads identity and reset status, not channel INFO.
+`adapter.status` contains only `identity` and fresh `system_status`.
+`adapter.i2c_info(channel)` and `adapter.spi_info(channel)` read that channel
+on demand; they do not return adapter-cached snapshots. The bus modules retain
+the current validated INFO only in active shared channel contexts.
+Normal Feature reads on an active channel also run its bus-owned validation;
+invalid INFO raises explicitly and fences further channel work.
+The adapter-wide `refresh()` scan and aggregate channel-status fields are removed.
+The CLI's `device info` command explicitly reads channels when requested.
 
 See the [development guide](DEVELOPMENT.md#how-it-works) for the six low-level
 methods, raw command-stream semantics and reset authorization.

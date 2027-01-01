@@ -177,3 +177,15 @@ class ResponseReassembler:
             self._done = True
             return bytes(self._data)
         return None
+
+
+def control_execution_failed(status: object) -> bool:
+    return isinstance(status, int) and not isinstance(status, bool) and status in (0x13, 0x14)
+
+
+def control_rejected_before_execution(status: object) -> bool:
+    return (
+        isinstance(status, int)
+        and not isinstance(status, bool)
+        and status in (0x01, 0x04, 0x05, 0x06, 0x09, 0x0A)
+    )

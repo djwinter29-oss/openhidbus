@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
+"""Adapter-owned Feature report interpretation."""
+
 import pytest
 
-from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.adapter import DeviceIdentity, SystemStatus
+from openhidbus.errors import TransportError
 from tests.fixtures import IDENTITY, identity_report
 
 
@@ -59,3 +62,14 @@ def test_zero_session_id_is_rejected():
     report[6:8] = b"\x00\x00"
     with pytest.raises(ValueError, match="session"):
         DeviceIdentity.from_report(bytes(report))
+
+
+@pytest.mark.parametrize("status", [0, 1])
+def test_adapter_reset_status_is_decoded(status):
+    report = bytes((0x02, status)) + bytes(62)
+    assert SystemStatus.from_report(report) == status
+
+
+def test_adapter_reset_status_rejects_reserved_fields():
+    with pytest.raises(TransportError, match="System Reset"):
+        SystemStatus.from_report(bytes((0x02, 0, 1)) + bytes(61))
