@@ -5,7 +5,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.ohbp.spi_commands import SpiClock
+from openhidbus.ohbp._stream import SpiClock
 
 
 def test_spi_clock_checks_ceiling_and_known_current_rate():

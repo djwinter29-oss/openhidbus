@@ -10,8 +10,6 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
-from openhidbus._hid_io import NativeWorkerBusyError
-from openhidbus.backend import HidApiBackend
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -20,12 +18,12 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import I2cClock, I2cTransfer, SpiClock, StreamHeader
+from openhidbus.ohbp._transport import HidTransport, NativeWorkerBusyError
 from openhidbus.ohbp.i2c_channel import HidI2cChannel
-from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransfer
 from openhidbus.ohbp.i2c_info import I2cInfo
 from openhidbus.ohbp.spi_channel import HidSpiChannel, SpiSettings
-from openhidbus.ohbp.spi_commands import SpiClock
 from openhidbus.ohbp.spi_info import SpiInfo
 from openhidbus.spi import SpiDev
 from tests.backend.channel_fakes import ReportAdapter, _identity
@@ -1496,7 +1494,7 @@ def test_session_close_waits_for_active_native_io(operation):  # noqa: C901 - th
             self.closed.set()
 
     device = BlockingDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     failures = []
 
     def invoke():
@@ -1547,7 +1545,7 @@ def test_session_close_failure_is_not_retried_or_hidden():
             raise OSError("close failed")
 
     device = FailedCloseDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     for _ in range(2):
         with pytest.raises(TransportError, match="failed to close"):
             session.close()
@@ -1563,7 +1561,7 @@ def test_session_close_with_zero_timeout_closes_idle_handle():
             self.closed = True
 
     device = IdleDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
 
     session.close(native_wait_timeout=0)
 
@@ -1587,7 +1585,7 @@ def test_diagnostic_feature_read_is_rejected_while_the_shared_device_is_busy():
             return None
 
     device = BlockingFeatureDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     blocked = Thread(target=lambda: session.feature_report(0x01))
     blocked.start()
     try:
@@ -1602,7 +1600,7 @@ def test_diagnostic_feature_read_is_rejected_while_the_shared_device_is_busy():
 
 
 def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
-    from openhidbus import backend as connection
+    from openhidbus.ohbp import _transport as connection
 
     class BlockingWriteDevice:
         def __init__(self):
@@ -1619,7 +1617,7 @@ def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
 
     monkeypatch.setattr(connection, "_NATIVE_WRITE_TIMEOUT_S", 0.05)
     device = BlockingWriteDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     with pytest.raises(TimeoutError, match="exceeded"):
         session._write_report(b"\x21" + bytes(63))
     assert device.started.is_set()
@@ -1629,7 +1627,7 @@ def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
 
 @pytest.mark.parametrize("timeout", [-1, True, float("inf"), float("nan"), 10**400, "1"])
 def test_session_close_rejects_invalid_native_wait_timeout(timeout):
-    session = HidApiBackend(object(), _identity(), b"fake")
+    session = HidTransport(object(), _identity(), b"fake")
     with pytest.raises(ValueError, match="native_wait_timeout"):
         session.close(native_wait_timeout=timeout)
     assert not session.closed
@@ -1652,7 +1650,7 @@ def test_session_close_timeout_preserves_live_handle_until_later_close():
             self.closed = True
 
     device = BlockingDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     results = []
     worker = Thread(target=lambda: results.append(session._write_report(b"\x21" + bytes(63))))
     worker.start()
@@ -1699,8 +1697,8 @@ def test_session_close_timeout_preserves_unknown_submitted_request(monkeypatch):
             self.closed = True
 
     device = BlockingDevice()
-    monkeypatch.setattr(HidApiBackend, "_boottime", staticmethod(lambda: 0.0))
-    session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
+    monkeypatch.setattr(HidTransport, "_boottime", staticmethod(lambda: 0.0))
+    session = HidTransport(device, _identity(), b"fake", bus_io=True)
     session.complete_discovery()
     channel = session.channel(0x21, 64, 100)
     failures = []
@@ -1741,7 +1739,7 @@ def test_session_close_timeout_does_not_wait_for_concurrent_close():
             assert self.release.wait(timeout=2)
 
     device = BlockingCloseDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     closer = Thread(target=session.close)
     closer.start()
     try:
@@ -1773,7 +1771,7 @@ def test_interrupted_session_close_can_be_completed_after_native_io(monkeypatch)
             self.closed = True
 
     device = BlockingDevice()
-    session = HidApiBackend(device, _identity(), b"fake")
+    session = HidTransport(device, _identity(), b"fake")
     worker = Thread(target=lambda: session._read_report(64, 100))
     worker.start()
     try:
@@ -1823,7 +1821,7 @@ def test_interrupted_end_handoff_retains_provisional_response_until_deadline():
 
 
 def test_fragmented_request_is_rejected_without_starting_output():
-    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp._stream import I2cTransfer
     from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     adapter = ReportAdapter()
@@ -2277,7 +2275,7 @@ def test_response_dispatched_at_deadline_is_not_reported_as_timeout():
 
 @pytest.mark.parametrize("observed_at", [None, 40.0])
 def test_fragmented_request_rejects_before_early_input_can_arrive(observed_at):
-    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp._stream import I2cTransfer
     from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class EarlyInputAdapter(ReportAdapter):
@@ -2302,7 +2300,7 @@ def test_fragmented_request_rejects_before_early_input_can_arrive(observed_at):
 
 
 def test_hid_session_rejects_multi_report_request_without_native_output():
-    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp._stream import I2cTransfer
     from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class RecordingDevice:
@@ -2325,7 +2323,7 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
             return None
 
     device = RecordingDevice()
-    session = HidApiBackend(device, _identity(), b"fake", bus_io=True)
+    session = HidTransport(device, _identity(), b"fake", bus_io=True)
     session.complete_discovery()
     channel = session.channel(0x21, 75, 100)
     capabilities = I2cCapabilities(65, 65, 75)
@@ -2338,7 +2336,7 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
 
 
 def test_fragmented_request_is_rejected_before_total_wait_clock():
-    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp._stream import I2cTransfer
     from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class SlowFirstWrite(ReportAdapter):

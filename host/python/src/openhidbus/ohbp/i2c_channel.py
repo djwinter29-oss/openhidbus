@@ -12,13 +12,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Protocol
 
-from openhidbus._channels import (
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-    HidChannel,
-    _exchange_stream,
-)
 from openhidbus.errors import (
     DeviceError,
     SessionMismatchError,
@@ -27,11 +20,16 @@ from openhidbus.errors import (
     _attach,
     _cleanup_preserving_error,
 )
-from openhidbus.ohbp.codec import StreamHeader
+from openhidbus.ohbp._adapter import DeviceIdentity
+from openhidbus.ohbp._stream import I2cClock, I2cReset, I2cTransfer, I2cTransferResult
+from openhidbus.ohbp._transport import (
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    HidChannel,
+)
 from openhidbus.ohbp.i2c_address import I2cAddress
-from openhidbus.ohbp.i2c_commands import I2cClock, I2cReset, I2cTransfer, I2cTransferResult
 from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
-from openhidbus.ohbp.reports import DeviceIdentity
 
 if TYPE_CHECKING:
     from openhidbus.ohbp.handle import Adapter
@@ -47,7 +45,7 @@ class I2cClockResult:
 
 
 class I2cChannel(Protocol):
-    """A prepared channel handle supplied by a host adapter.
+    """The channel contract needed by an injected SMBus-compatible implementation.
 
     Implementations must serialize shared-channel operations, validate and
     correlate responses, invalidate unsafe sessions and never retry uncertain
@@ -59,14 +57,6 @@ class I2cChannel(Protocol):
 
     @property
     def capabilities(self) -> I2cCapabilities: ...
-
-    def read_info(self) -> I2cInfo: ...
-
-    def set_clock(self, rate_hz: int) -> I2cClockResult:
-        """Set and verify a clock without reserving it for later calls."""
-        ...
-
-    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
     def transfer(
         self,
@@ -99,10 +89,6 @@ class I2cChannel(Protocol):
         ...
 
     def close(self) -> None: ...
-
-
-def read_i2c_info(adapter: Adapter, channel: int, *, diagnostic: bool = False) -> I2cInfo:
-    return adapter.get_i2c_info(channel, diagnostic=diagnostic)
 
 
 def _validate_rate(rate_hz: int) -> None:
@@ -165,17 +151,7 @@ def _bind_i2c_channel(adapter: Adapter, info: I2cInfo) -> HidChannel:
 def open_i2c_channel(
     adapter: Adapter, channel: int, *, rate_hz: int | None = None
 ) -> HidI2cChannel:
-    return HidI2cChannel(adapter, read_i2c_info(adapter, channel), rate_hz=rate_hz)
-
-
-def _exchange_i2c_stream(adapter: Adapter, channel: int, command_stream: bytes) -> bytes:
-    header = StreamHeader.decode(command_stream)
-    if header.status or header.cmd != 0x20:
-        raise ValueError("invalid channel command stream; use explicit clock/reset controls")
-    engine = adapter._i2c_channel(channel)
-    with engine._operation():
-        engine._read_for_operation()
-        return _exchange_stream(engine._transport, command_stream)
+    return HidI2cChannel(adapter, adapter.get_i2c_info(channel), rate_hz=rate_hz)
 
 
 class HidI2cChannel:
@@ -197,7 +173,7 @@ class HidI2cChannel:
 
     def _read_checked_info(self) -> I2cInfo:
         try:
-            info = read_i2c_info(self._adapter, self._binding_info.channel)
+            info = self._adapter.get_i2c_info(self._binding_info.channel)
             _check_i2c_info(info, self._binding_info, self._transport)
             return info
         except ValueError:
@@ -279,6 +255,33 @@ class HidI2cChannel:
                 _attach(error, "control_result", result)
                 raise
             return ChannelResetResult(0, self._read_checked_info())
+
+    def send(
+        self,
+        target: int,
+        write: bytes,
+        read_length: int,
+        *,
+        rate_hz: int | None = None,
+        read_probe: bool = False,
+    ) -> bytes:
+        address = (
+            I2cAddress.ten_bit(target & 0x3FF) if target & 0x8000 else I2cAddress.seven_bit(target)
+        )
+        counted = read_length == 0xFFFF
+        capacity = min(256, self.capabilities.max_read) if counted else read_length
+        return self._transfer(
+            lambda seq: I2cTransfer(
+                seq,
+                address,
+                write,
+                capacity,
+                self.capabilities,
+                count_prefixed=counted,
+                read_probe=read_probe,
+            ),
+            rate_hz,
+        ).read_data
 
     def transfer(
         self,
@@ -384,7 +387,7 @@ class HidI2cChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_i2c_info(self._adapter, self._binding_info.channel, diagnostic=True)
+            info = self._adapter.get_i2c_info(self._binding_info.channel, diagnostic=True)
             _check_i2c_info(info, self._binding_info, self._transport)
         except Exception as failure:
             _attach(failure, "_ohbp_status_check_failure", True)

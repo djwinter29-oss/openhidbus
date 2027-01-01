@@ -410,7 +410,7 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
 
 
 def test_device_reset_notifies_before_blocked_write_cleanup(monkeypatch):
-    from openhidbus import backend as connection
+    from openhidbus.ohbp import _transport as connection
 
     module = install_fake_hid(monkeypatch)
     entered = threading.Event()

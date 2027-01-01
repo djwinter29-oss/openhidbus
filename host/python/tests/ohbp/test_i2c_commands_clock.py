@@ -5,7 +5,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.ohbp.i2c_commands import I2cClock
+from openhidbus.ohbp._stream import I2cClock
 
 
 def test_i2c_clock_request_and_response_wire_bytes():

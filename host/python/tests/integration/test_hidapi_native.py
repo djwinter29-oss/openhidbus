@@ -10,16 +10,23 @@ from importlib.util import find_spec
 import pytest
 
 from openhidbus import open_adapter
-from openhidbus._channels import ChannelResetAuthorization
-from openhidbus._hid_io import read_feature_report, read_report_descriptor
+from openhidbus.ohbp._adapter import (
+    DeviceIdentity,
+    SystemResetAuthorization,
+    SystemStatus,
+    _validate_reset_ready,
+)
 from openhidbus.ohbp._discovery import _load_hid
+from openhidbus.ohbp._transport import (
+    ChannelResetAuthorization,
+    read_feature_report,
+    read_report_descriptor,
+)
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
 from openhidbus.ohbp.i2c_channel import open_i2c_channel
-from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
-from openhidbus.ohbp.reset import SystemResetAuthorization
 from openhidbus.ohbp.spi_channel import open_spi_channel
 
 _SELECTOR = os.environ.get("OPENHIDBUS_HID_PATH")

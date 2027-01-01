@@ -8,10 +8,11 @@ from dataclasses import replace
 from time import monotonic, sleep
 from types import SimpleNamespace
 
-from openhidbus._channels import HidChannels
 from openhidbus.ohbp import Adapter
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp._adapter import DeviceIdentity
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import StreamHeader
+from openhidbus.ohbp._transport import HidChannels
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
@@ -49,9 +50,6 @@ class ReportAdapter(Adapter):
 
     def _write_feature(self, report_id, payload):
         raise NotImplementedError("fake endpoint does not support adapter writes")
-
-    def _exchange_stream(self, report_id, command_stream):
-        raise NotImplementedError("fake endpoint uses typed channel operations")
 
     def close(self, *, native_wait_timeout=None):
         pass

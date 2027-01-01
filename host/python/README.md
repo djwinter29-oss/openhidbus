@@ -30,13 +30,65 @@ OHBP also owns acquisition, backend binding
 and single-write authorized reset in private modules; there is no separate
 `adapter` package or forwarding shim. The `i2c` and `spi` packages
 translate SMBus/SpiDev calls into handle operations, without parsing reports.
-The backend directly owns shared HID I/O. There is no adapter runtime package,
+One private OHBP transport owns shared HID I/O. There is no adapter runtime package,
 separate request tracker or second channel map. Bounded native waits, response
 correlation and explicit recovery safeguards remain necessary. None of these
 APIs bypasses the bundled backend's Output refusal.
 
+Internally, `_adapter.py` contains only adapter Feature decoding and reset
+models. Wire coding has two private layers:
+[`_frame.py`](src/openhidbus/ohbp/_frame.py) fragments and reassembles HID reports;
+[`_stream.py`](src/openhidbus/ohbp/_stream.py) encodes message headers and
+I²C/SPI commands and validates their responses. INFO models remain separate.
+Transactions have one typed path: validate, read fresh INFO under the channel
+gate, send once and decode the matching response. The redundant raw-stream
+execution path is removed. Injected-channel interfaces contain only the
+methods needed by SMBus/SpiDev, not a second native control API.
+Raw Feature reads are internal; application callers use the decoded
+`get_device_info`, `get_i2c_info`, `get_spi_info` and `status` APIs.
+The top-level `backend.py`, `_channels.py` and `_hid_io.py` modules are removed
+without aliases. Required connection, native-wait and transaction machinery
+resides together in private
+[`ohbp/_transport.py`](src/openhidbus/ohbp/_transport.py); application imports
+are unchanged.
+
 See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
 for implementation and verification gaps.
+
+## Channel stream API
+
+`Adapter.send(channel, cmd, write=b"", read_length=0, *, target=0)` returns
+immutable `bytes` on success, including `b""` for a write-only operation.
+For example, one I²C write/read with repeated START is expressed as:
+
+```python
+data = adapter.send(0, 0x20, b"\x10", 4, target=0x50)
+```
+
+This illustrates the API, not available hardware execution: the bundled HIDAPI
+transport still refuses channel Output. `send` uses the existing typed
+transaction path and never bypasses that refusal.
+
+- `cmd` is `0x20` for I²C transfer or `0x40` for SPI exchange; the channel is
+  zero-based within that bus family.
+- `target` uses the protocol's I²C address or SPI select/mode/duplex fields.
+  Sequence numbers are allocated internally, not supplied by callers.
+- I²C `read_length=0xffff` requests a count-prefixed read, retaining its Count
+  byte. Empty I²C counts request a write-direction probe; `read_probe=True`
+  explicitly requests the read-direction form, which can leave the bus stuck.
+- Optional `clock_hz` checks the current clock (exact I²C rate, SPI ceiling);
+  `fill` and `settings` apply only to SPI. They do not configure the device.
+  SPI still requires its explicit board/select binding through `spi_setup`.
+- A valid non-success peer status raises `DeviceError`, retaining `status`,
+  `write_count` and partial `read_data`. Timeouts, disconnection or malformed
+  responses raise transport exceptions; no operation is automatically retried.
+
+Clock/configuration/reset methods remain explicit. Existing receipt-aware
+conveniences remain on the same transaction path: SpiDev needs the clock
+captured during its exchange, not a potentially changed INFO read afterward.
+SMBus uses `send` for adapter-backed transfers and probes. Result/INFO/settings
+models remain public, but wire-command classes and the former `codec`,
+`i2c_commands` and `spi_commands` modules are removed without aliases.
 
 ## Requirements
 

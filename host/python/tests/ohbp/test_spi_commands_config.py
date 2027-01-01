@@ -10,7 +10,7 @@ from openhidbus import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.spi_commands import SpiConfiguration
+from openhidbus.ohbp._stream import SpiConfiguration
 from tests.fixtures import identity_report, spi_info_report
 
 

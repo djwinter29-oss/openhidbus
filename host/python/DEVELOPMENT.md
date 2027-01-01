@@ -42,19 +42,18 @@ Before changing behavior, read the governing documents:
 src/openhidbus/
   __init__.py     public API exports and __version__
   errors.py       exception types and channel-operation error handling
-  backend.py      opened HID backend, Feature I/O and interface lifecycle
-  _channels.py    shared Input dispatch and active channel execution/state
-  _hid_io.py      bounded native calls and canonical Feature/descriptor reads
   cli/            the ohbp command (arguments, commands, reporting, config file)
   i2c/            SMBus facade, message objects and wrapper argument validation
   spi/            SpiDev facade and wrapper argument validation
   ohbp/           get_adapter(), Adapter, acquisition and private protocol engines
-    handle.py     operation surface, backend binding, adapter status and reset submission
-    _discovery.py acquisition, interface selection, validation and backend opening
-    reports.py    Device Identity, System Reset status, statistics and advertised layout
-    reset.py      reset authorization and acceptance/uncertainty outcomes
-    i2c_*.py      I²C INFO, commands, channel interface/execution and address modes
-    spi_*.py      SPI INFO, commands, channel interface/execution and select contract
+    handle.py     operation surface, transport binding, adapter status and reset submission
+    _discovery.py acquisition, interface selection, validation and transport opening
+    _adapter.py   pure Device Identity/System Reset decoding, statistics and reset models
+    _frame.py     private HID report fragmentation, normalization and reassembly
+    _stream.py    private message headers and I²C/SPI command/response codecs
+    _transport.py private HID connection, native waits, Input dispatch and transaction state
+    i2c_*.py      I²C INFO, channel interface/execution and address modes
+    spi_*.py      SPI INFO, channel interface/execution and select contract
   hid_transport/  leaf wrapper for the Python HIDAPI binding
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
@@ -65,7 +64,8 @@ OHBP owns the protocol-facing bus modules:
 | --- | --- |
 | `i2c_channel.py`, `spi_channel.py` | Consolidated interfaces, result/settings models, stateless transactions, explicit controls and select safety |
 | `i2c_info.py`, `spi_info.py` | INFO decoding and capability models |
-| `i2c_commands.py`, `spi_commands.py` | Pure request and response codecs |
+| `_frame.py` | Private HID report framing; no bus commands or message-header codec |
+| `_stream.py` | Private message-header and I²C/SPI request/response codecs; no HID I/O |
 | `i2c_address.py` | Explicit address modes and shared address checks |
 
 The `i2c/` and `spi/` packages retain the SMBus/SpiDev wrappers and their
@@ -81,8 +81,8 @@ Current-contract vectors are in `tests/vectors/`.
 ## How it works
 
 ```text
-CLI -> SMBus / SpiDev -> Adapter -> private channels -> HidApiBackend -> HID transport
-        (i2c/, spi/)              (ohbp/)               (backend.py)   (hid_transport/)
+CLI -> SMBus / SpiDev -> Adapter -> typed channels -> private transport -> HID binding
+        (i2c/, spi/)       (ohbp/handle.py)          (ohbp/_transport.py) (hid_transport/)
                                   |
                         adapter selection / authorized reset
                          (ohbp/ private implementation)
@@ -96,18 +96,32 @@ CLI -> SMBus / SpiDev -> Adapter -> private channels -> HidApiBackend -> HID tra
   structural tests enforce this boundary for application consumers.
   Models are implemented in their named modules; raw reports, channel engines and
   descriptor/reassembly plumbing are not public handle operations.
-  `ohbp/reports.py` owns adapter wire decoding
-  and expected descriptor declarations; bus INFO/command codecs also live in
-  OHBP and stay pure. Native OHBP channels own fresh INFO validation,
+  `ohbp/_adapter.py` owns pure adapter Feature decoding and reset models;
+  it has no backend, transaction or hardware-owner implementation.
+  Device Identity supplies expected descriptor declarations. Bus INFO/command
+  codecs live in OHBP and stay pure. Native OHBP channels own fresh INFO validation,
   explicit control confirmation and transaction execution over one shared
   backend context. They have no mutable INFO, prepared-clock or configuration
   cache; immutable capability bindings and SPI select ownership remain.
   The entry-point factory lazily delegates acquisition to `ohbp/_discovery.py`;
-  codecs and the handle do not import acquisition execution. Reset models are
-  in `ohbp/reset.py`. One concrete `Adapter` in `ohbp/handle.py`
-  supplies backend I/O and adapter-wide reset policy. Wrapper packages preserve
+  codecs and the handle do not import acquisition execution.
+  One concrete `Adapter` in `ohbp/handle.py` supplies backend I/O and
+  adapter-wide reset policy. Wrapper packages preserve
   the SMBus/SpiDev calling and transaction conventions.
 * **Adapter I/O.** `get_adapter()` returns an `Adapter` or `None`.
+  `send(channel, cmd, write, read_length, target=...)` returns read bytes on
+  success and raises `DeviceError` for a valid non-success peer status, retaining
+  status, write progress and partial read bytes. Transport failures remain
+  exceptions rather than synthetic device statuses. I²C transfer (`0x20`) and
+  SPI exchange (`0x40`) dispatch to the existing typed channel path; sequences
+  remain internally allocated and no operation is automatically retried.
+  Targets are protocol-encoded; I²C count-prefixed reads use `read_length=0xffff`,
+  and `read_probe=True` selects its explicit read-direction probe.
+  Optional clock/settings expectations never change configuration.
+  `send` cannot submit clock, configuration or reset commands.
+  SMBus uses the bytes interface for adapter-backed operations. SpiDev retains
+  `spi_transfer` to obtain the committed clock captured under the operation
+  gate; a later INFO read cannot safely substitute for that receipt.
   Its `get_device_info`, `get_i2c_info` and `get_spi_info` return decoded,
   fresh information. Channel INFO includes named statistics; identity belongs
   directly to the adapter and is refreshed by `get_device_info`. Its `name`
@@ -128,32 +142,36 @@ CLI -> SMBus / SpiDev -> Adapter -> private channels -> HidApiBackend -> HID tra
   Board-specific safety remains caller supplied.
   Discovery constructs `Adapter` with one validated backend. There is no
   abstract adapter base or second concrete adapter class. Wire decoding remains
-  pure in `reports.py`; report `0x01` metadata and report `0x02` reset operations
+  pure in `_adapter.py`; report `0x01` metadata and report `0x02` reset operations
   belong to the adapter.
   The opened adapter owns one connection and its channel contexts.
-  Internal raw channel sends admit transaction commands only, read fresh INFO,
-  replace the stream's sequence with the backend's allocated sequence, and
-  return correlated response bytes. The caller remains responsible for
-  bus-specific payload semantics and interpreting peer status and counts.
-  SPI requires the board/select binding and raw sends refuse external-select
-  operation. Clock, configuration and reset use their explicit typed controls,
-  not raw transaction streams.
+  All bus operations use typed command codecs: validate the request, check
+  fresh INFO under the channel gate, submit once and decode the correlated
+  result. The public bytes interface does not add a parallel raw-stream engine
+  or raw request wrapper.
+  Clock, configuration and reset use their explicit typed controls.
   OHBP native channels use private shared-channel execution for their typed
   command parsing, INFO verification and authorized reset preparation; none of
   that machinery is a public handle operation.
-* **Direct execution.** `Adapter` supplies its private
-  Feature I/O, channel access, session invalidation and adapter write policy. It uses the
-  concrete backend and channel handles directly. There is no separate `adapter/`
-  package, forwarding shim or separate backend/channel contract layer.
-  `backend.py` owns the opened interface; `_channels.py` keeps shared Input
-  dispatch and request correlation on the existing active channel handles,
-  without a separate request-tracker object or second channel map. Channel
-  limits come from those handles, not duplicated tracking records.
-  `_hid_io.py` retains bounded native waits and late cleanup.
+  `_frame.py` and `_stream.py` are the two private wire-codec layers. Their
+  declarations are not re-exported as public wire-command constructors.
+  The former `codec.py`, `i2c_commands.py` and `spi_commands.py` modules are
+  removed without aliases; white-box/vector tests import the private modules.
+* **Direct execution.** `Adapter` uses one private `HidTransport` for Feature I/O,
+  channel access, session invalidation and reset admission. There is no separate
+  `adapter/` package, forwarding shim or backend/channel contract layer.
+  The top-level `backend.py`, `_channels.py` and `_hid_io.py` modules are removed
+  without aliases. Their required machinery is consolidated in
+  [`ohbp/_transport.py`](src/openhidbus/ohbp/_transport.py): the HID connection,
+  bounded native waits and late cleanup,
+  shared Input dispatch and per-channel request correlation. This is a module
+  consolidation, not removal of deadlines or uncertainty safeguards.
+  There is no separate request-tracker object or second channel map.
+  Channel limits come from active channel handles, not duplicated records.
   `ohbp/_discovery.py` owns selection and opening; `ohbp/handle.py` owns reset
-  authorization and outcomes, while the backend fences shared I/O during
-  submission. OHBP I²C/SPI channels validate raw command families and apply
-  fresh INFO validation and explicit controls. `_channels.py` retains sequence
+  authorization and outcomes, while the transport fences shared I/O during
+  submission. OHBP I²C/SPI channels apply typed request validation,
+  fresh INFO validation and explicit controls. The private transport retains sequence
   state, pending INFO verifiers, uncertainty fences and monotonic evidence that
   a clock was set this session, not mutable bus settings.
   Board-specific select callbacks remain
@@ -676,7 +694,10 @@ The library never resets implicitly, and the host never issues a USB reset.
 ### Custom channel implementations
 
 `I2cChannel` and `SpiChannel` are interfaces, not USB implementations or
-conformance guarantees. The facades and test fakes use them; the CLI loads no
+conformance guarantees. They describe only the methods required by injected
+SMBus/SpiDev channels; native information, settings, reset and select-cleanup
+operations belong to `Adapter`, not another compatibility interface.
+The facades and test fakes use them; the CLI loads no
 caller-supplied code. An implementation must follow the
 [host reference](../../docs/reference/openhidbus-host.md) and:
 
@@ -689,7 +710,8 @@ caller-supplied code. An implementation must follow the
 | SPI | Treat speed as a ceiling, confirm the committed clock, validate it and its INFO before bus activity, and keep one select interval per exchange. Keep mode, bit order, polarity and duplex exact; read-only exchanges send zero fill. Return `SpiExchangeResult`. |
 | Failure and recovery | Keep peer status and reliable progress. Treat transport failure or a lost or invalid response as unknown completion, invalidate the channel so every user sees it, and never retry or reset implicitly. Raise `UnsupportedOperationError` only before submission and `DeviceError` only for a valid peer response. |
 
-`DeviceIdentity.from_report`, `I2cInfo.from_report`, `SpiInfo.from_report`,
-`I2cTransfer`, `SpiExchange` and `openhidbus.ohbp` handle protocol bytes. They
+`DeviceIdentity.from_report`, `I2cInfo.from_report`, `SpiInfo.from_report` and
+the project's private `_frame`/`_stream` codecs handle protocol bytes. These
+wire helpers are implementation details, not a supported application API. They
 do not establish descriptor validity, a clean session, clock state or safe
 delivery. A reassembly or correlation failure must invalidate the channel.

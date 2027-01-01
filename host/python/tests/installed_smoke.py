@@ -15,8 +15,9 @@ from i2c.fakes import FakeI2cChannel
 from spi.fakes import FakeSpiChannel
 
 import openhidbus
-from openhidbus import I2cClock, SpiClock, SpiSettings
+from openhidbus import SpiSettings
 from openhidbus.cli import app
+from openhidbus.ohbp._stream import I2cClock, SpiClock
 
 
 def check_installed_package(target: Path) -> None:

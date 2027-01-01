@@ -1,88 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Pure HID framing and channel-stream codecs."""
-
-import struct
-from dataclasses import dataclass
+"""Private HID report framing, independent of bus commands."""
 
 from openhidbus.errors import TransportError
-
-_HEADER = struct.Struct("<HBBHHH")
-
-
-@dataclass(frozen=True)
-class StreamHeader:
-    """The common 10-byte header of a complete channel-stream message."""
-
-    seq: int
-    cmd: int
-    status: int
-    write_count: int
-    read_count: int
-    target: int
-
-    def __post_init__(self) -> None:
-        values = (
-            (self.seq, 1, 0xFFFF, "sequence"),
-            (self.cmd, 0, 0xFF, "command"),
-            (self.status, 0, 0xFF, "status"),
-            (self.write_count, 0, 0xFFFF, "write count"),
-            (self.read_count, 0, 0xFFFF, "read count"),
-            (self.target, 0, 0xFFFF, "target"),
-        )
-        for value, minimum, maximum, name in values:
-            if (
-                not isinstance(value, int)
-                or isinstance(value, bool)
-                or not minimum <= value <= maximum
-            ):
-                raise ValueError(f"invalid stream {name}")
-
-    def encode(self) -> bytes:
-        """Return the common header in little-endian wire order."""
-        return _HEADER.pack(
-            self.seq,
-            self.cmd,
-            self.status,
-            self.write_count,
-            self.read_count,
-            self.target,
-        )
-
-    @classmethod
-    def decode(cls, message: bytes) -> "StreamHeader":
-        """Read a common header; command codecs validate the remaining bytes."""
-        if not isinstance(message, bytes) or len(message) < _HEADER.size:
-            raise TransportError("short or invalid stream message")
-        try:
-            return cls(*_HEADER.unpack_from(message))
-        except ValueError as exc:
-            raise TransportError("invalid stream message header") from exc
-
-
-def _control_response(
-    message: bytes,
-    seq: int,
-    command: int,
-    success_length: int,
-    statuses: frozenset[int],
-) -> tuple[int, bytes]:
-    """Validate a channel control response and return status and payload."""
-    header = StreamHeader.decode(message)
-    if (
-        header.seq != seq
-        or header.cmd != command
-        or header.target != 0
-        or header.write_count
-        or header.read_count
-        or header.status not in statuses
-    ):
-        raise TransportError("invalid control response header")
-    expected_length = 10 + success_length if header.status == 0 else 10
-    if len(message) != expected_length:
-        raise TransportError("invalid control response length")
-    return header.status, message[10:]
 
 
 def _data_id(report_id: int) -> None:
@@ -177,15 +99,3 @@ class ResponseReassembler:
             self._done = True
             return bytes(self._data)
         return None
-
-
-def control_execution_failed(status: object) -> bool:
-    return isinstance(status, int) and not isinstance(status, bool) and status in (0x13, 0x14)
-
-
-def control_rejected_before_execution(status: object) -> bool:
-    return (
-        isinstance(status, int)
-        and not isinstance(status, bool)
-        and status in (0x01, 0x04, 0x05, 0x06, 0x09, 0x0A)
-    )

@@ -9,7 +9,6 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus._channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -18,9 +17,11 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import StreamHeader
+from openhidbus.ohbp._transport import HidChannels
 from openhidbus.ohbp.i2c_address import I2cAddress
-from openhidbus.ohbp.i2c_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
+from openhidbus.ohbp.i2c_channel import HidI2cChannel, open_i2c_channel
 from openhidbus.ohbp.i2c_info import I2cInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
@@ -51,7 +52,7 @@ def test_i2c_channel_reads_through_named_adapter_operation():
     info = I2cInfo.from_report(_identity(), 0, i2c_info_report())
     adapter = CaptureAdapter(i2c_info=info)
     open_i2c_channel(adapter, 0, rate_hz=100_000)
-    read_i2c_info(adapter, 0, diagnostic=True)
+    adapter.get_i2c_info(0, diagnostic=True)
     assert adapter.named_reads == [(0, False), (0, True)]
 
 
@@ -304,7 +305,7 @@ def test_native_i2c_empty_transfer_is_not_a_probe():
     assert adapter.commands == []
 
 
-@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("native", [False, True, "stream"])
 def test_counted_api_uses_counted_wire_request(native):
     class CountedAdapter(ReportAdapter):
         def __init__(self, info):
@@ -331,7 +332,9 @@ def test_counted_api_uses_counted_wire_request(native):
     )
     adapter = CountedAdapter(info)
     channel = HidI2cChannel(adapter, info, rate_hz=None)
-    if native:
+    if native == "stream":
+        assert adapter.send(0, 0x20, b"\x10\x02\xaa\xbb", 0xFFFF, target=0x50) == b"\x02\x34\x56"
+    elif native:
         result = channel.read_counted(0x50, b"\x10\x02\xaa\xbb")
         assert (result.write_count, result.read_data) == (4, b"\x02\x34\x56")
     else:

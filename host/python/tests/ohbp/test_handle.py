@@ -8,9 +8,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.errors import NotFoundError, SessionMismatchError, UnsupportedOperationError
+from openhidbus.errors import (
+    DeviceError,
+    NotFoundError,
+    SessionMismatchError,
+    TransportError,
+    UnsupportedOperationError,
+)
 from openhidbus.ohbp import Adapter
-from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp._adapter import DeviceIdentity
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import StreamHeader
 from tests.backend.channel_fakes import ReportAdapter
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
@@ -25,7 +33,6 @@ class ReportHandle(Adapter):
         )
         self.reads = []
         self.writes = []
-        self.exchanges = []
         self.failure = None
         self.reports = {
             0x01: identity_report(),
@@ -42,10 +49,6 @@ class ReportHandle(Adapter):
         self.writes.append((report_id, payload))
         return len(payload) + 1
 
-    def _exchange_stream(self, report_id, command_stream):
-        self.exchanges.append((report_id, command_stream))
-        return b"response"
-
     def close(self, *, native_wait_timeout=None):
         pass
 
@@ -57,6 +60,174 @@ class ReportHandle(Adapter):
 
     def _fail_identity(self, error):
         self.failure = error
+
+
+def _stream_adapter(bus):
+    identity = DeviceIdentity.from_report(identity_report())
+    if bus == "i2c":
+        from openhidbus.ohbp import I2cInfo
+
+        info = replace(I2cInfo.from_report(identity, 0, i2c_info_report()), state=0)
+        return ReportAdapter(i2c_info=info), 0x20, 0x50
+    from openhidbus.ohbp import SpiInfo
+
+    info = replace(SpiInfo.from_report(identity, 0, spi_info_report()), state=0, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    adapter.spi_setup(0, info.capabilities.cs_high, no_external_selects=True)
+    return adapter, 0x40, int(bool(info.capabilities.cs_high & 1)) << 11
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+@pytest.mark.parametrize("write,read_length", [(b"\x10", 2), (b"\x10", 0), (b"", 2)])
+def test_stream_send_returns_bytes_and_allocates_sequences(bus, write, read_length):
+    adapter, command, target = _stream_adapter(bus)
+    sequences = []
+    write_report = adapter._write_report
+
+    def capture(report):
+        sequences.append(StreamHeader.decode(report[4 : 4 + report[3]]).seq)
+        return write_report(report)
+
+    adapter._write_report = capture
+    expected = (b"\x00" if bus == "i2c" else b"\xa5") * read_length
+    assert adapter.send(0, command, write, read_length, target=target) == expected
+    assert adapter.send(0, command, write, read_length, target=target) == expected
+    assert sequences == [1, 2]
+    assert adapter.commands == [command, command]
+
+
+def test_stream_send_encodes_explicit_ten_bit_i2c_address():
+    from openhidbus.ohbp import I2cInfo
+
+    report = bytearray(i2c_info_report())
+    report[2] |= 1
+    info = replace(
+        I2cInfo.from_report(DeviceIdentity.from_report(identity_report()), 0, bytes(report)),
+        state=0,
+    )
+    adapter = ReportAdapter(i2c_info=info)
+    write_report = adapter._write_report
+    targets = []
+
+    def capture(report):
+        targets.append(StreamHeader.decode(report[4 : 4 + report[3]]).target)
+        return write_report(report)
+
+    adapter._write_report = capture
+    assert adapter.send(0, 0x20, b"\x10", target=0x8050) == b""
+    assert targets == [0x8050]
+
+
+@pytest.mark.parametrize("read_probe", [False, True])
+def test_stream_send_i2c_probe_uses_the_requested_wire_form(read_probe):
+    adapter, command, target = _stream_adapter("i2c")
+    requests = []
+
+    def write_report(report):
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
+        requests.append(request)
+        response = StreamHeader(request.seq, request.cmd, 0, 0, 0, request.target).encode()
+        adapter.responses.extend(fragment_message(report[0], response, 64))
+        return len(report)
+
+    adapter._write_report = write_report
+    assert adapter.send(0, command, target=target, read_probe=read_probe) == b""
+    assert len(requests) == 1
+    assert requests[0].write_count == (0xFFFF if read_probe else 0)
+    assert requests[0].read_count == 0
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+def test_stream_send_checks_clock_expectations_without_configuring(bus):
+    adapter, command, target = _stream_adapter(bus)
+    info = adapter.i2c_infos[0] if bus == "i2c" else adapter.spi_infos[0]
+    expected = info.clock_hz + (1 if bus == "i2c" else -1)
+    with pytest.raises(UnsupportedOperationError):
+        adapter.send(0, command, b"\x10", 1, target=target, clock_hz=expected)
+    assert not adapter.commands
+
+
+@pytest.mark.parametrize(
+    "command,target,options",
+    [
+        (0x20, 0x50, {"fill": True}),
+        (0x20, 0x50, {"settings": object()}),
+        (0x40, 0, {"read_probe": True}),
+    ],
+)
+def test_stream_send_rejects_inapplicable_options_before_output(command, target, options):
+    adapter, _, _ = _stream_adapter("i2c")
+    with pytest.raises(ValueError):
+        adapter.send(0, command, b"\x10", 1, target=target, **options)
+    assert not adapter.commands
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+@pytest.mark.parametrize("status", [0x14, 0])
+def test_stream_send_preserves_peer_failure_and_rejects_incomplete_success(bus, status):
+    adapter, command, target = _stream_adapter(bus)
+    written = 2 if bus == "i2c" else 1
+
+    def write_report(report):
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
+        adapter.commands.append(request.cmd)
+        response = StreamHeader(
+            request.seq, request.cmd, status, written, 1, request.target
+        ).encode()
+        adapter.responses.extend(fragment_message(report[0], response + b"\xab", 64))
+        return len(report)
+
+    adapter._write_report = write_report
+    with pytest.raises(DeviceError if status else TransportError) as caught:
+        adapter.send(0, command, b"\x10\x11", 2, target=target)
+    if status:
+        assert caught.value.status == 0x14
+        assert caught.value.write_count == written
+        assert caught.value.read_data == b"\xab"
+    assert adapter.commands == [command]
+
+
+@pytest.mark.parametrize("bus", ["i2c", "spi"])
+def test_stream_send_retains_unknown_write_progress_without_retry(bus):
+    adapter, command, target = _stream_adapter(bus)
+
+    def write_report(report):
+        request = StreamHeader.decode(report[4 : 4 + report[3]])
+        adapter.commands.append(request.cmd)
+        response = StreamHeader(request.seq, request.cmd, 0x14, 0xFFFF, 0, request.target).encode()
+        adapter.responses.extend(fragment_message(report[0], response, 64))
+        return len(report)
+
+    adapter._write_report = write_report
+    with pytest.raises(DeviceError) as caught:
+        adapter.send(0, command, b"\x10\x11", 2, target=target)
+    assert caught.value.write_count == 0xFFFF
+    assert caught.value.read_data == b""
+    assert adapter.commands == [command]
+
+
+@pytest.mark.parametrize(
+    "command,target,write,read_length",
+    [
+        (0x22, 0, b"", 0),
+        (0x42, 0, b"", 0),
+        (0x21, 0, b"\x01", 0),
+        (0x43, 0, b"\x01", 0),
+        (True, 0, b"\x10", 1),
+        (0x20, 0x4050, b"\x10", 1),
+        (0x20, True, b"\x10", 1),
+        (0x40, 0x2000, b"\x10", 1),
+        (0x20, 0x50, bytearray(b"\x10"), 1),
+        (0x20, 0x50, b"\x10", -1),
+    ],
+)
+def test_stream_send_rejects_invalid_requests_and_implicit_controls(
+    command, target, write, read_length
+):
+    adapter, _, _ = _stream_adapter("i2c")
+    with pytest.raises(ValueError):
+        adapter.send(0, command, write, read_length, target=target)
+    assert not adapter.commands
 
 
 def test_typed_feature_reads_decode_identity_status_and_channel_info():
@@ -72,10 +243,7 @@ def test_identity_routes_advertised_feature_and_data_reports():
     assert handle._read_adapter_feature()[0] == 0x01
     assert handle._read_i2c_channel_feature(0, diagnostic=True)[0] == 0x20
     assert handle._read_spi_channel_feature(0)[0] == 0x40
-    assert handle._send_i2c_channel(0, b"i2c") == b"response"
-    assert handle._send_spi_channel(0, b"spi") == b"response"
     assert handle.reads == [(0x01, False), (0x20, True), (0x40, False)]
-    assert handle.exchanges == [(0x21, b"i2c"), (0x41, b"spi")]
     with pytest.raises(NotFoundError):
         handle._read_i2c_channel_feature(handle.identity.i2c_count)
 
@@ -130,7 +298,7 @@ def test_typed_reads_fence_changed_sessions_without_adopting_them(kind):
         read()
     assert handle.failure is caught.value
     assert handle.identity.session_id == DeviceIdentity.from_report(identity_report()).session_id
-    assert handle.writes == handle.exchanges == []
+    assert handle.writes == []
 
 
 def test_typed_info_reads_are_fresh_and_do_not_scan_other_channels():
@@ -152,7 +320,7 @@ def test_invalid_identity_decode_fences_the_handle_and_preserves_the_error():
         handle.get_device_info()
     assert isinstance(handle.failure, SessionMismatchError)
     assert handle.failure.__cause__ is caught.value
-    assert handle.writes == handle.exchanges == []
+    assert handle.writes == []
 
 
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
@@ -182,7 +350,7 @@ def test_handle_spi_open_requires_board_safety_before_reading_info():
     handle = ReportHandle()
     with pytest.raises(UnsupportedOperationError, match="no-external-selects"):
         handle.spi_setup(0, 0)
-    assert handle.reads == handle.writes == handle.exchanges == []
+    assert handle.reads == handle.writes == []
 
 
 def test_i2c_operations_and_wrappers_share_binding_but_read_fresh_info():
@@ -257,8 +425,9 @@ def test_info_statistics_are_fresh_named_peer_counters():
 
 
 @pytest.mark.parametrize("half_duplex", [False, True])
-def test_spi_transfer_preserves_duplex_mode_and_fill_in_one_wire_transaction(half_duplex):
-    from openhidbus.ohbp.codec import StreamHeader
+@pytest.mark.parametrize("stream", [False, True])
+def test_spi_transfer_preserves_duplex_mode_and_fill_in_one_wire_transaction(half_duplex, stream):
+    from openhidbus.ohbp._stream import StreamHeader
     from openhidbus.ohbp.spi_info import SpiInfo
 
     info = replace(
@@ -276,14 +445,16 @@ def test_spi_transfer_preserves_duplex_mode_and_fill_in_one_wire_transaction(hal
         return write(report)
 
     adapter._write_report = capture
-    result = adapter.spi_transfer(0, 0, b"\x10", 1, mode=2, fill=0x5A, half_duplex=half_duplex)
-    assert result.data == b"\xa5"
+    target = 2 << 8 | int(bool(info.capabilities.cs_high & 1)) << 11 | int(half_duplex) << 12
+    if stream:
+        assert adapter.send(0, 0x40, b"\x10", 1, target=target, fill=0x5A) == b"\xa5"
+    else:
+        result = adapter.spi_transfer(0, 0, b"\x10", 1, mode=2, fill=0x5A, half_duplex=half_duplex)
+        assert result.data == b"\xa5"
     assert adapter.commands == [0x40]
     assert len(reports) == 1
     message = reports[0][4 : 4 + reports[0][3]]
     header = StreamHeader.decode(message)
     assert header.write_count == header.read_count == 1
-    assert header.target == (
-        2 << 8 | int(bool(info.capabilities.cs_high & 1)) << 11 | int(half_duplex) << 12
-    )
+    assert header.target == target
     assert message[10:] == b"\x5a\x10"

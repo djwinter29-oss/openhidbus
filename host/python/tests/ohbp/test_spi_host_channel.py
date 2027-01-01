@@ -10,7 +10,6 @@ from threading import Event
 import pytest
 
 from openhidbus import ChannelResetAuthorization
-from openhidbus._channels import HidChannels
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -18,7 +17,9 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import StreamHeader
+from openhidbus.ohbp._transport import HidChannels
 from openhidbus.ohbp.spi_channel import (
     HidSpiChannel,
     SpiConfigResult,
@@ -26,7 +27,6 @@ from openhidbus.ohbp.spi_channel import (
     SpiSelectOutcome,
     SpiSelectSelection,
     SpiSettings,
-    read_spi_info,
 )
 from openhidbus.ohbp.spi_info import SpiInfo
 from openhidbus.spi import SpiDev
@@ -57,7 +57,7 @@ def test_spi_channel_reads_through_named_adapter_operation():
 
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=3)
     adapter = CaptureAdapter(spi_info=info)
-    read_spi_info(adapter, 0, diagnostic=True)
+    adapter.get_spi_info(0, diagnostic=True)
     assert adapter.named_reads == [(0, True)]
 
 

@@ -9,7 +9,7 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
-from openhidbus.ohbp.spi_commands import SpiTransferResult
+from openhidbus.ohbp._stream import SpiTransferResult
 from openhidbus.ohbp.spi_info import SpiInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.cli.fakes import FakeAdapter

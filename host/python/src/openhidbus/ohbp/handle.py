@@ -16,24 +16,30 @@ from openhidbus.errors import (
     UnsupportedOperationError,
     _cleanup_preserving_error,
 )
-from openhidbus.ohbp.i2c_address import I2cAddress
-from openhidbus.ohbp.i2c_info import I2cInfo
-from openhidbus.ohbp.reports import (
+from openhidbus.ohbp._adapter import (
     SYSTEM_RESET_PAYLOAD,
     DeviceIdentity,
+    SystemResetAuthorization,
+    SystemResetOutcome,
     SystemStatus,
     validate_system_reset,
 )
-from openhidbus.ohbp.reset import SystemResetAuthorization, SystemResetOutcome
+from openhidbus.ohbp._stream import StreamHeader
+from openhidbus.ohbp.i2c_address import I2cAddress
+from openhidbus.ohbp.i2c_info import I2cInfo
 from openhidbus.ohbp.spi_info import SpiInfo
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
 
-    from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult, HidChannel
-    from openhidbus.backend import HidApiBackend
+    from openhidbus.ohbp._stream import I2cTransferResult
+    from openhidbus.ohbp._transport import (
+        ChannelResetAuthorization,
+        ChannelResetResult,
+        HidChannel,
+        HidTransport,
+    )
     from openhidbus.ohbp.i2c_channel import HidI2cChannel, I2cClockResult
-    from openhidbus.ohbp.i2c_commands import I2cTransferResult
     from openhidbus.ohbp.spi_channel import (
         HidSpiChannel,
         SpiClockResult,
@@ -56,17 +62,17 @@ class Adapter:
     """One opened adapter with decoded information and I2C/SPI operations.
 
     Channel bindings are retained for this handle's lifetime, without caching
-    readiness, clocks or configuration. The backend owns stream correlation.
+    readiness, clocks or configuration. The transport owns stream correlation.
     This object owns the hardware binding, identity and adapter-wide reset.
     """
 
     def __init__(
         self,
-        backend: HidApiBackend,
+        transport: HidTransport,
         *,
         auto_bus_io: bool = False,
     ) -> None:
-        identity = backend.identity
+        identity = transport.identity
         if (
             not isinstance(identity, DeviceIdentity)
             or any(
@@ -78,14 +84,14 @@ class Adapter:
             or not 1 <= identity.session_id <= 0xFFFF
         ):
             raise ValueError("invalid opened Device Identity")
-        self._backend = backend
+        self._transport = transport
         self.identity = identity
         self._i2c_engines: list[HidI2cChannel | None] = [None] * identity.i2c_count
         self._spi_engines: list[HidSpiChannel | None] = [None] * identity.spi_count
         self._i2c_engine_locks = tuple(Lock() for _ in range(identity.i2c_count))
         self._spi_engine_locks = tuple(Lock() for _ in range(identity.spi_count))
         self._protocol_closed = False
-        backend.complete_discovery(auto_bus_io=auto_bus_io)
+        transport.complete_discovery(auto_bus_io=auto_bus_io)
 
     def get_device_info(self) -> DeviceIdentity:
         """Read identity without silently adopting another session or report layout."""
@@ -201,6 +207,49 @@ class Adapter:
             if engine is None:
                 raise UnsupportedOperationError("SPI board/select safety requires spi_setup()")
             return engine
+
+    def send(
+        self,
+        channel: int,
+        cmd: int,
+        write: bytes = b"",
+        read_length: int = 0,
+        *,
+        target: int = 0,
+        clock_hz: int | None = None,
+        fill: int = 0,
+        settings: SpiSettings | None = None,
+        read_probe: bool = False,
+    ) -> bytes:
+        """Send one I2C transfer (0x20) or SPI exchange (0x40).
+
+        Sequences are internal. Return reliable read bytes on success; peer
+        failures raise DeviceError with status and partial progress. Clock and
+        settings are expectations, never implicit configuration. Controls and
+        resets use their explicit adapter methods.
+        """
+        if type(cmd) is not int or cmd not in (0x20, 0x40):
+            raise ValueError("send requires I2C_TRANSFER or SPI_EXCHANGE; controls are explicit")
+        if not isinstance(write, bytes):
+            raise ValueError("write data must be bytes")
+        StreamHeader(1, cmd, 0, len(write), read_length, target)
+        if not isinstance(read_probe, bool):
+            raise ValueError("read probe must be a boolean")
+        if type(fill) is not int or not 0 <= fill <= 0xFF:
+            raise ValueError("invalid fill byte")
+        if target & (0x7C00 if cmd == 0x20 else 0xE000):
+            raise ValueError("reserved target bits must be zero")
+        if cmd == 0x20:
+            if fill or settings is not None:
+                raise ValueError("fill and SPI settings do not apply to I2C")
+            return self._i2c_channel(channel).send(
+                target, write, read_length, rate_hz=clock_hz, read_probe=read_probe
+            )
+        if read_probe:
+            raise ValueError("read-direction probes do not apply to SPI")
+        return self._spi_channel(channel).send(
+            target, write, read_length, speed_hz=clock_hz, fill=fill, settings=settings
+        )
 
     def i2c_transfer(
         self,
@@ -400,14 +449,6 @@ class Adapter:
         """Read an advertised SPI channel's canonical INFO Feature report."""
         return self._read_channel_feature(channel, spi=True, diagnostic=diagnostic)
 
-    def _send_i2c_channel(self, channel: int, command_stream: bytes) -> bytes:
-        """Send I2C command bytes and wait for a response; never retry."""
-        return self._send_channel(channel, command_stream, spi=False)
-
-    def _send_spi_channel(self, channel: int, command_stream: bytes) -> bytes:
-        """Send SPI command bytes and wait for a response; never retry."""
-        return self._send_channel(channel, command_stream, spi=True)
-
     def _channel_report_ids(self, channel: int, *, spi: bool) -> tuple[int, int]:
         kind = "SPI" if spi else "I2C"
         if type(channel) is not int or channel < 0:
@@ -424,27 +465,12 @@ class Adapter:
             raise ValueError("diagnostic must be a boolean")
         return self._read_feature(report_id, diagnostic=diagnostic)
 
-    def _send_channel(self, channel: int, command_stream: bytes, *, spi: bool) -> bytes:
-        if not isinstance(command_stream, bytes):
-            raise ValueError("command_stream must be bytes")
-        report_id = self._channel_report_ids(channel, spi=spi)[1]
-        return self._exchange_stream(report_id, command_stream)
-
-    def _exchange_stream(self, report_id: int, command_stream: bytes) -> bytes:
-        if report_id >= 0x41:
-            from openhidbus.ohbp.spi_channel import _exchange_spi_stream
-
-            return _exchange_spi_stream(self, (report_id - 0x41) // 2, command_stream)
-        from openhidbus.ohbp.i2c_channel import _exchange_i2c_stream
-
-        return _exchange_i2c_stream(self, (report_id - 0x21) // 2, command_stream)
-
     def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
         _cleanup_preserving_error(self.close, exc)
 
     @property
     def selector(self) -> str:
-        return self._backend.selector
+        return self._transport.selector
 
     @property
     def name(self) -> str:
@@ -453,14 +479,14 @@ class Adapter:
 
     @property
     def closed(self) -> bool:
-        return self._backend.closed
+        return self._transport.closed
 
     @property
     def status(self) -> AdapterStatus:
         return AdapterStatus(self.identity, self._read_system_status())
 
     def __enter__(self) -> Adapter:
-        if self._backend.closed:
+        if self._transport.closed:
             raise ValueError("adapter is closed")
         return self
 
@@ -480,10 +506,10 @@ class Adapter:
             raise UnsupportedOperationError(
                 "System Reset requires board-wide physical safety evidence"
             )
-        with self._backend._reset_submission():
-            identity = self._backend.identity
+        with self._transport._reset_submission():
+            identity = self._transport.identity
             try:
-                written = self._backend._write_feature_report(b"\x02" + payload)
+                written = self._transport._write_feature_report(b"\x02" + payload)
                 if written != 64:
                     raise OSError("short HID Feature write")
             except BaseException as error:
@@ -496,30 +522,25 @@ class Adapter:
         )
 
     def _read_feature(self, report_id: int, *, diagnostic: bool = False) -> bytes:
-        read = self.diagnostic_feature_report if diagnostic else self.feature_report
-        return read(report_id)
-
-    def feature_report(self, report_id: int) -> bytes:
-        return self._backend.feature_report(report_id)
-
-    def diagnostic_feature_report(self, report_id: int) -> bytes:
-        return self._backend.diagnostic_feature_report(report_id)
+        if diagnostic:
+            return self._transport.diagnostic_feature_report(report_id)
+        return self._transport.feature_report(report_id)
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
-        return self._backend.channel(report_id, max_message_size, operation_ms)
+        return self._transport.channel(report_id, max_message_size, operation_ms)
 
     def _existing_channel(self, report_id: int) -> HidChannel | None:
-        return self._backend.existing_channel(report_id)
+        return self._transport.existing_channel(report_id)
 
     def _fail_identity(self, error: SessionMismatchError) -> None:
-        self._backend.fail_identity(error)
+        self._transport.fail_identity(error)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:
         try:
             if native_wait_timeout is None:
-                self._backend.close()
+                self._transport.close()
             else:
-                self._backend.close(native_wait_timeout=native_wait_timeout)
+                self._transport.close(native_wait_timeout=native_wait_timeout)
         finally:
-            if self._backend.closed:
+            if self._transport.closed:
                 self._protocol_closed = True

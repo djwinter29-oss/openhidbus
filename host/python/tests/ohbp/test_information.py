@@ -14,7 +14,8 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import StreamHeader
 from openhidbus.ohbp.i2c_channel import HidI2cChannel
 from openhidbus.ohbp.spi_channel import HidSpiChannel, SpiSettings
 from tests.backend.fakes import install_fake_hid
@@ -187,7 +188,7 @@ def test_on_demand_info_recovers_after_invalid_report(monkeypatch, report_id, in
         invalid[1] = 0xFF
         module.handle.features[report_id] = bytes(invalid)
 
-        assert adapter.feature_report(report_id) == bytes(invalid)
+        assert adapter._read_feature(report_id) == bytes(invalid)
         with pytest.raises(ValueError, match="invalid .* INFO"):
             getattr(adapter, info_method)(0)
         assert adapter.status == before
@@ -227,13 +228,13 @@ def test_normal_feature_calls_are_serialized_on_one_backend_handle(monkeypatch):
             report[8:12] = (400_000).to_bytes(4, "little")
             module.handle.features[0x20] = bytes(report)
             with pytest.raises(TransportError, match="still blocked"):
-                adapter.feature_report(0x20)
+                adapter._read_feature(0x20)
         finally:
             newer_observed.set()
             thread.join(timeout=3)
         assert not thread.is_alive()
         assert not errors
-        adapter.feature_report(0x20)
+        adapter._read_feature(0x20)
         assert adapter.get_i2c_info(0).clock_hz == 400_000
 
 
@@ -256,7 +257,7 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
 
         def read():
             try:
-                adapter.feature_report(0x20)
+                adapter._read_feature(0x20)
             except BaseException as exc:
                 errors.append(exc)
 
@@ -291,7 +292,7 @@ def test_public_info_session_mismatch_invalidates_channel_use(monkeypatch):
         changed[4:6] = (43).to_bytes(2, "little")
         module.handle.features[0x20] = bytes(changed)
         with pytest.raises(SessionMismatchError):
-            adapter.feature_report(0x20)
+            adapter._read_feature(0x20)
         with pytest.raises(SessionMismatchError):
             channel.transfer(0x50, b"\x10", 0)
         assert module.handle.output == []
@@ -323,7 +324,7 @@ def test_ready_to_clock_not_set_on_public_info_fences_peer_output(monkeypatch, r
         module.handle.features[report_id] = bytes(info)
 
         with pytest.raises(SessionMismatchError, match="clock state changed"):
-            adapter.feature_report(report_id)
+            adapter._read_feature(report_id)
         with pytest.raises(SessionMismatchError, match="rediscovery"):
             operation()
         assert module.handle.output == []
@@ -349,13 +350,13 @@ def test_info_capability_change_invalidates_session_even_after_invalid_snapshot(
         invalid[1] = 0xFF
         module.handle.features[report_id] = bytes(invalid)
         with pytest.raises(ValueError, match="invalid .* INFO"):
-            adapter.feature_report(report_id)
+            adapter._read_feature(report_id)
 
         changed = bytearray(original)
         changed[offset] ^= mask
         module.handle.features[report_id] = bytes(changed)
         with pytest.raises(SessionMismatchError, match="capabilities changed"):
-            adapter.feature_report(report_id)
+            adapter._read_feature(report_id)
         with pytest.raises(SessionMismatchError):
             channel.transfer(0x50, b"\x10", 0)
         assert module.handle.output == []
@@ -367,7 +368,7 @@ def test_spi_info_allows_committed_polarity_to_change(monkeypatch):
         changed = bytearray(module.handle.features[0x40])
         changed[29] ^= 0x01
         module.handle.features[0x40] = bytes(changed)
-        adapter.feature_report(0x40)
+        adapter._read_feature(0x40)
         assert adapter.get_spi_info(0).capabilities.cs_high == changed[29]
 
 
@@ -392,9 +393,9 @@ def test_unusable_public_info_blocks_subsequent_bus_output(monkeypatch, report_i
         module.handle.features[report_id] = bytes(changed)
         if state == 0xFF:
             with pytest.raises(ValueError, match="invalid .* INFO"):
-                adapter.feature_report(report_id)
+                adapter._read_feature(report_id)
         else:
-            adapter.feature_report(report_id)
+            adapter._read_feature(report_id)
         with pytest.raises(
             ValueError if state == 0xFF else (TransportError, UnsupportedOperationError)
         ):
@@ -449,14 +450,14 @@ def test_public_info_clock_validation_uses_latest_validated_rate(
         if via_channel:
             channel.read_info()
         else:
-            adapter.feature_report(0x20)
+            adapter._read_feature(0x20)
         if restore_before_operation:
             changed[8:12] = (100_000).to_bytes(4, "little")
             module.handle.features[0x20] = bytes(changed)
             if via_channel:
                 channel.read_info()
             else:
-                adapter.feature_report(0x20)
+                adapter._read_feature(0x20)
         if not restore_before_operation:
             with pytest.raises(UnsupportedOperationError, match="rate does not match"):
                 channel.transfer(0x50, b"\x20", 0)
@@ -523,10 +524,10 @@ def test_matching_public_info_drift_preserves_pending_clock_confirmation(monkeyp
         info = bytearray(module.handle.features[0x20])
         info[8:12] = (400_000).to_bytes(4, "little")
         module.handle.features[0x20] = bytes(info)
-        adapter.feature_report(0x20)
+        adapter._read_feature(0x20)
         info[8:12] = (100_000).to_bytes(4, "little")
         module.handle.features[0x20] = bytes(info)
-        adapter.feature_report(0x20)
+        adapter._read_feature(0x20)
         channel.transfer(0x50, b"\x20", 0)
         assert confirmed == [100_000]
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
@@ -585,10 +586,10 @@ def test_public_info_drift_during_pending_spi_clock_check_requires_verification(
         info = bytearray(module.handle.features[0x40])
         info[8:12] = (500_000).to_bytes(4, "little")
         module.handle.features[0x40] = bytes(info)
-        adapter.feature_report(0x40)
+        adapter._read_feature(0x40)
         info[8:12] = (1_000_000).to_bytes(4, "little")
         module.handle.features[0x40] = bytes(info)
-        adapter.feature_report(0x40)
+        adapter._read_feature(0x40)
         channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
     commands = [StreamHeader.decode(report[4:]).cmd for report in module.handle.output]
     assert commands == [0x43, 0x41, 0x40]
@@ -641,11 +642,11 @@ def test_public_spi_settings_drift_requires_explicit_configuration(
         changed = bytearray(module.handle.features[0x40])
         changed[31] = 4
         module.handle.features[0x40] = bytes(changed)
-        adapter.feature_report(0x40)
+        adapter._read_feature(0x40)
         if restore_before_operation:
             changed[31] = 0
             module.handle.features[0x40] = bytes(changed)
-            adapter.feature_report(0x40)
+            adapter._read_feature(0x40)
         if not restore_before_operation:
             with pytest.raises(UnsupportedOperationError, match="settings do not match"):
                 channel.exchange(0, 0, False, False, 1_000_000, b"\x20", 0, settings=SpiSettings(0))
@@ -682,11 +683,11 @@ def test_untracked_reset_keeps_channel_blocked_after_ready(
             resetting = bytearray(module.handle.features[report_id])
             resetting[1] = state
             module.handle.features[report_id] = bytes(resetting)
-        adapter.feature_report(report_id)
+        adapter._read_feature(report_id)
         ready = bytearray(module.handle.features[report_id])
         ready[1] = 0
         module.handle.features[report_id] = bytes(ready)
-        adapter.feature_report(report_id)
+        adapter._read_feature(report_id)
         if channel is None:
             channel = make_channel()
         with pytest.raises(TransportError, match="unresolved"):

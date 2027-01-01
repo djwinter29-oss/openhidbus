@@ -15,13 +15,6 @@ from functools import partial
 from threading import Lock, Thread, local
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from openhidbus._channels import (
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-    HidChannel,
-    _exchange_stream,
-)
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -32,14 +25,19 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.ohbp.codec import StreamHeader
-from openhidbus.ohbp.reports import DeviceIdentity
-from openhidbus.ohbp.spi_commands import (
+from openhidbus.ohbp._adapter import DeviceIdentity
+from openhidbus.ohbp._stream import (
     SpiClock,
     SpiConfiguration,
     SpiExchange,
     SpiReset,
     SpiTransferResult,
+)
+from openhidbus.ohbp._transport import (
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    HidChannel,
 )
 from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 
@@ -163,27 +161,14 @@ class SpiSelectEvent(Enum):
 
 
 class SpiChannel(Protocol):
-    """An SPI transaction interface with separate configuration controls.
+    """The channel contract needed by an injected SpiDev-compatible implementation.
 
-    Implementations can use :class:`SpiExchange` to encode requests and validate
-    correlated responses before mapping peer failures to public errors.
-    An exchange must serialize its fresh INFO check and the entire bus operation
-    with all users through this adapter session. The handle does not reserve
-    shared hardware from external users. Before bus activity the implementation
-    must confirm session and readiness, without implicitly configuring it.
-    Empty write means a read-only exchange; zero
-    read length means write-only. When both counts are nonzero, half-duplex
-    reads after the write; full-duplex reads while writing. The fill byte is used
-    for read clocks without write data. It must not split or retry an exchange.
-    Before each exchange, verify the complete configuration and polarity mask
-    against trusted board wiring. If these conditions cannot be established,
-    refuse the exchange before bus activity. With no settings supplied,
-    preserve the current channel configuration. A ``None`` speed captures
-    the current clock under the channel gate.
-
-    Raise DeviceError only for a valid peer response and UnsupportedOperationError
-    only if no bus exchange was submitted. Honor peer-reported inhibited
-    states before allowing subsequent operations.
+    Serialize fresh INFO validation and one complete exchange without splitting,
+    retrying or configuring implicitly. Validate readiness, current settings and
+    trusted board polarity before clocks. A speed is a ceiling on the current
+    clock. Report DeviceError only for a valid peer response and
+    UnsupportedOperationError only before submission. Honor inhibited states;
+    the channel does not reserve hardware from external users.
     """
 
     @property
@@ -193,19 +178,6 @@ class SpiChannel(Protocol):
     def board_polarity_mask(self) -> int:
         """Return the trusted channel-wide mask, fixed for the handle's lifetime."""
         ...
-
-    @property
-    def external_select_cleanup(self) -> Future[None] | None:
-        """Return the retained external-select cleanup, if one was started."""
-        ...
-
-    def read_info(self) -> SpiInfo: ...
-
-    def set_clock(self, ceiling_hz: int) -> SpiClockResult: ...
-
-    def set_config(self, settings: SpiSettings) -> SpiConfigResult: ...
-
-    def reset(self, authorization: ChannelResetAuthorization) -> ChannelResetResult: ...
 
     def exchange(
         self,
@@ -227,10 +199,6 @@ class SpiChannel(Protocol):
         ...
 
     def close(self) -> None: ...
-
-
-def read_spi_info(adapter: Adapter, channel: int, *, diagnostic: bool = False) -> SpiInfo:
-    return adapter.get_spi_info(channel, diagnostic=diagnostic)
 
 
 def _same_spi_settings(info: SpiInfo, previous: SpiInfo) -> bool:
@@ -305,28 +273,11 @@ def open_spi_channel(
 ) -> HidSpiChannel:
     return HidSpiChannel(
         adapter,
-        read_spi_info(adapter, channel),
+        adapter.get_spi_info(channel),
         expected_cs_high,
         no_external_selects=no_external_selects,
         external_select_coordinator=external_select_coordinator,
     )
-
-
-def _exchange_spi_stream(adapter: Adapter, channel: int, command_stream: bytes) -> bytes:
-    header = StreamHeader.decode(command_stream)
-    if header.status or header.cmd != 0x40:
-        raise ValueError(
-            "invalid channel command stream; use explicit clock/configuration/reset controls"
-        )
-    engine = adapter._spi_channel(channel)
-    with engine._operation():
-        info = engine._read_for_operation()
-        settings = engine._current_settings(info)
-        if settings.automatic_select_disabled:
-            raise UnsupportedOperationError("raw SPI streams cannot coordinate external selects")
-        if settings.three_wire and header.write_count and header.read_count:
-            raise UnsupportedOperationError("three-wire SPI requires half duplex")
-        return _exchange_stream(engine._transport, command_stream)
 
 
 class HidSpiChannel:
@@ -384,7 +335,7 @@ class HidSpiChannel:
 
     def _read_checked_info(self) -> SpiInfo:
         try:
-            info = read_spi_info(self._adapter, self._binding_info.channel)
+            info = self._adapter.get_spi_info(self._binding_info.channel)
             _check_spi_info(info, self._binding_info, self._transport)
             return info
         except ValueError:
@@ -573,6 +524,29 @@ class HidSpiChannel:
                 raise
             return ChannelResetResult(0, self._read_checked_info())
 
+    def send(
+        self,
+        target: int,
+        write: bytes,
+        read_length: int,
+        *,
+        speed_hz: int | None = None,
+        fill: int = 0,
+        settings: SpiSettings | None = None,
+    ) -> bytes:
+        return self.exchange(
+            target & 0xFF,
+            (target >> 8) & 3,
+            bool(target & 0x400),
+            bool(target & 0x800),
+            speed_hz,
+            write,
+            read_length,
+            half_duplex=bool(target & 0x1000),
+            fill=fill,
+            settings=settings,
+        ).data
+
     def exchange(
         self,
         chip_select: int,
@@ -690,7 +664,7 @@ class HidSpiChannel:
 
     def _record_error_status(self, error: BaseException) -> None:
         try:
-            info = read_spi_info(self._adapter, self._binding_info.channel, diagnostic=True)
+            info = self._adapter.get_spi_info(self._binding_info.channel, diagnostic=True)
             _check_spi_info(info, self._binding_info, self._transport)
         except Exception as failure:
             _attach(failure, "_ohbp_status_check_failure", True)

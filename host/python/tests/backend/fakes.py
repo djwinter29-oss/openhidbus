@@ -115,7 +115,7 @@ def install_fake_hid(monkeypatch, paths=(b"hid-path-0",)):
     monkeypatch.setitem(sys.modules, "hid", module)
     monkeypatch.setitem(sys.modules, "hidraw", module)
     monkeypatch.setattr(
-        "openhidbus.backend.time",
+        "openhidbus.ohbp._transport.time",
         SimpleNamespace(
             CLOCK_BOOTTIME=1,
             CLOCK_MONOTONIC_RAW=2,

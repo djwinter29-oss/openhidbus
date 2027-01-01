@@ -2,15 +2,19 @@
 # Copyright (c) 2026 Ji Dong
 """Acquire and reuse hardware adapters with decoded information and operations."""
 
-from openhidbus._channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS as _DEFAULT_WAIT_MS
-from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
+from openhidbus.ohbp._adapter import (
+    DeviceIdentity,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemStatus,
+)
+from openhidbus.ohbp._stream import I2cTransferResult, SpiTransferResult
+from openhidbus.ohbp._transport import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS as _DEFAULT_WAIT_MS
+from openhidbus.ohbp._transport import ChannelResetAuthorization, ChannelResetResult
 from openhidbus.ohbp.handle import Adapter, AdapterStatus
 from openhidbus.ohbp.i2c_address import I2cAddress
 from openhidbus.ohbp.i2c_channel import I2cChannel, I2cClockResult
-from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransferResult
 from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
-from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
-from openhidbus.ohbp.reset import SystemResetAuthorization, SystemResetOutcome
 from openhidbus.ohbp.spi_channel import (
     SpiChannel,
     SpiClockResult,
@@ -21,12 +25,6 @@ from openhidbus.ohbp.spi_channel import (
     SpiSelectOutcome,
     SpiSelectSelection,
     SpiSettings,
-)
-from openhidbus.ohbp.spi_commands import (
-    SpiClock,
-    SpiConfiguration,
-    SpiExchange,
-    SpiTransferResult,
 )
 from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 
@@ -39,17 +37,13 @@ __all__ = [
     "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
-    "I2cClock",
     "I2cClockResult",
     "I2cInfo",
     "I2cTransferResult",
     "SpiCapabilities",
     "SpiChannel",
-    "SpiClock",
     "SpiClockResult",
     "SpiConfigResult",
-    "SpiConfiguration",
-    "SpiExchange",
     "SpiExchangeResult",
     "SpiExternalSelectCoordinator",
     "SpiInfo",

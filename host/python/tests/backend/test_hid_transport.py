@@ -215,8 +215,8 @@ def test_candidate_selection_rejects_invalid_usb_metadata():
 
 
 def test_backend_failures_map_to_transport_errors():
-    from openhidbus._hid_io import read_report_descriptor
     from openhidbus.ohbp._discovery import enumerate_candidates
+    from openhidbus.ohbp._transport import read_report_descriptor
 
     class Failing:
         def enumerate(self, vendor_id=0, product_id=0):

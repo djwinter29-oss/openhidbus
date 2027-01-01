@@ -213,9 +213,9 @@ class SMBus:
                 if self._rate_hz is None:
                     return channel.transfer(address, write, read_length)
                 return channel.transfer(address, write, read_length, rate_hz=self._rate_hz)
-            return self._handle.i2c_transfer(
-                self._bus, address, write, read_length, rate_hz=self._rate_hz
-            ).read_data
+            return self._handle.send(
+                self._bus, 0x20, write, read_length, target=address, clock_hz=self._rate_hz
+            )
 
         result = _run_channel_operation(
             transfer,
@@ -257,7 +257,11 @@ class SMBus:
             raise UnsupportedOperationError("address probe is not supported")
         result = self._special_transfer(
             lambda: (
-                self._handle.i2c_probe(self._bus, i2c_addr, rate_hz=self._rate_hz)
+                I2cTransferResult(
+                    0,
+                    0,
+                    self._handle.send(self._bus, 0x20, target=i2c_addr, clock_hz=self._rate_hz),
+                )
                 if self._handle is not None
                 else self._require_channel().probe_write(i2c_addr)
             )
@@ -275,8 +279,16 @@ class SMBus:
             raise UnsupportedOperationError("read-direction probe is not supported")
         result = self._special_transfer(
             lambda: (
-                self._handle.i2c_probe(
-                    self._bus, i2c_addr, read_direction=True, rate_hz=self._rate_hz
+                I2cTransferResult(
+                    0,
+                    0,
+                    self._handle.send(
+                        self._bus,
+                        0x20,
+                        target=i2c_addr,
+                        clock_hz=self._rate_hz,
+                        read_probe=True,
+                    ),
                 )
                 if self._handle is not None
                 else self._require_channel().probe_read(i2c_addr)
@@ -310,12 +322,17 @@ class SMBus:
         _check_limit("I2C block write", len(write), "max_write", capabilities.max_write)
         result = self._special_transfer(
             lambda: (
-                self._handle.i2c_transfer_counted(
-                    self._bus,
-                    address,
-                    write,
-                    min(256, capabilities.max_read),
-                    rate_hz=self._rate_hz,
+                I2cTransferResult(
+                    0,
+                    len(write),
+                    self._handle.send(
+                        self._bus,
+                        0x20,
+                        write,
+                        0xFFFF,
+                        target=address,
+                        clock_hz=self._rate_hz,
+                    ),
                 )
                 if self._handle is not None
                 else self._require_channel().transfer_counted(

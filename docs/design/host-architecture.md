@@ -139,7 +139,14 @@ The path is a selector, not authentication. Adapter status uses only reports
 `0x01` and `0x02`; channel INFO is separate.
 
 Python exposes operations through one `Adapter`: decoded device and
-channel information, adapter reset, I²C read/write/write-read and SPI operations.
+channel information, adapter reset, a channel `send` interface, I²C
+read/write/write-read and SPI operations. `send` returns immutable read bytes
+on success; a valid non-success peer response raises `DeviceError`, retaining
+its status, confirmed/unknown write progress and partial read data. Transport
+failures remain exceptions, and sequences are allocated internally.
+It accepts transfer/exchange commands and validated protocol target fields,
+not unchecked clock/configuration/reset submission. Clock/settings arguments
+express expectations; configuration and authorized reset remain explicit.
 It is a concrete hardware object, not an abstract handle plus a HID subclass.
 Device Identity belongs to it directly; its name derives from reported metadata.
 Raw reports and channel objects are implementation details. INFO is fresh and
@@ -156,6 +163,22 @@ modules or private engines. SMBus/SpiDev use public INFO and adapter operations,
 including explicit uncertainty fencing without reset or replay. Backend/framing
 plumbing and white-box tests may use internal wire helpers.
 Wire codecs remain independent of I/O and board policy.
+Python uses two private wire-codec modules: `_frame` for HID framing and
+`_stream` for message headers and I²C/SPI commands/responses. Wire-command
+constructors are not public API. The bytes interface reuses existing typed
+execution; receipt-aware conveniences remain available where wrappers need
+metadata captured during the operation, such as SpiDev's committed clock.
+Python's internal `_adapter` module is a pure adapter Feature codec and reset
+model module, not another hardware owner. I²C/SPI transactions use one typed
+command path over the shared channel context; there is no parallel raw-stream
+execution layer. Compatibility-channel interfaces describe only injected
+SMBus/SpiDev operations, while native controls remain on `Adapter`.
+The Python implementation consolidates connection lifecycle, bounded native
+waits and channel request management in private
+[`ohbp/_transport.py`](../../host/python/src/openhidbus/ohbp/_transport.py); the former
+top-level backend, channel and native-I/O modules are removed. This preserves
+the logical transport responsibilities and safeguards described here rather
+than deleting them. Application clients continue to use `openhidbus.ohbp`.
 Python's acquisition factory reuses one live adapter per hardware selector
 within the process. Per-device creation locks prevent duplicate opens; other
 devices can open independently. Repeated default acquisition reuses the first

@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Ji Dong
 # Copyright (c) 2027 Ji Dong
 
-"""OHBP interface discovery, validation and backend opening."""
+"""OHBP interface discovery, validation and transport opening."""
 
 import json
 import sys
@@ -12,20 +12,6 @@ from threading import Lock
 from time import monotonic
 from typing import TypeVar
 
-from openhidbus._channels import DEFAULT_TOTAL_WAIT_ALLOWANCE_MS, validate_total_wait_allowance
-from openhidbus._hid_io import (
-    DeadlineOperation,
-    NativeCallPool,
-    read_feature_report,
-    read_report_descriptor,
-)
-from openhidbus.backend import (
-    _DISCOVERY_TIMEOUT_S,
-    HidApiBackend,
-    _check_discovery_deadline,
-    _close_devices,
-    _new_discovery_deadline,
-)
 from openhidbus.errors import (
     HidDiscoveryTimeout,
     InvalidFeatureReportError,
@@ -53,9 +39,22 @@ from openhidbus.hid_transport import (
 from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
+from openhidbus.ohbp._adapter import DeviceIdentity, _validate_reset_ready
+from openhidbus.ohbp._transport import (
+    _DISCOVERY_TIMEOUT_S,
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    DeadlineOperation,
+    HidTransport,
+    NativeCallPool,
+    _check_discovery_deadline,
+    _close_devices,
+    _new_discovery_deadline,
+    read_feature_report,
+    read_report_descriptor,
+    validate_total_wait_allowance,
+)
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 from openhidbus.ohbp.handle import Adapter
-from openhidbus.ohbp.reports import DeviceIdentity, _validate_reset_ready
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")
@@ -201,7 +200,7 @@ def _acquire_adapter(
         raise ValueError("bus_io must be a boolean")
     deadline = _new_discovery_deadline()
     if bus_io:
-        HidApiBackend._boottime()
+        HidTransport._boottime()
     with _adapter_lock:
         key = selector if selector is not None else _default_selector if first_match else None
         adapter = _adapters.get(key) if key is not None else None
@@ -275,11 +274,11 @@ def _acquire_adapter(
 def _check_cached_adapter(
     adapter: Adapter, bus_io: bool, total_wait_allowance_ms: int, first_match: bool
 ) -> None:
-    if bus_io and not adapter._backend._bus_io:
+    if bus_io and not adapter._transport._bus_io:
         raise UnsupportedOperationError(
             "cached adapter is information-only; close it before requesting bus I/O"
         )
-    if not first_match and total_wait_allowance_ms != adapter._backend._total_wait_allowance_ms:
+    if not first_match and total_wait_allowance_ms != adapter._transport._total_wait_allowance_ms:
         raise ValueError("cached adapter has a different total wait allowance; close it first")
 
 
@@ -288,7 +287,7 @@ def open_backend(
     *,
     bus_io: bool = False,
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-) -> HidApiBackend:
+) -> HidTransport:
     """Open read-only or request channel I/O when the backend can prove it safe."""
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(bus_io, bool):
@@ -317,13 +316,13 @@ def open_backend_until(
     deadline: float,
     retain_discovery_deadline: bool,
     first_match: bool = False,
-) -> HidApiBackend:
+) -> HidTransport:
     validate_total_wait_allowance(total_wait_allowance_ms)
     if not isinstance(bus_io, bool):
         raise ValueError("bus_io must be a boolean")
     _check_discovery_deadline(deadline)
     if bus_io:
-        HidApiBackend._boottime()
+        HidTransport._boottime()
         _check_discovery_deadline(deadline)
     hid_module, candidate, native_pool = _select_candidate_until(
         selector, deadline, first_match=first_match
@@ -439,7 +438,7 @@ def _open_candidate(
     total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     retain_discovery_deadline: bool = False,
     native_pool: NativeCallPool,
-) -> HidApiBackend:
+) -> HidTransport:
     _check_discovery_deadline(deadline)
     pool = native_pool
     device: HidDevice | None = None
@@ -465,7 +464,7 @@ def _open_candidate(
         raise
     assert device is not None
     try:
-        return HidApiBackend(
+        return HidTransport(
             device,
             identity,
             candidate.path,

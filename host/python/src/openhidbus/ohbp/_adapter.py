@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Ji Dong
 # Copyright (c) 2027 Ji Dong
 
-"""OHBP adapter Feature-report decoding and advertised report layout."""
+"""Pure adapter Feature decoding, reset models and advertised report layout."""
 
 from dataclasses import dataclass
 from enum import IntEnum
@@ -99,6 +99,25 @@ class SystemStatus(IntEnum):
         if len(report) != 64 or report[0] != 0x02 or report[1] not in (0, 1) or any(report[2:]):
             raise TransportError("invalid System Reset Feature report")
         return cls(report[1])
+
+
+@dataclass(frozen=True)
+class SystemResetAuthorization:
+    """Evidence required before an adapter-wide System Reset."""
+
+    no_prior_reset_can_arrive: bool
+    board_wide_reset_safe: bool
+
+
+@dataclass(frozen=True)
+class SystemResetOutcome:
+    """One reset write outcome; acceptance is not restart confirmation."""
+
+    accepted: bool | None
+    prior_session_id: int
+    selector: str | None = None
+    prior_identity: DeviceIdentity | None = None
+    error: BaseException | None = None
 
 
 class _AdapterRebootingError(OpenHidBusError):

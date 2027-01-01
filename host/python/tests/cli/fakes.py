@@ -5,10 +5,10 @@
 
 from types import SimpleNamespace
 
-from openhidbus.errors import UnsupportedOperationError, _cleanup_preserving_error
+from openhidbus.errors import DeviceError, UnsupportedOperationError, _cleanup_preserving_error
 from openhidbus.ohbp import Adapter
-from openhidbus.ohbp.i2c_commands import I2cTransferResult
-from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp._adapter import DeviceIdentity
+from openhidbus.ohbp._stream import I2cTransferResult
 
 
 class FakeAdapter(Adapter):
@@ -70,6 +70,35 @@ class FakeAdapter(Adapter):
     def i2c_transfer(self, channel, address, write, read_length, *, rate_hz=None):
         data = self._i2c_channel(channel).transfer(address, write, read_length, rate_hz=rate_hz)
         return I2cTransferResult(0, len(write), data)
+
+    def send(
+        self,
+        channel,
+        cmd,
+        write=b"",
+        read_length=0,
+        *,
+        target=0,
+        clock_hz=None,
+        read_probe=False,
+        **kwargs,
+    ):
+        assert cmd == 0x20
+        if read_probe or not write and not read_length:
+            result = self.i2c_probe(channel, target, read_direction=read_probe, rate_hz=clock_hz)
+        elif read_length == 0xFFFF:
+            result = self.i2c_transfer_counted(
+                channel,
+                target,
+                write,
+                min(256, self._i2c.capabilities.max_read),
+                rate_hz=clock_hz,
+            )
+        else:
+            result = self.i2c_transfer(channel, target, write, read_length, rate_hz=clock_hz)
+        if result.status:
+            raise DeviceError(result.status, result.write_count, result.read_data)
+        return result.read_data
 
     def spi_setup(
         self,

@@ -2,19 +2,29 @@
 # Copyright (c) 2026 Ji Dong
 # Copyright (c) 2027 Ji Dong
 
-"""Direct shared HID channel I/O and per-channel request state."""
+"""Private OHBP HID I/O, connection lifecycle and channel transaction management."""
 
+from __future__ import annotations
+
+import logging
+import os
+import queue
+import sys
+import time
 from asyncio import CancelledError as AsyncCancelledError
 from collections.abc import Callable, Iterator
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from threading import Condition, Event, Lock, RLock
-from typing import TYPE_CHECKING, NoReturn, Protocol, TypeVar
+from threading import TIMEOUT_MAX, BoundedSemaphore, Condition, Event, Lock, RLock, Thread
+from time import monotonic
+from typing import Generic, NoReturn, Protocol, TypeVar, cast
 
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    DiscoveryDeadlineExpired,
+    InvalidFeatureReportError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -22,20 +32,362 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.ohbp.codec import (
-    ResponseReassembler,
+from openhidbus.hid_transport import _HidDevice as HidDevice
+from openhidbus.ohbp._adapter import (
+    DeviceIdentity,
+    SystemStatus,
+    _validate_reset_ready,
+    channel_reset_pending,
+)
+from openhidbus.ohbp._frame import ResponseReassembler, fragment_message, normalize_report
+from openhidbus.ohbp._stream import (
     StreamHeader,
     control_execution_failed,
     control_rejected_before_execution,
-    fragment_message,
 )
+from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
 
-if TYPE_CHECKING:
-    from openhidbus.backend import HidApiBackend
+_Result = TypeVar("_Result")
+_STOP = object()
+_deadline_capacity = BoundedSemaphore(4)
+_logger = logging.getLogger(__name__)
+
+
+class DeadlineOperation(Generic[_Result]):
+    """Return by a deadline while retaining and disposing an unclaimed result."""
+
+    def __init__(
+        self,
+        deadline: float,
+        action: Callable[[], _Result],
+        discard: Callable[[_Result], None],
+        timeout_error: Callable[[Future[None]], BaseException],
+        *,
+        name: str,
+        on_finish: Callable[[], None] = lambda: None,
+        ignore_late_error: Callable[[BaseException], bool] = lambda _: False,
+    ) -> None:
+        self._deadline = deadline
+        self._action = action
+        self._discard = discard
+        self._timeout_error = timeout_error
+        self._name = name
+        self._on_finish = on_finish
+        self._ignore_late_error = ignore_late_error
+        self._condition = Condition()
+        self._finished = False
+        self._abandoned = False
+        self._claimed = False
+        self._result: _Result | None = None
+        self._error: BaseException | None = None
+        self.completion: Future[None] = Future()
+        self.completion.set_running_or_notify_cancel()
+
+    def wait(self) -> _Result:
+        if not _deadline_capacity.acquire(blocking=False):
+            self._on_finish()
+            raise TransportError("HID discovery worker capacity is exhausted")
+        try:
+            Thread(target=self._run, name=self._name, daemon=True).start()
+        except BaseException:
+            _deadline_capacity.release()
+            self._on_finish()
+            raise
+        try:
+            with self._condition:
+                while not self._finished and not self._abandoned:
+                    remaining = self._deadline - monotonic()
+                    if remaining <= 0:
+                        self._abandoned = True
+                        break
+                    self._condition.wait(min(remaining, TIMEOUT_MAX))
+                if self._finished:
+                    self._claimed = True
+                    self._condition.notify_all()
+                    if self._error is not None:
+                        raise self._error
+                    return cast(_Result, self._result)
+                raise self._timeout_error(self.completion)
+        except BaseException:
+            with self._condition:
+                if not self._claimed:
+                    self._abandoned = True
+                    self._condition.notify_all()
+            raise
+
+    def _run(self) -> None:
+        result: _Result | None = None
+        error: BaseException | None = None
+        try:
+            result = self._action()
+        except BaseException as exc:
+            error = exc
+        with self._condition:
+            publish = not self._abandoned and monotonic() < self._deadline
+            if publish:
+                self._result = result
+                self._error = error
+                self._finished = True
+                self._condition.notify_all()
+                while not self._claimed and not self._abandoned:
+                    self._condition.wait()
+                publish = self._claimed
+            else:
+                self._abandoned = True
+                self._condition.notify_all()
+        if not publish:
+            try:
+                if error is None:
+                    self._discard(cast(_Result, result))
+                elif not self._ignore_late_error(error):
+                    raise error
+            except BaseException as exc:
+                error = exc
+            else:
+                error = None
+        self._on_finish()
+        _deadline_capacity.release()
+        if not publish and error is not None:
+            _logger.error("Late %s or cleanup failed (%s)", self._name, type(error).__name__)
+            self.completion.set_exception(error)
+        else:
+            self.completion.set_result(None)
+
+
+class NativeWorkerBusyError(TransportError):
+    """A native role is retained by an earlier call that outlived its wait."""
+
+
+@dataclass
+class _Call(Generic[_Result]):
+    action: Callable[[], _Result]
+    completed: Event
+    result: _Result | None = None
+    error: BaseException | None = None
+    abandoned: bool = False
+
+
+class NativeCallWorker:
+    """One reserved worker that never queues behind a call that timed out."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._calls: queue.Queue[_Call[object] | object] = queue.Queue(maxsize=2)
+        self._lock = Lock()
+        self._closed = False
+        self._busy = False
+        self._late_error: BaseException | None = None
+        self._idle = Event()
+        self._idle.set()
+        self._thread = Thread(target=self._run, name=name, daemon=True)
+        self._thread.start()
+
+    def invoke(
+        self,
+        action: Callable[[], _Result],
+        timeout: float,
+        *,
+        remaining: Callable[[], float] | None = None,
+    ) -> _Result:
+        if (remaining() if remaining is not None else timeout) <= 0:
+            raise TimeoutError(f"{self._name} call expired before submission")
+        call: _Call[_Result] = _Call(action, Event())
+        deadline = monotonic() + timeout
+        with self._lock:
+            if self._closed:
+                raise TransportError(f"{self._name} worker is closed")
+            if self._busy:
+                raise NativeWorkerBusyError(
+                    f"an earlier {self._name} call is still blocked; the HID handle is retained"
+                )
+            self._busy = True
+            self._idle.clear()
+        self._calls.put_nowait(call)
+        while not call.completed.is_set():
+            wait = remaining() if remaining is not None else deadline - monotonic()
+            if wait <= 0:
+                with self._lock:
+                    call.abandoned = True
+                    if (
+                        call.completed.is_set()
+                        and call.error is not None
+                        and self._late_error is None
+                    ):
+                        self._late_error = call.error
+                raise TimeoutError(
+                    f"{self._name} call exceeded its deadline; the call and HID handle are retained"
+                )
+            call.completed.wait(min(0.1, wait))
+        if call.error is not None:
+            raise call.error
+        return cast(_Result, call.result)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self._calls.put_nowait(_STOP)
+
+    def wait_idle(self, timeout: float | None) -> bool:
+        return self._idle.wait(timeout)
+
+    @property
+    def late_errors(self) -> tuple[BaseException, ...]:
+        with self._lock:
+            return () if self._late_error is None else (self._late_error,)
+
+    def _run(self) -> None:
+        while True:
+            item = self._calls.get()
+            if item is _STOP:
+                return
+            call = cast(_Call[object], item)
+            try:
+                call.result = call.action()
+            except BaseException as exc:
+                call.error = exc
+            finally:
+                with self._lock:
+                    if call.abandoned and call.error is not None and self._late_error is None:
+                        self._late_error = call.error
+                    self._busy = False
+                    self._idle.set()
+                    call.completed.set()
+
+
+class NativeCallPool:
+    """Independent native-capacity for Output, Input and Feature operations."""
+
+    def __init__(self) -> None:
+        self.output = NativeCallWorker("openhidbus-hid-output")
+        self.input = NativeCallWorker("openhidbus-hid-input")
+        self.management = NativeCallWorker("openhidbus-hid-management")
+        self.diagnostic = NativeCallWorker("openhidbus-hid-diagnostic")
+        self._closed = False
+        self._cleanup_started = False
+        self._cleanup_action: Callable[[], None] | None = None
+        self._cleanup_done = Event()
+        self._cleanup_error: BaseException | None = None
+        self._lock = Lock()
+
+    def close(self, cleanup: Callable[[], None]) -> None:
+        with self._lock:
+            if self._cleanup_action is not None:
+                return
+            self._cleanup_action = cleanup
+            self._closed = True
+        self.output.close()
+        self.input.close()
+        self.management.close()
+        self.diagnostic.close()
+
+    @property
+    def cleanup_complete(self) -> bool:
+        return self._cleanup_done.is_set()
+
+    def wait_closed(self, timeout: float | None) -> bool:
+        if self._cleanup_done.is_set():
+            self._raise_cleanup_error()
+            return True
+        deadline = None if timeout is None else monotonic() + timeout
+        if not self.output.wait_idle(timeout):
+            return False
+        left = None if deadline is None else max(0.0, deadline - monotonic())
+        if not self.input.wait_idle(left):
+            return False
+        left = None if deadline is None else max(0.0, deadline - monotonic())
+        if not self.management.wait_idle(left):
+            return False
+        left = None if deadline is None else max(0.0, deadline - monotonic())
+        if not self.diagnostic.wait_idle(left):
+            return False
+        with self._lock:
+            if not self._cleanup_started:
+                action = self._cleanup_action
+                if action is None:
+                    raise TransportError("native call pool has not been closed")
+                self._cleanup_started = True
+                Thread(
+                    target=self._cleanup,
+                    args=(action,),
+                    name="openhidbus-hid-cleanup",
+                    daemon=True,
+                ).start()
+        left = None if deadline is None else max(0.0, deadline - monotonic())
+        completed = self._cleanup_done.wait(left)
+        if completed and self._cleanup_error is not None:
+            self._raise_cleanup_error()
+        return completed
+
+    def _raise_cleanup_error(self) -> None:
+        if self._cleanup_error is not None:
+            raise self._cleanup_error
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    @property
+    def late_errors(self) -> tuple[BaseException, ...]:
+        return (
+            *self.output.late_errors,
+            *self.input.late_errors,
+            *self.management.late_errors,
+            *self.diagnostic.late_errors,
+        )
+
+    def _cleanup(self, cleanup: Callable[[], None]) -> None:
+        try:
+            self.output.wait_idle(None)
+            self.input.wait_idle(None)
+            self.management.wait_idle(None)
+            cleanup()
+        except BaseException as exc:
+            self._cleanup_error = exc
+        finally:
+            self._cleanup_done.set()
+
+
+_REPORT_SIZE = 64
+
+
+def read_feature_report(device: HidDevice, report_id: int) -> bytes:
+    try:
+        raw = bytes(device.get_feature_report(report_id, _REPORT_SIZE))
+    except TransportError:
+        raise
+    except OSError as exc:
+        raise TransportError(f"failed to read HID Feature report 0x{report_id:02x}") from exc
+    try:
+        return normalize_report(raw, report_id)
+    except (TransportError, ValueError) as exc:
+        raise InvalidFeatureReportError(f"invalid HID Feature report 0x{report_id:02x}") from exc
+
+
+def read_report_descriptor(device: HidDevice) -> bytes:
+    try:
+        return bytes(device.get_report_descriptor())
+    except TransportError:
+        raise
+    except AttributeError as exc:
+        raise TransportError(
+            "HID backend cannot read the report descriptor; hidapi 0.15 or later is required"
+        ) from exc
+    except (OSError, ValueError, TypeError) as exc:
+        raise TransportError("failed to read the HID report descriptor") from exc
+
 
 DEFAULT_TOTAL_WAIT_ALLOWANCE_MS = 31_000
+
+
 _READ_SLICE_MS = 20
+
+
 _INFO_VERIFICATION_S = 5.0
+
+
 _Snapshot = TypeVar("_Snapshot")
 
 
@@ -86,20 +438,6 @@ class ChannelLifetime:
             self._closed = True
             while self._active:
                 self._condition.wait()
-
-
-@dataclass(frozen=True)
-class _StreamRequest:
-    """Raw command template with its sequence assigned by the active channel."""
-
-    message: bytes
-    seq: int
-
-    def encode(self) -> bytes:
-        return self.seq.to_bytes(2, "little") + self.message[2:]
-
-    def parse_response(self, message: bytes) -> bytes:
-        return message
 
 
 @dataclass
@@ -168,14 +506,14 @@ class HidChannels:
 
     def __init__(
         self,
-        backend: "HidApiBackend",
+        backend: HidTransport,
         *,
         supports_output_input_initiation_ordering: bool = False,
         supports_clean_traffic_boundary: bool = False,
         total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
     ) -> None:
         validate_total_wait_allowance(total_wait_allowance_ms)
-        self._backend = backend
+        self._transport = backend
         self._supports_output_input_initiation_ordering = supports_output_input_initiation_ordering
         self._supports_clean_traffic_boundary = supports_clean_traffic_boundary
         self._total_wait_allowance_ms = total_wait_allowance_ms
@@ -212,7 +550,7 @@ class HidChannels:
         self._reset_barrier = False
         self._session_failure_notified = False
 
-    def channel(self, report_id: int, max_message_size: int, operation_ms: int) -> "HidChannel":
+    def channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
         """Return the shared generic state for one data report ID."""
         with self._registration_lock:
             previous = self._channels.get(report_id)
@@ -236,7 +574,7 @@ class HidChannels:
                     self._request_fail_channel(report_id)
             return channel
 
-    def existing_channel(self, report_id: int) -> "HidChannel | None":
+    def existing_channel(self, report_id: int) -> HidChannel | None:
         with self._registration_lock:
             return self._channels.get(report_id)
 
@@ -352,7 +690,7 @@ class HidChannels:
         frame = frames[0]
         with self._write_lock:
             total_wait = (operation_ms + self._total_wait_allowance_ms) / 1000
-            deadline = self._backend._boottime() + total_wait
+            deadline = self._transport._boottime() + total_wait
             with self._waiters_lock:
                 waiter.deadline = deadline
             with self._waiters_lock:
@@ -364,7 +702,7 @@ class HidChannels:
                 waiter.overlapping_read = self._active_read
             self._submit_frame(report_id, waiter, frame, deadline)
             with self._waiters_lock:
-                completed_at = self._backend._boottime()
+                completed_at = self._transport._boottime()
                 waiter.end_completed = True
                 if not waiter.event.is_set():
                     if completed_at >= deadline:
@@ -400,7 +738,7 @@ class HidChannels:
         def mark_started() -> None:
             self._mark_end_invoked(report_id, waiter)
 
-        written = self._backend._write_report_with_deadline(
+        written = self._transport._write_report_with_deadline(
             frame,
             deadline,
             on_start=mark_started,
@@ -506,7 +844,7 @@ class HidChannels:
         self._handoff_pending += 1
         try:
             while self._active_read is not None:
-                remaining = deadline - self._backend._boottime()
+                remaining = deadline - self._transport._boottime()
                 if remaining <= 0:
                     return
                 self._read_idle.wait(min(remaining, _READ_SLICE_MS / 1000))
@@ -517,7 +855,7 @@ class HidChannels:
 
     def _await_response(self, report_id: int, waiter: _ExchangeWaiter, deadline: float) -> object:
         while not waiter.event.is_set():
-            remaining = deadline - self._backend._boottime()
+            remaining = deadline - self._transport._boottime()
             if remaining <= 0:
                 return self._expire_response(report_id, waiter)
             try:
@@ -530,14 +868,14 @@ class HidChannels:
                     if waiter.event.is_set():
                         continue
                     if not acquired_immediately:
-                        remaining = deadline - self._backend._boottime()
+                        remaining = deadline - self._transport._boottime()
                         if remaining <= 0:
                             continue
                     if self._held_input is None:
                         self._read_slice(remaining, deadline)
                     if self._held_input is not None:
                         raw, read_number = self._held_input
-                        observed_at = self._backend._boottime()
+                        observed_at = self._transport._boottime()
                         self._held_input = None
                         self._dispatch_input(raw, read_number, observed_at)
                         self.notify_session_failure()
@@ -571,7 +909,7 @@ class HidChannels:
         """Perform one bounded Input read; the caller holds the read lock."""
         with self._waiters_lock:
             while self._handoff_pending:
-                wait_s = deadline - self._backend._boottime()
+                wait_s = deadline - self._transport._boottime()
                 if wait_s <= 0:
                     break
                 self._read_idle.wait(min(wait_s, _READ_SLICE_MS / 1000))
@@ -580,7 +918,7 @@ class HidChannels:
             self._active_read = read_number
         try:
             timeout_ms = min(_READ_SLICE_MS, max(1, int(remaining * 1000)))
-            raw = self._backend._read_report_with_deadline(64, timeout_ms, deadline)
+            raw = self._transport._read_report_with_deadline(64, timeout_ms, deadline)
             if raw:
                 self._held_input = (bytes(raw), read_number)
         finally:
@@ -658,7 +996,7 @@ class HidChannels:
             return
         commit_at = None
         if observed_at is not None or (waiter.end_completed and report_id in self._info_checks):
-            commit_at = self._backend._boottime()
+            commit_at = self._transport._boottime()
             if self._expire_waiter_locked(report_id, waiter, commit_at):
                 return
         waiter.result = response
@@ -752,7 +1090,7 @@ class HidChannels:
         clock_error = None
         if any(self._waiters[report_id].deadline is not None for report_id in affected):
             try:
-                observed_at = self._backend._boottime()
+                observed_at = self._transport._boottime()
             except UnsupportedOperationError as exc:
                 clock_error = exc
         for report_id in affected:
@@ -915,7 +1253,7 @@ class HidChannels:
         with self._waiters_lock:
             deadline = self._initial_info_deadlines.pop(report_id, None)
             if deadline is None:
-                deadline = self._backend._boottime() + _INFO_VERIFICATION_S
+                deadline = self._transport._boottime() + _INFO_VERIFICATION_S
             self._info_verifications[report_id] = deadline
         try:
             return self.checked_info_read(report_id, verify)
@@ -936,7 +1274,7 @@ class HidChannels:
     def check_info_deadline(self, report_id: int) -> None:
         with self._waiters_lock:
             deadline = self._info_verifications.get(report_id)
-        if deadline is not None and self._backend._boottime() >= deadline:
+        if deadline is not None and self._transport._boottime() >= deadline:
             raise TransportError("post-command INFO verification deadline expired")
 
     def _request_start(
@@ -1329,19 +1667,442 @@ class HidChannel:
         self._owner.invalidate(self.report_id)
 
 
-def _exchange_stream(
-    transport: HidChannel,
-    command_stream: bytes,
-) -> bytes:
-    def make_request(seq: int) -> _StreamRequest:
-        return _StreamRequest(command_stream, seq)
+_BUS_IO_LIMITATION = (
+    "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "
+    "the backend can establish the required output-safety guarantees"
+)
 
-    transport.validate_request(make_request)
-    with transport.operation():
-        response = transport.exchange(make_request)
-        if not isinstance(response, bytes):
-            raise TransportError("invalid raw channel response")
-        status = StreamHeader.decode(response).status
-        if status in (0x13, 0x14):
-            transport.invalidate()
-        return response
+
+_DISCOVERY_TIMEOUT_S = 10.0
+
+
+_NATIVE_FEATURE_TIMEOUT_S = 5.0
+
+
+_NATIVE_WRITE_TIMEOUT_S = 5.0
+
+
+_NATIVE_READ_TIMEOUT_S = 1.0
+
+
+_ZERO_CLOSE_CLEANUP_GRACE_S = 0.01
+
+
+def _new_discovery_deadline() -> float:
+    return monotonic() + _DISCOVERY_TIMEOUT_S
+
+
+def _check_discovery_deadline(deadline: float | None) -> None:
+    if deadline is not None and monotonic() >= deadline:
+        raise DiscoveryDeadlineExpired("HID adapter discovery deadline expired")
+
+
+def _close_device(device: HidDevice) -> None:
+    try:
+        device.close()
+    except TransportError:
+        raise
+    except OSError as exc:
+        raise TransportError("failed to close HID interface") from exc
+
+
+def _close_devices(devices: tuple[HidDevice, ...]) -> None:
+    errors: list[BaseException] = []
+    seen: set[int] = set()
+    for device in devices:
+        if id(device) in seen:
+            continue
+        seen.add(id(device))
+        try:
+            _close_device(device)
+        except BaseException as exc:
+            errors.append(exc)
+    if errors:
+        if len(errors) > 1:
+            _attach(errors[0], "cleanup_errors", tuple(errors[1:]))
+        raise errors[0]
+
+
+class HidTransport:
+    """Opened HID interface with validated identity and generic streams."""
+
+    def __init__(
+        self,
+        device: HidDevice,
+        identity: DeviceIdentity,
+        path: bytes,
+        *,
+        bus_io: bool = False,
+        total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+        discovery_deadline: float | None = None,
+        native_pool: NativeCallPool | None = None,
+    ) -> None:
+        validate_total_wait_allowance(total_wait_allowance_ms)
+        self._device = device
+        self.identity = identity
+        self._path = path
+        self._closed = False
+        self._device_lock = Lock()
+        self._native_condition = Condition()
+        self._close_lock = Lock()
+        self._close_attempted = False
+        self._close_error: BaseException | None = None
+        self._reset_lock = Lock()
+        self._reset_owned = False
+        self._native_pool = native_pool or NativeCallPool()
+        self._data_report_ids = frozenset(
+            data_id
+            for report_ids in (identity.i2c_report_ids(), identity.spi_report_ids())
+            for _, data_id in report_ids
+        )
+        self._bus_io = bus_io
+        self._write_discovery_done = bus_io
+        self._supports_output_input_initiation_ordering = (
+            getattr(device, "supports_output_input_initiation_ordering", False) is True
+        )
+        self._supports_clean_traffic_boundary = (
+            getattr(device, "supports_clean_traffic_boundary", False) is True
+        )
+        self._total_wait_allowance_ms = total_wait_allowance_ms
+        self._discovery_deadline = discovery_deadline
+        self._channels: HidChannels | None = None
+
+    def __enter__(self) -> HidTransport:
+        if self._closed:
+            raise ValueError("adapter is closed")
+        return self
+
+    def __exit__(self, exc_type: object, exc: BaseException | None, traceback: object) -> None:
+        _cleanup_preserving_error(self.close, exc)
+
+    @property
+    def selector(self) -> str:
+        return os.fsdecode(self._path)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def feature_report(self, report_id: int) -> bytes:
+        """Read one canonical Feature report from the opened adapter."""
+        if (
+            not isinstance(report_id, int)
+            or isinstance(report_id, bool)
+            or not 1 <= report_id <= 0xFF
+        ):
+            raise ValueError("invalid Feature report ID")
+        with self.info_operation(report_id):
+            try:
+                report = self._read_feature(report_id)
+            except InvalidFeatureReportError:
+                self.invalidate_info(report_id)
+                raise
+            if report_id + 1 in self._data_report_ids and channel_reset_pending(report):
+                self.invalidate_info(report_id, unresolved_reset=True)
+            channel = self.existing_channel(report_id + 1)
+            if channel is not None:
+                channel.observe_info_report(report)
+            if report_id == 0x02 and SystemStatus.from_report(report) is SystemStatus.REBOOTING:
+                self.fail_identity(
+                    SessionMismatchError("adapter is rebooting; rediscovery is required")
+                )
+            return report
+
+    def diagnostic_feature_report(self, report_id: int) -> bytes:
+        """Read failure INFO on capacity reserved from normal management."""
+        if (
+            not isinstance(report_id, int)
+            or isinstance(report_id, bool)
+            or not 1 <= report_id <= 0xFF
+        ):
+            raise ValueError("invalid Feature report ID")
+        return self._read_feature(report_id, diagnostic=True)
+
+    @contextmanager
+    def _reset_submission(self) -> Iterator[None]:
+        """Fence the shared interface for one adapter-authorized reset write."""
+        with self._reset_lock:
+            if self._closed:
+                raise TransportError("HID session is closed")
+            if self._reset_owned:
+                raise UnsupportedOperationError("System Reset is already owned")
+            self._complete_protocol_write_discovery()
+            if SystemStatus.from_report(self.feature_report(0x02)) is not SystemStatus.READY:
+                raise UnsupportedOperationError("adapter is already rebooting")
+            if self._channels is not None:
+                self._channels.begin_reset_barrier()
+            self._reset_owned = True
+            yield
+
+    def _write_feature_report(self, report: bytes) -> int:
+        return self._native_pool.management.invoke(
+            lambda: self._send_feature_report(report), _NATIVE_FEATURE_TIMEOUT_S
+        )
+
+    def _complete_protocol_write_discovery(self) -> None:
+        if self._write_discovery_done:
+            return
+        raw = self._native_pool.management.invoke(
+            self._read_report_descriptor,
+            _NATIVE_FEATURE_TIMEOUT_S,
+        )
+        validate_report_declarations(
+            read_report_declarations(raw), self.identity.report_declarations()
+        )
+        self._write_discovery_done = True
+
+    def _read_report_descriptor(self) -> bytes:
+        with self._device_lock:
+            return read_report_descriptor(self._device)
+
+    def _send_feature_report(self, report: bytes) -> int:
+        if not callable(getattr(self._device, "send_feature_report", None)):
+            raise UnsupportedOperationError("HID backend cannot write Feature reports")
+        with self._device_lock:
+            return self._device.send_feature_report(report)
+
+    @contextmanager
+    def info_operation(self, report_id: int) -> Iterator[None]:
+        """Keep an INFO observation and its consumer ordered with channel work."""
+        if (
+            self._channels is not None
+            and isinstance(report_id, int)
+            and not isinstance(report_id, bool)
+            and report_id + 1 in self._data_report_ids
+        ):
+            with self._channels.info_operation(report_id + 1):
+                yield
+        else:
+            yield
+
+    def channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel:
+        """Return a generic serialized data stream in a live session."""
+        if self._closed:
+            raise TransportError("HID session is closed")
+        if self._channels is None:
+            _require_output_safety(
+                self._supports_output_input_initiation_ordering,
+                self._supports_clean_traffic_boundary,
+            )
+            raise UnsupportedOperationError(_BUS_IO_LIMITATION)
+        if report_id not in self._data_report_ids:
+            raise ValueError("data report is not advertised by Device Identity")
+        return self._channels.channel(report_id, max_message_size, operation_ms)
+
+    def existing_channel(self, report_id: int) -> HidChannel | None:
+        return self._channels.existing_channel(report_id) if self._channels is not None else None
+
+    def complete_discovery(self, *, auto_bus_io: bool = False) -> None:
+        if self._closed:
+            raise ValueError("adapter is closed")
+        _validate_reset_ready(self._read_feature(0x02))
+        _check_discovery_deadline(self._discovery_deadline)
+        if auto_bus_io and (
+            self._supports_output_input_initiation_ordering
+            and self._supports_clean_traffic_boundary
+        ):
+            self._complete_protocol_write_discovery()
+            _check_discovery_deadline(self._discovery_deadline)
+            self._bus_io = True
+        if self._bus_io:
+            _require_output_safety(
+                self._supports_output_input_initiation_ordering,
+                self._supports_clean_traffic_boundary,
+            )
+            self._channels = HidChannels(
+                self,
+                supports_output_input_initiation_ordering=(
+                    self._supports_output_input_initiation_ordering
+                ),
+                supports_clean_traffic_boundary=self._supports_clean_traffic_boundary,
+                total_wait_allowance_ms=self._total_wait_allowance_ms,
+            )
+        self._discovery_deadline = None
+
+    def fail_identity(self, error: SessionMismatchError) -> None:
+        """Invalidate channel use after an INFO session mismatch."""
+        if self._channels is not None:
+            self._channels._fail_session(error)
+
+    def invalidate_info(
+        self, report_id: int, *, if_no_pending: bool = False, unresolved_reset: bool = False
+    ) -> None:
+        """Invalidate a channel after a relevant INFO observation."""
+        if self._channels is not None and report_id + 1 in self._data_report_ids:
+            self._channels.invalidate_observed_channel(
+                report_id + 1, if_no_pending=if_no_pending, unresolved_reset=unresolved_reset
+            )
+
+    def _write_report(self, report: bytes) -> int:
+        deadline = self._boottime() + _NATIVE_WRITE_TIMEOUT_S
+        return self._write_report_with_deadline(report, deadline)
+
+    def _write_report_with_deadline(
+        self,
+        report: bytes,
+        deadline: float,
+        *,
+        on_start: Callable[[], None] | None = None,
+    ) -> int:
+        if self._closed:
+            raise OSError("HID interface is closed")
+        if len(report) != 64 or report[0] not in self._data_report_ids:
+            raise ValueError("invalid HID Output report")
+
+        def write() -> int:
+            if on_start is not None:
+                on_start()
+            with self._device_lock:
+                return self._device.write(report)
+
+        return self._native_pool.output.invoke(
+            write,
+            _NATIVE_WRITE_TIMEOUT_S,
+            remaining=lambda: deadline - self._boottime(),
+        )
+
+    def _read_report(self, size: int, timeout_ms: int) -> bytes:
+        return self._read_report_with_deadline(
+            size, timeout_ms, self._boottime() + _NATIVE_READ_TIMEOUT_S
+        )
+
+    def _read_report_with_deadline(self, size: int, timeout_ms: int, deadline: float) -> bytes:
+        if self._closed:
+            raise OSError("HID interface is closed")
+
+        def read() -> bytes:
+            with self._device_lock:
+                return bytes(self._device.read(size, timeout_ms))
+
+        return self._native_pool.input.invoke(
+            read,
+            _NATIVE_READ_TIMEOUT_S,
+            remaining=lambda: deadline - self._boottime(),
+        )
+
+    def _read_feature(self, report_id: int, *, diagnostic: bool = False) -> bytes:
+        _check_discovery_deadline(self._discovery_deadline)
+        channels = self._channels
+        if channels is not None:
+            channels.check_info_deadline(report_id + 1)
+        discovery_remaining: Callable[[], float] | None = None
+        if self._discovery_deadline is not None:
+            discovery_deadline = self._discovery_deadline
+
+            def discovery_remaining() -> float:
+                return discovery_deadline - monotonic()
+
+        worker = self._native_pool.diagnostic if diagnostic else self._native_pool.management
+
+        def read() -> bytes:
+            if diagnostic and not self._device_lock.acquire(blocking=False):
+                raise NativeWorkerBusyError(
+                    "diagnostic INFO was not attempted because native HID access is busy"
+                )
+            if not diagnostic:
+                self._device_lock.acquire()
+            try:
+                return read_feature_report(self._device, report_id)
+            finally:
+                self._device_lock.release()
+
+        report = worker.invoke(
+            read,
+            _NATIVE_FEATURE_TIMEOUT_S,
+            remaining=discovery_remaining,
+        )
+        if channels is not None:
+            channels.check_info_deadline(report_id + 1)
+        _check_discovery_deadline(self._discovery_deadline)
+        return report
+
+    @staticmethod
+    def _boottime() -> float:
+        if sys.platform == "win32":
+            try:
+                info = time.get_clock_info("perf_counter")
+                if (
+                    info.implementation != "QueryPerformanceCounter()"
+                    or not info.monotonic
+                    or info.adjustable
+                ):
+                    raise UnsupportedOperationError(
+                        "bus I/O requires a suspend-inclusive monotonic clock"
+                    )
+                return time.perf_counter()
+            except (OSError, ValueError, AttributeError) as exc:
+                raise UnsupportedOperationError(
+                    "suspend-inclusive monotonic clock is unavailable"
+                ) from exc
+
+        clock_name = "CLOCK_MONOTONIC_RAW" if sys.platform == "darwin" else "CLOCK_BOOTTIME"
+        clock = getattr(time, clock_name, None)
+        clock_gettime = cast(Callable[[int], float] | None, getattr(time, "clock_gettime", None))
+        if clock is None or clock_gettime is None:
+            raise UnsupportedOperationError("bus I/O requires a suspend-inclusive monotonic clock")
+        try:
+            return clock_gettime(clock)
+        except (OSError, ValueError) as exc:
+            raise UnsupportedOperationError(
+                "suspend-inclusive monotonic clock is unavailable"
+            ) from exc
+
+    def close(self, *, native_wait_timeout: float | None = None) -> None:
+        """Close after native I/O ends, optionally bounding close coordination."""
+        if native_wait_timeout is not None and (
+            not isinstance(native_wait_timeout, (int, float))
+            or isinstance(native_wait_timeout, bool)
+            or not 0 <= native_wait_timeout <= TIMEOUT_MAX
+        ):
+            raise ValueError("native_wait_timeout must be finite and nonnegative")
+        deadline = None if native_wait_timeout is None else monotonic() + native_wait_timeout
+        if native_wait_timeout is None:
+            self._close_lock.acquire()
+        elif not self._close_lock.acquire(timeout=native_wait_timeout):
+            raise TimeoutError(
+                "another HID close is still in progress; the interface may remain open"
+            )
+        try:
+            if self._close_attempted:
+                if self._close_error is not None:
+                    raise self._close_error
+                return
+            self._closed = True
+            channel_error: BaseException | None = None
+            if self._channels is not None:
+                try:
+                    self._channels.close()
+                except BaseException as exc:
+                    channel_error = exc
+
+            def close_devices() -> None:
+                with self._device_lock:
+                    _close_devices((self._device,))
+
+            self._native_pool.close(close_devices)
+            self._wait_native_closed(deadline)
+            self._close_attempted = True
+            if channel_error is not None:
+                self._close_error = channel_error
+                raise channel_error
+        finally:
+            self._close_lock.release()
+
+    def _wait_native_closed(self, deadline: float | None) -> None:
+        """Wait for native workers to finish closing, or report them still active."""
+        active = (
+            "native HID I/O is still active; the interface remains open "
+            "and operation completion may be unknown"
+        )
+        while True:
+            remaining = None if deadline is None else max(0.0, deadline - monotonic())
+            if remaining == 0:
+                if self._native_pool.wait_closed(_ZERO_CLOSE_CLEANUP_GRACE_S):
+                    return
+                raise TimeoutError(active)
+            if self._native_pool.wait_closed(0.05 if remaining is None else min(0.05, remaining)):
+                return
+            if deadline is not None and monotonic() >= deadline:
+                raise TimeoutError(active)
+            with self._native_condition:
+                self._native_condition.wait(0)

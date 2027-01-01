@@ -12,16 +12,14 @@ from openhidbus import (
     CompletionUnknownError,
     DeviceIdentity,
     I2cCapabilities,
-    I2cClock,
     I2cInfo,
     SessionMismatchError,
     SpiInfo,
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.ohbp.i2c_commands import I2cTransfer
-from openhidbus.ohbp.spi_commands import SpiClock, SpiExchange
+from openhidbus.ohbp._frame import fragment_message
+from openhidbus.ohbp._stream import I2cClock, I2cTransfer, SpiClock, SpiExchange, StreamHeader
 from openhidbus.spi import verify_spidev_settings
 from tests.backend.channel_fakes import ReportAdapter
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
