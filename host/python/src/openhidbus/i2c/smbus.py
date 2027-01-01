@@ -11,19 +11,19 @@ from typing import TYPE_CHECKING, NoReturn
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    NotFoundError,
     SMBusBlockLengthError,
     UnsupportedOperationError,
     _check_limit,
     _cleanup_preserving_error,
     _run_channel_operation,
 )
-from openhidbus.i2c.channel import I2cChannel
-from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
-from openhidbus.i2c.validation import _address, _byte, _length
+from openhidbus.i2c.validation import _byte, _length
+from openhidbus.ohbp import I2cAddress, I2cCapabilities, I2cChannel, I2cTransferResult
 
 if TYPE_CHECKING:
-    from openhidbus.adapter.facade import HidAdapter
+    from openhidbus.ohbp import Adapter
 
 
 def _bus_number(bus: int | str) -> int:
@@ -53,17 +53,18 @@ class _Functionality(IntFlag):
 class SMBus:
     """SMBus-style interface over an I²C channel of an OpenHIDBus adapter.
 
-    ``SMBus(bus)`` or :meth:`open` opens I²C channel ``bus`` of the only
+    ``SMBus(bus)`` or :meth:`open` opens I²C channel ``bus`` of the first
     adapter on the system; pass ``adapter=`` (a selector or an open
-    :class:`~openhidbus.adapter.HidAdapter`) when several are present. An
+    :class:`~openhidbus.ohbp.Adapter`) to select a particular adapter. An
     explicitly supplied channel can also be wrapped. The instance owns the
-    channel, and any adapter it opened, and closes them on exit.
+    explicitly supplied channel and closes it on exit. Adapters are borrowed;
+    the wrapper uses their public operations and never owns their bindings.
     """
 
     # Defaults keep close() and finalization safe if __init__ fails early.
     _closed = True
     _channel: "I2cChannel | None" = None
-    _adapter: "HidAdapter | None" = None
+    _handle: "Adapter | None" = None
     #: Always ``None``: the adapter has no OS file descriptor for ioctl calls.
     fd: None = None
 
@@ -73,7 +74,8 @@ class SMBus:
         force: bool = False,
         *,
         bus: int | str | None = None,
-        adapter: "HidAdapter | str | None" = None,
+        adapter: "Adapter | str | None" = None,
+        rate_hz: int | None = None,
     ):
         if bus is not None and channel is not None:
             raise ValueError("specify either channel or bus")
@@ -81,7 +83,9 @@ class SMBus:
         # accepted and ignored, as with smbus2 on an address without a driver.
         self.force = force
         self._channel: I2cChannel | None = None
-        self._adapter: HidAdapter | None = None
+        self._handle: Adapter | None = None
+        self._bus = 0
+        self._rate_hz = rate_hz
         self._adapter_choice = adapter
         self._closed = False
         selector = bus if bus is not None else channel
@@ -93,10 +97,8 @@ class SMBus:
             self._channel = selector
 
     def __del__(self, _finalizing: Callable[[], bool] = sys.is_finalizing) -> None:
-        # At interpreter shutdown no close worker can start; the HID owner
-        # process exits when this process does.
         if not _finalizing():
-            self._close(finalizing=True)
+            self.close()
 
     def __enter__(self) -> "SMBus":
         if self._closed:
@@ -107,38 +109,30 @@ class SMBus:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
-        self._close(finalizing=False)
-
-    def _close(self, *, finalizing: bool) -> None:
         if not self._closed:
             self._closed = True
-            channel, adapter = self._channel, self._adapter
-            self._channel = self._adapter = None
+            channel = self._channel
+            self._channel = None
             try:
-                if channel is not None:
+                if channel is not None and self._handle is None:
                     channel.close()
             finally:
-                if adapter is not None:
-                    self._release(adapter, finalizing=finalizing)
+                self._handle = None
 
     def open(self, bus: int | str) -> None:
         """Open I²C channel ``bus`` (or ``/dev/i2c-N``) of the selected adapter."""
-        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.i2c.host_channel import open_i2c_channel
+        from openhidbus.ohbp import Adapter, get_adapter
 
         number = _bus_number(bus)
-        if self._channel is not None:
+        if self._channel is not None or self._handle is not None:
             raise ValueError("bus is already open")
-        adapter, owned = _facade_adapter(self._adapter_choice)
-        try:
-            channel = open_i2c_channel(adapter, number)
-        except BaseException as exc:
-            if owned:
-                _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
-            raise
-        self._channel = channel
-        self._adapter = adapter if owned else None
-        self._release = _release_facade_adapter
+        choice = self._adapter_choice
+        adapter = choice if isinstance(choice, Adapter) else get_adapter(choice)
+        if adapter is None:
+            raise NotFoundError("no matching OHBP HID interface was found")
+        adapter.i2c_setup(number)
+        self._handle = adapter
+        self._bus = number
         self._closed = False
 
     def _require_channel(self) -> I2cChannel:
@@ -147,6 +141,19 @@ class SMBus:
         if self._channel is None:
             raise ValueError("bus is not open")
         return self._channel
+
+    def _capabilities(self) -> I2cCapabilities:
+        if self._closed:
+            raise ValueError("bus is closed")
+        if self._handle is not None:
+            return self._handle.get_i2c_info(self._bus).capabilities
+        return self._require_channel().capabilities
+
+    def _invalidate(self) -> None:
+        if self._handle is not None:
+            self._handle.i2c_invalidate(self._bus)
+        else:
+            self._require_channel().invalidate()
 
     @property
     def pec(self) -> int:
@@ -160,8 +167,7 @@ class SMBus:
     @property
     def funcs(self) -> int:
         """Return a conservative Linux-compatible SMBus functionality mask."""
-        channel = self._require_channel()
-        caps = channel.capabilities
+        caps = self._capabilities()
         flags = _Functionality.READ_BYTE | _Functionality.WRITE_BYTE
         if caps.probe:
             flags |= _Functionality.QUICK
@@ -192,29 +198,40 @@ class SMBus:
         raise UnsupportedOperationError("SMBus PEC is not supported")
 
     def _transfer(self, address: int, write: bytes, read_length: int) -> bytes:
-        channel = self._require_channel()
-        _address(address)
-        limits = channel.capabilities
+        limits = self._capabilities()
+        I2cAddress.seven_bit(address)
         _check_limit("I2C write", len(write), "max_write", limits.max_write)
         _check_limit("I2C read", read_length, "max_read", limits.max_read)
         if not write and not read_length:
             raise ValueError("empty transfer is not a probe")
         if write and read_length and not limits.write_read:
             raise UnsupportedOperationError("combined write-read is not supported")
+
+        def transfer() -> bytes:
+            if self._handle is None:
+                channel = self._require_channel()
+                if self._rate_hz is None:
+                    return channel.transfer(address, write, read_length)
+                return channel.transfer(address, write, read_length, rate_hz=self._rate_hz)
+            return self._handle.send(
+                self._bus, 0x20, write, read_length, target=address, clock_hz=self._rate_hz
+            )
+
         result = _run_channel_operation(
-            lambda: channel.transfer(address, write, read_length), channel.invalidate
+            transfer,
+            self._invalidate if self._handle is not None else self._require_channel().invalidate,
         )
         if not isinstance(result, bytes) or len(result) != read_length:
             self._invalidate_after_invalid_response(
-                channel, "invalid transfer response; completion is unknown"
+                "invalid transfer response; completion is unknown"
             )
         return result
 
-    def _special_transfer(
-        self, operation: Callable[[I2cChannel], I2cTransferResult]
-    ) -> I2cTransferResult:
-        channel = self._require_channel()
-        result = _run_channel_operation(lambda: operation(channel), channel.invalidate)
+    def _special_transfer(self, operation: Callable[[], I2cTransferResult]) -> I2cTransferResult:
+        result = _run_channel_operation(
+            operation,
+            self._invalidate if self._handle is not None else self._require_channel().invalidate,
+        )
         if (
             not isinstance(result, I2cTransferResult)
             or not isinstance(result.status, int)
@@ -225,40 +242,62 @@ class SMBus:
             or not 0 <= result.write_count <= 0xFFFF
             or not isinstance(result.read_data, bytes)
         ):
-            self._invalidate_after_invalid_response(channel, "invalid I2C transfer result")
+            self._invalidate_after_invalid_response("invalid I2C transfer result")
         return result
 
-    def _invalidate_after_invalid_response(self, channel: I2cChannel, message: str) -> NoReturn:
+    def _invalidate_after_invalid_response(self, message: str) -> NoReturn:
         error = CompletionUnknownError(message)
-        _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+        _cleanup_preserving_error(self._invalidate, error, action="Channel invalidation")
         raise error
 
     def write_quick(self, i2c_addr: int, force: bool | None = None) -> None:
-        channel = self._require_channel()
-        _address(i2c_addr)
-        if not channel.capabilities.probe:
+        capabilities = self._capabilities()
+        I2cAddress.seven_bit(i2c_addr)
+        if not capabilities.probe:
             raise UnsupportedOperationError("address probe is not supported")
-        result = self._special_transfer(lambda channel: channel.probe_write(i2c_addr))
+        result = self._special_transfer(
+            lambda: (
+                I2cTransferResult(
+                    0,
+                    0,
+                    self._handle.send(self._bus, 0x20, target=i2c_addr, clock_hz=self._rate_hz),
+                )
+                if self._handle is not None
+                else self._require_channel().probe_write(i2c_addr)
+            )
+        )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
-            self._invalidate_after_invalid_response(
-                channel, "invalid write-direction probe response"
-            )
+            self._invalidate_after_invalid_response("invalid write-direction probe response")
 
     def read_quick(self, i2c_addr: int, force: bool | None = None) -> None:
         """Perform the explicitly requested OHBP read-direction address probe."""
-        channel = self._require_channel()
-        _address(i2c_addr)
-        if not channel.capabilities.read_direction_probe:
+        capabilities = self._capabilities()
+        I2cAddress.seven_bit(i2c_addr)
+        if not capabilities.read_direction_probe:
             raise UnsupportedOperationError("read-direction probe is not supported")
-        result = self._special_transfer(lambda channel: channel.probe_read(i2c_addr))
+        result = self._special_transfer(
+            lambda: (
+                I2cTransferResult(
+                    0,
+                    0,
+                    self._handle.send(
+                        self._bus,
+                        0x20,
+                        target=i2c_addr,
+                        clock_hz=self._rate_hz,
+                        read_probe=True,
+                    ),
+                )
+                if self._handle is not None
+                else self._require_channel().probe_read(i2c_addr)
+            )
+        )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
         if result.write_count or result.read_data:
-            self._invalidate_after_invalid_response(
-                channel, "invalid read-direction probe response"
-            )
+            self._invalidate_after_invalid_response("invalid read-direction probe response")
 
     def process_call(
         self, i2c_addr: int, register: int, value: int, force: bool | None = None
@@ -274,22 +313,36 @@ class SMBus:
         return self._read_counted_block(i2c_addr, bytes([_byte(register)]))
 
     def _read_counted_block(self, address: int, write: bytes) -> list[int]:
-        channel = self._require_channel()
-        _address(address)
-        capabilities = channel.capabilities
+        capabilities = self._capabilities()
+        I2cAddress.seven_bit(address)
         if not capabilities.count_prefixed_read:
             raise UnsupportedOperationError("count-prefixed reads are not supported")
         if not capabilities.write_read:
             raise UnsupportedOperationError("combined write-read is not supported for block reads")
         _check_limit("I2C block write", len(write), "max_write", capabilities.max_write)
         result = self._special_transfer(
-            lambda channel: channel.transfer_counted(
-                address, write, min(256, capabilities.max_read)
+            lambda: (
+                I2cTransferResult(
+                    0,
+                    len(write),
+                    self._handle.send(
+                        self._bus,
+                        0x20,
+                        write,
+                        0xFFFF,
+                        target=address,
+                        clock_hz=self._rate_hz,
+                    ),
+                )
+                if self._handle is not None
+                else self._require_channel().transfer_counted(
+                    address, write, min(256, capabilities.max_read)
+                )
             )
         )
         if len(result.read_data) > min(256, capabilities.max_read):
             self._invalidate_after_invalid_response(
-                channel, "count-prefixed response exceeds channel limits"
+                "count-prefixed response exceeds channel limits"
             )
         if result.status:
             raise DeviceError(result.status, result.write_count, result.read_data)
@@ -298,7 +351,7 @@ class SMBus:
             or len(result.read_data) < 2
             or result.read_data[0] != len(result.read_data) - 1
         ):
-            self._invalidate_after_invalid_response(channel, "invalid count-prefixed read response")
+            self._invalidate_after_invalid_response("invalid count-prefixed read response")
         count = result.read_data[0]
         data = result.read_data[1:]
         if count > 32:

@@ -3,6 +3,7 @@
 `openhidbus` is the Python host for [OpenHIDBus](https://github.com/djwinter29-oss/openhidbus/tree/main/),
 a vendor-neutral USB HID protocol for I²C and SPI master adapters. It provides:
 
+* `get_adapter()` and one `Adapter` for device and bus operations;
 * `SMBus` and `SpiDev` classes with APIs similar to `smbus2` and `spidev`;
 * the `ohbp` command-line tool, with `i2c-tools`-style I²C commands, a
   `spidev_test`-style SPI command and adapter discovery, information and
@@ -13,11 +14,87 @@ Programs import `SMBus` and `SpiDev` from `openhidbus`, so the package can be
 installed alongside `smbus2` and `spidev`. It is not a drop-in replacement:
 unsupported calls fail explicitly instead of being emulated.
 
+The bundled HIDAPI backend currently supports read-only discovery and
+information, but not channel Output. It cannot prove Input/Output initiation
+ordering or establish a clean traffic boundary with valid channel sequence
+history, so `bus_io=True`, the I²C/SPI facades and CLI bus commands fail closed.
+Explicit reset remains caller-directed.
+
+The `ohbp` public entry point exports `Adapter`, acquisition helpers
+(`get_adapter`, `open_adapter`, `discover_adapters`) and supported protocol models.
+The adapter owns decoded information and device/I²C/SPI operations; raw reports
+and channel engines are private. The CLI, wrappers and root package exports use
+this public entry point, not OHBP implementation modules or private engines.
+Backend/framing plumbing and white-box tests may use internal wire helpers.
+OHBP also owns acquisition, backend binding
+and single-write authorized reset in private modules; there is no separate
+`adapter` package or forwarding shim. The `i2c` and `spi` packages
+translate SMBus/SpiDev calls into handle operations, without parsing reports.
+One private OHBP transport owns shared HID I/O. There is no adapter runtime package,
+separate request tracker or second channel map. Bounded native waits, response
+correlation and explicit recovery safeguards remain necessary. None of these
+APIs bypasses the bundled backend's Output refusal.
+
+Internally, `_adapter.py` contains only adapter Feature decoding and reset
+models. Wire coding has two private layers:
+[`_frame.py`](src/openhidbus/ohbp/_frame.py) fragments and reassembles HID reports;
+[`_stream.py`](src/openhidbus/ohbp/_stream.py) encodes message headers and
+I²C/SPI commands and validates their responses. INFO models remain separate.
+Transactions have one typed path: validate, read fresh INFO under the channel
+gate, send once and decode the matching response. The redundant raw-stream
+execution path is removed. Injected-channel interfaces contain only the
+methods needed by SMBus/SpiDev, not a second native control API.
+Raw Feature reads are internal; application callers use the decoded
+`get_device_info`, `get_i2c_info`, `get_spi_info` and `status` APIs.
+The top-level `backend.py`, `_channels.py` and `_hid_io.py` modules are removed
+without aliases. Required connection, native-wait and transaction machinery
+resides together in private
+[`ohbp/_transport.py`](src/openhidbus/ohbp/_transport.py); application imports
+are unchanged.
+
+See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
+for implementation and verification gaps.
+
+## Channel stream API
+
+`Adapter.send(channel, cmd, write=b"", read_length=0, *, target=0)` returns
+immutable `bytes` on success, including `b""` for a write-only operation.
+For example, one I²C write/read with repeated START is expressed as:
+
+```python
+data = adapter.send(0, 0x20, b"\x10", 4, target=0x50)
+```
+
+This illustrates the API, not available hardware execution: the bundled HIDAPI
+transport still refuses channel Output. `send` uses the existing typed
+transaction path and never bypasses that refusal.
+
+- `cmd` is `0x20` for I²C transfer or `0x40` for SPI exchange; the channel is
+  zero-based within that bus family.
+- `target` uses the protocol's I²C address or SPI select/mode/duplex fields.
+  Sequence numbers are allocated internally, not supplied by callers.
+- I²C `read_length=0xffff` requests a count-prefixed read, retaining its Count
+  byte. Empty I²C counts request a write-direction probe; `read_probe=True`
+  explicitly requests the read-direction form, which can leave the bus stuck.
+- Optional `clock_hz` checks the current clock (exact I²C rate, SPI ceiling);
+  `fill` and `settings` apply only to SPI. They do not configure the device.
+  SPI still requires its explicit board/select binding through `spi_setup`.
+- A valid non-success peer status raises `DeviceError`, retaining `status`,
+  `write_count` and partial `read_data`. Timeouts, disconnection or malformed
+  responses raise transport exceptions; no operation is automatically retried.
+
+Clock/configuration/reset methods remain explicit. Existing receipt-aware
+conveniences remain on the same transaction path: SpiDev needs the clock
+captured during its exchange, not a potentially changed INFO read afterward.
+SMBus uses `send` for adapter-backed transfers and probes. Result/INFO/settings
+models remain public, but wire-command classes and the former `codec`,
+`i2c_commands` and `spi_commands` modules are removed without aliases.
+
 ## Requirements
 
 * Python 3.10 or later on Linux, Windows or macOS.
 * The [`hidapi`](https://pypi.org/project/hidapi/) binding, version 0.15 or
-  later, installed by the `hid` extra.
+  later, installed automatically.
 * An adapter running OpenHIDBus firmware for the current
   [protocol](https://github.com/djwinter29-oss/openhidbus/blob/main/docs/reference/openhidbus-protocol.md).
   The [reference firmware](https://github.com/djwinter29-oss/openhidbus/tree/main/firmware)
@@ -26,12 +103,10 @@ unsupported calls fail explicitly instead of being emulated.
 ## Installation
 
 ```sh
-python3 -m pip install 'openhidbus[hid]'
+python3 -m pip install openhidbus
 ```
 
-Without the `hid` extra, the package installs only the protocol codecs and
-channel interfaces. The installed version is `openhidbus.__version__` and
-`ohbp --version`.
+The installed version is `openhidbus.__version__` and `ohbp --version`.
 
 On Linux, the user needs read/write access to the adapter's `/dev/hidraw*`
 node. The project ships no udev rule; grant narrow access to the adapter
@@ -47,43 +122,136 @@ ohbp device list
 ohbp device info
 ```
 
-Read register `0x10` of the device at `0x50` on I²C channel 0 at 100 kHz:
-
-```sh
-ohbp i2cget --i2c-rate-hz 100000 0 0x50 0x10
-```
-
-The same read in Python. The bus number is the adapter's I²C channel number:
+Acquire a handle and read decoded information:
 
 ```python
-from openhidbus import SMBus
+from openhidbus.ohbp import get_adapter
 
-with SMBus(0) as bus:
-    value = bus.read_byte_data(0x50, 0x10)
+adapter = get_adapter()
+if adapter is None:
+    print("No matching adapter.")
+else:
+    with adapter:
+        device = adapter.get_device_info()
+        if device.i2c_count:
+            info = adapter.get_i2c_info(0)
+            print(info.clock_hz, info.statistics.transactions)
 ```
 
-An SPI exchange on channel 0, chip select 0:
+`get_adapter()` opens the first candidate in enumeration order on first use.
+`get_adapter(selector)` matches an exact selector from `ohbp device list`.
+`None` means only that no candidate matches. Permission, opening, validation
+and timeout failures raise; a failed candidate is never skipped. Enumeration
+order is not stable, so use a selector when choosing the device matters.
+The CLI keeps its explicit-choice rule when several adapters are present.
 
-```python
-from openhidbus import SpiDev
+The factory reuses one live `Adapter` per hardware selector in this process.
+Repeated default calls reuse the first adapter selected by the default factory.
+`open_adapter` uses the same registry, while retaining its single-candidate
+default. Closing an adapter closes it for all shared callers; the next
+acquisition opens a new object. Reuse does not re-enumerate or prove that the
+device is still connected. Close a failed or reset-fenced adapter explicitly
+before reacquiring. Other processes are not coordinated.
+An existing adapter's bus-I/O mode and wait allowance are not silently changed;
+conflicting explicit acquisition settings require closing it first.
 
-with SpiDev(0, 0, cs_polarity_mask=0x00) as spi:
-    spi.mode = 0
-    spi.max_speed_hz = 1_000_000
-    response = spi.xfer2([0x9F, 0x00, 0x00, 0x00])
-```
+The adapter derives channel report IDs from validated Device Identity.
+`identity` belongs directly to the adapter; `get_device_info()` refreshes its
+decoded metadata without adopting a changed session or channel layout.
+`name` uses the reported board name, MCU name, or hardware selector as fallback.
+A changed session/layout fences the old adapter and requires rediscovery.
+Opening an adapter reads identity and reset status, not channel INFO.
+`get_i2c_info(channel)` and `get_spi_info(channel)` read that channel
+on demand and return named `statistics` (`controls`, `faults`, `transactions`,
+`tx_bytes`, `rx_bytes`, `discards`), settings and capabilities. They do not
+return adapter-cached snapshots. OHBP uses operation-local INFO and retains
+only immutable channel bindings and transport safety history.
+Normal Feature reads on an active channel also run its OHBP-owned validation;
+invalid INFO raises explicitly and fences further channel work.
+The adapter-wide `refresh()` scan and aggregate channel-status fields are removed.
+The CLI's `device info` command explicitly reads channels when requested.
+
+The `i2c` package exports `SMBus`, `I2cMessage` and `i2c_msg`; `spi` exports
+`SpiDev` and `verify_spidev_settings`. Protocol models and native channel
+implementation modules live under `ohbp`, not the wrapper packages. The
+top-level `openhidbus` API continues to expose its supported model types.
+
+Wrappers borrow adapters from the factory or an explicitly supplied `adapter=`.
+Closing or collecting a wrapper does not close shared hardware. Close the
+adapter explicitly, or use it as a context manager around the wrappers.
+Explicitly supplied standalone channel objects are still owned by their wrapper.
+There is no reference-counting or last-wrapper-close policy.
+
+### Handle operations
+
+| Operation | Result |
+| --- | --- |
+| `get_device_info()` | Decoded Device Identity |
+| `get_i2c_info(channel)`, `get_spi_info(channel)` | Fresh validated INFO with named statistics |
+| `i2c_read(channel, address, length)` | Read bytes |
+| `i2c_write(channel, address, data)` | Peer-confirmed write count |
+| `i2c_write_read(channel, address, data, length)` | Read bytes from one combined transaction |
+| `i2c_transfer(channel, address, data, length)` | Full result with counts and data |
+| `i2c_setup(channel)` | Bind validated channel limits; no configuration or transfer |
+| `i2c_set_clock(channel, rate_hz)` | Explicit exact-clock command and verified INFO |
+| `spi_setup(channel, expected_cs_high, ...)` | Bind board/select safety; no transfer |
+| `spi_read(channel, chip_select, length)` | Read bytes |
+| `spi_write(channel, chip_select, data)` | No return value after confirmed success |
+| `spi_transfer(channel, chip_select, data, length, ...)` | Received bytes and committed clock in `SpiExchangeResult` |
+| `spi_set_clock(channel, ceiling_hz)` | Explicit clock-ceiling command and verified INFO |
+| `spi_set_config(channel, settings)` | Explicit complete configuration and verified INFO |
+| `device_reset(authorization)` | Reset acceptance or uncertainty, not reboot confirmation |
+| `i2c_invalidate(channel)`, `spi_invalidate(channel)` | Fence uncertain work; no reset or replay |
+| `close()` / context manager | Retire the opened interface |
+
+I²C operations read fresh INFO under the channel gate and require Ready.
+A per-call `rate_hz` is an expected exact current rate, not a configuration
+request; a mismatch is rejected before Output. Without it, the current
+validated clock is used. Configure with `i2c_set_clock` explicitly before
+transfers. Counted transfers, explicit probes and authorized resets are also
+on the handle. Uncertain control outcomes and pending post-command checks
+continue to block unsafe reuse.
+
+Before SPI operations, call `spi_setup()` with the trusted board-wide polarity
+mask and either `no_external_selects=True` or an `external_select_coordinator`.
+The binding cannot be replaced; later setup without a new coordinator retains
+the existing one. Transfers read fresh INFO and require Ready. They accept
+mode and bit order as wire arguments. A speed is a ceiling check on the current
+clock; it does not select a new rate. Use `spi_set_clock` explicitly to select
+the highest realizable rate under a ceiling. Optional per-call `settings`
+must match current INFO; use `spi_set_config` to change them.
+`spi_transfer(..., half_duplex=True)` is write-then-read in one select interval;
+the default is full duplex. Settings and clock setters do not reserve a later
+transfer. `get_spi_cleanup(channel)` exposes outstanding select cleanup,
+including after close.
+
+Reset evidence is `SystemResetAuthorization` from `openhidbus.ohbp`.
+Uncertain acceptance must not be retried or passed to restart confirmation.
+Import result, settings and address models from the same public entry point.
+Their implementation modules and the native channel engines remain internal.
+
+`SMBus(0, adapter=adapter)` and `SpiDev(0, 0, adapter=adapter)` reuse the
+adapter through public operations and read capabilities from decoded INFO.
+They do not obtain its private bindings. Closing either wrapper leaves the adapter usable,
+whether it was supplied explicitly or acquired from the factory.
+
+See the [development guide](DEVELOPMENT.md#how-it-works) for execution and recovery.
+
+The I²C/SPI APIs and CLI frontends are present but currently refuse bus
+operations. Do not use them against hardware until the bundled backend can
+prove the required output-ordering and clean-boundary guarantees.
 
 When more than one adapter is connected, select one with `--device PATH` in
 the CLI or `adapter=` in Python.
 
 ## Safety
 
-* Only one program may use an adapter at a time. The library cannot stop
-  other software, including WebHID clients, from opening it.
-* Like `i2c-tools` and `spidev_test`, a new session does not know what earlier
-  programs did. If an earlier program may have left a request unfinished, its
-  response could be mistaken for a new result. Start a fresh adapter session
-  with `ohbp device reset` or by replugging the adapter first.
+* The library cannot stop other software, including WebHID clients, from
+  opening an adapter. Exclusive ownership is separate from host-queue proof.
+* A new session, reset or replug alone does not prove that earlier Output
+  cannot arrive, buffered Input cannot reach a new request, or channel sequence
+  history is known. The bundled backend cannot establish that clean boundary,
+  so it blocks channel Output rather than treating caller acceptance as proof.
 * Accessing a peripheral can change its state, even for a read. Choose bus
   rates that are safe for every attached device.
 * Address probes (`write_quick`, `read_quick`, `i2cdetect`) can upset some
@@ -91,33 +259,51 @@ the CLI or `adapter=` in Python.
   block the bus. Only probe buses whose devices tolerate it.
 * For SPI, a wrong chip-select polarity mask can select the wrong peripheral.
   Check the polarity of every select on the channel, including unused ones.
-* Operations are never split, retried or reset automatically. When the outcome
-  of an operation is unknown, check the peripheral before deciding what to do.
+* Operations are never split, retried or reset automatically. When a future
+  backend reports unknown completion, check the peripheral before deciding
+  what to do.
 * `ohbp device reset` reboots the adapter and interrupts every channel. Use it
-  only when a board-wide reset is safe.
+  only when no prior reset can still arrive and a board-wide reset is safe.
 
-## I²C with `SMBus`
+## I²C and SPI APIs
 
-`SMBus(bus)`, `SMBus(bus=N)` and `open(bus)` open I²C channel `bus` of the
-connected adapter; `/dev/i2c-N` is accepted as channel N. With several
-adapters, pass `adapter=` with a selector from `discover_adapters()` or an
-open adapter. `SMBus` uses the channel's current clock rate; to set the rate,
-open the channel explicitly:
+The handle, `SMBus` and `SpiDev` expose the bounded API profiles, but
+the current backend does not admit their Output. `get_adapter()` still returns
+a usable information handle; bus operations raise `UnsupportedOperationError`.
+Acquisition enables channel I/O only if the backend proves both required
+safety guarantees, without a caller flag overriding them. Compatibility
+facades that open an adapter internally fail closed as well.
+
+On an admitted backend, transactions use fresh INFO rather than cached
+prepared state. They never configure or reset a channel implicitly.
+Explicit clock/configuration setters send once and verify their command;
+pending INFO checks must complete before another transfer. Ready alone does
+not prove idle or a clean stream: shared transport correlation and uncertainty
+fences still apply.
+
+For a backend that admits Output, configure explicitly at application level:
 
 ```python
-from openhidbus import SMBus, open_adapter
-from openhidbus.i2c import open_i2c_channel
+from openhidbus.i2c import SMBus
 
-with open_adapter(unverified_bus_io=True) as adapter:
-    channel = open_i2c_channel(adapter, 0, rate_hz=100_000)
-    with SMBus(channel) as bus:
-        value = bus.read_byte_data(0x50, 0x10)
+# adapter is an already-opened handle owned by this application.
+adapter.i2c_set_clock(0, 100_000)
+with SMBus(0, adapter=adapter, rate_hz=100_000) as bus:
+    value = bus.read_byte_data(0x50, 0x10)
 ```
 
-`open_adapter()` without arguments opens a read-only session for discovery and
-status; `unverified_bus_io=True` enables bus access with the risk described
-under [Safety](#safety). `SMBus` and `SpiDev` objects that open the same
-adapter share one session, which closes when the last of them closes.
+The setter does not reserve the clock. If another caller changes it before the
+transfer, the expected-rate check rejects the transfer without reconfiguration.
+The CLI performs its requested clock changes explicitly and carries those
+expectations into transactions. `spidev_test` also explicitly selects its
+four-wire, automatic-select, zero-delay profile. A later failure reports
+earlier confirmed controls; it does not imply those changes were rolled back.
+
+Discovery and opening share a 10-second budget. On `HidDiscoveryTimeout`,
+the `completion` future observes late work and cleanup; it may remain pending
+or raise a late failure. The timeout does not cancel native I/O. Avoid
+reopening the same adapter while cleanup is pending. Exiting the process can
+prevent cleanup from finishing.
 
 Supported operations:
 
@@ -133,8 +319,10 @@ Differences from `smbus2`:
 
 * Addresses are seven-bit, in `0x08..0x77`.
 * A request longer than the channel's advertised limits is rejected before
-  anything is sent, with both lengths in the error. Block-write limits
-  include the command and count bytes.
+  anything is sent, with both lengths in the error. Requests that would need
+  more than one HID Output report are also rejected; the library does not
+  silently split them across a backend without an established ordering
+  guarantee. Block-write limits include the command and count bytes.
 * `read_block_data` and `block_process_call` need count-prefixed reads, and
   `write_quick` and `read_quick` need the matching probe support. If the
   adapter does not advertise it, the call raises `UnsupportedOperationError`.
@@ -161,9 +349,10 @@ board wiring; `cshigh` starts from that polarity.
   [compatibility profile](https://github.com/djwinter29-oss/openhidbus/blob/main/host/api-profiles.md#python-spidev).
 * `readbytes(n)` reads `n` bytes (at least one) and sends `0x00`;
   `writebytes` and `writebytes2` only write.
-* `max_speed_hz` is a ceiling; a nonzero per-transfer speed overrides it for
-  one exchange. After an exchange, `max_speed_hz` and `committed_speed_hz`
-  report the rate the adapter used.
+* `max_speed_hz` is a requested ceiling; a nonzero per-transfer speed overrides
+  that check for one exchange. Neither changes the channel clock; configure it
+  through `spi_set_clock`. `max_speed_hz` retains the requested ceiling,
+  while `committed_speed_hz` reports the last successful exchange's rate.
 * `mode`, `lsbfirst` and `cshigh` are checked against the adapter's
   capabilities.
 
@@ -174,7 +363,8 @@ Differences from `spidev`:
   `xfer`, `xfer2` and `xfer3` raise `UnsupportedOperationError`.
 * `no_cs`, `threewire`, `loop`, `read0` and `mosi_idle_low` read `False`;
   setting them to `True` raises `UnsupportedOperationError`.
-* Requests above the channel's advertised limits are rejected, not split.
+* Requests above the channel's advertised limits, or those that need more than
+  one HID Output report, are rejected, not split.
 * `fileno()` raises `UnsupportedOperationError`; there is no OS file
   descriptor. There is no `spidev` import name. `SpiDev()` creates an unbound
   object for `open` or `open_path`.
@@ -195,10 +385,10 @@ its message without an `[Errno N]` prefix.
 
 A `TransportError`, a `CompletionUnknownError` or an interruption invalidates
 the `SMBus` or `SpiDev` object. Check the peripheral before continuing.
-Reopening does not prove that earlier work has finished; replug or reset the
-adapter for a clean start. A `DeviceError` for an adapter `INTERNAL` fault
-blocks the channel until the channel or adapter is reset. Errors also carry
-recovery details; see the
+Reopening does not prove that earlier work has finished. Exclude old Output
+and late Input, and establish the required physical safety before reuse. A
+`DeviceError` for an adapter `INTERNAL` fault blocks the channel until the
+channel or adapter is reset. Errors also carry recovery details; see the
 [development guide](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/DEVELOPMENT.md#error-details).
 
 ## Command-line tool
@@ -208,7 +398,7 @@ recovery details; see the
 ```sh
 ohbp device list
 ohbp device info
-ohbp device reset [--device PATH] [--timeout SECONDS] [-y]
+ohbp device reset [--device PATH] [-y]
 ```
 
 `device list` shows candidate HID paths without opening them; a listed path
@@ -223,15 +413,23 @@ It shows each channel's state and current clock, which may differ from the
 firmware's startup rate; fields the adapter does not report are shown as
 `not reported`.
 
-`device reset` asks for confirmation, then reboots the adapter. Use it only
-when no other program uses the adapter and a board-wide reset is safe for
-every attached device, including SPI selects; `-y` confirms these conditions.
-The command waits up to `--timeout` seconds (default 5, at most 60) for the
-adapter to return with a new session and exits 0 only when that is confirmed.
-It follows a changed path only when exactly one adapter returns, and it
-cannot tell identical adapters apart, so keep others detached. If it
-cannot confirm the reset, it exits 1 without trying again; check or reconnect
-the adapter.
+`device reset` asks for confirmation, then requests an adapter reboot. Use it only
+when no other program uses the adapter, no earlier reset can still arrive, and
+a board-wide reset is safe for every attached device, including SPI selects;
+`-y` confirms these conditions.
+The command submits one reset and reports acceptance, not reboot completion.
+Exit code 0 means the write was accepted; an uncertain write returns 1 and
+must not be retried automatically. A timed-out write may still execute, and
+native cleanup can block. No automatic rediscovery, return timeout or reset
+recovery API is provided.
+
+After reset, close the old handle. Before further bus work, the caller must
+re-identify the same physical adapter and confirm `Ready` through fresh
+acquisition. When acceptance is known, that confirmation proves restart;
+when acceptance is uncertain, a new session or `Ready` does not prove that
+the reset executed. Identity fields alone cannot distinguish identical
+adapters; use a board-specific procedure and keep other identical adapters
+detached. Never replay a potentially executed bus operation.
 
 ### I²C commands
 

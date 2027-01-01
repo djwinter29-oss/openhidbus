@@ -4,13 +4,15 @@
 import errno
 import io
 import sys
+import threading
+from concurrent.futures import Future
 
 import pytest
 
 import openhidbus
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
-from tests.backends.fakes import install_fake_hid
+from tests.backend.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
 from tests.spi.fakes import FakeSpiChannel
@@ -92,7 +94,7 @@ def test_bus_command_opens_without_reset(monkeypatch, capsys, arguments):
         lambda selector, **kwargs: opened.append((selector, kwargs)) or adapter,
     )
     assert main(arguments) == 0
-    assert opened == [(None, {"unverified_bus_io": True})]
+    assert opened == [(None, {"bus_io": True})]
     expected_error = "clock_hz: 100000\n" if arguments[0] == "spidev_test" else ""
     error = capsys.readouterr().err
     assert error == expected_error
@@ -161,11 +163,22 @@ def test_bus_errors_suggest_safe_operator_action(monkeypatch, capsys, status, gu
     assert len(channel.calls) == 1
 
 
-def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("firmware", "expected"),
+    [
+        (bytes((1, 2, 3)), "1.2.3"),
+        (bytes(3), "not reported"),
+    ],
+)
+def test_device_info_reads_capabilities_without_bus_output(monkeypatch, capsys, firmware, expected):
     module = install_fake_hid(monkeypatch)
+    identity = bytearray(module.handle.features[0x01])
+    identity[24:27] = firmware
+    module.handle.features[0x01] = bytes(identity)
     assert main(["device", "info"]) == 0
     result = capsys.readouterr()
-    assert "protocol: 1" in result.out
+    assert f"firmware: {expected}" in result.out
+    assert "protocol:" not in result.out
     assert "  state: clock not set;" in result.out
     assert "I2C 0" in result.out
     assert "SPI 0" in result.out
@@ -235,6 +248,23 @@ def test_device_list_reports_enumeration_failure(monkeypatch, capsys):
     assert module.opened == []
 
 
+def test_discovery_timeout_does_not_recommend_reopening_before_cleanup(monkeypatch, capsys):
+    from openhidbus.cli import app
+
+    completion = Future()
+    completion.set_running_or_notify_cancel()
+
+    def fail(*args, **kwargs):
+        raise openhidbus.HidDiscoveryTimeout(completion)
+
+    monkeypatch.setattr(app, "open_adapter", fail)
+    assert main(["device", "info"]) == 1
+    error = capsys.readouterr().err
+    assert "wait for pending cleanup before reopening" in error
+    assert "then retry" not in error
+    assert "reset" not in error
+
+
 def test_device_info_reports_malformed_identity_as_firmware_problem(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     report = bytearray(module.handle.features[0x01])
@@ -253,7 +283,7 @@ def test_device_list_reports_missing_hid_dependency(monkeypatch, capsys):
     assert main(["device", "list"]) == 1
     result = capsys.readouterr()
     assert result.out == ""
-    assert "install openhidbus[hid]" in result.err
+    assert "check openhidbus installation" in result.err
 
 
 def test_device_info_requires_selection_for_multiple_adapters(monkeypatch, capsys):
@@ -347,15 +377,18 @@ def test_device_reset_aborts_without_writing(monkeypatch, capsys):
     assert module.opened == []
 
 
-def test_device_reset_writes_once_and_confirms_return(monkeypatch, capsys):
+def test_device_reset_reports_acceptance_without_rediscovery(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
 
     assert main(["device", "reset", "-y"]) == 0
     result = capsys.readouterr()
     assert module.handle.feature_output == [_RESET_WRITE]
     assert module.handle.output == []
-    assert "System Reset complete" in result.out
-    assert "session_id: 43" in result.out
+    assert "System Reset accepted" in result.out
+    assert "restart has not been confirmed" in result.out
+    assert "Re-identify" in result.out
+    assert "System Reset complete" not in result.out
+    assert len(module.opened) == 1
     assert module.handle.closed
 
 
@@ -376,7 +409,50 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
     assert "Do not repeat the reset" in error
 
 
-def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, capsys):
+def test_device_reset_notifies_before_blocked_write_cleanup(monkeypatch):
+    from openhidbus.ohbp import _transport as connection
+
+    module = install_fake_hid(monkeypatch)
+    entered = threading.Event()
+    release = threading.Event()
+    notified = threading.Event()
+    results = []
+
+    class ErrorOutput(io.StringIO):
+        def write(self, text):
+            written = super().write(text)
+            if "manual intervention is required" in self.getvalue():
+                notified.set()
+            return written
+
+    error = ErrorOutput()
+    monkeypatch.setattr(sys, "stderr", error)
+
+    def blocked_write(data):
+        module.handle.feature_output.append(bytes(data))
+        entered.set()
+        release.wait(5)
+        return len(data)
+
+    monkeypatch.setattr(connection, "_NATIVE_FEATURE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(module.handle, "send_feature_report", blocked_write)
+
+    command = threading.Thread(target=lambda: results.append(main(["device", "reset", "-y"])))
+    command.start()
+    try:
+        assert entered.wait(2)
+        assert notified.wait(1)
+        assert command.is_alive()
+        assert module.handle.feature_output == [_RESET_WRITE]
+        assert "Do not repeat" in error.getvalue()
+    finally:
+        release.set()
+        command.join(5)
+    assert not command.is_alive()
+    assert results == [1]
+
+
+def test_device_reset_does_not_wait_for_a_detached_adapter(monkeypatch, capsys):
     module = install_fake_hid(monkeypatch)
     original = module.handle.send_feature_report
 
@@ -387,28 +463,8 @@ def test_device_reset_reports_unconfirmed_return_without_retry(monkeypatch, caps
 
     monkeypatch.setattr(module.handle, "send_feature_report", accepted_then_gone)
 
-    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
-    error = capsys.readouterr().err
+    assert main(["device", "reset", "-y"]) == 0
+    output = capsys.readouterr().out
     assert module.handle.feature_output == [_RESET_WRITE]
-    assert "accepted but the restart was not confirmed" in error
-
-
-@pytest.mark.parametrize("timeout", ["0", "-1", "nan", "61", "x"])
-def test_device_reset_rejects_invalid_timeout(timeout, capsys):
-    with pytest.raises(SystemExit) as exc:
-        main(["device", "reset", "--timeout", timeout])
-    assert exc.value.code == 2
-
-
-def test_device_reset_rejects_return_with_prior_session_id(monkeypatch, capsys):
-    module = install_fake_hid(monkeypatch)
-
-    def reboot_keeping_session(data):
-        module.handle.feature_output.append(bytes(data))
-        return len(data)
-
-    monkeypatch.setattr(module.handle, "send_feature_report", reboot_keeping_session)
-
-    assert main(["device", "reset", "-y", "--timeout", "0.1"]) == 1
-    assert "reported the prior session ID" in capsys.readouterr().err
-    assert len(module.handle.feature_output) == 1
+    assert "restart has not been confirmed" in output
+    assert len(module.opened) == 1

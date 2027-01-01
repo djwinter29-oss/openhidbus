@@ -31,16 +31,10 @@ def test_saved_i2c_settings_require_board_confirmation_and_reach_channel(
     channel = FakeI2cChannel()
     adapter = FakeAdapter(i2c=channel)
     opened = []
-    rates = []
     monkeypatch.setattr(
         app,
         "open_adapter",
         lambda selector, **kwargs: opened.append(selector) or adapter,
-    )
-    monkeypatch.setattr(
-        app,
-        "open_i2c_channel",
-        lambda selected, index, *, rate_hz: rates.append(rate_hz) or selected.i2c_channel(index),
     )
     args = ["i2cget", "--config", config, "-y", "0", "0x50"]
     assert app.main(args) == 1
@@ -48,7 +42,8 @@ def test_saved_i2c_settings_require_board_confirmation_and_reach_channel(
     assert opened == []
     assert app.main(["i2cget", "--config", config, "--confirm-board", "-y", "0", "0x50"]) == 0
     assert opened == [None]
-    assert rates == [400000]
+    assert adapter.i2c_set_clock_rates == [400000]
+    assert channel.rates == [400_000]
     assert len(channel.calls) == 1
 
 
@@ -62,17 +57,12 @@ def test_cli_rate_overrides_saved_rate_without_using_board_settings(tmp_path, mo
         },
     )
     adapter = FakeAdapter(i2c=FakeI2cChannel())
-    rates = []
     monkeypatch.setattr(app, "open_adapter", lambda selector, **kwargs: adapter)
-    monkeypatch.setattr(
-        app,
-        "open_i2c_channel",
-        lambda selected, index, *, rate_hz: rates.append(rate_hz) or selected.i2c_channel(index),
-    )
     assert (
         app.main(["i2cget", "--config", config, "--i2c-rate-hz", "100000", "-y", "0", "0x50"]) == 0
     )
-    assert rates == [100000]
+    assert adapter.i2c_set_clock_rates == [100000]
+    assert adapter._i2c.rates == [100_000]
 
 
 def test_saved_spi_settings_require_confirmation_and_must_match_cli(tmp_path, monkeypatch):

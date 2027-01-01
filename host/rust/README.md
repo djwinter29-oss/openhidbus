@@ -20,12 +20,12 @@ The workspace has four unpublished crates:
   INFO checks, and quarantine the stream after shared failures or uncertain
   Output delivery. Attributable Input faults quarantine only the affected
   channel if it has no in-flight Output. A quarantined channel
-  cannot be handed over as clean. Their history
-  may be explicitly unverified: even a matching response may then be stale.
-  Alternatively, a caller can supply evidence of a fresh session with no
-  outstanding old traffic; the library checks for contradictory channel states
-  but cannot establish that evidence itself. Explicit I²C and SPI channel reset
-  is available only with caller-evidenced fresh or handed-over history, without
+  cannot be handed over as clean. The experimental API still permits
+  explicitly unverified sequence history, which is outside the current host
+  target because even a matching response may then be stale. Its fresh-session
+  path also accepts caller evidence without backend proof of a clean old-traffic
+  boundary. Explicit I²C and SPI channel reset is available only with
+  caller-evidenced fresh or handed-over history, without
   automatic retries. SPI exchanges support automatic select only, with a
   caller-supplied board polarity mask and an explicit assertion that no external
   selects can affect the channel. The current API serializes all channels.
@@ -110,7 +110,9 @@ settings mismatch after an accepted reset blocks that channel for the session.
 An unverified session cannot use channel reset to clear an `INTERNAL`
 restriction.
 
-For an in-process clean handover, `TrackedSession::handover` consumes a
+The following in-process handover is an implementation-specific capability
+outside the current host target, which does not transfer sequence history to
+another owner. `TrackedSession::handover` consumes a
 synchronized, verified session and returns an opaque single-use token with
 sequence history, pending checks and restrictions. Import requires explicit
 caller evidence of the same physical board and session, exclusive ownership

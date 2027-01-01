@@ -51,8 +51,8 @@ PyPI-style package with two interfaces:
 * The `ohbp` command-line frontend, including i2c-tools-style I²C commands
   and spidev_test-style SPI transfers.
 
-It includes hardware-independent protocol codecs, pytest tests, and an
-optional HIDAPI backend for adapter discovery and direct sessions. Library
+It includes hardware-independent protocol codecs, pytest tests, and a
+HIDAPI backend for adapter discovery and direct sessions. Library
 sessions open read-only by default; CLI bus commands enable direct I/O without
 resetting the adapter or proving prior traffic is absent. The Python host is a
 HID wrapper and does not reset USB itself; `ohbp device reset` requests the

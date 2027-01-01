@@ -5,16 +5,10 @@
 
 from importlib.metadata import PackageNotFoundError, version
 
-from openhidbus.adapter.facade import (
-    AdapterStatus,
-    HidAdapter,
-    discover_adapters,
-    open_adapter,
-)
-from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
+    HidDiscoveryTimeout,
     NotFoundError,
     OpenHidBusError,
     SessionMismatchError,
@@ -22,33 +16,23 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import (
+from openhidbus.i2c import I2cMessage, SMBus, i2c_msg
+from openhidbus.ohbp import (
+    Adapter,
+    AdapterStatus,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+    DeviceIdentity,
     I2cAddress,
     I2cCapabilities,
     I2cChannel,
-    I2cClock,
     I2cClockResult,
     I2cInfo,
-    I2cMessage,
     I2cTransferResult,
-    SMBus,
-    i2c_msg,
-)
-from openhidbus.session.reset import (
-    ChannelResetAuthorization,
-    ChannelResetResult,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-)
-from openhidbus.spi import (
     SpiCapabilities,
     SpiChannel,
-    SpiClock,
     SpiClockResult,
     SpiConfigResult,
-    SpiConfiguration,
-    SpiDev,
-    SpiExchange,
     SpiExchangeResult,
     SpiExternalSelectCoordinator,
     SpiInfo,
@@ -57,7 +41,14 @@ from openhidbus.spi import (
     SpiSelectSelection,
     SpiSettings,
     SpiTransferResult,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemStatus,
+    discover_adapters,
+    get_adapter,
+    open_adapter,
 )
+from openhidbus.spi import SpiDev
 
 try:
     __version__ = version("openhidbus")
@@ -67,17 +58,17 @@ except PackageNotFoundError:
 __all__ = [
     "__version__",
     "AdapterStatus",
+    "Adapter",
     "CompletionUnknownError",
     "ChannelResetAuthorization",
     "ChannelResetResult",
     "DeviceError",
     "NotFoundError",
     "DeviceIdentity",
-    "HidAdapter",
+    "HidDiscoveryTimeout",
     "I2cAddress",
     "I2cCapabilities",
     "I2cChannel",
-    "I2cClock",
     "I2cClockResult",
     "I2cMessage",
     "I2cInfo",
@@ -88,12 +79,9 @@ __all__ = [
     "SessionMismatchError",
     "SpiCapabilities",
     "SpiChannel",
-    "SpiClock",
     "SpiClockResult",
     "SpiConfigResult",
-    "SpiConfiguration",
     "SpiDev",
-    "SpiExchange",
     "SpiExchangeResult",
     "SpiExternalSelectCoordinator",
     "SpiInfo",
@@ -108,6 +96,7 @@ __all__ = [
     "TransportError",
     "UnsupportedOperationError",
     "discover_adapters",
+    "get_adapter",
     "i2c_msg",
     "open_adapter",
 ]

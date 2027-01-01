@@ -8,6 +8,7 @@ dynamic = ["version"]
 description = "I²C and SPI over USB HID: Python library and CLI for OpenHIDBus adapters"
 readme = "README.md"
 requires-python = ">=3.10"
+dependencies = ["hidapi>=0.15"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Ji Dong" }]
@@ -38,7 +39,6 @@ Source = "https://github.com/djwinter29-oss/openhidbus/tree/main/host/python"
 Issues = "https://github.com/djwinter29-oss/openhidbus/issues"
 
 [project.optional-dependencies]
-hid = ["hidapi>=0.15"]
 test = ["pytest>=7", "pytest-cov>=6", "build>=1.2", "hatchling==1.32.4", "hatch-vcs==0.5.0"]
 quality = ["mypy>=2.4,<2.5", "ruff>=0.17,<0.18"]
 

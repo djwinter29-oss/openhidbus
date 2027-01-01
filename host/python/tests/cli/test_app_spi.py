@@ -9,11 +9,11 @@ import pytest
 
 from openhidbus import CompletionUnknownError, DeviceError, TransportError
 from openhidbus.cli import app as cli
-from openhidbus.spi import SpiInfo, SpiTransferResult, open_spi_channel
-from openhidbus.spi.channel import SpiClockResult, SpiConfigResult, SpiSettings
+from openhidbus.ohbp._stream import SpiTransferResult
+from openhidbus.ohbp.spi_info import SpiInfo
+from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.cli.fakes import FakeAdapter
 from tests.fixtures import spi_info_report
-from tests.session.fakes import ReportAdapter, _identity
 from tests.spi.fakes import FakeSpiChannel
 
 
@@ -41,9 +41,12 @@ def command(*extra):
 
 def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
     channel = FakeSpiChannel()
-    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
+    adapter = FakeAdapter(spi=channel)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
     monkeypatch.setattr(
-        cli, "read_spi_info", lambda selected, index: SimpleNamespace(clock_hz=200_000)
+        adapter,
+        "get_spi_info",
+        lambda index: SimpleNamespace(clock_hz=200_000, capabilities=channel.capabilities),
     )
     args = command()
     index = args.index("-s")
@@ -55,7 +58,7 @@ def test_spi_uses_reported_clock_when_speed_is_omitted(monkeypatch, capsys):
     assert "reported SPI clock" not in error
 
 
-def test_spi_three_wire_full_duplex_is_rejected_without_output(monkeypatch, capsys):
+def test_spi_three_wire_profile_is_explicitly_reconfigured(monkeypatch, capsys):
     class Adapter(ReportAdapter):
         selector = "adapter"
 
@@ -69,21 +72,18 @@ def test_spi_three_wire_full_duplex_is_rejected_without_output(monkeypatch, caps
     info = replace(info, state=0, settings=2, capabilities=replace(info.capabilities, cs_high=0))
     adapter = Adapter(spi_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
-    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
 
-    assert cli.main(command()) == 1
+    assert cli.main(command()) == 0
     error = capsys.readouterr().err
-    assert "three-wire SPI requires half duplex" in error
+    assert "three-wire" not in error
     assert "completion unknown" not in error
-    assert adapter.commands == []
+    assert adapter.commands == [0x43, 0x41, 0x40]
 
 
 def test_spi_reports_confirmed_configuration_before_later_failure(monkeypatch, capsys):
     channel = FakeSpiChannel()
     error = DeviceError(9, 0)
     error.bus_operation_not_submitted = True
-    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
-    error.spi_configuration_result = SpiConfigResult(0, SpiSettings(0), info)
     channel.response = error
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
 
@@ -97,8 +97,6 @@ def test_spi_reports_confirmed_configuration_before_later_failure(monkeypatch, c
 def test_spi_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
     channel = FakeSpiChannel()
     error = DeviceError(9, 0)
-    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
-    error.confirmed_clock_result = SpiClockResult(0, 500_000, info)
     channel.response = error
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: FakeAdapter(spi=channel))
 
@@ -106,6 +104,34 @@ def test_spi_reports_confirmed_clock_before_later_failure(monkeypatch, capsys):
     output = capsys.readouterr().err
     assert "earlier SPI clock response accepted 500000 Hz and INFO confirmed it" in output
     assert "RESOURCE_BUSY" in output
+
+
+def test_spi_explicit_ceiling_is_checked_after_configuration(monkeypatch, capsys):
+    class Adapter(ReportAdapter):
+        selector = "adapter"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+        def spi_set_clock(self, channel, ceiling_hz):
+            result = super().spi_set_clock(channel, ceiling_hz)
+            self.spi_infos[channel] = replace(self.spi_infos[channel], clock_hz=1_000_000)
+            return result
+
+    info = SpiInfo.from_report(_identity(), 0, spi_info_report())
+    info = replace(info, state=0, capabilities=replace(info.capabilities, cs_high=0))
+    adapter = Adapter(spi_info=info)
+    monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
+
+    assert cli.main(command()) == 1
+    assert adapter.commands == [0x43, 0x41]
+    error = capsys.readouterr().err
+    assert "clock exceeds requested ceiling" in error
+    assert "earlier SPI clock response accepted 500000 Hz and INFO confirmed it" in error
+    assert "earlier SPI configuration response was accepted and INFO confirmed" in error
 
 
 @pytest.mark.parametrize("state", [0, 3])
@@ -122,7 +148,6 @@ def test_spi_uses_reported_clock_before_exchange(monkeypatch, capsys, state):
     info = replace(SpiInfo.from_report(_identity(), 0, spi_info_report()), state=state, settings=0)
     adapter = Adapter(spi_info=info)
     monkeypatch.setattr(cli, "open_adapter", lambda *args, **kwargs: adapter)
-    monkeypatch.setattr(cli, "open_spi_channel", open_spi_channel)
     assert (
         cli.main(
             [
@@ -136,16 +161,18 @@ def test_spi_uses_reported_clock_before_exchange(monkeypatch, capsys, state):
                 "2",
                 "--no-external-selects",
                 "0",
+                "--speed",
+                "1000000",
                 "-p",
                 "x",
             ]
         )
         == 0
     )
-    assert adapter.commands == ([0x41, 0x40] if state == 3 else [0x40])
-    assert adapter.spi_infos[0].clock_hz == info.clock_hz
-    assert adapter.spi_infos[0].word_delay_us == info.word_delay_us
-    assert adapter.spi_infos[0].post_transfer_delay_us == info.post_transfer_delay_us
+    assert adapter.commands == [0x43, 0x41, 0x40]
+    assert adapter.spi_infos[0].clock_hz == 1_000_000
+    assert adapter.spi_infos[0].word_delay_us == 0
+    assert adapter.spi_infos[0].post_transfer_delay_us == 0
     assert "session history is unverified" not in capsys.readouterr().err
 
 
@@ -157,7 +184,7 @@ def test_spi_unavailable_reported_clock_prevents_bus_work(monkeypatch, capsys):
     def invalid_info(*args):
         raise ValueError("invalid SPI INFO")
 
-    monkeypatch.setattr(cli, "read_spi_info", invalid_info)
+    monkeypatch.setattr(adapter, "get_spi_info", invalid_info)
     args = command()
     index = args.index("-s")
     del args[index : index + 2]
@@ -198,7 +225,7 @@ def test_spidev_test_one_exchange_with_requested_mode(monkeypatch, capsys, flags
     result = capsys.readouterr()
     assert result.out == "0001\n"
     assert result.err == "clock_hz: 500000\n"
-    assert seen == [("adapter", {"unverified_bus_io": True})]
+    assert seen == [("adapter", {"bus_io": True})]
     assert channel.calls == [(0, mode, False, False, 500_000, b"\x9f\x00", 2)]
     assert channel.closed == 1
 

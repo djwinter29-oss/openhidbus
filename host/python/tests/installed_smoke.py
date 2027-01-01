@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Exercise an installed distribution without a native HID dependency."""
+"""Exercise an installed distribution without hardware."""
 
 import contextlib
 import io
 import sys
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 
 from cli.fakes import FakeAdapter
@@ -14,8 +15,9 @@ from i2c.fakes import FakeI2cChannel
 from spi.fakes import FakeSpiChannel
 
 import openhidbus
-from openhidbus import I2cClock, SpiClock, SpiSettings
+from openhidbus import SpiSettings
 from openhidbus.cli import app
+from openhidbus.ohbp._stream import I2cClock, SpiClock
 
 
 def check_installed_package(target: Path) -> None:
@@ -26,6 +28,11 @@ def check_installed_package(target: Path) -> None:
         raise AssertionError("installed package is missing py.typed")
     if openhidbus.__version__ != version("openhidbus"):
         raise AssertionError("installed __version__ does not match package metadata")
+    if find_spec("openhidbus.adapter") is not None:
+        raise AssertionError("installed package still contains the separate adapter package")
+    binding = "hidraw" if sys.platform == "linux" else "hid"
+    if find_spec(binding) is None:
+        raise AssertionError(f"installed HID binding {binding!r} is missing")
 
 
 def main() -> None:

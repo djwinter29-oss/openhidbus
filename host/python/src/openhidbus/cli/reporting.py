@@ -5,6 +5,7 @@
 
 import sys
 
+from openhidbus import HidDiscoveryTimeout
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
@@ -13,10 +14,15 @@ from openhidbus.errors import (
     TransportError,
     _evidence,
 )
-from openhidbus.i2c import I2cInfo, I2cTransferResult
-from openhidbus.i2c.channel import I2cClockResult
-from openhidbus.spi import SpiInfo, SpiTransferResult
-from openhidbus.spi.channel import SpiClockResult, SpiConfigResult
+from openhidbus.ohbp import (
+    I2cClockResult,
+    I2cInfo,
+    I2cTransferResult,
+    SpiClockResult,
+    SpiConfigResult,
+    SpiInfo,
+    SpiTransferResult,
+)
 
 _DEVICE_STATUS_NAMES = {
     0x00: "OK",
@@ -142,6 +148,10 @@ _STATUS_GUIDANCE = {
 
 def _open_guidance(exc: BaseException) -> str | None:
     """Return guidance for a failure while opening the adapter, before any bus I/O."""
+    if isinstance(exc, HidDiscoveryTimeout):
+        return (
+            "no bus operation was attempted; wait for pending cleanup before reopening the adapter."
+        )
     if _evidence(exc, "_ohbp_invalid_adapter_report"):
         return (
             "no bus operation was attempted; the adapter's reports do not follow "

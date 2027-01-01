@@ -5,6 +5,7 @@ import asyncio
 import gc
 import sys
 from concurrent.futures import CancelledError
+from dataclasses import replace
 
 import pytest
 
@@ -22,6 +23,7 @@ from openhidbus import (
     UnsupportedOperationError,
 )
 from openhidbus.spi import verify_spidev_settings
+from tests.backend.channel_fakes import ReportAdapter
 from tests.fixtures import identity_report, spi_info_report
 from tests.spi.fakes import FakeSpiChannel
 
@@ -105,7 +107,7 @@ def test_per_transfer_speed_and_clock_ceiling():
         spi.max_speed_hz = 500_000
         assert spi.xfer([1], speed_hz=2**40) == [0]
         assert channel.calls[0][4] == 0xFFFFFFFF
-        assert spi.max_speed_hz == 1_000_000
+        assert spi.max_speed_hz == 500_000
         spi.xfer3([1])
         assert channel.calls[1][4] == 500_000
         assert spi.max_speed_hz == 500_000
@@ -160,6 +162,60 @@ def test_spidev_rejects_invalid_board_polarity_before_use():
     with pytest.raises(ValueError, match="polarity mask"):
         SpiDev(channel, 0)
     assert channel.calls == []
+
+
+@pytest.mark.parametrize("owned", [False, True])
+@pytest.mark.parametrize("explicit_mask", [False, True])
+def test_open_binds_board_safety_without_device_configuration(monkeypatch, owned, explicit_mask):
+    import openhidbus.ohbp as ohbp
+
+    identity = DeviceIdentity.from_report(identity_report())
+    info = replace(SpiInfo.from_report(identity, 0, spi_info_report()), state=0, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    selected = []
+    closed = []
+    monkeypatch.setattr(ohbp, "get_adapter", lambda selector: selected.append(selector) or adapter)
+    monkeypatch.setattr(adapter, "close", lambda **kwargs: closed.append(kwargs))
+    options = {"cs_polarity_mask": info.capabilities.cs_high} if explicit_mask else {}
+    if not owned:
+        options["adapter"] = adapter
+    with SpiDev(0, 0, **options) as spi:
+        assert adapter._spi_channel(0).board_polarity_mask == info.capabilities.cs_high
+        assert adapter.commands == []
+        assert spi.xfer2([1]) == [0xA5]
+    assert adapter.commands == [0x40]
+    assert selected == ([None] if owned else [])
+    assert closed == []
+
+
+def test_open_does_not_replace_preexisting_board_safety():
+    identity = DeviceIdentity.from_report(identity_report())
+    info = replace(SpiInfo.from_report(identity, 0, spi_info_report()), state=0, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    adapter.spi_setup(0, info.capabilities.cs_high, no_external_selects=True)
+    engine = adapter._spi_channel(0)
+    with SpiDev(0, 0, adapter=adapter, cs_polarity_mask=info.capabilities.cs_high) as spi:
+        assert adapter._spi_channel(0) is engine
+        assert adapter.commands == []
+        assert spi.xfer2([1]) == [0xA5]
+    adapter.commands.clear()
+    with pytest.raises(UnsupportedOperationError, match="already bound"):
+        SpiDev(0, 0, adapter=adapter, cs_polarity_mask=info.capabilities.cs_high ^ 1)
+    assert adapter._spi_channel(0) is engine
+    assert adapter.commands == []
+
+
+def test_open_path_binds_declared_polarity_without_changing_device():
+    identity = DeviceIdentity.from_report(identity_report())
+    info = replace(SpiInfo.from_report(identity, 0, spi_info_report()), state=3, settings=0)
+    adapter = ReportAdapter(spi_info=info)
+    with SpiDev(adapter=adapter, cs_polarity_mask=0) as spi:
+        spi.open_path("/dev/spidev0.0")
+        assert adapter._spi_channel(0).board_polarity_mask == 0
+        assert adapter.commands == []
+        with pytest.raises(UnsupportedOperationError, match="not Ready"):
+            spi.xfer2([1])
+        assert adapter.commands == []
 
 
 @pytest.mark.parametrize(
@@ -380,10 +436,11 @@ def test_ceiling_above_maximum_requires_maximum_committed_clock():
     channel.response = SpiExchangeResult(b"\x00", 500_000)
     with SpiDev(channel, 0) as spi:
         spi.max_speed_hz = 2_000_000
-        with pytest.raises(CompletionUnknownError):
-            spi.xfer([0])
+        assert spi.xfer([0]) == [0]
+        assert spi.max_speed_hz == 2_000_000
+        assert spi.committed_speed_hz == 500_000
     assert len(channel.calls) == 1
-    assert channel.invalidated == 1
+    assert channel.invalidated == 0
 
 
 @pytest.mark.parametrize("name", ["no_cs", "threewire", "loop", "read0", "mosi_idle_low"])

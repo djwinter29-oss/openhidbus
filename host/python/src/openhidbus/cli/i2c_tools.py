@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from openhidbus.errors import DeviceError, _evidence
-from openhidbus.i2c import I2cMessage, I2cTransferResult, SMBus
+from openhidbus.i2c import I2cMessage, SMBus
+from openhidbus.ohbp import I2cTransferResult
 
 
 @dataclass(frozen=True)

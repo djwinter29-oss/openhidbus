@@ -15,12 +15,11 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _run_channel_operation,
 )
-from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
-from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.ohbp import SpiCapabilities, SpiChannel, SpiExchangeResult, SpiInfo
 from openhidbus.spi.validation import _data, _speed
 
 if TYPE_CHECKING:
-    from openhidbus.adapter.facade import HidAdapter
+    from openhidbus.ohbp import Adapter
 
 
 def verify_spidev_settings(info: SpiInfo, expected_polarity_mask: int) -> None:
@@ -57,14 +56,15 @@ class SpiDev:
     """spidev-style SPI device on a channel of an OpenHIDBus adapter.
 
     ``SpiDev(bus, client)`` or :meth:`open` opens SPI channel ``bus`` of the
-    only adapter on the system and uses chip select ``client``; pass
+    first adapter on the system and uses chip select ``client``; pass
     ``adapter=`` (a selector or an open
-    :class:`~openhidbus.adapter.HidAdapter`) when several are present. Like
+    :class:`~openhidbus.ohbp.Adapter`) to select a particular adapter. Like
     Linux spidev, the channel is assumed to have no external selects, and the
     adapter's current chip-select polarity is used unless
     ``cs_polarity_mask=`` gives the board wiring. An explicitly supplied
-    channel can also be wrapped. The instance owns the channel, and any
-    adapter it opened. Without a speed, an exchange uses the reported clock.
+    channel can also be wrapped and is owned by this instance. Factory adapters
+    are borrowed, not closed by the wrapper. Without a speed, an exchange uses
+    the reported clock.
     """
 
     __slots__ = (
@@ -77,10 +77,10 @@ class SpiDev:
         "_lsbfirst",
         "_cshigh",
         "_polarity_mask",
-        "_adapter",
+        "_handle",
+        "_bus",
         "_adapter_choice",
         "_polarity_choice",
-        "_release",
     )
 
     def __init__(
@@ -88,12 +88,13 @@ class SpiDev:
         bus: SpiChannel | int | None = None,
         client: int | None = None,
         *,
-        adapter: "HidAdapter | str | None" = None,
+        adapter: "Adapter | str | None" = None,
         cs_polarity_mask: int | None = None,
     ):
         channel, chip_select = bus, client
         self._channel: SpiChannel | None = None
-        self._adapter: HidAdapter | None = None
+        self._handle: Adapter | None = None
+        self._bus = 0
         self._adapter_choice = adapter
         self._polarity_choice = cs_polarity_mask
         self._chip_select = 0
@@ -128,6 +129,8 @@ class SpiDev:
             or not 0 <= polarity_mask < 1 << channel.capabilities.cs_count
         ):
             raise ValueError("invalid board-wide SPI polarity mask")
+        if self._polarity_choice is not None and self._polarity_choice != polarity_mask:
+            raise UnsupportedOperationError("SPI polarity mask does not match the channel")
         self._channel = channel
         self._chip_select = chip_select
         self._polarity_mask = polarity_mask
@@ -138,7 +141,7 @@ class SpiDev:
         # process exits when this process does.
         # A failed constructor call can leave the slots unset.
         if not _finalizing() and hasattr(self, "_closed"):
-            self._close(finalizing=True)
+            self.close()
 
     def __enter__(self) -> "SpiDev":
         if self._closed:
@@ -149,47 +152,41 @@ class SpiDev:
         _cleanup_preserving_error(self.close, exc)
 
     def close(self) -> None:
-        self._close(finalizing=False)
-
-    def _close(self, *, finalizing: bool) -> None:
         if not self._closed:
             self._closed = True
-            channel, adapter = self._channel, self._adapter
-            self._channel = self._adapter = None
+            channel = self._channel
+            self._channel = None
             try:
-                if channel is not None:
+                if channel is not None and self._handle is None:
                     channel.close()
             finally:
-                if adapter is not None:
-                    self._release(adapter, finalizing=finalizing)
+                self._handle = None
 
     def open(self, bus: int, device: int) -> None:
         """Open SPI channel ``bus`` of the selected adapter with chip select ``device``."""
-        from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.spi.host_channel import open_spi_channel, read_spi_info
+        from openhidbus.ohbp import Adapter, get_adapter
 
         for value, name in ((bus, "bus"), (device, "device")):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"SPI {name} must be a nonnegative integer")
-        if self._channel is not None:
+        if self._channel is not None or self._handle is not None:
             raise ValueError("SPI device is already open")
-        adapter, owned = _facade_adapter(self._adapter_choice)
-        try:
-            mask = self._polarity_choice
-            if mask is None:
-                mask = read_spi_info(adapter, bus).capabilities.cs_high
-            channel = open_spi_channel(adapter, bus, mask, no_external_selects=True)
-            try:
-                self._bind(channel, device)
-            except BaseException as exc:
-                _cleanup_preserving_error(channel.close, exc)
-                raise
-        except BaseException as exc:
-            if owned:
-                _cleanup_preserving_error(lambda: _release_facade_adapter(adapter), exc)
-            raise
-        self._adapter = adapter if owned else None
-        self._release = _release_facade_adapter
+        choice = self._adapter_choice
+        adapter = choice if isinstance(choice, Adapter) else get_adapter(choice)
+        if adapter is None:
+            raise NotFoundError("no matching OHBP HID interface was found")
+        mask = self._polarity_choice
+        info = adapter.get_spi_info(bus)
+        if mask is None:
+            mask = info.capabilities.cs_high
+        adapter.spi_setup(bus, mask, no_external_selects=True)
+        if device >= adapter.get_spi_info(bus).capabilities.cs_count:
+            raise NotFoundError("chip select is not advertised")
+        self._chip_select = device
+        self._polarity_mask = mask
+        self._cshigh = bool(mask & (1 << device))
+        self._handle = adapter
+        self._bus = bus
         self._closed = False
         self._speed_hz = 0
         self._committed_speed_hz = None
@@ -211,6 +208,19 @@ class SpiDev:
         if self._channel is None:
             raise ValueError("SPI device is not open")
         return self._channel
+
+    def _capabilities(self) -> SpiCapabilities:
+        if self._closed:
+            raise ValueError("SPI device is closed")
+        if self._handle is not None:
+            return self._handle.get_spi_info(self._bus).capabilities
+        return self._require_channel().capabilities
+
+    def _invalidate(self) -> None:
+        if self._handle is not None:
+            self._handle.spi_invalidate(self._bus)
+        else:
+            self._require_channel().invalidate()
 
     @property
     def no_cs(self) -> bool:
@@ -265,7 +275,7 @@ class SpiDev:
     def mode(self, value: int) -> None:
         if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 3:
             raise ValueError("SPI mode must be between 0 and 3")
-        if not self._require_channel().capabilities.modes & (1 << value):
+        if not self._capabilities().modes & (1 << value):
             raise UnsupportedOperationError("SPI mode is not supported")
         self._mode = value
 
@@ -277,7 +287,7 @@ class SpiDev:
     def lsbfirst(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise ValueError("lsbfirst must be a boolean")
-        if value and not self._require_channel().capabilities.lsb_first:
+        if value and not self._capabilities().lsb_first:
             raise UnsupportedOperationError("LSB-first is not supported")
         self._lsbfirst = value
 
@@ -289,7 +299,7 @@ class SpiDev:
     def cshigh(self, value: bool) -> None:
         if not isinstance(value, bool):
             raise ValueError("cshigh must be a boolean")
-        self._require_channel()
+        self._capabilities()
         if value != bool(self._polarity_mask & (1 << self._chip_select)):
             raise UnsupportedOperationError("chip-select polarity does not match the channel")
         self._cshigh = value
@@ -305,11 +315,12 @@ class SpiDev:
 
     @property
     def max_speed_hz(self) -> int:
-        return self._committed_speed_hz if self._committed_speed_hz is not None else self._speed_hz
+        """Return the requested ceiling, never the last observed clock."""
+        return self._speed_hz
 
     @max_speed_hz.setter
     def max_speed_hz(self, value: int) -> None:
-        minimum_hz = self._require_channel().capabilities.min_hz
+        minimum_hz = self._capabilities().min_hz
         self._speed_hz = _speed(value, minimum_hz)
         self._committed_speed_hz = None
 
@@ -334,23 +345,38 @@ class SpiDev:
         )
 
     def _exchange(self, write: bytes, read_length: int, speed_hz: int = 0) -> bytes:
-        channel = self._require_channel()
-        caps = channel.capabilities
+        caps = self._capabilities()
         self._check_request(caps, write, read_length)
         requested_speed = speed_hz or self._speed_hz
         speed = _speed(requested_speed, caps.min_hz) if requested_speed else None
         try:
             result = _run_channel_operation(
-                lambda: channel.exchange(
-                    self._chip_select,
-                    self._mode,
-                    self._lsbfirst,
-                    self._cshigh,
-                    speed,
-                    write,
-                    read_length,
+                lambda: (
+                    self._handle.spi_transfer(
+                        self._bus,
+                        self._chip_select,
+                        write,
+                        read_length,
+                        mode=self._mode,
+                        lsb_first=self._lsbfirst,
+                        speed_hz=speed,
+                    )
+                    if self._handle is not None
+                    else self._require_channel().exchange(
+                        self._chip_select,
+                        self._mode,
+                        self._lsbfirst,
+                        self._cshigh,
+                        speed,
+                        write,
+                        read_length,
+                    )
                 ),
-                channel.invalidate,
+                (
+                    self._invalidate
+                    if self._handle is not None
+                    else self._require_channel().invalidate
+                ),
             )
         except UnsupportedOperationError:
             raise
@@ -360,7 +386,7 @@ class SpiDev:
         if not _valid_exchange_result(result, caps, speed, read_length):
             self._committed_speed_hz = None
             error = CompletionUnknownError("invalid SPI response; completion is unknown")
-            _cleanup_preserving_error(channel.invalidate, error, action="Channel invalidation")
+            _cleanup_preserving_error(self._invalidate, error, action="Channel invalidation")
             raise error
         self._committed_speed_hz = result.clock_hz
         return result.data
@@ -403,7 +429,7 @@ class SpiDev:
             raise UnsupportedOperationError("SPI transfer delay is not supported")
         if bits_per_word not in (0, 8) or isinstance(bits_per_word, bool):
             raise UnsupportedOperationError("only 8-bit SPI words are supported")
-        data = _data(values, self._require_channel().capabilities.max_write)
+        data = _data(values, self._capabilities().max_write)
         return self._exchange(data, len(data), speed_hz)
 
     def fileno(self) -> int:
@@ -423,7 +449,7 @@ class SpiDev:
     def writebytes(self, values: Sequence[int]) -> None:
         """Write bytes in one chip-select interval."""
         self._exchange(
-            _data(values, self._require_channel().capabilities.max_write),
+            _data(values, self._capabilities().max_write),
             0,
         )
 
@@ -443,7 +469,6 @@ def _valid_exchange_result(
         or isinstance(result.clock_hz, bool)
     ):
         return False
-    ceiling = min(speed, caps.max_hz) if speed is not None else caps.max_hz
-    if not caps.min_hz <= result.clock_hz <= ceiling:
+    if not caps.min_hz <= result.clock_hz <= caps.max_hz:
         return False
-    return speed is None or speed < caps.max_hz or result.clock_hz == caps.max_hz
+    return speed is None or result.clock_hz <= min(speed, caps.max_hz)

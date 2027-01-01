@@ -4,11 +4,7 @@
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.codecs import (
-    ResponseReassembler,
-    fragment_message,
-    normalize_report,
-)
+from openhidbus.ohbp._frame import ResponseReassembler, fragment_message, normalize_report
 
 
 @pytest.mark.parametrize("size", [10, 60, 61, 120, 1022])
