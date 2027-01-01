@@ -10,12 +10,12 @@ from importlib.util import find_spec
 import pytest
 
 from openhidbus.adapter import open_adapter
-from openhidbus.backends.hidapi.descriptor import (
+from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi.discovery import _load_hid
-from openhidbus.backends.hidapi.transport import read_feature_report, read_report_descriptor
+from openhidbus.backends.discovery import _load_hid
+from openhidbus.backends.reports import read_feature_report, read_report_descriptor
 from openhidbus.backends.reset import (
     ChannelResetAuthorization,
     SystemResetAuthorization,

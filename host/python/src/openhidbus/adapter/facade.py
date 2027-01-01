@@ -226,9 +226,7 @@ class HidAdapter:
     def diagnostic_feature_report(self, report_id: int) -> bytes:
         return self._backend.diagnostic_feature_report(report_id)
 
-    def _channel(
-        self, report_id: int, max_message_size: int, operation_ms: int
-    ) -> BackendChannel:
+    def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> BackendChannel:
         return self._backend.channel(report_id, max_message_size, operation_ms)
 
     def close(self, *, native_wait_timeout: float | None = None) -> None:

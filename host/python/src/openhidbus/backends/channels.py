@@ -27,7 +27,7 @@ from openhidbus.errors import (
 )
 
 if TYPE_CHECKING:
-    from openhidbus.backends.hidapi import HidApiBackend
+    from openhidbus.backends.backend import HidApiBackend
 
 
 _READ_SLICE_MS = 20

@@ -10,4 +10,9 @@ from openhidbus.adapter.facade import (
     open_adapter,
 )
 
-__all__ = ["AdapterStatus", "HidAdapter", "discover_adapters", "open_adapter"]
+__all__ = [
+    "AdapterStatus",
+    "HidAdapter",
+    "discover_adapters",
+    "open_adapter",
+]

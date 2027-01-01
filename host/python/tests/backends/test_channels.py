@@ -10,7 +10,7 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
-from openhidbus.backends.hidapi.backend import HidApiBackend
+from openhidbus.backends.backend import HidApiBackend
 from openhidbus.backends.native import NativeWorkerBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
@@ -1799,7 +1799,7 @@ def test_diagnostic_feature_read_is_rejected_while_the_shared_device_is_busy():
 
 
 def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
-    from openhidbus.backends.hidapi import backend as connection
+    from openhidbus.backends import backend as connection
 
     class BlockingWriteDevice:
         def __init__(self):

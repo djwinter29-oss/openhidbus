@@ -47,8 +47,8 @@ src/openhidbus/
   adapter/        open_adapter(), the shared facade adapter registry, status
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
-  backends/       public backend contract and shared channel runtime
-    hidapi/       HIDAPI transport, discovery, report descriptor and handle lifecycle
+  backends/       public contract, OHBP-aware discovery and shared channel runtime
+    hidapi/       leaf adapter for the Python HIDAPI binding
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -81,9 +81,11 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   clocks, threads or policy, so they work without `hidapi`.
 * **Backend API.** `backends/api.py` defines the typed opened-backend and
   channel contracts; `backends/__init__.py` is their supported package entry
-  point. `backends/hidapi/__init__.py` is a private facade for the parent
-  backend package; callers do not import concrete HIDAPI submodules. Modules
-  inside `hidapi/` may use their explicit implementation dependencies.
+  point. OHBP-aware discovery, report validation and the opened backend live in
+  `backends/`. The private `backends/hidapi/` facade exposes generic interface
+  records, `HidFilter`, `search_interfaces()` and `open_interface()`; it does not
+  import from its parent package or know OHBP identifiers. Binding loading and
+  device creation are internal plumbing.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
   channel INFO and reads reset status last. `open_adapter()` is read-only;
@@ -120,6 +122,40 @@ CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► Hid
   `adapter=` enumerate each time, so a newly attached second adapter is
   reported. A garbage-collected facade waits at most `_FINALIZER_CLOSE_WAIT_S`
   for the backend to close; at interpreter shutdown it skips the close.
+
+### Generic HIDAPI interface API
+
+The private HIDAPI package owns generic discovery and native handle lifetime:
+
+```python
+from openhidbus.backends.hidapi import HidFilter, open_interface, search_interfaces
+
+interfaces = search_interfaces(HidFilter(vendor_id=0x1209))
+if interfaces:
+    device = open_interface(interfaces[0])
+    try:
+        descriptor = device.get_report_descriptor()
+    finally:
+        device.close()
+```
+
+`HidFilter` accepts exact selector, vendor/product ID and Usage Page/Usage
+criteria; `None` leaves a field unrestricted. Search does not create or open
+handles, and its results do not prove any protocol identity. `open_interface()`
+returns the module-owned `HidHandle`, not the external binding's device. Its
+`read`, `get_feature_report` and `get_report_descriptor` return `bytes`;
+`write` and `send_feature_report` return the native count unchanged, including
+short or negative results. `close` delegates to the native handle. Native
+exceptions propagate unchanged and no call is retried. A failed
+open closes the created handle; a cleanup failure is chained to the original
+error. These calls are synchronous and provide no bounded-wait guarantee.
+Callers do not need `load_binding` or `create_device`. The OHBP backend keeps
+its separately controlled binding/create/open stages inside its bounded
+workers so late handles and cleanup remain tracked.
+
+Use `open_adapter()` for OHBP access: it applies OHBP selection and validates
+Device Identity and report layout. Raw HID access is not an alternative way
+to bypass the host's channel-output safety policy.
 
 ## Rules for changes
 

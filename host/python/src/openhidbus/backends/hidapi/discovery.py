@@ -1,355 +1,164 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+"""Generic HID interface enumeration, filtering, and opening."""
 
-"""HIDAPI backend discovery and opening."""
+from __future__ import annotations
 
-import sys
-from collections.abc import Callable
-from importlib import import_module
-from time import monotonic
-from typing import TypeVar, cast
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 
-from openhidbus.backends.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    HidDiscoveryTimeout,
-    InvalidFeatureReportError,
-)
-from openhidbus.backends.channels import validate_total_wait_allowance
-from openhidbus.backends.hidapi.backend import (
-    _DISCOVERY_TIMEOUT_S,
-    HidApiBackend,
-    _check_discovery_deadline,
-    _close_devices,
-    _new_discovery_deadline,
-)
-from openhidbus.backends.hidapi.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
+from openhidbus.backends.hidapi.errors import HidApiEnumerationError
+from openhidbus.backends.hidapi.filters import HidFilter
 from openhidbus.backends.hidapi.transport import (
-    Candidate,
+    HidApiBinding,
     HidDevice,
-    HidModule,
-    enumerate_candidates,
-    read_feature_report,
-    read_report_descriptor,
-    select_candidate,
-)
-from openhidbus.backends.native import DeadlineOperation, NativeCallPool
-from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
-from openhidbus.errors import (
-    OpenHidBusError,
-    TransportError,
-    UnsupportedOperationError,
-    _attach,
-    _evidence,
+    HidHandle,
+    _create_binding_device,
+    _enumerate_devices,
+    _load_binding,
+    _open_device,
 )
 
-_Device = TypeVar("_Device")
-_T = TypeVar("_T")
 
+@dataclass(frozen=True)
+class HidInterface:
+    """Platform-neutral metadata for one enumerated HID interface."""
 
-def _load_hid() -> HidModule:
-    """Import the platform HIDAPI binding into this process."""
-    name = "hidraw" if sys.platform == "linux" else "hid"
-    try:
-        binding = import_module(name)
-    except ImportError as exc:
-        raise UnsupportedOperationError(
-            "HID access requires a working hidapi binding; check openhidbus installation"
-        ) from exc
-    has_device_api = all(
-        callable(getattr(binding, operation, None)) for operation in ("device", "enumerate")
-    )
-    if not has_device_api:
-        raise UnsupportedOperationError(
-            f"the {name} module is not a hidapi binding; check openhidbus installation"
-        )
-    return cast(HidModule, binding)
+    path: bytes
+    vendor_id: int | None = None
+    product_id: int | None = None
+    usage_page: int | None = None
+    usage: int | None = None
+    bus_type: int | None = None
+    interface_number: int | None = None
 
-
-def discover_selectors_until(deadline: float) -> tuple[str, ...]:
-    """Enumerate candidates inside a caller-managed bounded discovery operation."""
-    _check_discovery_deadline(deadline)
-    return tuple(candidate.selector for candidate in enumerate_candidates(_load_hid()))
-
-
-def discover_selectors() -> tuple[str, ...]:
-    """List HID interface candidates without opening them."""
-    deadline = _new_discovery_deadline()
-
-    def discover() -> tuple[str, ...]:
+    @property
+    def selector(self) -> str:
         try:
-            return discover_selectors_until(deadline)
-        except BaseException as exc:
-            _attach(exc, "_ohbp_discovery_failure", True)
-            raise
-
-    return DeadlineOperation(
-        deadline,
-        discover,
-        lambda _: None,
-        HidDiscoveryTimeout,
-        name="HID discovery",
-    ).wait()
+            path = os.fsdecode(self.path)
+            if os.fsencode(path) != self.path:
+                raise ValueError("path does not round-trip")
+        except (UnicodeError, ValueError) as exc:
+            raise HidApiEnumerationError(
+                "HID interface path cannot be represented without loss"
+            ) from exc
+        return path
 
 
-def open_backend(
-    selector: str | None = None,
+def _validate_filter(name: str, value: int) -> None:
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 0xFFFF:
+        raise ValueError(f"invalid HID {name} filter")
+
+
+def _optional_integer(entry: Mapping[str, object], name: str, *, minimum: int = 0) -> int | None:
+    value = entry.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= 0xFFFF:
+        raise HidApiEnumerationError(f"HID enumeration returned an invalid {name}")
+    return value
+
+
+def _path_bytes(value: object) -> bytes | None:
+    if isinstance(value, bytes):
+        return value or None
+    if isinstance(value, str):
+        return os.fsencode(value) or None
+    return None
+
+
+def _matches_filter(entry: Mapping[str, object], name: str, value: int | None) -> bool:
+    if value is None or value == 0 and name in ("vendor_id", "product_id"):
+        return True
+    candidate = entry.get(name)
+    return type(candidate) is int and candidate == value
+
+
+def enumerate_interfaces(
+    hid_module: HidApiBinding,
     *,
-    bus_io: bool = False,
-    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-) -> HidApiBackend:
-    """Open read-only or request channel I/O when the backend can prove it safe."""
-    validate_total_wait_allowance(total_wait_allowance_ms)
-    if not isinstance(bus_io, bool):
-        raise ValueError("bus_io must be a boolean")
-    deadline = _new_discovery_deadline()
-    return DeadlineOperation(
-        deadline,
-        lambda: open_backend_until(
-            selector,
-            bus_io=bus_io,
-            total_wait_allowance_ms=total_wait_allowance_ms,
-            deadline=deadline,
-            retain_discovery_deadline=False,
-        ),
-        lambda backend: backend.close(),
-        HidDiscoveryTimeout,
-        name="HID discovery",
-    ).wait()
+    vendor_id: int = 0,
+    product_id: int = 0,
+    usage_page: int | None = None,
+    usage: int | None = None,
+) -> list[HidInterface]:
+    """Enumerate generic HID interfaces, optionally filtering by HID metadata."""
+    for name, identifier in (("vendor_id", vendor_id), ("product_id", product_id)):
+        _validate_filter(name, identifier)
+    for name, metadata_filter in (("usage_page", usage_page), ("usage", usage)):
+        if metadata_filter is not None:
+            _validate_filter(name, metadata_filter)
 
-
-def open_backend_until(
-    selector: str | None,
-    *,
-    bus_io: bool,
-    total_wait_allowance_ms: int,
-    deadline: float,
-    retain_discovery_deadline: bool,
-) -> HidApiBackend:
-    validate_total_wait_allowance(total_wait_allowance_ms)
-    if not isinstance(bus_io, bool):
-        raise ValueError("bus_io must be a boolean")
-    _check_discovery_deadline(deadline)
-    if bus_io:
-        HidApiBackend._boottime()
-        _check_discovery_deadline(deadline)
-    hid_module = _load_hid()
-    _check_discovery_deadline(deadline)
-    native_pool = NativeCallPool()
-    enumeration_failures: list[BaseException] = []
-
-    def enumerate_binding() -> list[Candidate]:
-        try:
-            return enumerate_candidates(hid_module)
-        except BaseException as exc:
-            enumeration_failures.append(exc)
-            raise
-
-    try:
-        candidates = native_pool.management.invoke(
-            enumerate_binding,
-            _DISCOVERY_TIMEOUT_S,
-            remaining=lambda: deadline - monotonic(),
+    interfaces = []
+    for entry in _enumerate_devices(hid_module, vendor_id, product_id):
+        if not all(
+            _matches_filter(entry, name, value)
+            for name, value in (
+                ("vendor_id", vendor_id),
+                ("product_id", product_id),
+                ("usage_page", usage_page),
+                ("usage", usage),
+            )
+        ):
+            continue
+        path = _path_bytes(entry.get("path"))
+        if path is None:
+            continue
+        interfaces.append(
+            HidInterface(
+                path=path,
+                vendor_id=_optional_integer(entry, "vendor_id"),
+                product_id=_optional_integer(entry, "product_id"),
+                usage_page=_optional_integer(entry, "usage_page"),
+                usage=_optional_integer(entry, "usage"),
+                bus_type=_optional_integer(entry, "bus_type", minimum=-1),
+                interface_number=_optional_integer(entry, "interface_number", minimum=-1),
+            )
         )
-        candidate = select_candidate(candidates, selector)
-        return _open_candidate(
-            hid_module,
-            candidate,
-            deadline,
-            bus_io=bus_io,
-            total_wait_allowance_ms=total_wait_allowance_ms,
-            retain_discovery_deadline=retain_discovery_deadline,
-            native_pool=native_pool,
-        )
-    except BaseException as exc:
-        _attach(exc, "_ohbp_discovery_failure", True)
-        if not native_pool.closed:
-            _cleanup_failed_open(native_pool, lambda: None, exc)
-            if enumeration_failures:
-                failure = enumeration_failures[0]
-                if failure is not exc:
-                    errors = _evidence(exc, "cleanup_errors")
-                    if not any(error is failure for error in errors):
-                        _attach(exc, "cleanup_errors", (*errors, failure))
-                elif monotonic() >= deadline:
-                    late = TransportError("HID enumeration failed after the discovery deadline")
-                    _attach(late, "cleanup_errors", (failure,))
-                    raise late from exc
-        raise exc
+    return interfaces
 
 
-def _open_candidate_path(
-    pool: NativeCallPool,
-    path: bytes,
-    device: HidDevice,
-    remaining: Callable[[], float],
-) -> None:
-    try:
-        pool.management.invoke(
-            lambda: device.open_path(path), _DISCOVERY_TIMEOUT_S, remaining=remaining
-        )
-    except OpenHidBusError:
-        raise
-    except OSError as exc:
-        message = f"failed to open HID interface: {exc}"
-        if sys.platform == "linux":
-            message += "; verify access to the selected /dev/hidraw* node"
-        raise TransportError(message) from exc
+def _open_interface_on_device(device: HidDevice, interface: HidInterface) -> None:
+    """Open one enumerated interface on an already-created binding device."""
+    _open_device(device, interface.path)
 
 
-def _create_device(
-    pool: NativeCallPool, factory: Callable[[], _Device], remaining: Callable[[], float]
-) -> _Device:
-    try:
-        return pool.management.invoke(factory, _DISCOVERY_TIMEOUT_S, remaining=remaining)
-    except OpenHidBusError:
-        raise
-    except OSError as exc:
-        raise TransportError(f"failed to create HID device: {exc}") from exc
-
-
-def _cleanup_failed_open(
-    pool: NativeCallPool,
-    cleanup: Callable[[], None],
-    exc: BaseException,
-) -> None:
-    pool.close(cleanup)
-    try:
-        pool.wait_closed(None)
-    except BaseException as cleanup_error:
-        _attach(exc, "cleanup_errors", (*_evidence(exc, "cleanup_errors"), cleanup_error))
-    errors = list(_evidence(exc, "cleanup_errors"))
-    for error in pool.late_errors:
-        if error is not exc and not any(existing is error for existing in errors):
-            errors.append(error)
-    if errors:
-        _attach(exc, "cleanup_errors", tuple(errors))
-
-
-def _open_candidate(
-    hid_module: HidModule,
-    candidate: Candidate,
-    deadline: float,
-    *,
-    bus_io: bool = False,
-    total_wait_allowance_ms: int = DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    retain_discovery_deadline: bool = False,
-    native_pool: NativeCallPool,
-) -> HidApiBackend:
-    _check_discovery_deadline(deadline)
-    pool = native_pool
-    device: HidDevice | None = None
-    created: list[HidDevice] = []
-
-    def new_binding_device() -> HidDevice:
-        opened = hid_module.device()
-        created.append(opened)
-        return opened
-
-    def close_opened() -> None:
-        _close_devices(tuple(created))
-
-    def remaining() -> float:
-        return deadline - monotonic()
-
-    try:
-        device = _create_device(pool, new_binding_device, remaining)
-        _open_candidate_path(pool, candidate.path, device, remaining)
-        identity = _identify_opened(pool, device, deadline, bus_io=bus_io)
-    except BaseException as exc:
-        _cleanup_failed_open(pool, close_opened, exc)
-        raise
-    assert device is not None
-    try:
-        return HidApiBackend(
-            device,
-            identity,
-            candidate.path,
-            bus_io=bus_io,
-            total_wait_allowance_ms=total_wait_allowance_ms,
-            discovery_deadline=deadline if retain_discovery_deadline else None,
-            native_pool=pool,
-        )
-    except BaseException as exc:
-        _cleanup_failed_open(pool, close_opened, exc)
-        raise
-
-
-def _adapter_report(
-    check: Callable[[], _T],
-    invalid: tuple[type[Exception], ...] = (TransportError, ValueError),
-) -> _T:
-    """Run ``check``, marking its ``invalid`` errors as a malformed adapter report."""
-    try:
-        return check()
-    except invalid as exc:
-        if isinstance(exc, TransportError):
-            _attach(exc, "_ohbp_invalid_adapter_report", True)
-            raise
-        error = TransportError(str(exc))
-        _attach(error, "_ohbp_invalid_adapter_report", True)
-        raise error from exc
-
-
-def _read_adapter_report(
-    pool: NativeCallPool, device: HidDevice, report_id: int, remaining: Callable[[], float]
-) -> bytes:
-    return _adapter_report(
-        lambda: pool.management.invoke(
-            lambda: read_feature_report(device, report_id),
-            _DISCOVERY_TIMEOUT_S,
-            remaining=remaining,
-        ),
-        (InvalidFeatureReportError,),
+def search_interfaces(
+    filters: HidFilter | None = None, *, binding: HidApiBinding | None = None
+) -> list[HidInterface]:
+    """List unopened HID interfaces without interpreting their protocol."""
+    if filters is not None and not isinstance(filters, HidFilter):
+        raise ValueError("filters must be a HidFilter")
+    criteria = filters if filters is not None else HidFilter()
+    interfaces = enumerate_interfaces(
+        binding if binding is not None else _load_binding(),
+        vendor_id=criteria.vendor_id if criteria.vendor_id is not None else 0,
+        product_id=criteria.product_id if criteria.product_id is not None else 0,
+        usage_page=criteria.usage_page,
+        usage=criteria.usage,
     )
+    if criteria.selector is None:
+        return interfaces
+    return [interface for interface in interfaces if interface.selector == criteria.selector]
 
 
-def _identify_opened(
-    pool: NativeCallPool,
-    device: HidDevice,
-    deadline: float,
-    *,
-    bus_io: bool,
-) -> DeviceIdentity:
-    """Admit the opened interface and read its validated Device Identity."""
+def open_interface(interface: HidInterface, *, binding: HidApiBinding | None = None) -> HidHandle:
+    """Create and open a module-owned handle; the caller owns its close().
 
-    def remaining() -> float:
-        return deadline - monotonic()
-
-    _check_discovery_deadline(deadline)
-    declarations = None
-    if bus_io:
-        raw = pool.management.invoke(
-            lambda: read_report_descriptor(device),
-            _DISCOVERY_TIMEOUT_S,
-            remaining=remaining,
-        )
-        declarations = _adapter_report(lambda: read_report_declarations(raw))
-    identity = _discover(pool, device, deadline, check_ready=not bus_io)
-    if declarations is not None:
-        _adapter_report(lambda: validate_report_declarations(declarations, identity))
-    _check_discovery_deadline(deadline)
-    return identity
-
-
-def _discover(
-    pool: NativeCallPool,
-    device: HidDevice,
-    deadline: float,
-    *,
-    check_ready: bool = True,
-) -> DeviceIdentity:
-    def remaining() -> float:
-        return deadline - monotonic()
-
-    _check_discovery_deadline(deadline)
-    report = _read_adapter_report(pool, device, 0x01, remaining)
-    identity = _adapter_report(lambda: DeviceIdentity.from_report(report))
-    _check_discovery_deadline(deadline)
-    if check_ready:
-        status = _read_adapter_report(pool, device, 0x02, remaining)
-        _adapter_report(lambda: _validate_reset_ready(status))
-        _check_discovery_deadline(deadline)
-    return identity
+    Native calls are synchronous and have no bounded-wait guarantee.
+    """
+    if not isinstance(interface, HidInterface):
+        raise ValueError("interface must be a HidInterface")
+    if not isinstance(interface.path, bytes) or not interface.path:
+        raise ValueError("HID interface path must be nonempty bytes")
+    device = _create_binding_device(binding if binding is not None else _load_binding())
+    try:
+        _open_interface_on_device(device, interface)
+    except BaseException as exc:
+        try:
+            device.close()
+        except BaseException as cleanup_error:
+            raise exc from cleanup_error
+        raise
+    return HidHandle(device)

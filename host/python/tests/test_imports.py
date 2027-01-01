@@ -62,6 +62,22 @@ def test_public_package_exports():
     assert SpiTransferResult is LayeredSpiTransferResult is spi.SpiTransferResult
 
 
+def test_hidapi_facade_exposes_only_its_supported_surface():
+    from openhidbus.backends import hidapi
+
+    assert set(hidapi.__all__) == {
+        "HidApiBinding",
+        "HidApiBindingError",
+        "HidApiEnumerationError",
+        "HidDevice",
+        "HidHandle",
+        "HidFilter",
+        "HidInterface",
+        "open_interface",
+        "search_interfaces",
+    }
+
+
 def test_host_modules_import_only_the_backend_package_api():
     source_root = Path(__file__).parents[1] / "src" / "openhidbus"
     backend_root = source_root / "backends"
@@ -108,3 +124,30 @@ def test_backend_modules_import_hidapi_through_its_package_facade():
                     violations.append(f"{path.relative_to(backend_root)}: {module}")
 
     assert not violations, "Import HIDAPI APIs from its package facade: " + ", ".join(violations)
+
+
+def test_hidapi_modules_do_not_import_the_parent_package():
+    backend_root = Path(__file__).parents[1] / "src" / "openhidbus" / "backends"
+    hidapi_root = backend_root / "hidapi"
+    violations = []
+
+    for path in hidapi_root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 1:
+                    violations.append(f"{path.relative_to(backend_root)}: relative parent import")
+                modules = [node.module or ""]
+            else:
+                continue
+            for module in modules:
+                if module.startswith("openhidbus.") and not module.startswith(
+                    "openhidbus.backends.hidapi."
+                ):
+                    violations.append(f"{path.relative_to(backend_root)}: {module}")
+
+    assert not violations, "HIDAPI adapter must not import its parent package: " + ", ".join(
+        violations
+    )

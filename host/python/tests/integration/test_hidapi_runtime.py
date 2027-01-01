@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 import openhidbus
-from openhidbus.backends.hidapi.discovery import _load_hid, discover_selectors
+from openhidbus.backends import discover_selectors
+from openhidbus.backends.discovery import _load_hid
 
 _BINDING_NAME = "hidraw" if sys.platform == "linux" else "hid"
 if find_spec(_BINDING_NAME) is None:

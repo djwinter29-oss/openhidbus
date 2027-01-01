@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from openhidbus.backends.hidapi import backend, discovery
-from openhidbus.backends.hidapi.discovery import _create_device
+from openhidbus.backends import backend, discovery
+from openhidbus.backends.discovery import _create_device
 from openhidbus.backends.native import NativeWorkerBusyError
 from openhidbus.errors import TransportError
 

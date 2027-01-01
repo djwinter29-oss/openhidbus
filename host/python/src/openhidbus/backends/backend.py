@@ -3,6 +3,7 @@
 
 """Opened HIDAPI backend handle and shared device lifecycle."""
 
+import os
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -23,18 +24,15 @@ from openhidbus.backends.channels import (
     _require_output_safety,
     validate_total_wait_allowance,
 )
-from openhidbus.backends.hidapi.descriptor import (
+from openhidbus.backends.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.backends.hidapi.transport import (
-    Candidate,
+from openhidbus.backends.hidapi import (
     HidDevice,
-    HidFeatureDevice,
-    read_feature_report,
-    read_report_descriptor,
 )
 from openhidbus.backends.native import NativeCallPool, NativeWorkerBusyError
+from openhidbus.backends.reports import read_feature_report, read_report_descriptor
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -64,7 +62,7 @@ def _check_discovery_deadline(deadline: float | None) -> None:
         raise DiscoveryDeadlineExpired("HID adapter discovery deadline expired")
 
 
-def _close_device(device: HidFeatureDevice) -> None:
+def _close_device(device: HidDevice) -> None:
     try:
         device.close()
     except TransportError:
@@ -73,7 +71,7 @@ def _close_device(device: HidFeatureDevice) -> None:
         raise TransportError("failed to close HID interface") from exc
 
 
-def _close_devices(devices: tuple[HidFeatureDevice, ...]) -> None:
+def _close_devices(devices: tuple[HidDevice, ...]) -> None:
     errors: list[BaseException] = []
     seen: set[int] = set()
     for device in devices:
@@ -145,7 +143,7 @@ class HidApiBackend:
 
     @property
     def selector(self) -> str:
-        return Candidate(self._path).selector
+        return os.fsdecode(self._path)
 
     @property
     def closed(self) -> bool:
@@ -240,15 +238,10 @@ class HidApiBackend:
             return read_report_descriptor(self._device)
 
     def _send_feature_report(self, report: bytes) -> int:
-        try:
-            send = cast(
-                Callable[[bytes], int],
-                self._device.send_feature_report,
-            )
-        except AttributeError as exc:
-            raise UnsupportedOperationError("HID backend cannot write Feature reports") from exc
+        if not callable(getattr(self._device, "send_feature_report", None)):
+            raise UnsupportedOperationError("HID backend cannot write Feature reports")
         with self._device_lock:
-            return send(report)
+            return self._device.send_feature_report(report)
 
     @contextmanager
     def info_operation(self, report_id: int) -> Iterator[None]:
