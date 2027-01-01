@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
 
-"""Adapter-owned Feature report interpretation."""
+"""OHBP-owned Feature report interpretation."""
 
 import pytest
 
-from openhidbus.adapter import DeviceIdentity, SystemStatus
 from openhidbus.errors import TransportError
+from openhidbus.ohbp import DeviceIdentity, SystemStatus
 from tests.fixtures import IDENTITY, identity_report
 
 

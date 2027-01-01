@@ -20,15 +20,15 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.i2c import SMBus
-from openhidbus.i2c.commands import I2cClock, I2cTransfer
-from openhidbus.i2c.host_channel import HidI2cChannel
-from openhidbus.i2c.info import I2cInfo
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransfer
+from openhidbus.ohbp.i2c_host_channel import HidI2cChannel
+from openhidbus.ohbp.i2c_info import I2cInfo
+from openhidbus.ohbp.spi_channel import SpiSettings
+from openhidbus.ohbp.spi_commands import SpiClock
+from openhidbus.ohbp.spi_host_channel import HidSpiChannel
+from openhidbus.ohbp.spi_info import SpiInfo
 from openhidbus.spi import SpiDev
-from openhidbus.spi.channel import SpiSettings
-from openhidbus.spi.commands import SpiClock
-from openhidbus.spi.host_channel import HidSpiChannel
-from openhidbus.spi.info import SpiInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
@@ -2020,7 +2020,8 @@ def test_interrupted_end_handoff_retains_provisional_response_until_deadline():
 
 
 def test_fragmented_request_is_rejected_without_starting_output():
-    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     adapter = ReportAdapter()
     channel = adapter.channel(0x21, 75, 100)
@@ -2471,7 +2472,8 @@ def test_response_dispatched_at_deadline_is_not_reported_as_timeout():
 
 @pytest.mark.parametrize("observed_at", [None, 40.0])
 def test_fragmented_request_rejects_before_early_input_can_arrive(observed_at):
-    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class EarlyInputAdapter(ReportAdapter):
         def _write_report(self, report):
@@ -2495,7 +2497,8 @@ def test_fragmented_request_rejects_before_early_input_can_arrive(observed_at):
 
 
 def test_hid_session_rejects_multi_report_request_without_native_output():
-    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class RecordingDevice:
         supports_output_input_initiation_ordering = True
@@ -2530,7 +2533,8 @@ def test_hid_session_rejects_multi_report_request_without_native_output():
 
 
 def test_fragmented_request_is_rejected_before_total_wait_clock():
-    from openhidbus.i2c import I2cCapabilities, I2cTransfer
+    from openhidbus.ohbp.i2c_commands import I2cTransfer
+    from openhidbus.ohbp.i2c_info import I2cCapabilities
 
     class SlowFirstWrite(ReportAdapter):
         def _boottime(self):

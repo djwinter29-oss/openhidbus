@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 """SPI host channel behavior with a report-level fake HID endpoint."""
 
@@ -18,16 +19,16 @@ from openhidbus.errors import (
     UnsupportedOperationError,
 )
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.spi import SpiDev
-from openhidbus.spi.channel import (
+from openhidbus.ohbp.spi_channel import (
     SpiConfigResult,
     SpiSelectEvent,
     SpiSelectOutcome,
     SpiSelectSelection,
     SpiSettings,
 )
-from openhidbus.spi.host_channel import HidSpiChannel, read_spi_info
-from openhidbus.spi.info import SpiInfo
+from openhidbus.ohbp.spi_host_channel import HidSpiChannel, read_spi_info
+from openhidbus.ohbp.spi_info import SpiInfo
+from openhidbus.spi import SpiDev
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     spi_info_report,

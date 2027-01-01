@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Interface between SPI operations and the transport layer."""
+"""OHBP SPI channel interface and caller-supplied select safety contract."""
 
 from concurrent.futures import Future
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from enum import Enum
 from typing import Literal, Protocol
 
 from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
-from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 
 
 @dataclass(frozen=True)

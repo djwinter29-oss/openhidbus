@@ -43,19 +43,13 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.i2c import (
-    I2cTransferResult,
-    SMBus,
-    open_i2c_channel,
-    read_i2c_info,
-)
-from openhidbus.spi import (
-    SpiDev,
-    SpiTransferResult,
-    open_spi_channel,
-    read_spi_info,
-)
-from openhidbus.spi.channel import SpiChannel
+from openhidbus.i2c import SMBus
+from openhidbus.ohbp.i2c_commands import I2cTransferResult
+from openhidbus.ohbp.i2c_host_channel import open_i2c_channel, read_i2c_info
+from openhidbus.ohbp.spi_channel import SpiChannel
+from openhidbus.ohbp.spi_commands import SpiTransferResult
+from openhidbus.ohbp.spi_host_channel import open_spi_channel, read_spi_info
+from openhidbus.spi import SpiDev
 
 _BUS_COMMANDS = ("i2cget", "i2cset", "i2ctransfer", "i2cdetect", "spidev_test")
 

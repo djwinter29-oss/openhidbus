@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 
 from openhidbus import TransportError, UnsupportedOperationError
-from openhidbus.i2c import I2cCapabilities, I2cTransfer
-from openhidbus.spi import SpiCapabilities, SpiExchange
+from openhidbus.ohbp.i2c_commands import I2cTransfer
+from openhidbus.ohbp.i2c_info import I2cCapabilities
+from openhidbus.ohbp.spi_commands import SpiExchange
+from openhidbus.ohbp.spi_info import SpiCapabilities
 
 _VECTORS = json.loads(
     Path(__file__)

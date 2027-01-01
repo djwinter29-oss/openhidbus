@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.spi.commands import SpiClock
+from openhidbus.ohbp.spi_commands import SpiClock
 
 
 def test_spi_clock_checks_ceiling_and_known_current_rate():

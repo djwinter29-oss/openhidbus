@@ -9,7 +9,7 @@ from openhidbus.adapter.facade import (
     discover_adapters,
     open_adapter,
 )
-from openhidbus.adapter.reports import DeviceIdentity, SystemStatus
+from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
 
 __all__ = [
     "AdapterStatus",

@@ -19,10 +19,10 @@ from openhidbus import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import I2cTransfer
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.spi import SpiExchange, verify_spidev_settings
-from openhidbus.spi.commands import SpiClock
+from openhidbus.ohbp.i2c_commands import I2cTransfer
+from openhidbus.ohbp.spi_commands import SpiClock, SpiExchange
+from openhidbus.spi import verify_spidev_settings
 from tests.backend.channel_fakes import ReportAdapter
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 

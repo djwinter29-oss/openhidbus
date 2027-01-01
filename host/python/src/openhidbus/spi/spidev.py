@@ -15,8 +15,8 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _run_channel_operation,
 )
-from openhidbus.spi.channel import SpiChannel, SpiExchangeResult
-from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.ohbp.spi_channel import SpiChannel, SpiExchangeResult
+from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 from openhidbus.spi.validation import _data, _speed
 
 if TYPE_CHECKING:
@@ -166,7 +166,7 @@ class SpiDev:
     def open(self, bus: int, device: int) -> None:
         """Open SPI channel ``bus`` of the selected adapter with chip select ``device``."""
         from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.spi.host_channel import open_spi_channel, read_spi_info
+        from openhidbus.ohbp.spi_host_channel import open_spi_channel, read_spi_info
 
         for value, name in ((bus, "bus"), (device, "device")):
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:

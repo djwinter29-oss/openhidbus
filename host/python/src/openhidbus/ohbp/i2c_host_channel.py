@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""I²C channel behavior over the generic HID transport."""
+"""OHBP I²C execution, preparation, confirmation and recovery."""
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -16,10 +17,8 @@ from openhidbus._channels import (
     HidChannel,
     _exchange_stream,
 )
-from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
-    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -27,26 +26,29 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.i2c.channel import I2cClockResult
-from openhidbus.i2c.commands import (
-    I2cClock,
-    I2cReset,
-    I2cTransfer,
-    I2cTransferResult,
-)
-from openhidbus.i2c.info import I2cInfo
-from openhidbus.i2c.validation import I2cAddress
 from openhidbus.ohbp.codec import StreamHeader
 from openhidbus.ohbp.codec import control_execution_failed as _control_execution_failed
 from openhidbus.ohbp.codec import (
     control_rejected_before_execution as _control_rejected_before_execution,
 )
+from openhidbus.ohbp.i2c_address import I2cAddress
+from openhidbus.ohbp.i2c_channel import I2cClockResult
+from openhidbus.ohbp.i2c_commands import (
+    I2cClock,
+    I2cReset,
+    I2cTransfer,
+    I2cTransferResult,
+)
+from openhidbus.ohbp.i2c_info import I2cInfo
+from openhidbus.ohbp.reports import DeviceIdentity
 
 
 class I2cHidAdapter(Protocol):
     identity: DeviceIdentity
 
     def read_i2c_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
+
+    def read_i2c_info(self, channel: int, *, diagnostic: bool = False) -> I2cInfo: ...
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
@@ -56,17 +58,8 @@ class I2cHidAdapter(Protocol):
 
 
 def read_i2c_info(adapter: I2cHidAdapter, channel: int, *, diagnostic: bool = False) -> I2cInfo:
-    """Decode the current I²C INFO Feature report."""
-    if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
-        raise ValueError("invalid I2C channel")
-    if channel >= adapter.identity.i2c_count:
-        raise NotFoundError("I2C channel is not advertised")
-    report = adapter.read_i2c_channel_feature(channel, diagnostic=diagnostic)
-    try:
-        return I2cInfo.from_report(adapter.identity, channel, report)
-    except SessionMismatchError as exc:
-        adapter._fail_identity(exc)
-        raise
+    """Read current decoded INFO through the opened OHBP handle."""
+    return adapter.read_i2c_info(channel, diagnostic=diagnostic)
 
 
 def open_i2c_channel(

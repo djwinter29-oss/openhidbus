@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 """I²C host channel behavior with a report-level fake HID endpoint."""
 
@@ -16,10 +17,11 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import I2cAddress, SMBus
-from openhidbus.i2c.host_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
-from openhidbus.i2c.info import I2cInfo
+from openhidbus.i2c import SMBus
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp.i2c_address import I2cAddress
+from openhidbus.ohbp.i2c_host_channel import HidI2cChannel, open_i2c_channel, read_i2c_info
+from openhidbus.ohbp.i2c_info import I2cInfo
 from tests.backend.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,

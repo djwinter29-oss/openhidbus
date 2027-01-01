@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import pytest
 
-from openhidbus.i2c.info import I2cCapabilities
+from openhidbus.ohbp.i2c_info import I2cCapabilities
 
 
 @pytest.mark.parametrize(

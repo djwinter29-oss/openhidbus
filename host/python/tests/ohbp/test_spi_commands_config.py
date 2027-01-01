@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import pytest
 
@@ -9,7 +10,7 @@ from openhidbus import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.spi import SpiConfiguration
+from openhidbus.ohbp.spi_commands import SpiConfiguration
 from tests.fixtures import identity_report, spi_info_report
 
 

@@ -51,9 +51,15 @@ exclusive ownership across all handles and processes.
 
 | Component | Responsibility |
 | --- | --- |
-| Language API | Select an adapter and expose supported I²C/SPI operations. |
-| AdapterControl and channel handles | Provide adapter control and per-channel bus operations/configuration. |
+| Language API | Adapt supported I²C/SPI operations to language and SMBus/SpiDev-style calling conventions. |
+| AdapterControl | Select/open the adapter, consume decoded information and authorize explicit adapter-wide reset/re-identification. |
+| OHBP | Encode/decode Feature reports and channel messages; provide descriptive information and protocol-facing channel operations, preparation, confirmation and recovery. |
 | Backend | Own one HID interface and coordinate shared report I/O. |
+
+These are logical responsibilities, not a required module layout. Wire codecs
+stay separate from I/O and board policy. Protocol channel handles retain one
+shared transient context; external-select implementations and reset safety
+evidence are supplied by the caller, not inferred by a decoder.
 
 ![Host components: a caller uses AdapterControl or an I2C/SPI channel API over one shared Backend handle.](../diagrams/host-architecture.svg)
 

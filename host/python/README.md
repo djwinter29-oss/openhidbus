@@ -19,16 +19,17 @@ ordering or establish a clean traffic boundary with valid channel sequence
 history, so `bus_io=True`, the I²C/SPI facades and CLI bus commands fail closed.
 Explicit reset remains caller-directed.
 
-The `ohbp` package exports only `AdapterHandle`, the raw opened-handle protocol
-API with six adapter/channel operations. It uses supplied report mappings and
-does not interpret adapter Feature contents. The `adapter` package owns
-`DeviceIdentity`, `SystemStatus` and authorized reset/re-identification.
-`open_adapter()` returns its `HidAdapter` implementation. The backend directly
-owns shared HID execution; there is no adapter runtime package or forwarding
-API. Active channel handles own request state, while bus modules own INFO and
-command interpretation. Bounded native waits, response correlation and explicit
-recovery safeguards remain necessary.
-These low-level sends do not bypass the bundled backend's Output refusal.
+The `ohbp` package owns wire encoding/decoding, typed Feature information and
+I²C/SPI protocol execution. Its `AdapterHandle` exposes `read_identity()`,
+`read_system_status()`, `read_i2c_info()` and `read_spi_info()`, plus native
+channel-opening methods and byte-oriented report operations. The `adapter`
+package selects/opens the device and owns authorized reset/re-identification;
+`open_adapter()` returns its `HidAdapter` implementation. The `i2c` and `spi`
+packages translate the SMBus/SpiDev APIs, without parsing OHBP reports.
+The backend directly owns shared HID I/O. There is no adapter runtime package,
+separate request tracker or second channel map. Bounded native waits, response
+correlation and explicit recovery safeguards remain necessary. None of these
+APIs bypasses the bundled backend's Output refusal.
 
 See the [implementation status](https://github.com/djwinter29-oss/openhidbus/blob/main/host/python/implementation-status.md)
 for implementation and verification gaps.
@@ -69,14 +70,13 @@ The equivalent named Feature operations are available in Python:
 
 ```python
 from openhidbus import open_adapter
-from openhidbus.adapter import DeviceIdentity, SystemStatus
+from openhidbus.ohbp import DeviceIdentity, SystemStatus
 
 with open_adapter() as adapter:
-    identity: DeviceIdentity = adapter.identity
-    identity_report = adapter.read_adapter_feature()
+    identity: DeviceIdentity = adapter.read_identity()
     reset_status: SystemStatus = adapter.read_system_status()
     if adapter.identity.i2c_count:
-        channel_report = adapter.read_i2c_channel_feature(0)
+        channel_info = adapter.read_i2c_info(0)
 ```
 
 `open_adapter()` opens the only adapter when no selector is supplied. It
@@ -84,12 +84,22 @@ raises `NotFoundError` if none are found, and reports ambiguity if several
 are found. Use `open_adapter(selector)` to select explicitly. Discovery and
 automatic selection belong to this opening layer, not the OHBP codecs.
 
-The opened handle hides fixed adapter report IDs. Its channel sends accept
+The opened handle derives channel report IDs from validated Device Identity.
+Typed reads return decoded information; `identity` retains the opened snapshot.
+A fresh identity with a changed session or channel layout fences the old handle
+and requires rediscovery rather than silently replacing that snapshot.
+`open_i2c_channel(channel, rate_hz=...)` and
+`open_spi_channel(channel, expected_cs_high, no_external_selects=...,
+external_select_coordinator=...)` expose OHBP native channels. SPI opening
+requires explicit board/select safety evidence. Channel Output remains refused
+by the bundled backend.
+
+The byte-oriented channel sends accept
 only `send_i2c_channel(channel, command_stream)` and
 `send_spi_channel(channel, command_stream)`, returning response bytes; no
 request factories, verification callbacks or recovery flags are required.
-OHBP `write_adapter_feature(payload)` treats the 63-byte Feature contents as
-opaque and returns the transport result. The bundled higher-layer
+The raw `write_adapter_feature(payload)` takes 63 bytes and returns the transport
+result. OHBP defines and validates the System Reset wire command; the higher-layer
 `HidAdapter.write_adapter_feature(payload, authorization=...)` interprets that
 report as System Reset and requires explicit authorization. Calling the raw
 protocol writer on this adapter cannot bypass the authorization policy.
@@ -97,15 +107,20 @@ protocol writer on this adapter cannot bypass the authorization policy.
 Opening an adapter reads identity and reset status, not channel INFO.
 `adapter.status` contains only `identity` and fresh `system_status`.
 `adapter.i2c_info(channel)` and `adapter.spi_info(channel)` read that channel
-on demand; they do not return adapter-cached snapshots. The bus modules retain
+on demand; they do not return adapter-cached snapshots. OHBP retains
 the current validated INFO only in active shared channel contexts.
-Normal Feature reads on an active channel also run its bus-owned validation;
+Normal Feature reads on an active channel also run its OHBP-owned validation;
 invalid INFO raises explicitly and fences further channel work.
 The adapter-wide `refresh()` scan and aggregate channel-status fields are removed.
 The CLI's `device info` command explicitly reads channels when requested.
 
-See the [development guide](DEVELOPMENT.md#how-it-works) for the six low-level
-methods, raw command-stream semantics and reset authorization.
+The `i2c` package exports `SMBus`, `I2cMessage` and `i2c_msg`; `spi` exports
+`SpiDev` and `verify_spidev_settings`. Protocol models and native channel
+implementation modules live under `ohbp`, not the wrapper packages. The
+top-level `openhidbus` API continues to expose its supported model types.
+
+See the [development guide](DEVELOPMENT.md#how-it-works) for typed reads, native
+channels, raw command-stream semantics and reset authorization.
 
 The I²C/SPI APIs and CLI frontends are present but currently refuse bus
 operations. Do not use them against hardware until the bundled backend can

@@ -5,12 +5,12 @@
 
 import pytest
 
-from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import TransportError
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
+from openhidbus.ohbp.reports import DeviceIdentity
 from tests.backend.fakes import FakeHidDevice
 from tests.fixtures import identity_report
 

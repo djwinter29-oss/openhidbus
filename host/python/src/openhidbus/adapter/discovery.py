@@ -17,7 +17,6 @@ from openhidbus._hid_io import (
     read_feature_report,
     read_report_descriptor,
 )
-from openhidbus.adapter.reports import DeviceIdentity, _validate_reset_ready
 from openhidbus.backend import (
     _DISCOVERY_TIMEOUT_S,
     HidApiBackend,
@@ -52,6 +51,7 @@ from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
+from openhidbus.ohbp.reports import DeviceIdentity, _validate_reset_ready
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")

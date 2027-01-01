@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Pure SPI channel request and response codecs."""
+"""Pure OHBP SPI request and response codecs."""
 
 from dataclasses import dataclass
 
 from openhidbus.errors import TransportError, UnsupportedOperationError, _check_limit
 from openhidbus.ohbp.codec import StreamHeader, _control_response
-from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 
 _CLOCK_STATUSES = frozenset((0, 1, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 _RESET_STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))

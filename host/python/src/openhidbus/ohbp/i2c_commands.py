@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Pure I²C channel request and response codecs."""
+"""Pure OHBP I²C request and response codecs."""
 
 from dataclasses import dataclass
 
 from openhidbus.errors import TransportError, UnsupportedOperationError, _check_limit
-from openhidbus.i2c.info import I2cCapabilities
-from openhidbus.i2c.validation import I2cAddress, _address
 from openhidbus.ohbp.codec import StreamHeader, _control_response
+from openhidbus.ohbp.i2c_address import I2cAddress, _address
+from openhidbus.ohbp.i2c_info import I2cCapabilities
 
 _CLOCK_STATUSES = frozenset((0, 1, 4, 5, 8, 9, 10, 0x13, 0x14, 0x15))
 _RESET_STATUSES = frozenset((0, 1, 4, 5, 6, 8, 9, 10, 0x13, 0x14, 0x15))

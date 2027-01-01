@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Interface between I²C operations and the transport layer."""
+"""OHBP I²C channel interface and verified clock results."""
 
 from dataclasses import dataclass
 from typing import Protocol
 
 from openhidbus._channels import ChannelResetAuthorization, ChannelResetResult
-from openhidbus.i2c.commands import I2cTransferResult
-from openhidbus.i2c.info import I2cCapabilities, I2cInfo
-from openhidbus.i2c.validation import I2cAddress
+from openhidbus.ohbp.i2c_address import I2cAddress
+from openhidbus.ohbp.i2c_commands import I2cTransferResult
+from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
 
 
 @dataclass(frozen=True)

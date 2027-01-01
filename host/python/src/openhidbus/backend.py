@@ -26,7 +26,6 @@ from openhidbus._hid_io import (
     read_feature_report,
     read_report_descriptor,
 )
-from openhidbus.adapter.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     DiscoveryDeadlineExpired,
     InvalidFeatureReportError,
@@ -40,6 +39,12 @@ from openhidbus.hid_transport import (
     _HidDevice as HidDevice,
 )
 from openhidbus.ohbp.descriptor import read_report_declarations, validate_report_declarations
+from openhidbus.ohbp.reports import (
+    DeviceIdentity,
+    SystemStatus,
+    _validate_reset_ready,
+    channel_reset_pending,
+)
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "
@@ -161,7 +166,7 @@ class HidApiBackend:
             except InvalidFeatureReportError:
                 self.invalidate_info(report_id)
                 raise
-            if report_id + 1 in self._data_report_ids and report[1] in (1, 2):
+            if report_id + 1 in self._data_report_ids and channel_reset_pending(report):
                 self.invalidate_info(report_id, unresolved_reset=True)
             channel = self.existing_channel(report_id + 1)
             if channel is not None:

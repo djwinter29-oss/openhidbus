@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""Validated I²C INFO snapshots and channel capabilities."""
+"""Validated OHBP I²C INFO snapshots and channel capabilities."""
 
 import struct
 from dataclasses import dataclass
 
-from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import SessionMismatchError
+from openhidbus.ohbp.reports import DeviceIdentity
 
 
 @dataclass(frozen=True)

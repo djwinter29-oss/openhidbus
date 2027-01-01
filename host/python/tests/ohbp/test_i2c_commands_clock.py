@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import pytest
 
 from openhidbus import TransportError
-from openhidbus.i2c.commands import I2cClock
+from openhidbus.ohbp.i2c_commands import I2cClock
 
 
 def test_i2c_clock_request_and_response_wire_bytes():

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import struct
 from dataclasses import replace
@@ -7,8 +8,8 @@ from dataclasses import replace
 import pytest
 
 from openhidbus import SessionMismatchError
-from openhidbus.adapter.reports import DeviceIdentity
-from openhidbus.i2c.info import I2cInfo
+from openhidbus.ohbp.i2c_info import I2cInfo
+from openhidbus.ohbp.reports import DeviceIdentity
 from tests.fixtures import IDENTITY, i2c_info_report, identity_report
 
 

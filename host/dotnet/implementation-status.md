@@ -86,7 +86,7 @@ requirements are met.
 
 | Area | Python implementation and limit |
 | --- | --- |
-| External SPI selects | Python provides a [coordinator interface](../python/src/openhidbus/spi/channel.py) and invokes preparation, cleanup and lifecycle callbacks in its [SPI channel](../python/src/openhidbus/spi/host_channel.py). Preparation and lifecycle notification are synchronous; `finish_exchange` is retained asynchronous cleanup and may overlap lifecycle callbacks. The coordinator receives the requested mode and correlated-response attribution, but the library cannot establish physical pin state, cross-session continuity or bounded callback completion. |
+| External SPI selects | Python provides a [coordinator interface](../python/src/openhidbus/ohbp/spi_channel.py) and invokes preparation, cleanup and lifecycle callbacks in its [SPI channel](../python/src/openhidbus/ohbp/spi_host_channel.py). Preparation and lifecycle notification are synchronous; `finish_exchange` is retained asynchronous cleanup and may overlap lifecycle callbacks. The coordinator receives the requested mode and correlated-response attribution, but the library cannot establish physical pin state, cross-session continuity or bounded callback completion. |
 | Fragmented Output | Python [sends fragments and coordinates END with Input](../python/src/openhidbus/ohbp/channels.py), but records END handoff before invoking the native worker. That is not evidence that the bundled .NET backend orders Input with actual submission initiation or supplies its required delivery evidence. Copying the flag alone would not satisfy the backend contract. |
 
 ## Verification gaps

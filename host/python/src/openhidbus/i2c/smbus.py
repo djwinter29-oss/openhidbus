@@ -17,10 +17,11 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _run_channel_operation,
 )
-from openhidbus.i2c.channel import I2cChannel
-from openhidbus.i2c.commands import I2cTransferResult
 from openhidbus.i2c.message import I2cMessage
-from openhidbus.i2c.validation import _address, _byte, _length
+from openhidbus.i2c.validation import _byte, _length
+from openhidbus.ohbp.i2c_address import _address
+from openhidbus.ohbp.i2c_channel import I2cChannel
+from openhidbus.ohbp.i2c_commands import I2cTransferResult
 
 if TYPE_CHECKING:
     from openhidbus.adapter.facade import HidAdapter
@@ -124,7 +125,7 @@ class SMBus:
     def open(self, bus: int | str) -> None:
         """Open I²C channel ``bus`` (or ``/dev/i2c-N``) of the selected adapter."""
         from openhidbus.adapter.facade import _facade_adapter, _release_facade_adapter
-        from openhidbus.i2c.host_channel import open_i2c_channel
+        from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
 
         number = _bus_number(bus)
         if self._channel is not None:

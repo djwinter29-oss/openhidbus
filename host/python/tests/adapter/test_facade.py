@@ -30,11 +30,14 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
-from openhidbus.i2c.commands import I2cClock
+from openhidbus.i2c import SMBus
 from openhidbus.ohbp import AdapterHandle
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
+from openhidbus.ohbp.i2c_commands import I2cClock
+from openhidbus.ohbp.i2c_host_channel import open_i2c_channel, read_i2c_info
+from openhidbus.ohbp.spi_channel import SpiSelectEvent
+from openhidbus.ohbp.spi_host_channel import open_spi_channel, read_spi_info
+from openhidbus.spi import SpiDev
 from tests.backend.fakes import FakeHidDevice, install_fake_hid
 
 
@@ -1836,8 +1839,8 @@ def test_opening_one_shared_adapter_does_not_delay_another(monkeypatch):
 
 
 def read_spi_info_from_features(handle):
-    from openhidbus.adapter.reports import DeviceIdentity
-    from openhidbus.spi import SpiInfo
+    from openhidbus.ohbp.reports import DeviceIdentity
+    from openhidbus.ohbp.spi_info import SpiInfo
 
     identity = DeviceIdentity.from_report(handle.features[0x01])
     return SpiInfo.from_report(identity, 0, handle.features[0x40])

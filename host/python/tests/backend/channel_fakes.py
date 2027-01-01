@@ -8,12 +8,13 @@ from dataclasses import replace
 from time import monotonic, sleep
 
 from openhidbus._channels import HidChannels
-from openhidbus.adapter.reports import DeviceIdentity
+from openhidbus.ohbp import AdapterHandle
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
+from openhidbus.ohbp.reports import DeviceIdentity
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 
-class ReportAdapter:
+class ReportAdapter(AdapterHandle):
     def __init__(self, i2c_info=None, spi_info=None):
         self.i2c_infos = self._i2c_infos = {0: i2c_info} if i2c_info else {}
         self.spi_infos = self._spi_infos = {0: spi_info} if spi_info else {}
@@ -21,7 +22,7 @@ class ReportAdapter:
         self.commands = []
         self.feature_reads = []
         self.reset_status = 0
-        self.identity = _identity()
+        super().__init__(_identity())
         self._channels = HidChannels(
             self,
             supports_output_input_initiation_ordering=True,
@@ -38,6 +39,19 @@ class ReportAdapter:
 
     def _fail_identity(self, error):
         self._channels._fail_session(error)
+
+    def _read_feature(self, report_id, *, diagnostic=False):
+        read = self.diagnostic_feature_report if diagnostic else self.feature_report
+        return read(report_id)
+
+    def _write_feature(self, report_id, payload):
+        raise NotImplementedError("fake endpoint does not support adapter writes")
+
+    def _exchange_stream(self, report_id, command_stream):
+        raise NotImplementedError("fake endpoint uses typed channel operations")
+
+    def close(self, *, native_wait_timeout=None):
+        pass
 
     def read_i2c_channel_feature(self, channel, *, diagnostic=False):
         read = self.diagnostic_feature_report if diagnostic else self.feature_report

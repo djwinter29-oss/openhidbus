@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
 import struct
 
 import pytest
 
 from openhidbus import I2cCapabilities, TransportError, UnsupportedOperationError
-from openhidbus.i2c.commands import I2cTransfer
+from openhidbus.ohbp.i2c_commands import I2cTransfer
 
 
 def request():

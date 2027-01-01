@@ -10,7 +10,9 @@ defines the wire. Protocol, host libraries, CLI and firmware
 ## System responsibilities
 
 - **[Host](host-architecture.md):** Thin language libraries expose bounded
-  I²C/SPI operations and adapter control over one Backend. Channel calls are
+  I²C/SPI calling conventions over OHBP protocol channels. OHBP owns Feature
+  and message codecs and descriptive information; adapter control selects the
+  device and authorizes explicit reset over one Backend. Channel calls are
   serialized per channel; CLIs use the same library.
 - **[Device](device-architecture.md):** The adapter manages USB, channels
   and shared resources; platform code drives the hardware. The protocol is

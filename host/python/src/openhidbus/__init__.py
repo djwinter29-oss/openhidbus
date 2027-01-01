@@ -13,11 +13,9 @@ from openhidbus.adapter.facade import (
     open_adapter,
 )
 from openhidbus.adapter.reports import (
-    DeviceIdentity,
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
-    SystemStatus,
 )
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -30,37 +28,27 @@ from openhidbus.errors import (
     TransportError,
     UnsupportedOperationError,
 )
-from openhidbus.i2c import (
-    I2cAddress,
-    I2cCapabilities,
-    I2cChannel,
-    I2cClock,
-    I2cClockResult,
-    I2cInfo,
-    I2cMessage,
-    I2cTransferResult,
-    SMBus,
-    i2c_msg,
-)
+from openhidbus.i2c import I2cMessage, SMBus, i2c_msg
 from openhidbus.ohbp import AdapterHandle
-from openhidbus.spi import (
-    SpiCapabilities,
+from openhidbus.ohbp.i2c_address import I2cAddress
+from openhidbus.ohbp.i2c_channel import I2cChannel, I2cClockResult
+from openhidbus.ohbp.i2c_commands import I2cClock, I2cTransferResult
+from openhidbus.ohbp.i2c_info import I2cCapabilities, I2cInfo
+from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus
+from openhidbus.ohbp.spi_channel import (
     SpiChannel,
-    SpiClock,
     SpiClockResult,
     SpiConfigResult,
-    SpiConfiguration,
-    SpiDev,
-    SpiExchange,
     SpiExchangeResult,
     SpiExternalSelectCoordinator,
-    SpiInfo,
     SpiSelectEvent,
     SpiSelectOutcome,
     SpiSelectSelection,
     SpiSettings,
-    SpiTransferResult,
 )
+from openhidbus.ohbp.spi_commands import SpiClock, SpiConfiguration, SpiExchange, SpiTransferResult
+from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
+from openhidbus.spi import SpiDev
 
 try:
     __version__ = version("openhidbus")

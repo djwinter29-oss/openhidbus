@@ -6,7 +6,8 @@
 from collections.abc import Iterator, Sequence
 from itertools import repeat
 
-from openhidbus.i2c.validation import _address, _byte, _length
+from openhidbus.i2c.validation import _byte, _length
+from openhidbus.ohbp.i2c_address import _address
 
 
 class I2cMessage:

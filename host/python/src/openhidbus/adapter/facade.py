@@ -21,8 +21,6 @@ from openhidbus.adapter.reports import (
     SystemResetAuthorization,
     SystemResetOutcome,
     SystemResetRecoveryTimeout,
-    SystemStatus,
-    _AdapterRebootingError,
 )
 from openhidbus.backend import HidApiBackend, _check_discovery_deadline, _new_discovery_deadline
 from openhidbus.errors import DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired
@@ -36,11 +34,14 @@ from openhidbus.errors import (
     _cleanup_preserving_error,
     _evidence,
 )
-from openhidbus.i2c import I2cInfo
-from openhidbus.i2c.host_channel import _exchange_i2c_stream, read_i2c_info
 from openhidbus.ohbp import AdapterHandle
-from openhidbus.spi import SpiInfo
-from openhidbus.spi.host_channel import _exchange_spi_stream, read_spi_info
+from openhidbus.ohbp.i2c_info import I2cInfo
+from openhidbus.ohbp.reports import (
+    SYSTEM_RESET_PAYLOAD,
+    _AdapterRebootingError,
+    validate_system_reset,
+)
+from openhidbus.ohbp.spi_info import SpiInfo
 
 
 class _ResetRecoveryExpired(TransportError):
@@ -53,8 +54,7 @@ class HidAdapter(AdapterHandle):
     def __init__(self, backend: HidApiBackend) -> None:
         self._backend = backend
         self._reset_recovery_active = Lock()
-        self.identity = backend.identity
-        super().__init__(self.identity.i2c_report_ids(), self.identity.spi_report_ids())
+        super().__init__(backend.identity)
         backend.complete_discovery()
 
     @property
@@ -71,18 +71,14 @@ class HidAdapter(AdapterHandle):
         return self
 
     def i2c_info(self, channel: int) -> I2cInfo:
-        return read_i2c_info(self, channel)
+        return self.read_i2c_info(channel)
 
     def spi_info(self, channel: int) -> SpiInfo:
-        return read_spi_info(self, channel)
-
-    def read_system_status(self) -> SystemStatus:
-        """Read the adapter's current System Reset status without writing."""
-        return SystemStatus.from_report(self._backend.feature_report(0x02))
+        return self.read_spi_info(channel)
 
     def request_system_reset(self, authorization: SystemResetAuthorization) -> SystemResetOutcome:
         """Submit one authorized reboot and keep Output fenced."""
-        return self.write_adapter_feature(b"\x01" + bytes(62), authorization=authorization)
+        return self.write_adapter_feature(SYSTEM_RESET_PAYLOAD, authorization=authorization)
 
     def write_adapter_feature(
         self,
@@ -91,8 +87,7 @@ class HidAdapter(AdapterHandle):
         authorization: SystemResetAuthorization | None = None,
     ) -> SystemResetOutcome:
         """Interpret the adapter report and admit only an authorized System Reset."""
-        if not isinstance(payload, bytes) or payload != b"\x01" + bytes(62):
-            raise ValueError("invalid System Reset Feature payload")
+        validate_system_reset(payload)
         if not isinstance(authorization, SystemResetAuthorization):
             raise ValueError("validated System Reset authorization is required")
         if not authorization.no_prior_reset_can_arrive:
@@ -121,11 +116,6 @@ class HidAdapter(AdapterHandle):
     def _read_feature(self, report_id: int, *, diagnostic: bool = False) -> bytes:
         read = self.diagnostic_feature_report if diagnostic else self.feature_report
         return read(report_id)
-
-    def _exchange_stream(self, report_id: int, command_stream: bytes) -> bytes:
-        if report_id >= 0x41:
-            return _exchange_spi_stream(self, (report_id - 0x41) // 2, command_stream)
-        return _exchange_i2c_stream(self, (report_id - 0x21) // 2, command_stream)
 
     def wait_for_system_reset(
         self, outcome: SystemResetOutcome, timeout: float = 5.0

@@ -13,18 +13,14 @@ from openhidbus._channels import ChannelResetAuthorization
 from openhidbus._hid_io import read_feature_report, read_report_descriptor
 from openhidbus.adapter import open_adapter
 from openhidbus.adapter.discovery import _load_hid
-from openhidbus.adapter.reports import (
-    DeviceIdentity,
-    SystemResetAuthorization,
-    SystemStatus,
-    _validate_reset_ready,
-)
-from openhidbus.i2c import open_i2c_channel
+from openhidbus.adapter.reports import SystemResetAuthorization
 from openhidbus.ohbp.descriptor import (
     read_report_declarations,
     validate_report_declarations,
 )
-from openhidbus.spi import open_spi_channel
+from openhidbus.ohbp.i2c_host_channel import open_i2c_channel
+from openhidbus.ohbp.reports import DeviceIdentity, SystemStatus, _validate_reset_ready
+from openhidbus.ohbp.spi_host_channel import open_spi_channel
 
 _SELECTOR = os.environ.get("OPENHIDBUS_HID_PATH")
 _CLOCK_CONFIRMED = os.environ.get("OPENHIDBUS_CONFIRM_CLOCK_CHANGE") == "1"

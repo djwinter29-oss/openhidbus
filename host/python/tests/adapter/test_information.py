@@ -14,10 +14,10 @@ from openhidbus.errors import (
     SessionMismatchError,
     TransportError,
 )
-from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.ohbp.codec import StreamHeader, fragment_message
-from openhidbus.spi.channel import SpiSettings
-from openhidbus.spi.host_channel import HidSpiChannel
+from openhidbus.ohbp.i2c_host_channel import HidI2cChannel
+from openhidbus.ohbp.spi_channel import SpiSettings
+from openhidbus.ohbp.spi_host_channel import HidSpiChannel
 from tests.backend.fakes import install_fake_hid
 
 

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 Ji Dong
+# Copyright (c) 2027 Ji Dong
 
-"""SPI channel behavior over the generic HID transport."""
+"""OHBP SPI execution, configuration, confirmation and recovery."""
 
 from collections.abc import Iterator
 from concurrent.futures import Future
@@ -18,11 +19,9 @@ from openhidbus._channels import (
     HidChannel,
     _exchange_stream,
 )
-from openhidbus.adapter.reports import DeviceIdentity
 from openhidbus.errors import (
     CompletionUnknownError,
     DeviceError,
-    NotFoundError,
     SessionMismatchError,
     TransportError,
     UnsupportedOperationError,
@@ -35,7 +34,8 @@ from openhidbus.ohbp.codec import control_execution_failed as _control_execution
 from openhidbus.ohbp.codec import (
     control_rejected_before_execution as _control_rejected_before_execution,
 )
-from openhidbus.spi.channel import (
+from openhidbus.ohbp.reports import DeviceIdentity
+from openhidbus.ohbp.spi_channel import (
     SpiChannel,
     SpiClockResult,
     SpiConfigResult,
@@ -46,20 +46,22 @@ from openhidbus.spi.channel import (
     SpiSelectSelection,
     SpiSettings,
 )
-from openhidbus.spi.commands import (
+from openhidbus.ohbp.spi_commands import (
     SpiClock,
     SpiConfiguration,
     SpiExchange,
     SpiReset,
     SpiTransferResult,
 )
-from openhidbus.spi.info import SpiCapabilities, SpiInfo
+from openhidbus.ohbp.spi_info import SpiCapabilities, SpiInfo
 
 
 class SpiHidAdapter(Protocol):
     identity: DeviceIdentity
 
     def read_spi_channel_feature(self, channel: int, *, diagnostic: bool = False) -> bytes: ...
+
+    def read_spi_info(self, channel: int, *, diagnostic: bool = False) -> SpiInfo: ...
 
     def _channel(self, report_id: int, max_message_size: int, operation_ms: int) -> HidChannel: ...
 
@@ -69,17 +71,8 @@ class SpiHidAdapter(Protocol):
 
 
 def read_spi_info(adapter: SpiHidAdapter, channel: int, *, diagnostic: bool = False) -> SpiInfo:
-    """Decode the current SPI INFO Feature report."""
-    if not isinstance(channel, int) or isinstance(channel, bool) or channel < 0:
-        raise ValueError("invalid SPI channel")
-    if channel >= adapter.identity.spi_count:
-        raise NotFoundError("SPI channel is not advertised")
-    report = adapter.read_spi_channel_feature(channel, diagnostic=diagnostic)
-    try:
-        return SpiInfo.from_report(adapter.identity, channel, report)
-    except SessionMismatchError as exc:
-        adapter._fail_identity(exc)
-        raise
+    """Read current decoded INFO through the opened OHBP handle."""
+    return adapter.read_spi_info(channel, diagnostic=diagnostic)
 
 
 def open_spi_channel(
