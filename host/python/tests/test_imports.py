@@ -63,7 +63,7 @@ def test_public_package_exports():
 
 
 def test_hid_transport_facade_exposes_only_its_supported_surface():
-    from openhidbus.backends import hid_transport
+    from openhidbus import hid_transport
 
     assert set(hid_transport.__all__) == {
         "HidApiBindingError",
@@ -78,13 +78,14 @@ def test_hid_transport_facade_exposes_only_its_supported_surface():
     assert not hasattr(hid_transport, "HidDevice")
 
 
-def test_host_modules_import_only_the_backend_package_api():
+def test_host_modules_import_only_the_ohbp_package_api():
     source_root = Path(__file__).parents[1] / "src" / "openhidbus"
-    backend_root = source_root / "backends"
+    protocol_root = source_root / "ohbp"
+    transport_root = source_root / "hid_transport"
     violations = []
 
     for path in source_root.rglob("*.py"):
-        if path.is_relative_to(backend_root):
+        if path.is_relative_to(protocol_root) or path.is_relative_to(transport_root):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -95,22 +96,23 @@ def test_host_modules_import_only_the_backend_package_api():
             else:
                 continue
             for module in modules:
-                if module.startswith("openhidbus.backends."):
+                if (
+                    module.startswith("openhidbus.ohbp.")
+                    or module == "openhidbus.hid_transport"
+                    or module.startswith("openhidbus.hid_transport.")
+                ):
                     violations.append(f"{path.relative_to(source_root)}: {module}")
 
-    assert not violations, "Import backend APIs from openhidbus.backends only: " + ", ".join(
+    assert not violations, "Import protocol APIs from openhidbus.ohbp only: " + ", ".join(
         violations
     )
 
 
-def test_backend_modules_import_hid_transport_through_its_package_facade():
-    backend_root = Path(__file__).parents[1] / "src" / "openhidbus" / "backends"
-    transport_root = backend_root / "hid_transport"
+def test_ohbp_modules_import_hid_transport_through_its_package_facade():
+    protocol_root = Path(__file__).parents[1] / "src" / "openhidbus" / "ohbp"
     violations = []
 
-    for path in backend_root.rglob("*.py"):
-        if path.is_relative_to(transport_root):
-            continue
+    for path in protocol_root.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -120,8 +122,8 @@ def test_backend_modules_import_hid_transport_through_its_package_facade():
             else:
                 continue
             for module in modules:
-                if module.startswith("openhidbus.backends.hid_transport."):
-                    violations.append(f"{path.relative_to(backend_root)}: {module}")
+                if module.startswith("openhidbus.hid_transport."):
+                    violations.append(f"{path.relative_to(protocol_root)}: {module}")
 
     assert not violations, "Import HID transport APIs from its package facade: " + ", ".join(
         violations
@@ -129,8 +131,7 @@ def test_backend_modules_import_hid_transport_through_its_package_facade():
 
 
 def test_hid_transport_modules_do_not_import_the_parent_package():
-    backend_root = Path(__file__).parents[1] / "src" / "openhidbus" / "backends"
-    transport_root = backend_root / "hid_transport"
+    transport_root = Path(__file__).parents[1] / "src" / "openhidbus" / "hid_transport"
     violations = []
 
     for path in transport_root.rglob("*.py"):
@@ -140,15 +141,15 @@ def test_hid_transport_modules_do_not_import_the_parent_package():
                 modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 if node.level > 1:
-                    violations.append(f"{path.relative_to(backend_root)}: relative parent import")
+                    violations.append(f"{path.relative_to(transport_root)}: relative parent import")
                 modules = [node.module or ""]
             else:
                 continue
             for module in modules:
                 if module.startswith("openhidbus.") and not module.startswith(
-                    "openhidbus.backends.hid_transport."
+                    "openhidbus.hid_transport."
                 ):
-                    violations.append(f"{path.relative_to(backend_root)}: {module}")
+                    violations.append(f"{path.relative_to(transport_root)}: {module}")
 
     assert not violations, "HID transport must not import its parent package: " + ", ".join(
         violations

@@ -2,10 +2,10 @@
 # Copyright (c) 2026 Ji Dong
 """OHBP Feature-report validation above the raw HIDAPI adapter."""
 
-from openhidbus.backends.api import InvalidFeatureReportError
-from openhidbus.backends.hid_transport import _HidDevice as HidDevice
 from openhidbus.codecs import normalize_report
 from openhidbus.errors import TransportError
+from openhidbus.hid_transport import _HidDevice as HidDevice
+from openhidbus.ohbp.api import InvalidFeatureReportError
 
 _REPORT_SIZE = 64
 

@@ -12,27 +12,6 @@ from threading import TIMEOUT_MAX, Condition, Lock
 from time import monotonic
 from typing import cast
 
-from openhidbus.backends.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    DiscoveryDeadlineExpired,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-)
-from openhidbus.backends.channels import (
-    HidChannel,
-    HidChannels,
-    _require_output_safety,
-    validate_total_wait_allowance,
-)
-from openhidbus.backends.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
-from openhidbus.backends.hid_transport import (
-    _HidDevice as HidDevice,
-)
-from openhidbus.backends.native import NativeCallPool, NativeWorkerBusyError
-from openhidbus.backends.reports import read_feature_report, read_report_descriptor
 from openhidbus.codecs import DeviceIdentity, SystemStatus, _validate_reset_ready
 from openhidbus.errors import (
     SessionMismatchError,
@@ -41,6 +20,27 @@ from openhidbus.errors import (
     _attach,
     _cleanup_preserving_error,
 )
+from openhidbus.hid_transport import (
+    _HidDevice as HidDevice,
+)
+from openhidbus.ohbp.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    DiscoveryDeadlineExpired,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+)
+from openhidbus.ohbp.channels import (
+    HidChannel,
+    HidChannels,
+    _require_output_safety,
+    validate_total_wait_allowance,
+)
+from openhidbus.ohbp.descriptor import (
+    read_report_declarations,
+    validate_report_declarations,
+)
+from openhidbus.ohbp.native import NativeCallPool, NativeWorkerBusyError
+from openhidbus.ohbp.reports import read_feature_report, read_report_descriptor
 
 _BUS_IO_LIMITATION = (
     "HIDAPI discovery is read-only; request bus I/O with bus_io=True after "

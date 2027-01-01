@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping
 from importlib import import_module
 from typing import Protocol, cast
 
-from openhidbus.backends.hid_transport.errors import HidApiBindingError
+from openhidbus.hid_transport.errors import HidApiBindingError
 
 
 class _HidDevice(Protocol):

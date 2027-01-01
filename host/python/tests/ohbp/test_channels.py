@@ -10,8 +10,6 @@ from threading import Event, Thread, current_thread
 
 import pytest
 
-from openhidbus.backends.backend import HidApiBackend
-from openhidbus.backends.native import NativeWorkerBusyError
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -24,17 +22,19 @@ from openhidbus.i2c import SMBus
 from openhidbus.i2c.commands import I2cClock, I2cTransfer
 from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.i2c.info import I2cInfo
+from openhidbus.ohbp.backend import HidApiBackend
+from openhidbus.ohbp.native import NativeWorkerBusyError
 from openhidbus.spi import SpiDev
 from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.commands import SpiClock
 from openhidbus.spi.host_channel import HidSpiChannel
 from openhidbus.spi.info import SpiInfo
-from tests.backends.channel_fakes import ReportAdapter, _identity
 from tests.fixtures import (
     i2c_info_report,
     identity_report,
     spi_info_report,
 )
+from tests.ohbp.channel_fakes import ReportAdapter, _identity
 
 
 @pytest.mark.parametrize("bus", ["i2c", "spi"])
@@ -1799,7 +1799,7 @@ def test_diagnostic_feature_read_is_rejected_while_the_shared_device_is_busy():
 
 
 def test_blocked_native_write_returns_at_its_independent_deadline(monkeypatch):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     class BlockingWriteDevice:
         def __init__(self):

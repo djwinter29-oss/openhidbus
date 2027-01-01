@@ -18,7 +18,7 @@ from openhidbus.errors import (
 from openhidbus.i2c.host_channel import HidI2cChannel
 from openhidbus.spi.channel import SpiSettings
 from openhidbus.spi.host_channel import HidSpiChannel
-from tests.backends.fakes import install_fake_hid
+from tests.ohbp.fakes import install_fake_hid
 
 
 def test_open_adapter_normalizes_63_byte_feature_reports(monkeypatch):
@@ -217,9 +217,7 @@ def test_channel_operation_waits_for_prior_info_observation(monkeypatch):
         first.start()
         try:
             assert read_started.wait(timeout=2)
-            channel = adapter._channel(
-                0x21, info.capabilities.max_message_size, info.operation_ms
-            )
+            channel = adapter._channel(0x21, info.capabilities.max_message_size, info.operation_ms)
             second = Thread(target=operate, args=(channel,))
             second.start()
             assert not operation_started.wait(timeout=0.05)

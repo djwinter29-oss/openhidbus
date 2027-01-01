@@ -13,9 +13,9 @@ import pytest
 import openhidbus
 from openhidbus import DeviceError
 from openhidbus.cli.app import main
-from tests.backends.fakes import install_fake_hid
 from tests.cli.fakes import FakeAdapter
 from tests.i2c.fakes import FakeI2cChannel
+from tests.ohbp.fakes import install_fake_hid
 from tests.spi.fakes import FakeSpiChannel
 
 
@@ -410,7 +410,7 @@ def test_device_reset_reports_uncertain_write_without_retry(monkeypatch, capsys)
 @pytest.mark.parametrize("blocked_stage", ["write", "reopen"])
 def test_device_reset_notifies_before_blocked_cleanup(monkeypatch, blocked_stage):
     from openhidbus.adapter import facade
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     module = install_fake_hid(monkeypatch)
     entered = threading.Event()

@@ -7,8 +7,8 @@ from collections import deque
 from dataclasses import replace
 from time import monotonic, sleep
 
-from openhidbus.backends.channels import HidChannels
 from openhidbus.codecs import DeviceIdentity, StreamHeader, fragment_message
+from openhidbus.ohbp.channels import HidChannels
 from tests.fixtures import i2c_info_report, identity_report, spi_info_report
 
 

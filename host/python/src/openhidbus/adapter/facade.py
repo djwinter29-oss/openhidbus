@@ -13,32 +13,6 @@ from time import monotonic, sleep
 
 from openhidbus.adapter.information import AdapterInformation
 from openhidbus.adapter.information import AdapterStatus as AdapterStatus
-from openhidbus.backends import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    Backend,
-    BackendChannel,
-    DeadlineOperation,
-    HidDiscoveryTimeout,
-    SystemResetAuthorization,
-    SystemResetOutcome,
-    SystemResetRecoveryTimeout,
-    discover_selectors,
-)
-from openhidbus.backends import (
-    DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired,
-)
-from openhidbus.backends import (
-    check_discovery_deadline as _check_discovery_deadline,
-)
-from openhidbus.backends import (
-    discover_selectors_until as _discover_selectors,
-)
-from openhidbus.backends import (
-    new_discovery_deadline as _new_discovery_deadline,
-)
-from openhidbus.backends import (
-    open_backend_until as _open_backend_with_deadline,
-)
 from openhidbus.codecs import SystemStatus, _AdapterRebootingError
 from openhidbus.errors import (
     NotFoundError,
@@ -50,6 +24,32 @@ from openhidbus.errors import (
     _evidence,
 )
 from openhidbus.i2c import I2cInfo
+from openhidbus.ohbp import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    Backend,
+    BackendChannel,
+    DeadlineOperation,
+    HidDiscoveryTimeout,
+    SystemResetAuthorization,
+    SystemResetOutcome,
+    SystemResetRecoveryTimeout,
+    discover_selectors,
+)
+from openhidbus.ohbp import (
+    DiscoveryDeadlineExpired as _DiscoveryDeadlineExpired,
+)
+from openhidbus.ohbp import (
+    check_discovery_deadline as _check_discovery_deadline,
+)
+from openhidbus.ohbp import (
+    discover_selectors_until as _discover_selectors,
+)
+from openhidbus.ohbp import (
+    new_discovery_deadline as _new_discovery_deadline,
+)
+from openhidbus.ohbp import (
+    open_backend_until as _open_backend_with_deadline,
+)
 from openhidbus.spi import SpiInfo
 
 

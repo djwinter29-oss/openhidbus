@@ -9,18 +9,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Protocol
 
-from openhidbus.backends import (
-    BackendChannel,
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
-from openhidbus.backends import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.backends import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     DeviceError,
@@ -41,6 +29,18 @@ from openhidbus.i2c.commands import (
 )
 from openhidbus.i2c.info import I2cInfo
 from openhidbus.i2c.validation import I2cAddress
+from openhidbus.ohbp import (
+    BackendChannel,
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
+from openhidbus.ohbp import (
+    control_execution_failed as _control_execution_failed,
+)
+from openhidbus.ohbp import (
+    control_rejected_before_execution as _control_rejected_before_execution,
+)
 
 
 class I2cHidAdapter(Protocol):

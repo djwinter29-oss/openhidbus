@@ -6,9 +6,9 @@
 from dataclasses import dataclass, field
 from threading import Event
 
-from openhidbus.backends.api import Request as _Request
 from openhidbus.codecs import ResponseReassembler, StreamHeader
 from openhidbus.errors import CompletionUnknownError
+from openhidbus.ohbp.api import Request as _Request
 
 
 @dataclass

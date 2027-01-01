@@ -9,41 +9,6 @@ from collections.abc import Callable
 from time import monotonic
 from typing import TypeVar
 
-from openhidbus.backends.api import (
-    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
-    HidDiscoveryTimeout,
-    InvalidFeatureReportError,
-)
-from openhidbus.backends.backend import (
-    _DISCOVERY_TIMEOUT_S,
-    HidApiBackend,
-    _check_discovery_deadline,
-    _close_devices,
-    _new_discovery_deadline,
-)
-from openhidbus.backends.channels import validate_total_wait_allowance
-from openhidbus.backends.descriptor import (
-    read_report_declarations,
-    validate_report_declarations,
-)
-from openhidbus.backends.hid_transport import (
-    HidApiBindingError,
-    HidApiEnumerationError,
-    HidFilter,
-    HidInterface,
-    _create_binding_device,
-    _load_binding,
-    _open_interface_on_device,
-    search_interfaces,
-)
-from openhidbus.backends.hid_transport import (
-    _HidApiBinding as HidApiBinding,
-)
-from openhidbus.backends.hid_transport import (
-    _HidDevice as HidDevice,
-)
-from openhidbus.backends.native import DeadlineOperation, NativeCallPool
-from openhidbus.backends.reports import read_feature_report, read_report_descriptor
 from openhidbus.codecs import DeviceIdentity, _validate_reset_ready
 from openhidbus.errors import (
     NotFoundError,
@@ -53,6 +18,41 @@ from openhidbus.errors import (
     _attach,
     _evidence,
 )
+from openhidbus.hid_transport import (
+    HidApiBindingError,
+    HidApiEnumerationError,
+    HidFilter,
+    HidInterface,
+    _create_binding_device,
+    _load_binding,
+    _open_interface_on_device,
+    search_interfaces,
+)
+from openhidbus.hid_transport import (
+    _HidApiBinding as HidApiBinding,
+)
+from openhidbus.hid_transport import (
+    _HidDevice as HidDevice,
+)
+from openhidbus.ohbp.api import (
+    DEFAULT_TOTAL_WAIT_ALLOWANCE_MS,
+    HidDiscoveryTimeout,
+    InvalidFeatureReportError,
+)
+from openhidbus.ohbp.backend import (
+    _DISCOVERY_TIMEOUT_S,
+    HidApiBackend,
+    _check_discovery_deadline,
+    _close_devices,
+    _new_discovery_deadline,
+)
+from openhidbus.ohbp.channels import validate_total_wait_allowance
+from openhidbus.ohbp.descriptor import (
+    read_report_declarations,
+    validate_report_declarations,
+)
+from openhidbus.ohbp.native import DeadlineOperation, NativeCallPool
+from openhidbus.ohbp.reports import read_feature_report, read_report_descriptor
 
 _Device = TypeVar("_Device")
 _T = TypeVar("_T")

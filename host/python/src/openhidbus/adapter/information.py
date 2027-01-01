@@ -6,10 +6,10 @@
 from dataclasses import dataclass, replace
 from threading import RLock
 
-from openhidbus.backends import Backend, InvalidFeatureReportError
 from openhidbus.codecs import DeviceIdentity, SystemStatus
 from openhidbus.errors import SessionMismatchError
 from openhidbus.i2c import I2cInfo
+from openhidbus.ohbp import Backend, InvalidFeatureReportError
 from openhidbus.spi import SpiInfo
 
 

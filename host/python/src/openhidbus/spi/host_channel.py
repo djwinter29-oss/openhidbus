@@ -11,18 +11,6 @@ from functools import partial
 from threading import Lock, Thread, local
 from typing import Literal, NoReturn, Protocol
 
-from openhidbus.backends import (
-    BackendChannel,
-    ChannelLifetime,
-    ChannelResetAuthorization,
-    ChannelResetResult,
-)
-from openhidbus.backends import (
-    control_execution_failed as _control_execution_failed,
-)
-from openhidbus.backends import (
-    control_rejected_before_execution as _control_rejected_before_execution,
-)
 from openhidbus.codecs import DeviceIdentity
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -34,6 +22,18 @@ from openhidbus.errors import (
     _attach,
     _cleanup_preserving_error,
     _evidence,
+)
+from openhidbus.ohbp import (
+    BackendChannel,
+    ChannelLifetime,
+    ChannelResetAuthorization,
+    ChannelResetResult,
+)
+from openhidbus.ohbp import (
+    control_execution_failed as _control_execution_failed,
+)
+from openhidbus.ohbp import (
+    control_rejected_before_execution as _control_rejected_before_execution,
 )
 from openhidbus.spi.channel import (
     SpiChannel,

@@ -47,8 +47,8 @@ src/openhidbus/
   adapter/        open_adapter(), the shared facade adapter registry, status
   i2c/            I²C channel API, SMBus facade, codecs, host channel
   spi/            SPI channel API, SpiDev facade, codecs, host channel
-  backends/       public contract, OHBP-aware discovery and shared channel runtime
-    hid_transport/ leaf wrapper for the Python HIDAPI binding
+  ohbp/           protocol contracts, discovery and shared channel runtime
+  hid_transport/  leaf wrapper for the Python HIDAPI binding
 tests/            mirrors src/; integration/ holds real-HIDAPI and hardware tests
 ```
 
@@ -72,19 +72,19 @@ Current-contract vectors are in `tests/vectors/`.
 
 ```text
 CLI ──► SMBus / SpiDev facades ──► I²C / SPI channels ──► HidApiBackend ──► HIDAPI binding
-          (adapter/facade.py)        (host_channel.py)     (backends/)      (backends/hid_transport/)
+          (adapter/facade.py)        (host_channel.py)     (ohbp/)          (hid_transport/)
 ```
 
 * **Layering.** Dependencies point to the right only. The CLI uses the public
-  library and never imports backend internals. Backend modules never import
+  library and never imports protocol internals. OHBP modules never import
   the bus packages, facades or CLI. Codecs use no HID,
   clocks, threads or policy, so they work without `hidapi`.
-* **Backend API.** `backends/api.py` defines the typed opened-backend and
-  channel contracts; `backends/__init__.py` is their supported package entry
+* **OHBP API.** `ohbp/api.py` defines the typed opened-backend and
+  channel contracts; `ohbp/__init__.py` is their supported package entry
   point. OHBP-aware discovery, report validation and the opened backend live in
-  `backends/`. The private `backends/hid_transport/` facade exposes generic interface
+  `ohbp/`. The sibling `hid_transport/` facade exposes generic interface
   records, `HidFilter`, `search_interfaces()` and `open_interface()`; it does not
-  import from its parent package or know OHBP identifiers. Binding loading and
+  import from other OpenHIDBus packages or know OHBP identifiers. Binding loading and
   device creation are internal plumbing.
 * **Opening.** Discovery selects the one interface with the OHBP Usage Page
   and Usage, validates the report descriptor against Device Identity, reads
@@ -134,7 +134,7 @@ Its supported surface is `HidFilter`, `HidInterface`, `HidHandle`,
 are private backend plumbing, not caller APIs.
 
 ```python
-from openhidbus.backends.hid_transport import HidFilter, open_interface, search_interfaces
+from openhidbus.hid_transport import HidFilter, open_interface, search_interfaces
 
 interfaces = search_interfaces(HidFilter(vendor_id=0x1209))
 if interfaces:

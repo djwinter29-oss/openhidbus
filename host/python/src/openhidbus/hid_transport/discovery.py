@@ -8,9 +8,9 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from openhidbus.backends.hid_transport.errors import HidApiEnumerationError
-from openhidbus.backends.hid_transport.filters import HidFilter
-from openhidbus.backends.hid_transport.transport import (
+from openhidbus.hid_transport.errors import HidApiEnumerationError
+from openhidbus.hid_transport.filters import HidFilter
+from openhidbus.hid_transport.transport import (
     HidHandle,
     _create_binding_device,
     _enumerate_devices,

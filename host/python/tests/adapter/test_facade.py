@@ -17,10 +17,6 @@ import pytest
 
 from openhidbus import HidDiscoveryTimeout, SystemResetRecoveryTimeout
 from openhidbus.adapter import HidAdapter, discover_adapters, facade, open_adapter
-from openhidbus.backends import backend as connection
-from openhidbus.backends import discovery, native
-from openhidbus.backends.native import NativeWorkerBusyError
-from openhidbus.backends.reset import SystemResetAuthorization
 from openhidbus.codecs import StreamHeader, fragment_message
 from openhidbus.errors import (
     CompletionUnknownError,
@@ -30,8 +26,12 @@ from openhidbus.errors import (
 )
 from openhidbus.i2c import SMBus, open_i2c_channel, read_i2c_info
 from openhidbus.i2c.commands import I2cClock
+from openhidbus.ohbp import backend as connection
+from openhidbus.ohbp import discovery, native
+from openhidbus.ohbp.native import NativeWorkerBusyError
+from openhidbus.ohbp.reset import SystemResetAuthorization
 from openhidbus.spi import SpiDev, SpiSelectEvent, open_spi_channel, read_spi_info
-from tests.backends.fakes import FakeHidDevice, install_fake_hid
+from tests.ohbp.fakes import FakeHidDevice, install_fake_hid
 
 
 def test_open_adapter_selects_single_hidapi_interface_and_decodes_identity(monkeypatch):
@@ -962,7 +962,7 @@ def test_bus_open_rejects_missing_clock_gettime(monkeypatch):
     ],
 )
 def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, platform, clock_name):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     calls = []
     clock = SimpleNamespace(
@@ -986,7 +986,7 @@ def test_bus_deadline_clock_uses_platform_sleep_inclusive_clock(monkeypatch, pla
 def test_windows_deadline_clock_uses_query_performance_counter(
     monkeypatch, monotonic_implementation
 ):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     def clock_info(name):
         return SimpleNamespace(
@@ -1011,7 +1011,7 @@ def test_windows_deadline_clock_uses_query_performance_counter(
 
 
 def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(
@@ -1029,7 +1029,7 @@ def test_windows_deadline_clock_rejects_unverified_clock(monkeypatch):
 
 
 def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     monkeypatch.setattr(connection, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(connection, "time", SimpleNamespace(clock_gettime=lambda _: 1.0))
@@ -1038,7 +1038,7 @@ def test_macos_deadline_clock_rejects_missing_raw_clock(monkeypatch):
 
 
 def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
-    from openhidbus.backends import backend as connection
+    from openhidbus.ohbp import backend as connection
 
     def unavailable():
         raise OSError("clock unavailable")
@@ -1060,7 +1060,7 @@ def test_windows_deadline_clock_surfaces_clock_read_failure(monkeypatch):
 
 
 def test_native_deadline_clock_advances():
-    from openhidbus.backends.backend import HidApiBackend
+    from openhidbus.ohbp.backend import HidApiBackend
 
     if sys.platform not in ("linux", "win32", "darwin"):
         pytest.skip("platform has no configured deadline clock")
@@ -1078,7 +1078,7 @@ def test_invalid_total_wait_allowance_is_rejected_before_open(monkeypatch, allow
 
 
 def test_configured_total_wait_applies_to_bus_exchange(monkeypatch):
-    from openhidbus.backends.backend import HidApiBackend
+    from openhidbus.ohbp.backend import HidApiBackend
 
     module = install_fake_hid(monkeypatch)
     ticks = iter((0.0, 0.0, 0.0, 2.0))
@@ -1578,7 +1578,7 @@ def test_finalizer_bounds_the_shared_session_close(monkeypatch):
 def test_compatibility_facades_left_open_at_exit_shut_down_cleanly():
     code = (
         "import pytest\n"
-        "from tests.backends.fakes import install_fake_hid\n"
+        "from tests.ohbp.fakes import install_fake_hid\n"
         "from openhidbus import SMBus, SpiDev\n"
         "install_fake_hid(pytest.MonkeyPatch())\n"
         "bus, spi = SMBus(0), SpiDev(0, 0)\n"
